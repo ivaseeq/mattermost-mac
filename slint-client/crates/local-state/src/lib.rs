@@ -1,0 +1,57 @@
+//! Persistent local drafts and OS-backed session resume for Postroom.
+//!
+//! Calls may block on filesystem IO or an OS credential dialog. Run them off
+//! the UI thread. The server argument must be the authenticated client's
+//! canonical server URL, including any installation path.
+
+mod drafts;
+mod session;
+
+pub use drafts::LocalState;
+pub use session::{forget_session, load_session, save_session};
+
+use std::{fmt, io};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    DataDirectoryUnavailable,
+    InvalidScope,
+    DraftIo(io::Error),
+    CredentialStoreUnavailable,
+    CredentialStoreAccessFailed,
+    InvalidSessionRecord,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DataDirectoryUnavailable => {
+                f.write_str("Postroom's local data directory is unavailable.")
+            }
+            Self::InvalidScope => {
+                f.write_str("A server, account, and conversation are required to store drafts.")
+            }
+            Self::DraftIo(err) => write!(f, "Could not access local drafts: {err}"),
+            Self::CredentialStoreUnavailable => {
+                f.write_str("The operating system's credential store is unavailable.")
+            }
+            Self::CredentialStoreAccessFailed => {
+                f.write_str("Could not access Postroom's saved session in the credential store.")
+            }
+            Self::InvalidSessionRecord => {
+                f.write_str("Postroom's saved session record is invalid.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(value: io::Error) -> Self {
+        Self::DraftIo(value)
+    }
+}
