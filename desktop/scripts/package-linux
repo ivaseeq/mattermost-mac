@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+desktop_dir=$(cd "$(dirname "$0")/.." && pwd)
+dist="$desktop_dir/dist"
+target=x86_64-unknown-linux-gnu
+
+if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    printf '%s\n' 'Build the Debian package on an x86-64 Linux host.' >&2
+    exit 1
+fi
+
+cd "$desktop_dir"
+product_name=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+binary_name=$(node -p "require('./src-tauri/tauri.conf.json').mainBinaryName")
+mkdir -p "${CARGO_TARGET_DIR:-$dist/target}" "$dist"
+export CARGO_TARGET_DIR
+CARGO_TARGET_DIR=$(cd "${CARGO_TARGET_DIR:-$dist/target}" && pwd)
+"$desktop_dir/scripts/tauri-cli" build --ci --bundles deb --target "$target" -- --locked
+
+staging=$(mktemp -d "$dist/.stage.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+asset="MattermostWorkspace-$version-linux-amd64.deb"
+package="$CARGO_TARGET_DIR/$target/release/bundle/deb/${product_name}_${version}_amd64.deb"
+cp "$package" "$staging/$asset"
+
+cd "$staging"
+test "$(dpkg-deb -f "$asset" Package)" = mattermost-workspace
+test "$(dpkg-deb -f "$asset" Version)" = "$version"
+test "$(dpkg-deb -f "$asset" Architecture)" = amd64
+depends=$(dpkg-deb -f "$asset" Depends)
+grep -Fq libwebkit2gtk-4.1-0 <<< "$depends"
+dpkg-deb -x "$asset" extracted
+binary="extracted/usr/bin/$binary_name"
+test -x "$binary"
+binary_type=$(file -b "$binary")
+printf '%s\n' "$binary_type"
+[[ "$binary_type" == 'ELF 64-bit'* && "$binary_type" == *x86-64* ]]
+grep -Fq "Exec=$binary_name" extracted/usr/share/applications/*.desktop
+
+sha256sum "$asset" > "$asset.sha256"
+sha256sum --check "$asset.sha256"
+mv -f "$asset" "$asset.sha256" "$dist/"
+printf '%s\n' "$dist/$asset"

@@ -7,7 +7,8 @@ if [[ $# != 1 ]]; then
 fi
 archive_dir=$(cd "$(dirname "$1")" && pwd)
 archive=$(basename "$1")
-config="$(dirname "$0")/../src-tauri/tauri.conf.json"
+desktop_dir=$(cd "$(dirname "$0")/.." && pwd)
+config="$desktop_dir/src-tauri/tauri.conf.json"
 product_name=$(plutil -extract productName raw -o - "$config")
 identifier=$(plutil -extract identifier raw -o - "$config")
 if [[ -z "$identifier" || $(tr '[:upper:]' '[:lower:]' <<< "$identifier") == io.github.ivaseeq.mattermost-mac ]]; then
@@ -43,6 +44,8 @@ test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = "$minimum_o
 executable="$app/Contents/MacOS/$binary_name"
 test -x "$executable"
 test "$(lipo -archs "$executable")" = arm64
+deployment_target=$(xcrun vtool -show-build "$executable" | awk '$1 == "minos" { print $2 }')
+test "$deployment_target" = "$minimum_os"
 
 codesign --verify --deep --strict --verbose=2 "$app"
 signature=$(codesign -dvv "$app" 2>&1)

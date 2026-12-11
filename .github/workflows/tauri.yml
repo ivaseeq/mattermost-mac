@@ -48,14 +48,22 @@ jobs:
             desktop/dist/MattermostWorkspace-*-macos-arm64.zip.sha256
           if-no-files-found: error
 
-  desktop-build:
-    name: ${{ matrix.os }} compile and test
+  desktop-packages:
+    name: ${{ matrix.package }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            package: Linux amd64 Debian package
+            artifact: MattermostWorkspace-linux-amd64-deb
+            files: 'desktop/dist/MattermostWorkspace-*-linux-amd64.deb*'
+          - os: windows-2025
+            package: Windows x64 NSIS installer
+            artifact: MattermostWorkspace-windows-x64-nsis
+            files: 'desktop/dist/MattermostWorkspace-*-windows-x64-setup.exe*'
     defaults:
       run:
         shell: bash
@@ -72,9 +80,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Run launcher browser tests
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps chromium
+          npm test
       - name: Prepare Rust
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/mattermost-tauri-target" >> "$GITHUB_ENV"
       - run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
-      - run: desktop/scripts/tauri-cli build --no-bundle --ci -- --locked
+      - name: Build and verify the Debian package
+        if: runner.os == 'Linux'
+        run: desktop/scripts/package-linux
+      - name: Build and verify the NSIS installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: desktop/scripts/package-windows.ps1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
