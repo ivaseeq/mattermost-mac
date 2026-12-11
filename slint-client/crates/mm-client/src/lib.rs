@@ -2,10 +2,14 @@
 
 mod actions;
 mod address;
+mod files;
 mod live;
+mod reactions;
 
 pub use actions::{ActionPage, OpenOriginal};
+pub use files::{FileError, FileInfo, MAX_POST_FILES};
 pub use live::LiveEvent;
+pub use reactions::ReactionCount;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode, redirect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,6 +34,13 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn status(self) -> Option<u16> {
+        match self {
+            Self::Http(status) => Some(status.as_u16()),
+            _ => None,
+        }
+    }
+
     pub fn is_unauthorized(self) -> bool {
         self == Self::Http(StatusCode::UNAUTHORIZED)
     }
@@ -113,6 +124,14 @@ pub struct Post {
     pub body: String,
     pub created_at: i64,
     pub reply_count: u32,
+    pub pending_id: String,
+    pub files: Vec<FileInfo>,
+    pub reactions: Vec<ReactionCount>,
+}
+
+struct Profiles {
+    viewer: String,
+    names: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -122,7 +141,7 @@ pub struct Client {
     token: Arc<str>,
     authorization: HeaderValue,
     me: Arc<Me>,
-    profiles: Arc<RwLock<HashMap<String, String>>>,
+    profiles: Arc<RwLock<Profiles>>,
 }
 
 impl Client {
@@ -216,10 +235,10 @@ impl Client {
             return Err(Error::InvalidResponse);
         }
         let authorization = bearer(&token)?;
-        let profiles = Arc::new(RwLock::new(HashMap::from([(
-            me.id.clone(),
-            me.username.clone(),
-        )])));
+        let profiles = Arc::new(RwLock::new(Profiles {
+            viewer: me.id.clone(),
+            names: HashMap::from([(me.id.clone(), me.username.clone())]),
+        }));
         Ok(Self {
             http,
             server,
@@ -305,10 +324,10 @@ impl Client {
                 let direct = row.direct();
                 let unread = members
                     .get(row.id.as_str())
-                    .map_or(0, |member| member.unread(row.total_msg_count));
+                    .map_or(0, |member| member.unread(&row));
                 let peer = row
                     .peer(self.me().id.as_str())
-                    .and_then(|id| profiles.get(id));
+                    .and_then(|id| profiles.names.get(id));
                 let name = if let Some(peer) = peer {
                     format!("@{peer}")
                 } else if !row.display_name.is_empty() {
@@ -368,25 +387,8 @@ impl Client {
         body_text: &str,
         pending_id: &str,
     ) -> Result<Post> {
-        address::endpoint(&self.server, &[channel])?;
-        if let Some(root) = root {
-            address::endpoint(&self.server, &[root])?;
-        }
-        if body_text.trim().is_empty() {
-            return Err(Error::InvalidInput("Enter a message before sending."));
-        }
-        validate_pending(pending_id)?;
-        let raw: RawPost = body(checked(
-            self.request(Method::POST, &["posts"])?
-                .json(&serde_json::json!({
-                    "channel_id": channel, "root_id": root.unwrap_or(""), "message": body_text,
-                    "pending_post_id": pending_id, "props": {"postroom_pending_id": pending_id}
-                }))
-                .send()
-                .await,
-        )?)
-        .await?;
-        self.post_from_raw(raw).await
+        self.send_with_files(channel, root, body_text, pending_id, &[])
+            .await
     }
 
     /// Search recent history for the application's stable post marker after an uncertain send.
@@ -405,12 +407,7 @@ impl Client {
                 post.user_id == self.me.id
                     && post.channel_id == channel
                     && post.delete_at == 0
-                    && (post.pending_post_id.as_deref() == Some(pending_id)
-                        || post
-                            .props
-                            .get("postroom_pending_id")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(pending_id))
+                    && post.pending_id() == Some(pending_id)
             }) {
                 return self.post_from_raw(raw).await.map(Some);
             }
@@ -430,7 +427,11 @@ impl Client {
         address::endpoint(&self.server, &[channel])?;
         checked(
             self.request(Method::POST, &["channels", "members", "me", "view"])?
-                .json(&serde_json::json!({"channel_id": channel, "prev_channel_id": ""}))
+                .json(&serde_json::json!({
+                    "channel_id": channel,
+                    "prev_channel_id": "",
+                    "collapsed_threads_supported": true
+                }))
                 .send()
                 .await,
         )?;
@@ -471,7 +472,7 @@ impl Client {
                 return;
             };
             ids.into_iter()
-                .filter(|id| !id.is_empty() && !known.contains_key(*id))
+                .filter(|id| !id.is_empty() && !known.names.contains_key(*id))
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect()
@@ -489,7 +490,9 @@ impl Client {
             let Ok(mut profiles) = self.profiles.write() else {
                 return;
             };
-            profiles.extend(users.into_iter().map(|user| (user.id, user.username)));
+            profiles
+                .names
+                .extend(users.into_iter().map(|user| (user.id, user.username)));
         }
     }
 }
@@ -572,6 +575,7 @@ struct RawChannel {
     delete_at: i64,
     #[serde(default)]
     total_msg_count: u64,
+    total_msg_count_root: Option<u64>,
 }
 
 impl RawChannel {
@@ -600,20 +604,26 @@ struct ChannelMember {
     msg_count: u64,
     #[serde(default)]
     mention_count: u64,
+    msg_count_root: Option<u64>,
+    mention_count_root: Option<u64>,
     #[serde(default)]
     notify_props: HashMap<String, String>,
 }
 
 impl ChannelMember {
-    fn unread(&self, total: u64) -> u32 {
+    fn unread(&self, channel: &RawChannel) -> u32 {
+        let (total, seen, mentions) = match (channel.total_msg_count_root, self.msg_count_root) {
+            (Some(total), Some(seen)) => (total, seen, self.mention_count_root.unwrap_or(0)),
+            _ => (channel.total_msg_count, self.msg_count, self.mention_count),
+        };
         let mentions_only = self
             .notify_props
             .get("mark_unread")
             .is_some_and(|value| value == "mention");
         let count = if mentions_only {
-            self.mention_count
+            mentions
         } else {
-            total.saturating_sub(self.msg_count).max(self.mention_count)
+            total.saturating_sub(seen).max(mentions)
         };
         u32::try_from(count).unwrap_or(u32::MAX)
     }
@@ -643,14 +653,37 @@ struct RawPost {
     pending_post_id: Option<String>,
     #[serde(default)]
     props: serde_json::Value,
+    file_ids: Option<Vec<String>>,
+    metadata: Option<PostMetadata>,
+}
+
+#[derive(Deserialize)]
+struct PostMetadata {
+    #[serde(flatten)]
+    files: files::PostMetadata,
+    reactions: Option<Vec<reactions::RawReaction>>,
 }
 
 impl RawPost {
-    fn to_post(self, profiles: &HashMap<String, String>) -> Post {
+    fn pending_id(&self) -> Option<&str> {
+        self.props
+            .get("postroom_pending_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .or(self.pending_post_id.as_deref())
+    }
+
+    fn to_post(self, profiles: &Profiles) -> Post {
         let author = profiles
+            .names
             .get(&self.user_id)
             .cloned()
             .unwrap_or_else(|| "Unknown author".to_owned());
+        let pending_id = self.pending_id().unwrap_or_default().to_owned();
+        let (file_metadata, post_reactions) = self
+            .metadata
+            .map(|metadata| (Some(metadata.files), metadata.reactions.unwrap_or_default()))
+            .unwrap_or_default();
         Post {
             id: self.id,
             channel_id: self.channel_id,
@@ -660,6 +693,9 @@ impl RawPost {
             body: self.message,
             created_at: self.create_at,
             reply_count: self.reply_count,
+            pending_id,
+            files: files::post_files(self.file_ids, file_metadata),
+            reactions: reactions::summarize(post_reactions, &profiles.viewer),
         }
     }
 }

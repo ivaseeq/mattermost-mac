@@ -173,6 +173,20 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
             }
             events
         }
+        Some("reaction_added" | "reaction_removed") => {
+            let mut events = Vec::with_capacity(2);
+            if let Some(id) = channel {
+                events.push(LiveEvent::ChannelChanged(id.to_owned()));
+            }
+            if let Some(root) = nonempty(&data["root_id"]).or_else(|| nonempty(&data["thread_id"]))
+            {
+                events.push(LiveEvent::ThreadChanged(root.to_owned()));
+            }
+            if events.is_empty() {
+                events.push(LiveEvent::RoomsChanged);
+            }
+            events
+        }
         Some("thread_updated" | "thread_read_changed" | "thread_follow_changed") => {
             nonempty(&data["thread_id"])
                 .or_else(|| nonempty(&data["root_id"]))
@@ -188,6 +202,7 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
             | "added_to_team"
             | "leave_team"
             | "channel_viewed"
+            | "multiple_channels_viewed"
             | "post_unread"
             | "channel_member_updated"
             | "direct_added"
@@ -217,6 +232,10 @@ mod tests {
         );
         assert_eq!(
             invalidations(&json!({"event":"user_removed"})),
+            [LiveEvent::RoomsChanged]
+        );
+        assert_eq!(
+            invalidations(&json!({"event":"multiple_channels_viewed"})),
             [LiveEvent::RoomsChanged]
         );
         assert!(invalidations(&json!({"event":"typing"})).is_empty());
