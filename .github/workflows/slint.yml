@@ -46,6 +46,9 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Test the workspace
+        working-directory: slint-client
+        run: cargo test --release --locked --workspace
       - name: Build the release binary
         working-directory: slint-client
         run: cargo build --release --locked --bin postroom

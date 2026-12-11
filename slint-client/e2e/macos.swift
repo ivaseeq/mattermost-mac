@@ -150,9 +150,15 @@ struct PostroomWindow {
     func fill(_ item: AXUIElement, _ text: String, secret: Bool = false) async throws {
         if !secret, (item.attribute(kAXValueAttribute) as String?) == text { return }
         try await focus(item)
-        try key(0, flags: .maskCommand)
-        try key(0, text: text)
-        _ = try await until("the value in the target input", seconds: 3) {
+        // AX writes avoid a duplicate physical character before the Unicode
+        // payload when the current macOS input source is not Latin. Return,
+        // Escape, and pointer Send below still exercise native input paths.
+        if AXUIElementSetAttributeValue(item, kAXValueAttribute as CFString, text as CFString) != .success {
+            try key(0, flags: .maskCommand)
+            try key(0, text: text)
+        }
+        let label: String = item.attribute(kAXTitleAttribute) ?? item.attribute(kAXDescriptionAttribute) ?? "unnamed field"
+        _ = try await until("the value in the target input: \(label)", seconds: 5) {
             let value: String = item.attribute(kAXValueAttribute) ?? ""
             return (secret ? !value.isEmpty && value.count == text.count : value == text) ? true : nil
         }
@@ -468,6 +474,17 @@ struct MacOSE2E {
             "verified": ["password sign-in", "channel search", "channel send", "peer reply in thread", "Return in editor", "explicit pointer Send", "thread-close focus with pointer and Escape", "Return reopens the focused thread", "unsent draft restoration"],
         ]
         let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+        // Sampling can let another window take focus. Restore only this disposable
+        // instance before querying its accessibility window and opening its menu.
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != running.processIdentifier {
+            running.activate()
+            _ = try await until("the fixture application to regain focus", seconds: 5) {
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier ? true : nil
+            }
+        }
+        if ui.find({ $0.named(["Sign out", "Log out"]) && ui.isAction($0) }) == nil {
+            try ui.click(await ui.action(["Workspace menu"]))
+        }
         try ui.click(await ui.action(["Sign out", "Log out"]))
         _ = try await ui.input(serverNames)
         try requireNoSavedPostroomSession()
