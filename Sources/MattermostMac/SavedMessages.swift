@@ -96,6 +96,8 @@ struct SavedMessagesButton: View {
 private struct SavedMessagesPanel: View {
     @ObservedObject var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
+    @State private var openingID: String?
+    @State private var openFailed = false
     @State private var rows: [Message] = []
     @State private var nextPage = 0
     @State private var hasMore = false
@@ -116,8 +118,8 @@ private struct SavedMessagesPanel: View {
                 List(visible) { post in
                     HStack {
                         Button {
-                            dismiss()
-                            Task { await workspace.openPost(post.id) }
+                            openFailed = false
+                            openingID = post.id
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -130,7 +132,7 @@ private struct SavedMessagesPanel: View {
                                 }.font(.caption)
                                 Text(post.body.isEmpty ? "Attachment" : post.body).lineLimit(3)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("Open original message")
+                        }.buttonStyle(.plain).disabled(openingID != nil).help("Open original message")
                         Button {
                             Task {
                                 if !(await workspace.setSaved(post.id, saved: false)) { error = workspace.error }
@@ -143,6 +145,8 @@ private struct SavedMessagesPanel: View {
                 ContentUnavailableView("No saved messages", systemImage: "bookmark",
                     description: Text("Choose Save for Later from a message’s actions to find it here."))
             }
+            if openingID != nil { ProgressView("Opening message…").controlSize(.small) }
+            if openFailed { Text("Couldn’t open the original. Select it to try again.").foregroundStyle(.secondary) }
             if loading { ProgressView().controlSize(.small) }
             if let error {
                 Text(error).foregroundStyle(.secondary)
@@ -153,6 +157,13 @@ private struct SavedMessagesPanel: View {
             Spacer(minLength: 0)
         }
         .padding(20).frame(minWidth: 430, idealWidth: 520, minHeight: 320, idealHeight: 420)
+        .task(id: openingID) {
+            guard let openingID else { return }
+            let opened = await workspace.openPost(openingID)
+            guard !Task.isCancelled else { return }
+            if opened { dismiss() }
+            else { openFailed = true; self.openingID = nil }
+        }
         .task(id: workspace.savedPostIDs) { await load(reset: true) }
     }
 
