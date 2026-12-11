@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mattermost Workspace",
+  "version": "0.2.0-alpha.1",
+  "identifier": "io.github.ivaseeq.mattermost-workspace",
+  "mainBinaryName": "MattermostWorkspace",
+  "build": { "frontendDist": "../launcher" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "macOSPrivateApi": false,
+    "security": {
+      "capabilities": ["launcher"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "category": "SocialNetworking",
+    "macOS": { "minimumSystemVersion": "15.0" }
+  }
+}
