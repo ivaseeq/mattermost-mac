@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    printf 'Usage: %s path/to/Postroom-VERSION-macos-arm64.zip\n' "$0" >&2
+    exit 1
+fi
+
+archive=$(basename "$1")
+if [[ ! $archive =~ ^Postroom-([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?-macos-arm64\.zip$ ]]; then
+    printf 'Unexpected archive name: %s\n' "$archive" >&2
+    exit 1
+fi
+short_version=${BASH_REMATCH[1]}
+
+cd "$(dirname "$1")"
+awk -v filename="$archive" '
+    NR == 1 && NF == 2 && $2 == filename && length($1) == 64 && $1 !~ /[^a-f0-9]/ { valid = 1 }
+    END { exit !(NR == 1 && valid) }
+' "$archive.sha256"
+shasum -a 256 -c "$archive.sha256"
+unzip -tq "$archive"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+ditto -x -k "$archive" "$scratch"
+
+app="$scratch/Postroom.app"
+plist="$app/Contents/Info.plist"
+plutil -lint "$plist"
+test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = Postroom
+test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = io.github.ivaseeq.postroom
+test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = postroom
+test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = APPL
+test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$short_version"
+test "$(plutil -extract CFBundleIconFile raw -o - "$plist")" = Postroom.icns
+test -s "$app/Contents/Resources/Postroom.icns"
+test -s "$app/Contents/Resources/LICENSE"
+test -s "$app/Contents/Resources/LicenseRef-Slint-Royalty-free-2.0.md"
+binary="$app/Contents/MacOS/postroom"
+test -x "$binary"
+test "$(lipo -archs "$binary")" = arm64
+minimum_os=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" { print $2 }')
+test -n "$minimum_os"
+test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = "$minimum_os"
+
+external_links=$(otool -L "$binary" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print $1 }')
+if [[ -n "$external_links" ]]; then
+    printf 'Unexpected dynamic dependencies:\n%s\n' "$external_links" >&2
+    exit 1
+fi
+
+codesign --verify --deep --strict --verbose=2 "$app"
+signature=$(codesign -dvv "$app" 2>&1)
+grep -Fx 'Identifier=io.github.ivaseeq.postroom' <<< "$signature"
+grep -Fx 'Signature=adhoc' <<< "$signature"
+printf 'Verified Postroom %s (arm64, deployment target macOS %s)\n' "$short_version" "$minimum_os"

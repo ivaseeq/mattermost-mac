@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    printf 'On an Apple Silicon Mac, run: %s /path/to/release/postroom\n' "$0" >&2
+    exit 1
+fi
+
+client_dir=$(cd "$(dirname "$0")/.." && pwd)
+binary=$1
+dist="$client_dir/dist"
+test -x "$binary"
+test "$(lipo -archs "$binary")" = arm64
+
+package_id=$(cargo pkgid --locked --manifest-path "$client_dir/Cargo.toml" --package postroom)
+version=${package_id##*#}
+version=${version##*@}
+minimum_os=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" { print $2 }')
+test -n "$minimum_os"
+
+mkdir -p "$dist"
+staging=$(mktemp -d "$dist/.stage.XXXXXXXX")
+trap 'rm -r "$staging"' EXIT
+app="$staging/Postroom.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 755 "$binary" "$app/Contents/MacOS/postroom"
+cp "$client_dir/../LICENSE" "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
+    "$app/Contents/Resources/"
+iconset="$staging/Postroom.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$client_dir/assets/postroom.png" \
+        --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    retina_size=$((size * 2))
+    sips -z "$retina_size" "$retina_size" "$client_dir/assets/postroom.png" \
+        --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/Postroom.icns"
+plist="$app/Contents/Info.plist"
+cp "$client_dir/packaging/macos/Info.plist" "$plist"
+plutil -replace CFBundleShortVersionString -string "${version%%[-+]*}" "$plist"
+plutil -replace LSMinimumSystemVersion -string "$minimum_os" "$plist"
+codesign --force --options runtime --sign - "$app"
+
+archive="Postroom-$version-macos-arm64.zip"
+ditto -c -k --norsrc --keepParent "$app" "$staging/$archive"
+(cd "$staging" && shasum -a 256 "$archive" > "$archive.sha256")
+"$client_dir/scripts/verify-macos" "$staging/$archive"
+mv -f "$staging/$archive" "$staging/$archive.sha256" "$dist/"
+printf '%s\n' "$dist/$archive"
