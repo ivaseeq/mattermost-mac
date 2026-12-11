@@ -23,6 +23,8 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
     let signOut: () -> Void
     @State private var panel: Panel?
+    @State private var positions = ReadingPositions()
+    @State private var jumpToLatest = 0
 
     var body: some View {
         NavigationSplitView {
@@ -76,7 +78,15 @@ struct WorkspaceView: View {
                                      onBottom: { bottom in
                                          workspace.atBottom = bottom
                                          workspace.scheduleReceipt()
-                                     })
+                                     }, positions: positions, jumpToLatest: jumpToLatest)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if !workspace.atBottom {
+                                        Button { jumpToLatest += 1 } label: {
+                                            Label("Jump to latest", systemImage: "arrow.down")
+                                        }
+                                        .controlSize(.small).padding(10)
+                                    }
+                                }
                         }
                         Divider()
                         Composer(workspace: workspace, channel: room.id, root: nil).id(room.id)
@@ -87,7 +97,7 @@ struct WorkspaceView: View {
                                 Text("Thread").font(.headline)
                                 Spacer()
                                 Button { workspace.closeThread() } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Close thread")
+                                    .buttonStyle(.borderless).accessibilityLabel("Close thread").keyboardShortcut(.cancelAction)
                             }.padding()
                             Divider()
                             Timeline(channel: root, rows: workspace.thread.filter { !$0.deleted },

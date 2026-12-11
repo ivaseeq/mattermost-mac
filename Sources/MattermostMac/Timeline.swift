@@ -65,6 +65,15 @@ struct MessageRow: View {
     }
 }
 
+@MainActor
+final class ReadingPositions {
+    struct Anchor {
+        let messageID: String
+        let offset: CGFloat
+    }
+    var channels: [String: Anchor] = [:]
+}
+
 struct Timeline: NSViewRepresentable {
     let channel: String
     let rows: [Message]
@@ -73,6 +82,8 @@ struct Timeline: NSViewRepresentable {
     let highlighted: String?
     let action: (Message, MessageAction) -> Void
     let onBottom: (Bool) -> Void
+    var positions: ReadingPositions? = nil
+    var jumpToLatest = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -144,6 +155,11 @@ struct Timeline: NSViewRepresentable {
         @objc func scrolled() {
             guard installed, pendingLayout == 0 else { return }
             let bottom = isAtBottom
+            if bottom {
+                input.positions?.channels[input.channel] = nil
+            } else if let anchor = currentAnchor() {
+                input.positions?.channels[input.channel] = anchor
+            }
             guard lastBottom != bottom else { return }
             lastBottom = bottom
             DispatchQueue.main.async { [weak self] in
@@ -151,29 +167,61 @@ struct Timeline: NSViewRepresentable {
             }
         }
 
+        private func currentAnchor() -> ReadingPositions.Anchor? {
+            guard let table, let scroll else { return nil }
+            let top = table.rows(in: scroll.contentView.bounds).location
+            guard input.rows.indices.contains(top) else { return nil }
+            return .init(messageID: input.rows[top].id,
+                         offset: scroll.contentView.bounds.minY - table.rect(ofRow: top).minY)
+        }
+
+        private func updateRows(in table: NSTableView, previous: Timeline) {
+            let oldByID = Dictionary(uniqueKeysWithValues: previous.rows.map { ($0.id, $0) })
+            let newIDs = Set(input.rows.map(\.id))
+            let removed = IndexSet(previous.rows.indices.filter { !newIDs.contains(previous.rows[$0].id) })
+            let inserted = IndexSet(input.rows.indices.filter { oldByID[input.rows[$0].id] == nil })
+            if !removed.isEmpty || !inserted.isEmpty {
+                table.beginUpdates()
+                table.removeRows(at: removed, withAnimation: [])
+                table.insertRows(at: inserted, withAnimation: [])
+                table.endUpdates()
+            }
+            let changed = IndexSet(input.rows.indices.filter { i in
+                let row = input.rows[i]
+                guard let old = oldByID[row.id] else { return false }
+                return old != row || previous.names[row.user] != input.names[row.user]
+            })
+            if !changed.isEmpty {
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                table.noteHeightOfRows(withIndexesChanged: changed)
+            }
+        }
+
         func update(_ value: Timeline) {
             guard let table, let scroll else { return }
+            let previous = input
             let replacing = !installed || input.channel != value.channel
             let jump = input.highlighted != value.highlighted || replacing
+            let latest = input.jumpToLatest != value.jumpToLatest
             let changed = replacing || input.rows != value.rows || input.names != value.names
-            guard changed || jump else { input = value; return }
+            guard changed || jump || latest else { input = value; return }
             let wasBottom = isAtBottom
-            let top = table.rows(in: scroll.contentView.bounds).location
-            let anchor = input.rows.indices.contains(top) ? input.rows[top].id : nil
-            let offset = anchor == nil ? 0 : scroll.contentView.bounds.minY - table.rect(ofRow: top).minY
+            let anchor = replacing ? value.positions?.channels[value.channel] : currentAnchor()
             input = value
             installed = true
             pendingLayout += 1
-            if changed { table.reloadData() }
+            if replacing { table.reloadData() }
+            else if changed { updateRows(in: table, previous: previous) }
             table.layoutSubtreeIfNeeded()
-            if let id = value.highlighted, jump, let index = value.rows.firstIndex(where: { $0.id == id }) {
+            if !latest, let id = value.highlighted, jump, let index = value.rows.firstIndex(where: { $0.id == id }) {
                 table.scrollRowToVisible(index)
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            } else if (replacing || wasBottom), !value.rows.isEmpty {
-                table.scrollRowToVisible(value.rows.count - 1)
-            } else if let anchor, let index = value.rows.firstIndex(where: { $0.id == anchor }) {
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, table.rect(ofRow: index).minY + offset)))
+            } else if !latest, (replacing || !wasBottom), let anchor,
+                      let index = value.rows.firstIndex(where: { $0.id == anchor.messageID }) {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, table.rect(ofRow: index).minY + anchor.offset)))
                 scroll.reflectScrolledClipView(scroll.contentView)
+            } else if (latest || replacing || wasBottom), !value.rows.isEmpty {
+                table.scrollRowToVisible(value.rows.count - 1)
             }
             pendingLayout -= 1
             if replacing { lastBottom = nil }
