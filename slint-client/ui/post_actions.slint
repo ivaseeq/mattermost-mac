@@ -1,0 +1,144 @@
+import { Button, HorizontalBox, LineEdit, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct ActionRow {
+    id: string,
+    author: string,
+    body: string,
+    thread-reply: bool,
+    saved: bool,
+}
+
+export global PostActions {
+    in-out property <bool> visible;
+    in-out property <bool> saved-mode;
+    in-out property <bool> busy;
+    in-out property <bool> saving;
+    in-out property <bool> has-more;
+    in-out property <bool> searched;
+    in-out property <string> query;
+    in-out property <string> error-text;
+    in-out property <string> notice;
+    in-out property <[ActionRow]> rows;
+    callback show-search();
+    callback show-saved();
+    callback close();
+    callback submit-search(string);
+    callback load-more();
+    callback open-result(string);
+    callback save-post(string);
+    callback set-saved(string, bool);
+}
+
+export component PostActionsPane inherits Rectangle {
+    background: #fbf8ef;
+    min-width: 300px;
+    preferred-width: 420px;
+
+    VerticalBox {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalBox {
+            padding: 0px;
+            alignment: space-between;
+            spacing: 8px;
+            Text {
+                text: PostActions.saved-mode ? "Saved messages" : "Search messages";
+                color: #24342b;
+                font-weight: 700;
+                font-size: 18px;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Close";
+                accessible-label: "Close message panel";
+                clicked => { PostActions.close(); }
+            }
+        }
+        if !PostActions.saved-mode : HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            LineEdit {
+                text <=> PostActions.query;
+                placeholder-text: "Search messages";
+                accessible-label: "Search messages";
+                horizontal-stretch: 1;
+                accepted(text) => { PostActions.submit-search(text); }
+                init => { self.focus(); }
+            }
+            Button {
+                text: "Search";
+                enabled: PostActions.query != "";
+                clicked => { PostActions.submit-search(PostActions.query); }
+            }
+        }
+        if PostActions.error-text != "" : Text {
+            text: PostActions.error-text;
+            wrap: word-wrap;
+            color: #8c3c23;
+        }
+        if PostActions.notice != "" : Text {
+            text: PostActions.notice;
+            wrap: word-wrap;
+            color: #405049;
+        }
+        if PostActions.busy : Text {
+            text: PostActions.saved-mode ? "Loading saved messages…" : "Searching…";
+            color: #405049;
+        }
+        if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0 && PostActions.error-text == "" : Text {
+            text: PostActions.saved-mode ? "No saved messages." : "No matching messages.";
+            color: #405049;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for result in PostActions.rows : Rectangle {
+                height: 106px;
+                background: #fffdf6;
+                VerticalBox {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalBox {
+                        padding: 0px;
+                        spacing: 10px;
+                        Text {
+                            text: result.author;
+                            color: #24342b;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        if result.thread-reply : Text {
+                            text: "Thread reply";
+                            color: #405049;
+                        }
+                    }
+                    Text {
+                        text: result.body;
+                        color: #24342b;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                    }
+                    HorizontalBox {
+                        padding: 0px;
+                        spacing: 6px;
+                        alignment: start;
+                        Button {
+                            text: "Open original";
+                            clicked => { PostActions.open-result(result.id); }
+                        }
+                        Button {
+                            text: result.saved ? "Remove saved message" : "Save message";
+                            enabled: !PostActions.saving;
+                            clicked => { PostActions.set-saved(result.id, !result.saved); }
+                        }
+                    }
+                }
+            }
+        }
+        if PostActions.has-more : Button {
+            text: "Load more";
+            enabled: !PostActions.busy;
+            clicked => { PostActions.load-more(); }
+        }
+    }
+}
