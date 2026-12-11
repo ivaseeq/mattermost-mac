@@ -4,7 +4,7 @@ import { Paper } from "theme.slint";
 import { PostRow } from "models.slint";
 import { PostActions } from "post_actions.slint";
 import { PostLinks } from "rich_body.slint";
-import { PostReactions } from "reactions.slint";
+import { PostReactions, Reactions, ReactionState } from "reactions.slint";
 import { FileRow, FileList, AttachFileButton } from "media.slint";
 
 export component InlineNotice inherits Rectangle {
@@ -77,6 +77,8 @@ export component MessageItem inherits Rectangle {
     callback download-file(string);
 
     in property <int> focus-request;
+    private property <[ReactionState]> reaction-states: Reactions.state-for(root.message.id, Reactions.revision);
+    private property <ReactionState> reactions: root.reaction-states.length > 0 ? root.reaction-states[0] : { };
     changed focus-request => { if root.focus-request > 0 && root.threading { thread-action.take-focus(); } }
     height: max(55px, post-content.preferred-height + 12px);
 
@@ -87,6 +89,7 @@ export component MessageItem inherits Rectangle {
         height: parent.height - 8px;
 
         Rectangle {
+            x: 0px;
             width: 31px;
             height: 31px;
             y: 3px;
@@ -128,13 +131,6 @@ export component MessageItem inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 2; }
-                if root.allow-save : ActionButton {
-                    text: "Save";
-                    a11y-label: "Save message";
-                    quiet: true;
-                    height: 24px;
-                    clicked => { PostActions.save-post(root.message.id); }
-                }
                 thread-action := ActionButton {
                     visible: root.threading;
                     enabled: root.threading;
@@ -144,6 +140,74 @@ export component MessageItem inherits Rectangle {
                     quiet: true;
                     height: 24px;
                     clicked => { root.open-thread(root.message); }
+                }
+                if root.allow-save : Rectangle {
+                    width: 54px;
+                    height: 26px;
+                    more-button := ActionButton {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "More";
+                        a11y-label: "More message actions by " + root.message.author;
+                        quiet: true;
+                        clicked => { post-menu.show(); }
+                    }
+                    post-menu := PopupWindow {
+                        x: parent.width - self.width;
+                        y: parent.height + 3px;
+                        width: 310px;
+                        height: min(332px, post-options.preferred-height + 16px);
+                        close-policy: close-on-click-outside;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            background: Paper.surface;
+                            border-width: 1px;
+                            border-color: Paper.line;
+                            border-radius: 8px;
+
+                            FocusScope {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                key-pressed(event) => {
+                                    if event.text == Key.Escape {
+                                        post-menu.close();
+                                        more-button.take-focus();
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                                ScrollView {
+                                    horizontal-scrollbar-policy: always-off;
+                                    content-width: self.visible-width;
+                                    content-height: max(self.visible-height, post-options.preferred-height + 16px);
+                                    post-options := VerticalLayout {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: parent.width - 16px;
+                                        height: self.preferred-height;
+                                        spacing: 6px;
+                                        ActionButton {
+                                            text: "Save message";
+                                            quiet: true;
+                                            init => { self.take-focus(); }
+                                            clicked => {
+                                                PostActions.save-post(root.message.id);
+                                                post-menu.close();
+                                                more-button.take-focus();
+                                            }
+                                        }
+                                        PostReactions { post-id: root.message.id; }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -161,7 +225,26 @@ export component MessageItem inherits Rectangle {
                 files: root.message.files;
                 activate(id) => { root.download-file(id); }
             }
-            if root.message.id != "" : PostReactions { post-id: root.message.id; }
+            if root.reactions.chips.length > 0 : HorizontalLayout {
+                alignment: start;
+                spacing: 5px;
+                ActionButton {
+                    text: root.reactions.chips[0].symbol + " " + root.reactions.chips[0].count;
+                    a11y-label: (root.reactions.chips[0].mine ? "Remove " : "Add ") + root.reactions.chips[0].emoji
+                        + ", " + root.reactions.chips[0].count + " reactions";
+                    selected: root.reactions.chips[0].mine;
+                    enabled: !root.reactions.pending;
+                    height: 24px;
+                    clicked => { Reactions.toggle(root.message.id, root.reactions.chips[0].emoji); }
+                }
+                if root.reactions.chips.length > 1 : Text {
+                    text: "+" + (root.reactions.chips.length - 1);
+                    color: Paper.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    accessible-label: "\{root.reactions.chips.length - 1} more emoji in message actions";
+                }
+            }
         }
     }
 }
@@ -249,7 +332,9 @@ export component Composer inherits Rectangle {
     callback remove-file(string);
 
     min-height: compose-layout.min-height;
-    preferred-height: max(92px, compose-layout.preferred-height);
+    preferred-height: max(92px, compose-layout.min-height);
+    max-height: root.preferred-height;
+    vertical-stretch: 0;
     background: Paper.surface;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Paper.focus : Paper.line;
@@ -278,6 +363,10 @@ export component Composer inherits Rectangle {
             content-height: max(self.visible-height, input.preferred-height + 3px);
 
             if root.text == "" : Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 20px;
                 text: root.reply ? "Reply to this thread…" : "Write a message…";
                 color: Paper.muted;
                 font-size: 14px;

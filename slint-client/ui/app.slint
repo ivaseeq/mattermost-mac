@@ -121,6 +121,7 @@ export component Postroom inherits Window {
     changed signed-in => {
         if root.signed-in {
             sign-in.clear-secret();
+            search-button.take-focus();
         } else {
             root.sidebar-open = false;
             sign-in.take-focus();
@@ -209,6 +210,9 @@ export component Postroom inherits Window {
                         background: Paper.surface;
 
                         HorizontalLayout {
+                            height: 34px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
                             padding-left: 15px;
                             padding-right: 16px;
                             spacing: 8px;
@@ -216,6 +220,7 @@ export component Postroom inherits Window {
                             channels-button := ActionButton {
                                 text: "Channels";
                                 visible: root.compact;
+                                width: root.compact ? self.min-width : 0px;
                                 enabled: root.compact;
                                 clicked => { root.sidebar-open = true; }
                             }
@@ -249,10 +254,61 @@ export component Postroom inherits Window {
                                 enabled: !root.busy;
                                 clicked => { root.refresh(); }
                             }
-                            ActionButton {
-                                text: "Sign out";
-                                enabled: !root.busy;
-                                clicked => { root.sign-out(); }
+                            Rectangle {
+                                width: 92px;
+                                height: 34px;
+                                workspace-menu-button := ActionButton {
+                                    width: parent.width;
+                                    text: "Workspace";
+                                    a11y-label: "Workspace menu";
+                                    clicked => { workspace-menu.show(); }
+                                }
+                                workspace-menu := PopupWindow {
+                                    width: 182px;
+                                    height: root.account-label == "" ? 53px : 81px;
+                                    x: parent.width - self.width;
+                                    y: parent.height + 5px;
+                                    close-policy: close-on-click-outside;
+                                    Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        background: Paper.surface;
+                                        border-width: 1px;
+                                        border-color: Paper.line;
+                                        border-radius: 8px;
+                                        FocusScope {
+                                            key-pressed(event) => {
+                                                if event.text == Key.Escape {
+                                                    workspace-menu.close();
+                                                    workspace-menu-button.take-focus();
+                                                    return accept;
+                                                }
+                                                reject
+                                            }
+                                            VerticalLayout {
+                                                x: 8px;
+                                                y: 8px;
+                                                width: parent.width - 16px;
+                                                spacing: 7px;
+                                                if root.account-label != "" : Text {
+                                                    text: root.account-label;
+                                                    color: Paper.muted;
+                                                    font-size: 13px;
+                                                    overflow: elide;
+                                                }
+                                                ActionButton {
+                                                    text: "Sign out";
+                                                    enabled: !root.busy;
+                                                    init => { self.take-focus(); }
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        root.sign-out();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -73,16 +73,23 @@ component RoomItem inherits Rectangle {
         }
         if root.room.unread > 0 : Rectangle {
             width: root.room.unread > 9 ? 32px : 23px;
-            height: 20px;
-            border-radius: 6px;
-            background: Paper.apricot;
-            Text {
-                text: root.room.unread > 99 ? "99+" : "\{root.room.unread}";
-                font-size: 11px;
-                font-weight: 700;
-                color: Paper.ink;
-                vertical-alignment: center;
-                horizontal-alignment: center;
+            Rectangle {
+                x: 0px;
+                width: parent.width;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 6px;
+                background: Paper.apricot;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.room.unread > 99 ? "99+" : "\{root.room.unread}";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Paper.ink;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
             }
         }
     }
