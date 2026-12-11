@@ -49,6 +49,8 @@ The sidebar includes channels, private conversations, group messages and unread 
 
 Recent history and drafts are stored in the user's Application Support directory, scoped to the server and account. Explicit sign-out erases that account's cache. An expired session brings back the sign-in screen and preserves drafts. When a send has an uncertain outcome, the client records its identifier and checks server history for the original post. A new copy requires explicitly discarding the unconfirmed attempt.
 
+See the [workflow verification and remaining coverage](docs/workflow-verification.md) for tested scenarios and planned compatibility work.
+
 ## Build and verification
 
 Use full Xcode 26 or newer with its default Swift toolchain. The release target is macOS 15. The package pins the [MattermostSwift SDK](https://github.com/randomsnowflake/MattermostSwift/tree/0.1.0).
