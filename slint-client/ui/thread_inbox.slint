@@ -60,16 +60,22 @@ export component FollowedThreadsPane inherits Rectangle {
                 enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
                 clicked => { ThreadInbox.refresh(); }
             }
-            ActionButton {
+            close-button := ActionButton {
                 text: "Close";
                 a11y-label: "Close followed threads";
-                init => { self.take-focus(); }
                 vertical-navigation(direction) => {
                     root.move-unread(direction > 0 ? -1 : ThreadInbox.rows.length, direction);
                     return true;
                 }
                 clicked => { ThreadInbox.close(); }
             }
+        }
+        // Repeated pane children can be instantiated before the popup has
+        // taken focus. Set the entry target on the next event-loop tick.
+        Timer {
+            interval: 1ms;
+            running: true;
+            triggered => { self.running = false; close-button.take-focus(); }
         }
         if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: "Loading threads…"; color: #405049; }
         if ThreadInbox.notice != "" : Text {

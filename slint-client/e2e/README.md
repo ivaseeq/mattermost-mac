@@ -482,13 +482,16 @@ synthetic post present. Run the driver from the same private session:
 POSTROOM_ATSPI_FIXTURE=1 python3 slint-client/e2e/linux-atspi.py
 ```
 
-The driver sends only Tab, Return and Escape to the focused Postroom
-window. It reads actual AT-SPI roles/names/focus to check Search and
-Followed Threads initial focus and Escape restoration, then checks the
-distinct channel and thread attachment buttons. It does not submit
-a message or open a file dialog, and does not exercise speech output.
+The driver sends only Tab, Shift-Tab, Return and Escape to the focused
+Postroom window. It reads actual AT-SPI roles, names and focus, verifies
+both directions wrap among all controls in the empty Search and Followed
+Threads panes, and checks Search's Close button and Escape restore the
+opener. It also checks the distinct channel and thread attachment
+buttons at wide widths. It does not submit a message, open a file dialog
+or exercise speech output.
 
-Known gap: with Search or Followed Threads left open, looping Tab at
-the panel boundary can reach the dimmed underlying workspace (for
-example Channel search). The driver does not claim these are fully
-focus-contained panels; its verified Escape is an explicit way out.
+For the compact-toolbar variant, resize the signed-in guest window to
+700×670, then add `--compact`. This opens Followed Threads from **Inbox**
+and verifies Escape restores **Inbox**; it checks that Tab can then move
+to the channel composer. The synthetic team should have no followed
+threads so that the two expected panel controls are deterministic.

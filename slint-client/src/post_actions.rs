@@ -525,6 +525,71 @@ fn snippet(body: &str) -> String {
 mod tests {
     use super::{Query, ViewState};
 
+    #[test]
+    fn search_tab_wrap_does_not_edit_the_composer() {
+        use crate::{PostActions, Postroom};
+        use i_slint_backend_testing::{init_no_event_loop, mock_elapsed_time};
+        use slint::{ComponentHandle, platform::WindowEvent};
+        use std::time::Duration;
+
+        init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1180, 720));
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_room("fixture-room".into());
+        let actions = ui.global::<PostActions>();
+        let window = ui.as_weak();
+        actions.on_close(move || {
+            window.unwrap().global::<PostActions>().set_visible(false);
+        });
+        actions.set_visible(true);
+        let frame = || mock_elapsed_time(Duration::from_millis(32));
+        let press = |key: &str| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            frame();
+        };
+        frame();
+        frame();
+        for reverse in [false, true] {
+            let before = actions.get_query().len();
+            for _ in 0..16 {
+                // Physical Shift + Tab, not Qt's synthetic Backtab code.
+                // The latter isn't recognized consistently by every style.
+                if reverse {
+                    ui.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: "\u{10}".into(),
+                    });
+                }
+                press("\t");
+                if reverse {
+                    ui.window().dispatch_event(WindowEvent::KeyReleased {
+                        text: "\u{10}".into(),
+                    });
+                }
+                press("q");
+                assert!(
+                    ui.get_draft().is_empty(),
+                    "Tab entered the channel composer"
+                );
+            }
+            // Verify the headless test exercised a real focus target rather
+            // than a disabled window. The packaged AT-SPI test checks every
+            // focus transition and wrap direction, not just draft isolation.
+            if !reverse {
+                assert!(actions.get_query().len() > before);
+            }
+        }
+        press("\u{1b}");
+        assert!(!actions.get_visible());
+        ui.hide().unwrap();
+    }
+
     #[tokio::test]
     async fn membership_change_rejects_a_delayed_page_and_restarts_the_same_query() {
         let read = tokio::spawn(std::future::pending::<()>());

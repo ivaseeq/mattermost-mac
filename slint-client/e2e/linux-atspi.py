@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read the real AT-SPI tree and drive only an isolated X11 fixture."""
+import argparse
 import os
 import subprocess
 import time
@@ -65,7 +66,23 @@ def button(name):
     return lambda node: node == ("push button", name)
 
 
+def assert_wrap(allowed):
+    # The fixture panes are empty. Walk more than twice around their entire
+    # control sets in both directions and check every actual AT-SPI target.
+    for direction in ("Tab", "shift+Tab"):
+        visited = set()
+        for _ in range(8):
+            press(direction)
+            target = focused()
+            assert target in allowed, f"{direction} escaped the pane: {target}"
+            visited.add(target)
+        assert visited == allowed, f"{direction} skipped pane controls: {allowed - visited}"
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compact", action="store_true", help="Use a narrow Postroom fixture window")
+    args = parser.parse_args()
     if (
         os.environ.get("POSTROOM_ATSPI_FIXTURE") != "1"
         or os.environ.get("XDG_SESSION_TYPE") != "x11"
@@ -76,18 +93,46 @@ def main():
     expect("entry", "Search messages")
     press("Tab")
     expect("push button", "Open a message link")
+    assert_wrap({
+        ("entry", "Search messages"),
+        ("push button", "Open a message link"),
+        ("push button", "Close message panel"),
+    })
     press("Escape")
     expect("push button", "Search messages")
+    press("Return")
+    expect("entry", "Search messages")
+    tab_to(button("Close message panel"), "keyboard Close")
+    press("Return")
+    expect("push button", "Search messages")
 
+    if args.compact:
+        tab_to(button("Inbox"), "compact Inbox")
+        press("Return")
     tab_to(button("Followed threads"), "Followed threads button")
     press("Return")
     expect("push button", "Close followed threads")
+    until(
+        lambda: any(
+            node.name == "Refresh followed threads" and node.getState().contains(pyatspi.STATE_ENABLED)
+            for node in app_nodes()
+        ),
+        "Waiting for the followed-thread fixture to settle",
+    )
+    assert_wrap({
+        ("push button", "Close followed threads"),
+        ("push button", "Refresh followed threads"),
+    })
     press("Escape")
-    expect("push button", "Followed threads")
+    expect("push button", "Inbox" if args.compact else "Followed threads")
 
     tab_to(lambda node: node == ("entry", "Message"), "channel composer")
     press("Tab")
     expect("push button", "Attach file")
+
+    if args.compact:
+        print("AT-SPI verified compact Search/Inbox focus wrap and return to composer")
+        return
 
     tab_to(
         lambda node: node is not None

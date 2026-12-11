@@ -54,14 +54,16 @@ export component PostActionsPane inherits Rectangle {
                 font-size: 18px;
                 vertical-alignment: center;
             }
-            Button {
+            close-button := Button {
                 text: "Close";
                 accessible-label: "Close message panel";
-                init => {
-                    if PostActions.saved-mode || PostActions.mentions-mode { self.focus(); }
-                }
                 clicked => { PostActions.close(); }
             }
+        }
+        Timer {
+            interval: 1ms;
+            running: PostActions.saved-mode || PostActions.mentions-mode;
+            triggered => { self.running = false; close-button.focus(); }
         }
         if !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
@@ -72,7 +74,11 @@ export component PostActionsPane inherits Rectangle {
                 accessible-label: PostActions.link-mode ? "Open message link" : "Search messages";
                 horizontal-stretch: 1;
                 accepted(text) => { PostActions.submit-search(text); }
-                init => { self.focus(); }
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.running = false; input.focus(); }
             }
             Button {
                 text: PostActions.link-mode ? "Open" : "Search";

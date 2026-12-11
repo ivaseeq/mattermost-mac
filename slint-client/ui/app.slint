@@ -744,19 +744,6 @@ export component Postroom inherits Window {
                 }
             }
 
-            if ThreadInbox.visible : Rectangle {
-                z: 4;
-                width: parent.width;
-                height: parent.height;
-                background: #152d2670;
-                TouchArea { clicked => { ThreadInbox.close(); } }
-                FollowedThreadsPane {
-                    x: parent.width - self.width;
-                    width: min(440px, parent.width - 36px);
-                    height: parent.height;
-                }
-            }
-
             if MediaPreview.file != "" : Rectangle {
                 z: 6;
                 width: parent.width;
@@ -771,37 +758,66 @@ export component Postroom inherits Window {
                 }
             }
 
-            if PostActions.visible : Rectangle {
-                z: 4;
-                width: parent.width;
-                height: parent.height;
-                background: #152d2670;
-                TouchArea {
-                    clicked => { PostActions.close(); }
-                }
-                PostActionsPane {
-                    x: parent.width - self.width;
-                    width: min(440px, parent.width - 36px);
+            // Slint treats a popup as its own focus tree, including when it
+            // is drawn inside the existing native window. The scrim stays
+            // visually identical, but Tab wraps among the live pane controls.
+            inbox-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                Rectangle {
+                    width: parent.width;
                     height: parent.height;
+                    background: #152d2670;
+                    FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.close-modal();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        TouchArea { clicked => { root.close-modal(); } }
+                        if ThreadInbox.visible : FollowedThreadsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                        if PostActions.visible && !ThreadInbox.visible : PostActionsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                    }
                 }
             }
         }
     }
 
-    property <bool> thread-inbox-visible: ThreadInbox.visible;
-    changed thread-inbox-visible => {
-        if !root.thread-inbox-visible {
-            if root.condensed-toolbar { inbox-button.take-focus(); }
-            else { threads-button.take-focus(); }
-        }
-    }
-    property <bool> action-visible: PostActions.visible;
-    changed action-visible => {
-        if !root.action-visible {
-            if root.action-focus == "search" { search-button.take-focus(); }
-            else if root.condensed-toolbar { inbox-button.take-focus(); }
-            else if root.action-focus == "saved" { saved-button.take-focus(); }
-            else if root.action-focus == "mentions" { mentions-button.take-focus(); }
+    property <string> active-inbox-overlay:
+        !root.signed-in ? "" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
+    private property <string> opened-inbox-overlay;
+    changed active-inbox-overlay => {
+        if root.active-inbox-overlay != "" {
+            if !inbox-overlay.is-open { inbox-overlay.show(); }
+            root.opened-inbox-overlay = root.active-inbox-overlay;
+        } else if inbox-overlay.is-open {
+            inbox-overlay.close();
+            if root.signed-in {
+                if root.opened-inbox-overlay == "threads" {
+                    if root.condensed-toolbar { inbox-button.take-focus(); }
+                    else { threads-button.take-focus(); }
+                } else if root.action-focus == "search" { search-button.take-focus(); }
+                else if root.condensed-toolbar { inbox-button.take-focus(); }
+                else if root.action-focus == "saved" { saved-button.take-focus(); }
+                else if root.action-focus == "mentions" { mentions-button.take-focus(); }
+            }
+            root.opened-inbox-overlay = "";
         }
     }
 }

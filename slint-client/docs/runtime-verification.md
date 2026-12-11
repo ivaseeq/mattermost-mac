@@ -626,10 +626,26 @@ bindings are unchanged; it uses Slint's existing
 mechanism. The 56 macOS headless workspace tests also passed.
 
 [Apple's focus guidance](https://developer.apple.com/design/human-interface-guidelines/focus-and-selection/)
-is a useful baseline for predictable focus order; it does not establish
-platform parity. One remaining defect is reproducible: repeated Tab from
-a still-open Search or Followed Threads panel can enter dimmed background
-controls. Escape restored the opener, but background focus containment was
-not fixed by the label change. The [fixture and driver](../e2e/README.md#linux-x11-at-spi-keyboard-acceptance)
-do not test spoken Orca output, macOS VoiceOver, Windows UI Automation,
-Wayland, or a real user account.
+and the [WAI-ARIA modal dialog keyboard pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
+set the expectation for predictable forward/reverse containment, a visible
+Close action, Escape and focus return. The baseline let Tab leave the
+dimmed pane; the headless regression could actually type into the channel
+draft behind Search. Search and Followed Threads now use a
+[Slint PopupWindow](https://docs.slint.dev/latest/docs/slint/reference/window/popupwindow/)
+for a separate toolkit focus tree, without maintaining per-control tab
+lists. The visual scrim and pane layout, buttons, and model are retained.
+The offline headless workspace passed 60 tests on Linux and 57 on macOS,
+including draft isolation and the existing ordinary editor keyboard test.
+
+A new packaged Debian amd64 build (SHA-256
+`2adf39d1517d21f18cc3fe5162e04a6f34326beb35f6c8edf4d93a7f136bf389`)
+passed the real X11 AT-SPI regression at default wide width and 700×670
+(compact toolbar). In each pane, eight
+Tab and eight Shift-Tab presses visited all expected controls without
+touching underlying focus. Escape restored each opener; activating
+Search's Close by keyboard also restored its opener. The compact Threads
+pane returned to its Inbox opener, and normal composer controls remained
+reachable afterwards. The
+[fixture and driver](../e2e/README.md#linux-x11-at-spi-keyboard-acceptance)
+do not test virtual-cursor isolation, spoken Orca output, macOS VoiceOver,
+Windows UI Automation, Wayland, or a real user account.
