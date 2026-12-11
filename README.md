@@ -52,7 +52,7 @@ mkdir -p tmp
 python3 integration/fixture.py up local tmp/fixture.env
 (
     . tmp/fixture.env
-    swift test --no-parallel
+    MM_TEST_WINDOW=1 swift test --no-parallel
     scripts/test-ui
 )
 python3 integration/fixture.py down local tmp/fixture.env
@@ -60,7 +60,9 @@ python3 integration/fixture.py down local tmp/fixture.env
 
 To exercise a compatible custom build, set `MM_TEST_SERVER_IMAGE` and optionally `MM_TEST_DATABASE_IMAGE` before provisioning. Pin a digest to reproduce the same build. Each fixture starts with an empty database. Integration scenarios share the two accounts and run serially.
 
-Use a fresh macOS test account for XCUITest. It launches the application, signs into the local server, sends a message from the editor, receives a second user's reply and checks draft restoration after relaunch. Other integration tests cover threads, files, reactions, search, OAuth and delivery recovery. Unit tests cover cache isolation, deep links, paginated history and invalid sessions. Generated fixture credentials stay in the private environment file. Teardown removes the containers, database volume and file.
+The native window test drives the AppKit editor, verifies delivery through a second account, observes the visible incoming row and reconstructs the window with its saved draft. Hosted CI runs this scenario.
+
+Use a fresh, interactive macOS test account with Accessibility permission for the separate XCUITest. It launches the application, signs into the local server, sends a message from the editor, receives a second user's reply and checks draft restoration after relaunch. Other integration tests cover threads, files, reactions, search, OAuth and delivery recovery. Unit tests cover cache isolation, deep links, paginated history and invalid sessions. Generated fixture credentials stay in the private environment file. Teardown removes the containers, database volume and file.
 
 ### Reproduce the window benchmark
 

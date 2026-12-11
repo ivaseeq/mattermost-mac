@@ -29,11 +29,14 @@ jobs:
           ssh -F "$RUNNER_TEMP/colima-ssh" -o ControlPath=none -o ExitOnForwardFailure=yes -fNT \
             -L 127.0.0.1:18066:127.0.0.1:18065 colima
           python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
-      - name: Run client integration and UI tests
+      - name: Run real-server integration tests
         run: |
           source "$RUNNER_TEMP/fixture.env"
           swift test --no-parallel
-          scripts/test-ui
+      - name: Exchange messages through a native window
+        run: |
+          source "$RUNNER_TEMP/fixture.env"
+          MM_TEST_WINDOW=1 swift test --skip-build --filter NativeWindowTests
       - name: Remove test workspace
         if: always()
         run: |
