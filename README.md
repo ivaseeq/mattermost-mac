@@ -11,6 +11,18 @@ A Tauri desktop client for Mattermost. Open your team's server in a dedicated wi
 
 The local launcher lives in `desktop/launcher`. The workspace authenticates through the server's own sign-in flow. For a first connection, enter the server address, including any installation prefix. Use HTTPS for a remote workspace. HTTP loopback addresses are available for local test servers.
 
+## Develop
+
+Use a Rust toolchain, Node.js and the operating-system build prerequisites for Tauri 2. The launcher and workspace enhancements are plain JavaScript. The shell uses the dependencies recorded in the Rust lockfile. From the repository root:
+
+```sh
+cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+node --test desktop/tests/launcher.test.cjs
+desktop/scripts/tauri-cli dev
+```
+
+On Apple Silicon, `desktop/scripts/package-macos` creates and verifies a ZIP and SHA-256 file under `desktop/dist`. Preview bundles use an ad hoc signature. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
 ## Earlier Mac client
 
 The 0.1 releases contain the SwiftUI/AppKit application. Its build instructions, verified workflows, installation pin and benchmark results are in the [Swift client guide](SWIFT-CLIENT.md). The [desktop interaction review](docs/desktop-client-review.md) records the original usability goals and upstream bugs that informed the design.
