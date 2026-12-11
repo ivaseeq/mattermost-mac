@@ -46,6 +46,8 @@ final class Workspace: ObservableObject {
     var revoked = Set<String>()
     private var unreadRules: [String: String] = [:]
     private var directoryRequest = UUID()
+    private var directoryTask: Task<Void, Never>?
+    private var directoryNeedsRefresh = false
     private var unreadRequest: [String: UUID] = [:]
     private var generation = UUID()
     private var activationTask: Task<Void, Never>?
@@ -114,6 +116,7 @@ final class Workspace: ObservableObject {
         active = false
         flushSnapshots()
         liveTask?.cancel()
+        directoryTask?.cancel()
         receiptTask?.cancel()
         sidebarTask?.cancel()
         activationTask?.cancel()
@@ -147,6 +150,25 @@ final class Workspace: ObservableObject {
     }
 
     func reloadDirectory() async {
+        guard active else { return }
+        if let directoryTask {
+            directoryNeedsRefresh = true
+            await directoryTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                directoryNeedsRefresh = false
+                await fetchDirectory()
+            } while active && directoryNeedsRefresh && !Task.isCancelled
+            directoryTask = nil
+        }
+        directoryTask = task
+        await task.value
+    }
+
+    private func fetchDirectory() async {
         let request = UUID()
         directoryRequest = request
         do {

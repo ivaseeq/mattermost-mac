@@ -22,6 +22,10 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         let payload: Any
         switch url.path {
+        case "/api/v4/users/me/teams" where url.host == "refresh.invalid":
+            payload = [["id": "team", "name": "studio", "display_name": "Studio"]]
+        case "/api/v4/users/me/channels" where url.host == "refresh.invalid":
+            payload = [["id": "room", "name": "design", "display_name": "Design", "type": "O", "team_id": "team"]]
         case "/api/v4/channels/room/posts":
             let numbers: [Int]
             if params.contains(where: { $0.name == "since" }) { numbers = url.host == "anchored.invalid" ? [] : Array((0..<1000).reversed()) }
@@ -95,6 +99,20 @@ struct RecoveryTests {
         for _ in 0..<10 where workspace.hasEarlier { await workspace.earlier() }
         #expect(!workspace.hasEarlier)
         #expect(workspace.messages.map(\.id) == (0..<500).map(String.init))
+    }
+
+    @Test func concurrentDirectoryCallersBothSeeJoinedChannels() async throws {
+        let (workspace, root) = try localWorkspace(host: "refresh.invalid")
+        defer { workspace.stop(); try? FileManager.default.removeItem(at: root) }
+        @MainActor func load() async -> [String] {
+            await workspace.reloadDirectory()
+            return workspace.rooms.map(\.id)
+        }
+        async let first = load()
+        async let next = load()
+        let ids = await (first, next)
+        #expect(ids.0 == ["room"])
+        #expect(ids.1 == ["room"])
     }
 
     @Test func authoritativeUnauthorizedResponsePreservesDrafts() async throws {

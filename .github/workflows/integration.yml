@@ -1,7 +1,7 @@
 name: Live Mattermost
 on:
   push:
-    branches: [main, feature/native-client]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
