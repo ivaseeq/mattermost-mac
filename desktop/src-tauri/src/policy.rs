@@ -1,7 +1,10 @@
-use url::{Host, Url};
+use url::{Host, Origin, Url};
 
-#[derive(Clone)]
-pub struct WorkspaceAddress(Url);
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkspaceAddress {
+    url: Url,
+    providers: Vec<Origin>,
+}
 
 impl WorkspaceAddress {
     pub fn parse(input: &str) -> Result<Self, &'static str> {
@@ -49,17 +52,61 @@ impl WorkspaceAddress {
             let path = format!("{}/", url.path());
             url.set_path(&path);
         }
-        Ok(Self(url))
+        Ok(Self {
+            url,
+            providers: Vec::new(),
+        })
+    }
+
+    pub fn with_providers(mut self, addresses: Vec<String>) -> Result<Self, &'static str> {
+        if addresses.len() > 8 {
+            return Err("Enter up to eight identity provider origins.");
+        }
+        for input in addresses {
+            let text = input.trim();
+            if text.is_empty()
+                || text.len() > 512
+                || text.contains(['@', '\\'])
+                || text.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err("Use an HTTPS origin such as https://login.example.com.");
+            }
+            let url =
+                Url::parse(text).map_err(|_| "Enter a valid HTTPS identity provider origin.")?;
+            if !safe_browser_url(&url)
+                || url.port() == Some(0)
+                || url.path() != "/"
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(
+                    "Use an HTTPS identity provider origin without a path, query or fragment.",
+                );
+            }
+            let origin = url.origin();
+            if origin != self.url.origin() && !self.providers.contains(&origin) {
+                self.providers.push(origin);
+            }
+        }
+        self.providers.sort_by_key(Origin::ascii_serialization);
+        Ok(self)
+    }
+
+    pub fn identity_providers(&self) -> Vec<String> {
+        self.providers
+            .iter()
+            .map(Origin::ascii_serialization)
+            .collect()
     }
 
     pub fn url(&self) -> &Url {
-        &self.0
+        &self.url
     }
 
     pub fn allows_document(&self, url: &Url) -> bool {
         matches!(url.scheme(), "https" | "http")
             && has_host_without_credentials(url)
-            && self.0.origin() == url.origin()
+            && (self.url.origin() == url.origin() || self.providers.contains(&url.origin()))
     }
 
     pub fn route(&self, url: &Url, frame: Frame, user_link: bool) -> Route {
@@ -122,7 +169,7 @@ fn launcher_document_for_platform(url: &Url, windows: bool) -> bool {
     app_origin
         && url.port().is_none()
         && has_host_without_credentials(url)
-        && matches!(url.path(), "/" | "/index.html")
+        && matches!(url.path(), "" | "/" | "/index.html")
         && url.query().is_none()
         && url.fragment().is_none()
 }
@@ -281,10 +328,53 @@ mod tests {
     }
 
     #[test]
+    fn accepts_explicit_identity_providers_and_returns_to_the_workspace() {
+        let workspace = WorkspaceAddress::parse("https://chat.example/work")
+            .unwrap()
+            .with_providers(vec![
+                "https://id.example:8443".into(),
+                "https://id.example:8443/".into(),
+            ])
+            .unwrap();
+        assert_eq!(workspace.identity_providers(), ["https://id.example:8443"]);
+        for (address, expected) in [
+            ("https://id.example:8443/oauth/authorize", Route::Allow),
+            ("https://id.example:8443/mfa", Route::Allow),
+            ("https://chat.example/work/oauth/complete", Route::Allow),
+            ("https://id.example/oauth", Route::Deny),
+            ("https://id.example.evil:8443/oauth", Route::Deny),
+            ("http://id.example:8443/oauth", Route::Deny),
+        ] {
+            assert_eq!(
+                workspace.route(&Url::parse(address).unwrap(), Frame::Main, false),
+                expected
+            );
+        }
+        for address in [
+            "http://localhost",
+            "https://id.example/authorize",
+            "https://user@id.example",
+            "https://id.example?state=1",
+        ] {
+            assert!(
+                workspace
+                    .clone()
+                    .with_providers(vec![address.into()])
+                    .is_err(),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
     fn launcher_uses_only_its_bundled_document() {
         let unix = Url::parse("tauri://localhost/index.html").unwrap();
         let windows = Url::parse("http://tauri.localhost/index.html").unwrap();
         assert!(launcher_document_for_platform(&unix, false));
+        assert!(launcher_document_for_platform(
+            &Url::parse("tauri://localhost").unwrap(),
+            false
+        ));
         assert!(launcher_document_for_platform(&windows, true));
         assert!(!launcher_document_for_platform(&unix, true));
         assert!(!launcher_document_for_platform(&windows, false));

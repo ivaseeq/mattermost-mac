@@ -5,8 +5,11 @@ mod policy;
 mod webkit;
 
 use policy::{WorkspaceAddress, launcher_document};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::sync::Mutex;
+use std::time::Duration;
+use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{NewWindowResponse, WebviewWindow, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WindowEvent};
@@ -24,7 +27,7 @@ const ENHANCEMENTS: &[&str] = &[
 
 #[derive(Default)]
 struct OpenWorkspace {
-    opening: Mutex<()>,
+    opening: AsyncMutex<()>,
     address: Mutex<Option<WorkspaceAddress>>,
 }
 
@@ -45,19 +48,36 @@ fn launcher(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
+#[derive(Serialize, Deserialize)]
+struct SavedWorkspace {
+    address: String,
+    identity_providers: Vec<String>,
+}
+
 fn remembered(app: &AppHandle) -> Option<WorkspaceAddress> {
     let path = app.path().app_config_dir().ok()?.join(LOCATION_FILE);
-    if fs::metadata(&path).ok()?.len() > 4096 {
+    if fs::metadata(&path).ok()?.len() > 16_384 {
         return None;
     }
-    WorkspaceAddress::parse(&fs::read_to_string(path).ok()?).ok()
+    let content = fs::read_to_string(path).ok()?;
+    if let Ok(saved) = serde_json::from_str::<SavedWorkspace>(&content) {
+        return WorkspaceAddress::parse(&saved.address)
+            .ok()?
+            .with_providers(saved.identity_providers)
+            .ok();
+    }
+    WorkspaceAddress::parse(&content).ok()
 }
 
 fn remember(app: &AppHandle, address: &WorkspaceAddress) -> std::io::Result<()> {
     let directory = app.path().app_config_dir().map_err(std::io::Error::other)?;
     fs::create_dir_all(&directory)?;
     let pending = directory.join("workspace-address.pending");
-    fs::write(&pending, address.url().as_str())?;
+    let saved = SavedWorkspace {
+        address: address.url().to_string(),
+        identity_providers: address.identity_providers(),
+    };
+    fs::write(&pending, serde_json::to_vec(&saved)?)?;
     fs::rename(pending, directory.join(LOCATION_FILE))
 }
 
@@ -74,15 +94,38 @@ fn remembered_workspace(window: WebviewWindow) -> Result<Option<String>, &'stati
 }
 
 #[tauri::command]
+fn remembered_identity_providers(
+    window: WebviewWindow,
+    address: String,
+) -> Result<Vec<String>, &'static str> {
+    if !is_launcher(&window) {
+        return Err("Use the local workspace launcher.");
+    }
+    let Some(saved) = remembered(window.app_handle()) else {
+        return Ok(Vec::new());
+    };
+    let providers = if WorkspaceAddress::parse(&address)
+        .is_ok_and(|candidate| candidate.url() == saved.url())
+    {
+        saved.identity_providers()
+    } else {
+        Vec::new()
+    };
+    Ok(providers)
+}
+
+#[tauri::command]
 async fn open_workspace(
     address: String,
+    identity_providers: Option<Vec<String>>,
     window: WebviewWindow,
     state: State<'_, OpenWorkspace>,
 ) -> Result<(), String> {
     if !is_launcher(&window) {
         return Err("Use the local workspace launcher.".into());
     }
-    let address = WorkspaceAddress::parse(&address)?;
+    let address = WorkspaceAddress::parse(&address)?
+        .with_providers(identity_providers.unwrap_or_default())?;
     let app = window.app_handle();
     let _opening = state
         .opening
@@ -94,16 +137,21 @@ async fn open_workspace(
         .map_err(|_| "Could not open the workspace.")?
         .clone();
     if let Some(existing) = app.get_webview_window(WORKSPACE) {
-        if current
-            .as_ref()
-            .is_some_and(|old| old.url() == address.url())
-        {
+        if current.as_ref() == Some(&address) {
             existing.show().map_err(|e| e.to_string())?;
             existing.set_focus().map_err(|e| e.to_string())?;
             window.hide().map_err(|e| e.to_string())?;
             return Ok(());
         }
         existing.destroy().map_err(|e| e.to_string())?;
+        // Tauri removes the old label after processing the queued destruction event.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while app.get_webview_window(WORKSPACE).is_some() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .map_err(|_| "The previous workspace is still closing. Try again.")?;
     }
     build_workspace(app, &address).map_err(|e| format!("Could not open the workspace: {e}"))?;
     if let Err(error) = remember(app, &address) {
@@ -261,6 +309,7 @@ fn main() {
         .manage(OpenWorkspace::default())
         .invoke_handler(tauri::generate_handler![
             remembered_workspace,
+            remembered_identity_providers,
             open_workspace
         ])
         .setup(|app| {

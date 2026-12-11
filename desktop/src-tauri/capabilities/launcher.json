@@ -3,5 +3,5 @@
   "description": "Let the bundled launcher open a workspace and read its remembered address.",
   "local": true,
   "windows": ["launcher"],
-  "permissions": ["allow-open-workspace", "allow-remembered-workspace"]
+  "permissions": ["allow-open-workspace", "allow-remembered-workspace", "allow-remembered-identity-providers"]
 }

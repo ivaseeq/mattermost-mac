@@ -12,7 +12,11 @@ fn main() {
     }
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&["open_workspace", "remembered_workspace"]),
+        tauri_build::AppManifest::new().commands(&[
+            "open_workspace",
+            "remembered_workspace",
+            "remembered_identity_providers",
+        ]),
     ))
     .expect("build Tauri settings");
 }
