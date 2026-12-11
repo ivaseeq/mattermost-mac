@@ -65,11 +65,21 @@ struct MessageRow: View {
 
 @MainActor
 final class ReadingPositions {
-    struct Anchor {
+    struct Anchor: Codable {
         let messageID: String
         let offset: CGFloat
     }
     var channels: [String: Anchor] = [:]
+
+    func snapshot(_ messages: [Message], channel: String) -> [Message] {
+        let limit = 240
+        guard messages.count > limit else { return messages }
+        if let anchor = channels[channel], let index = messages.firstIndex(where: { $0.id == anchor.messageID }) {
+            let start = min(messages.count - limit, max(0, index - limit / 2))
+            return Array(messages[start..<(start + limit)])
+        }
+        return Array(messages.suffix(limit))
+    }
 }
 
 struct Timeline: NSViewRepresentable {
@@ -119,6 +129,7 @@ struct Timeline: NSViewRepresentable {
         private var installed = false
         private var lastBottom: Bool?
         private var pendingLayout = 0
+        private var scrollUpdateQueued = false
 
         init(_ input: Timeline) { self.input = input }
         func attach(_ table: NSTableView, _ scroll: NSScrollView) {
@@ -154,6 +165,16 @@ struct Timeline: NSViewRepresentable {
         }
 
         @objc func scrolled() {
+            guard installed, pendingLayout == 0, !scrollUpdateQueued else { return }
+            scrollUpdateQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                scrollUpdateQueued = false
+                updateReadingPosition()
+            }
+        }
+
+        private func updateReadingPosition() {
             guard installed, pendingLayout == 0 else { return }
             let bottom = isAtBottom
             if bottom {

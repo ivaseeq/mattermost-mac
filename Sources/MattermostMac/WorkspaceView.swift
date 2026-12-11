@@ -23,7 +23,6 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
     let signOut: () -> Void
     @State private var panel: Panel?
-    @State private var positions = ReadingPositions()
     @State private var jumpToLatest = 0
 
     var body: some View {
@@ -86,7 +85,7 @@ struct WorkspaceView: View {
                                      onBottom: { bottom in
                                          workspace.atBottom = bottom
                                          workspace.scheduleReceipt()
-                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: positions, jumpToLatest: jumpToLatest)
+                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: workspace.positions, jumpToLatest: jumpToLatest)
                                 .overlay(alignment: .bottomTrailing) {
                                     if !workspace.atBottom {
                                         Button { jumpToLatest += 1 } label: {

@@ -9,6 +9,7 @@ final class Workspace: ObservableObject {
     let client: MattermostClient
     let previews: AttachmentPreviews
     let formatter = MessageFormatter()
+    let positions = ReadingPositions()
     let store: LocalStore
     private let snapshotQueue = DispatchQueue(label: "MattermostMac.cache", qos: .utility)
     private let recentHistory = NSCache<NSString, HistorySnapshot>()
@@ -57,6 +58,7 @@ final class Workspace: ObservableObject {
         postSender = PostSender(server: account.server, token: token, transport: transport)
         previews = AttachmentPreviews(client: client, connection: postSender)
         store = LocalStore(account: account, root: storageRoot)
+        positions.channels = store.load([String: ReadingPositions.Anchor].self, key: "positions") ?? [:]
         outbox = store.load([String: OutgoingPost].self, key: "outbox") ?? [:]
         attachments = store.load([String: [Attachment]].self, key: "attachments") ?? [:]
         teams = store.load([Team].self, key: "teams") ?? []
@@ -85,6 +87,14 @@ final class Workspace: ObservableObject {
 
     func flushSnapshots() { snapshotQueue.sync {} }
 
+    func saveReadingPosition() {
+        guard active, let id = channelID, !revoked.contains(id) else { return }
+        let snapshot = positions.snapshot(messages, channel: id)
+        recentHistory.setObject(HistorySnapshot(snapshot), forKey: id as NSString)
+        persistSnapshot(snapshot, key: "messages." + id)
+        persistSnapshot(positions.channels, key: "positions")
+    }
+
     func start() async {
         guard liveTask == nil else { return }
         liveTask = Task { [weak self] in await self?.listen() }
@@ -93,6 +103,7 @@ final class Workspace: ObservableObject {
     }
 
     func stop() {
+        saveReadingPosition()
         active = false
         flushSnapshots()
         liveTask?.cancel()
@@ -142,6 +153,7 @@ final class Workspace: ObservableObject {
             revoked.subtract(joined)
             if !removed.isEmpty { flushSnapshots() }
             for id in removed {
+                positions.channels.removeValue(forKey: id)
                 recentHistory.removeObject(forKey: id as NSString)
                 try store.remove("messages." + id)
                 try store.remove("cursor." + id)
@@ -238,6 +250,7 @@ final class Workspace: ObservableObject {
         let token = UUID()
         generation = token
         let changed = channelID != id
+        if changed { saveReadingPosition() }
         channelID = id
         if changed { closeThread(); highlightedID = nil; atBottom = false }
         messages = cached(id)
@@ -267,7 +280,7 @@ final class Workspace: ObservableObject {
                 thread = Message.merge(thread, incoming.filter { $0.threadID == root })
             }
         }
-        let snapshot = Array(merged.suffix(240))
+        let snapshot = positions.snapshot(merged, channel: id)
         recentHistory.setObject(HistorySnapshot(snapshot), forKey: id as NSString)
         persistSnapshot(snapshot, key: "messages." + id)
     }
