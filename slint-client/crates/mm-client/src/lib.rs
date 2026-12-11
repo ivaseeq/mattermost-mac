@@ -1,8 +1,10 @@
 //! Mattermost v4 API client scoped to one authenticated account and installation URL.
 
+mod actions;
 mod address;
 mod live;
 
+pub use actions::{ActionPage, OpenOriginal};
 pub use live::LiveEvent;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode, redirect};
