@@ -208,3 +208,22 @@ Between phases remove **only** the synthetic `last-session` item for that
 test service after the launched fixture process has exited; the next phase
 signs in with the synthetic account again. This tests on-disk draft
 compatibility, not cross-build Keychain resume or migration of prior Swift-app data.
+
+## Login with a synthetic authenticator challenge
+
+Use an existing disposable loopback Mattermost fixture and seed a fresh
+scenario. Start `python3 slint-client/e2e/mfa_gate.py FIXTURE_PORT READY_FILE`;
+it writes a new port after binding to loopback. Point `MM_TEST_URL` at that
+new port and run the macOS driver with `MM_TEST_MFA_ONLY=1`. The dedicated
+relay simulates only the first password requests, using the pinned API error
+IDs and a synthetic code. The fixture itself validates the password and serves
+the workspace. The driver checks that invalid browser URLs stay in-app,
+the code field receives focus, Wrong code and Start over work, the password
+is cleared on cancellation, and a valid code leads to the fixture's channel.
+No live identity provider or browser cookies are used. End the relay after
+the scenario completes.
+
+For the access-token control, run `MM_TEST_TOKEN_ONLY=1` against the direct
+loopback fixture (no MFA relay). The driver confirms the organization-policy
+notice, uses the synthetic account's token, opens the seeded conversation,
+then signs out.

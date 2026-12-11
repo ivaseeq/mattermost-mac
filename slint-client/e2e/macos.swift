@@ -434,6 +434,8 @@ struct MacOSE2E {
         guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
             throw E2EFailure("Expected an unmodified fixture scenario.")
         }
+        let mfa = environment["MM_TEST_MFA_ONLY"] == "1"
+        let tokenOnly = environment["MM_TEST_TOKEN_ONLY"] == "1"
         let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
         let peerBase: URL
         if reconnect {
@@ -460,7 +462,7 @@ struct MacOSE2E {
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
-        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1")
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly)
         let isInstallTest = ["seed", "upgrade", "rollback"].contains(installPhase ?? "")
             && bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]install-smoke-[a-zA-Z0-9]+$", options: .regularExpression) != nil
             && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-install[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
@@ -507,11 +509,51 @@ struct MacOSE2E {
         let searchNames = ["Channel search", "Find a channel", "Search channels", "Filter channels", "Search conversations", "channel-search"]
         let composerNames = ["Message", "Write a message", "Message draft", "channel-composer", "composer"]
         let replyNames = ["Reply message", "Write a reply", "Reply", "Reply draft", "thread-composer", "reply-composer"]
+        if mfa {
+            _ = try await ui.wait("honest sign-in browser explanation") {
+                $0.displays("Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.")
+            }
+            try await ui.fill(ui.input(serverNames), "https://example.invalid@127.0.0.1")
+            try ui.click(await ui.action(["Open workspace in browser"]))
+            _ = try await ui.wait("invalid pasted browser URL stays in Postroom") {
+                $0.displays("Enter a Mattermost server address without credentials, query or fragment.")
+            }
+        }
         try await ui.fill(ui.input(serverNames), base.absoluteString)
-        try await ui.fill(ui.input(usernameNames), try required("MM_TEST_USER_A"))
-        try await ui.fill(ui.input(passwordNames), try required("MM_TEST_PASSWORD_A"), secret: true)
+        if tokenOnly {
+            try ui.click(await ui.action(["Access token"]))
+            _ = try await ui.wait("token use limited by organization policy") {
+                $0.displays("Use a personal access token only if your organization allows it.")
+            }
+            try await ui.fill(ui.input(["Personal access token"]), try required("MM_TEST_TOKEN_A"), secret: true)
+        } else {
+            try await ui.fill(ui.input(usernameNames), try required("MM_TEST_USER_A"))
+            try await ui.fill(ui.input(passwordNames), try required("MM_TEST_PASSWORD_A"), secret: true)
+        }
         let loginStarted = ContinuousClock.now
         try ui.click(await ui.action(["Sign in", "Log in"]))
+        if mfa {
+            let labels = ["Verification code"]
+            let code = try await ui.input(labels)
+            _ = try await until("keyboard focus enters the challenged verification field") {
+                ui.isFocused(code) ? true : nil
+            }
+            try await ui.fill(code, "111111", secret: true)
+            try ui.click(await ui.action(["Verify and sign in"]))
+            _ = try await ui.wait("rejected MFA code error") {
+                $0.displays("Mattermost could not verify that code. Try a current code.")
+            }
+            try ui.click(await ui.action(["Start over"]))
+            let password = try await ui.input(passwordNames)
+            _ = try await until("back to password with the earlier value cleared") {
+                ui.find({ $0.isInput && $0.named(labels) }) == nil
+                    && ((password.attribute(kAXValueAttribute) as String?) ?? "").isEmpty ? true : nil
+            }
+            try await ui.fill(password, try required("MM_TEST_PASSWORD_A"), secret: true)
+            try ui.click(await ui.action(["Sign in"]))
+            try await ui.fill(ui.input(labels), "012345", secret: true)
+            try ui.click(await ui.action(["Verify and sign in"]))
+        }
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
         if isInstallTest {
@@ -548,6 +590,27 @@ struct MacOSE2E {
         }
 
 
+        if mfa {
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await ui.wait("valid code completed the workspace connection") {
+                $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Native MFA challenged, rejected, canceled and verified; fixture workspace reached and signed out.")
+            return
+        }
+        if tokenOnly {
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await ui.wait("personal access token completed the workspace connection") {
+                $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Synthetic personal access token sign-in reached the workspace; signed out.")
+            return
+        }
         let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
         let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
         let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"

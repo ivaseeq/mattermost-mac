@@ -92,6 +92,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_fallback_opens_only_a_canonical_workspace() {
+        assert_eq!(
+            crate::Client::browser_workspace(" HTTPS://Chat.Example/workspace/api/v4/ ")
+                .unwrap()
+                .as_str(),
+            "https://chat.example/workspace"
+        );
+        assert_eq!(
+            crate::Client::browser_workspace("http://chat.example"),
+            Err(Error::HttpsRequired)
+        );
+        for invalid in [
+            "https://secret@chat.example/",
+            "https://chat.example/?code=token",
+            "https://chat.example/#sso",
+            "mattermost://chat.example",
+        ] {
+            assert!(crate::Client::browser_workspace(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn untrusted_addresses_and_path_components_are_rejected() {
         for value in [
             "http://chat.example",

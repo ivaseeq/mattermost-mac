@@ -160,6 +160,13 @@ pub struct Client {
 }
 
 impl Client {
+    /// Canonical web workspace destination, validated by the same origin
+    /// policy as API login. This does not start an OAuth callback or create
+    /// a Postroom session.
+    pub fn browser_workspace(server: &str) -> Result<Url> {
+        address::normalize(server)
+    }
+
     pub async fn login(server: &str, login: &str, secret: &str) -> Result<Self> {
         if login.trim().is_empty() {
             return Self::resume(server, secret.trim()).await;

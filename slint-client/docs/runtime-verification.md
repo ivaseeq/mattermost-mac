@@ -159,3 +159,51 @@ Keychain item, removed between launches so neither build requested access
 to the previous executable's secret. OS Keychain resume across versions,
 actual hosted GitHub asset selection, Developer ID/notarization, and updating
 a production install were not tested.
+
+### Workspace sign-in, MFA and browser SSO boundary
+
+Postroom's supported native sign-ins are Mattermost username/password (with
+a conditional six-digit authenticator challenge) and a personal access token
+when the organization allows one. **Open workspace in browser** uses the same
+address normalization as native login, keeps a configured subpath, rejects
+embedded credentials/query/fragment and opens only HTTPS or fixture loopback
+HTTP. It opens the configured website, not an OAuth request. Browser cookies
+and OAuth responses are not imported into Postroom.
+
+There are two distinct upstream flows. The [official desktop SSO guidance](https://docs.mattermost.com/deployment-guide/desktop/desktop-custom-dictionaries)
+describes returning to the desktop with a `mattermost://` link; the pinned
+[v12.0.1 web OAuth handler](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/web/oauth.go)
+and [desktop token API](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/user.go)
+show the server-specific desktop handoff. The earlier Swift client instead
+implements the [Mattermost public API OAuth flow](https://docs.mattermost.com/developers/integrate/apps/authentication/oauth2):
+preconfigured client ID or Dynamic Client Registration, browser authorization,
+fixed loopback callback, state and PKCE S256, then access-token exchange. That
+flow requires an approved client/redirect and is not the same as the official
+desktop token exchange. A future native integration should retain an external
+browser and validate state/PKCE and the authorized callback, as in
+[RFC 8252](https://www.rfc-editor.org/rfc/rfc8252.html). Do not claim form
+password/MFA or a browser window substitutes for provider SSO.
+
+The disposable server's DCR route responded to invalid metadata, but its
+authorization-server metadata returned 500 because the fixture Site URL is
+unset, and no external identity provider was configured or tested. The older
+Swift integration test could not build with this Mac's current Command Line
+Tools (SwiftData macros unavailable); the Swift sources are comparison
+evidence, not a fresh successful run. No OAuth registration, corporate realm
+or OS handler was changed.
+
+The packaged Postroom UI passed a loopback challenge, rejected code, “Start
+over” with the password cleared, valid code and real synthetic workspace
+authentication through the fixture. A test relay simulated the MFA responses;
+it did not enroll an identity provider or any real user. Browser fallback
+covered the deterministic address policy and an inline rejection when trying
+to open a credential-bearing URL; no real browser login was opened. SSO-only
+workspaces still need the official app/browser, or an explicitly permitted
+personal access token.
+
+For a future Postroom SSO test, use an administrator-approved **public** client
+and a disposable provider-backed workspace first. Prefer pre-registration to
+requiring anonymous Dynamic Client Registration. Keep the callback separate
+from the official application's `mattermost://` association and verify which
+registered redirects the target server accepts. Test user cancellation, wrong
+state/code, token expiry, and sign-out before making a compatibility claim.

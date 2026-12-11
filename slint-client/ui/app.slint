@@ -64,6 +64,8 @@ export component Postroom inherits Window {
 
     in property <bool> signed-in;
     in property <bool> busy;
+    in property <bool> mfa-required;
+    in-out property <string> browser-sign-in-error;
     in property <string> account-label;
     in property <string> team-label;
     in property <string> channel-name;
@@ -91,7 +93,9 @@ export component Postroom inherits Window {
     in property <bool> channel-send-unconfirmed;
     in property <bool> thread-send-unconfirmed;
 
-    callback login(string, string, string);
+    callback login(string, string, string, string);
+    callback cancel-verification();
+    callback open-browser-sign-in(string);
     callback select-room(string);
     callback select-team(string);
     callback send-post(string);
@@ -210,8 +214,14 @@ export component Postroom inherits Window {
             visible: !root.signed-in;
             busy: root.busy;
             error-text: root.error-text;
+            mfa-required: root.mfa-required;
+            browser-error <=> root.browser-sign-in-error;
             server-address <=> root.server-address;
-            login(server, user, secret) => { root.login(server, user, secret); }
+            login(server, user, secret, verification) => {
+                root.login(server, user, secret, verification);
+            }
+            cancel-verification => { root.cancel-verification(); }
+            open-browser(server) => { root.open-browser-sign-in(server); }
         }
 
         workspace := Rectangle {

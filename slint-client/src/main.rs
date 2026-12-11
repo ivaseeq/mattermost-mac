@@ -275,12 +275,35 @@ fn wire_callbacks(
 ) {
     ui.on_login({
         let commands = commands.clone();
-        move |server, login, secret| {
+        move |server, login, secret, verification| {
             let _ = commands.send(Command::Login {
                 server: server.into(),
                 login: login.into(),
                 secret: secret.into(),
+                verification: verification.into(),
             });
+        }
+    });
+    ui.on_cancel_verification({
+        let (state, commands) = (state.clone(), commands.clone());
+        move || {
+            let _ = commands.send(Command::CancelVerification(
+                state.lock().unwrap().view.epoch,
+            ));
+        }
+    });
+    ui.on_open_browser_sign_in({
+        let weak = ui.as_weak();
+        move |server| {
+            let result = mm_client::Client::browser_workspace(server.as_str())
+                .map_err(|error| error.to_string())
+                .and_then(|url| {
+                    webbrowser::open(url.as_str())
+                        .map_err(|_| "Could not open your workspace in the browser.".to_owned())
+                });
+            if let Some(ui) = weak.upgrade() {
+                ui.set_browser_sign_in_error(result.err().unwrap_or_default().into());
+            }
         }
     });
     ui.on_select_team({
@@ -615,6 +638,7 @@ fn render(
 
     ui.set_signed_in(view.signed_in);
     ui.set_busy(view.busy);
+    ui.set_mfa_required(view.mfa_required);
     ui.set_account_label(view.account.as_str().into());
     if !view.server.is_empty() && view.server != old.server {
         ui.set_server_address(view.server.as_str().into());

@@ -60,7 +60,9 @@ pub(crate) enum Command {
         server: String,
         login: String,
         secret: String,
+        verification: String,
     },
+    CancelVerification(u64),
     SelectTeam(u64, u64, String),
     SelectRoom(u64, u64, String),
     OpenThread(u64, u64, String, String),
@@ -108,6 +110,7 @@ pub(crate) struct Snapshot {
     pub thread_revision: u64,
     pub signed_in: bool,
     pub busy: bool,
+    pub mfa_required: bool,
     pub account: String,
     pub server: String,
     pub team: String,
@@ -220,6 +223,7 @@ struct Controller {
     read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
+    mfa_required: bool,
     directory_id: u64,
     directory_job: Option<AbortHandle>,
     view_job: Option<AbortHandle>,
@@ -266,6 +270,7 @@ impl Default for Controller {
             read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
+            mfa_required: false,
             directory_id: 0,
             directory_job: None,
             view_job: None,
@@ -357,14 +362,28 @@ impl Controller {
                 server,
                 login,
                 secret,
-            } if self.client.is_none() => {
+                verification,
+            } if self.client.is_none() && !self.auth_busy => {
+                if !verification.is_empty() && !self.mfa_required {
+                    return;
+                }
                 if !self.finish_sign_out() {
                     return;
                 }
                 let epoch = self.begin_auth("Signing in…");
+                let verifying = !verification.is_empty();
+                self.mfa_required = verifying;
                 self.jobs.spawn(async move {
-                    Job::Auth(epoch, Client::login(&server, &login, &secret).await, true)
+                    let result = if verifying {
+                        Client::login_with_mfa(&server, &login, &secret, &verification).await
+                    } else {
+                        Client::login(&server, &login, &secret).await
+                    };
+                    Job::Auth(epoch, result, true)
                 });
+            }
+            Command::CancelVerification(epoch) if self.epoch == epoch && self.client.is_none() => {
+                self.reset();
             }
             Command::SelectTeam(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
                 self.select_team(id)
@@ -453,6 +472,7 @@ impl Controller {
         self.writer = None;
         self.storage_failed = false;
         self.auth_busy = false;
+        self.mfa_required = false;
         self.connected = false;
         self.active_context = None;
         self.open_job = None;
@@ -511,6 +531,7 @@ impl Controller {
                 self.auth_busy = false;
                 match result {
                     Ok(client) => {
+                        self.mfa_required = false;
                         if remember
                             && save_session(client.server(), &client.me().id, client.token())
                                 .is_err()
@@ -553,7 +574,12 @@ impl Controller {
                     }
                     Err(error) => {
                         self.status.clear();
-                        if !remember && status(error) == Some(401) {
+                        if remember
+                            && matches!(error, Error::MfaRequired(_) | Error::MfaCodeRejected(_))
+                        {
+                            self.mfa_required = true;
+                            self.error = error.to_string();
+                        } else if !remember && status(error) == Some(401) {
                             self.expired();
                         } else {
                             self.error = error.to_string();
@@ -1664,6 +1690,7 @@ impl Controller {
             thread_revision: self.thread_revision,
             signed_in: account.is_some(),
             busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
+            mfa_required: self.mfa_required,
             account: account.cloned().unwrap_or_default(),
             server: self
                 .client

@@ -5,19 +5,42 @@ import { Paper } from "theme.slint";
 export component SignInScreen inherits Rectangle {
     in property <bool> busy;
     in property <string> error-text;
+    in property <bool> mfa-required;
+    in-out property <string> browser-error;
     in-out property <string> server-address;
     private property <bool> wide: root.width >= 880px;
     private property <bool> use-token;
-    callback login(string, string, string);
+    callback login(string, string, string, string);
+    callback cancel-verification();
+    callback open-browser(string);
+    private property <string> verification;
+    changed server-address => { root.browser-error = ""; }
+
 
     background: Paper.canvas;
 
     public function take-focus() { server.take-focus(); }
-    public function clear-secret() { secret.value = ""; }
+    public function clear-secret() {
+        secret.value = "";
+        root.verification = "";
+        root.browser-error = "";
+    }
+    changed busy => {
+        if !root.busy && root.mfa-required { code.take-focus(); }
+    }
+
+    changed mfa-required => {
+        if root.mfa-required && !root.busy { code.take-focus(); }
+        else if !root.mfa-required && root.visible && !root.busy { secret.take-focus(); }
+    }
 
     function submit() {
-        if !root.busy && server.value != "" && secret.value != "" && (root.use-token || username.value != "") {
-            root.login(server.value, root.use-token ? "" : username.value, secret.value);
+        if !root.busy && server.value != "" && secret.value != ""
+            && (root.use-token || username.value != "")
+            && (!root.mfa-required || root.verification != "") {
+            root.login(server.value, root.use-token ? "" : username.value, secret.value,
+                root.mfa-required ? root.verification : "");
+            root.verification = "";
         }
     }
 
@@ -116,7 +139,7 @@ export component SignInScreen inherits Rectangle {
                     ActionButton {
                         text: "Password";
                         selected: !root.use-token;
-                        enabled: !root.busy;
+                        enabled: !root.busy && !root.mfa-required;
                         clicked => {
                             if root.use-token {
                                 root.use-token = false;
@@ -128,7 +151,7 @@ export component SignInScreen inherits Rectangle {
                     ActionButton {
                         text: "Access token";
                         selected: root.use-token;
-                        enabled: !root.busy;
+                        enabled: !root.busy && !root.mfa-required;
                         clicked => {
                             if !root.use-token {
                                 root.use-token = true;
@@ -143,7 +166,7 @@ export component SignInScreen inherits Rectangle {
                     label: "Server address";
                     hint: "https://mattermost.example.com";
                     value <=> root.server-address;
-                    enabled: !root.busy;
+                    enabled: !root.busy && !root.mfa-required;
                     accepted => {
                         if root.use-token { secret.take-focus(); }
                         else { username.take-focus(); }
@@ -153,17 +176,28 @@ export component SignInScreen inherits Rectangle {
                 username := Field {
                     visible: !root.use-token;
                     label: "Username or email";
-                    enabled: !root.busy && !root.use-token;
+                    enabled: !root.busy && !root.use-token && !root.mfa-required;
                     accepted => { secret.take-focus(); }
                 }
 
                 secret := Field {
                     label: root.use-token ? "Personal access token" : "Password";
-                    enabled: !root.busy;
+                    enabled: !root.busy && !root.mfa-required;
                     secret: true;
                     accepted => { root.submit(); }
                 }
 
+                code := Field {
+                    visible: root.mfa-required;
+                    max-height: root.mfa-required ? 65px : 0px;
+                    label: "Verification code";
+                    hint: "6 digits from your authenticator";
+                    enabled: root.mfa-required && !root.busy;
+                    secret: true;
+                    value <=> root.verification;
+                    accepted => { root.submit(); }
+                    init => { if root.mfa-required { self.take-focus(); } }
+                }
                 if root.error-text != "" : Text {
                     text: root.error-text;
                     color: Paper.ember;
@@ -173,13 +207,46 @@ export component SignInScreen inherits Rectangle {
                 }
 
                 ActionButton {
-                    text: root.busy ? "Connecting…" : "Sign in";
-                    a11y-label: "Sign in";
+                    text: root.busy ? "Connecting…" : root.mfa-required ? "Verify and sign in" : "Sign in";
+                    a11y-label: root.mfa-required ? "Verify and sign in" : "Sign in";
                     height: 43px;
                     emphasized: true;
                     enabled: !root.busy && server.value != "" && secret.value != "" &&
-                        (root.use-token || username.value != "");
+                        (root.use-token || username.value != "")
+                        && (!root.mfa-required || root.verification != "");
                     clicked => { root.submit(); }
+                }
+
+                if root.mfa-required : ActionButton {
+                    text: "Start over";
+                    enabled: !root.busy;
+                    clicked => {
+                        root.clear-secret();
+                        root.cancel-verification();
+                    }
+                }
+
+                if !root.mfa-required : VerticalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.use-token
+                            ? "Use a personal access token only if your organization allows it."
+                            : "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.";
+                        color: Paper.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    ActionButton {
+                        text: "Open workspace in browser";
+                        enabled: !root.busy && server.value != "";
+                        clicked => { root.open-browser(server.value); }
+                    }
+                    if root.browser-error != "" : Text {
+                        text: root.browser-error;
+                        color: Paper.ember;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
                 }
             }
         }
