@@ -206,7 +206,7 @@ export component Postroom inherits Window {
         init => { if !root.signed-in { sign-in.take-focus(); } }
         key-pressed(event) => {
             if root.signed-in && event.text == Key.Escape &&
-                (PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (ThreadInbox.visible || PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }

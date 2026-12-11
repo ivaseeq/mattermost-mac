@@ -10,6 +10,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> quiet;
     in property <bool> collapsed;
     callback clicked();
+    callback vertical-navigation(int) -> bool;
 
     height: 34px;
     visible: !root.collapsed;
@@ -38,6 +39,11 @@ export component ActionButton inherits Rectangle {
         key-pressed(event) => {
             if root.enabled && (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.clicked();
+                return accept;
+            }
+            if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta
+                && (event.text == Key.UpArrow || event.text == Key.DownArrow)
+                && root.vertical-navigation(event.text == Key.UpArrow ? -1 : 1) {
                 return accept;
             }
             reject

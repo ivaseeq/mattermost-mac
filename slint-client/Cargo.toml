@@ -42,3 +42,6 @@ incremental = false
 
 [profile.release]
 strip = "debuginfo"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"

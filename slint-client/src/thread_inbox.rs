@@ -77,6 +77,10 @@ pub fn wire(
     let work = inbox.clone();
     global.on_mark_read(move |id| work.mark_read(id.into()));
     let work = inbox.clone();
+    global.on_adjacent_unread(move |from, direction| {
+        adjacent_unread(work.model.as_ref(), from, direction)
+    });
+    let work = inbox.clone();
     global.on_context(move |team, root| work.follow(team.into(), root.into(), None));
     let work = inbox.clone();
     global.on_toggle(move |team, root| {
@@ -91,6 +95,24 @@ pub fn wire(
         }
     });
     inbox
+}
+
+fn adjacent_unread(rows: &impl Model<Data = FollowedRow>, from: i32, direction: i32) -> i32 {
+    let end = i32::try_from(rows.row_count()).unwrap_or(i32::MAX);
+    if !matches!(direction, -1 | 1) || !(-1..=end).contains(&from) {
+        return -1;
+    }
+    let mut index = from.saturating_add(direction);
+    while (0..end).contains(&index) {
+        if rows
+            .row_data(index as usize)
+            .is_some_and(|row| !row.unread.is_empty())
+        {
+            return index;
+        }
+        index += direction;
+    }
+    -1
 }
 
 impl Inbox {
@@ -468,5 +490,97 @@ mod tests {
         assert_eq!(super::unread_label(5, 0), "5 unread replies");
         assert_eq!(super::unread_label(4, 1), "4 unread · 1 mention");
         assert_eq!(super::unread_label(8, 2), "8 unread · 2 mentions");
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+    use slint::platform::WindowEvent;
+
+    fn press(ui: &Postroom, key: &str) {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+    }
+
+    #[test]
+    fn triage_scrolls_to_an_unread_target_and_never_marks_on_open() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1180, 620));
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        ui.set_selected_room("room".into());
+        let rows = Rc::new(VecModel::from(
+            (0..30)
+                .map(|i| FollowedRow {
+                    id: format!("row-{i}").into(),
+                    room: "Triage".into(),
+                    author: "Test".into(),
+                    body: format!("Item {i}").into(),
+                    unread: if matches!(i, 2 | 20) {
+                        "1 unread".into()
+                    } else {
+                        "".into()
+                    },
+                })
+                .collect::<Vec<_>>(),
+        ));
+        assert_eq!(adjacent_unread(rows.as_ref(), -1, 1), 2);
+        assert_eq!(adjacent_unread(rows.as_ref(), 2, 1), 20);
+        assert_eq!(adjacent_unread(rows.as_ref(), 20, 1), -1);
+        assert_eq!(adjacent_unread(rows.as_ref(), 30, -1), 20);
+        let global = ui.global::<ThreadInbox>();
+        global.set_rows(ModelRc::from(rows.clone()));
+        global.on_adjacent_unread(move |from, dir| adjacent_unread(rows.as_ref(), from, dir));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let observed = opened.clone();
+        global.on_open(move |id| observed.borrow_mut().push(id));
+        let marked = Rc::new(RefCell::new(Vec::new()));
+        let observed = marked.clone();
+        global.on_mark_read(move |id| observed.borrow_mut().push(id));
+        let target = ui.as_weak();
+        global.on_close(move || target.unwrap().global::<ThreadInbox>().set_visible(false));
+        global.set_visible(true);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+
+        press(&ui, "\u{f701}"); // Down from Close goes to row 2.
+        press(&ui, "\u{f701}"); // Skip the read rows to off-screen row 20.
+        press(&ui, "\u{f701}"); // Boundary does not wrap.
+        assert!(opened.borrow().is_empty());
+        assert!(marked.borrow().is_empty());
+        press(&ui, "\n");
+        assert_eq!(opened.borrow().as_slice(), ["row-20"]);
+        assert!(marked.borrow().is_empty());
+        press(&ui, "\t");
+        press(&ui, "\n");
+        assert_eq!(marked.borrow().as_slice(), ["row-20"]);
+        press(&ui, "\u{f700}");
+        press(&ui, "\n");
+        assert_eq!(opened.borrow().as_slice(), ["row-20", "row-2"]);
+        press(&ui, "\u{1b}");
+        assert!(!global.get_visible());
+
+        // Reach the real channel composer by Tab only, independent of the
+        // number of visible toolbar controls. Unfocused controls ignore "a".
+        for _ in 0..40 {
+            press(&ui, "\t");
+            press(&ui, "a");
+            if !ui.get_draft().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(ui.get_draft(), "a");
+        press(&ui, "b");
+        press(&ui, "\u{f702}"); // Left must still move the ordinary compose caret.
+        press(&ui, "x");
+        press(&ui, "\n"); // Ordinary Return inserts a newline rather than opening or marking.
+        assert_eq!(ui.get_draft(), "ax\nb");
+        assert_eq!(opened.borrow().len(), 2);
+        assert_eq!(marked.borrow().len(), 1);
+        ui.hide().unwrap();
     }
 }

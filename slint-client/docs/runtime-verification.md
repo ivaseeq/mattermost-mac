@@ -275,3 +275,25 @@ thumbnails; the late-image resize case in
 is not covered. When inline previews are added, delay a fixture image response
 until after the prepend and peer append, then compare the same visible post
 ID/Y before and after image reflow and check unique IDs again.
+
+### Followed-thread keyboard triage
+
+The old pane required stepping through each row and its actions separately, and
+Escape without an underlying open thread could do nothing. With Followed Threads
+open, Up/Down from Close or a row action now focuses the nearest loaded unread
+thread in that direction and scrolls it into view without wrapping. Enter on
+Open Thread opens exactly that thread, without read acknowledgement; Tab reaches
+its separate Mark read action. Escape closes the inbox. Reopening starts at Close,
+not at a saved row, and arrows do not fetch unloaded pages.
+
+This combines directional focus within the same group from
+[Apple HIG](https://developer.apple.com/design/human-interface-guidelines/focus-and-selection.md),
+arrow navigation in [Slack's unread view](https://slack.com/help/articles/201374536-Slack-keyboard-shortcuts)
+and the separate unread-followed target in
+[Zulip's reading guide](https://zulip.com/help/reading-conversations). They are
+precedents for the interaction, not borrowed shortcuts outside the inbox.
+
+Verified with real Slint component key events on the headless test backend (30
+synthetic rows, including an offscreen target) and a checksum/signature-verified
+Apple Silicon package build. This is not a packaged macOS input or VoiceOver
+result: the host's existing system modal was not touched or tested through.

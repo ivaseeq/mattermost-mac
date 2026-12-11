@@ -3841,6 +3841,7 @@ version = "0.3.0-alpha.1"
 dependencies = [
  "block2 0.6.2",
  "chrono",
+ "i-slint-backend-testing",
  "local-state",
  "mm-client",
  "objc2 0.6.5",

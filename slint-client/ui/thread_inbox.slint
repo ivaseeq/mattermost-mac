@@ -25,12 +25,22 @@ export global ThreadInbox {
     callback refresh();
     callback mark-read(string);
     callback open(string);
+    callback adjacent-unread(int, int) -> int;
     callback context(string, string);
     callback toggle(string, string);
 }
 
 export component FollowedThreadsPane inherits Rectangle {
     background: #fbf8ef;
+    private property <string> pending-focus;
+    private property <int> next;
+    function move-unread(from: int, direction: int) {
+        next = ThreadInbox.adjacent-unread(from, direction);
+        if next >= 0 && next < ThreadInbox.rows.length {
+            rows.ensure-row-visible(next, ScrollBehavior.instant);
+            root.pending-focus = ThreadInbox.rows[next].id;
+        }
+    }
     VerticalBox {
         padding: 14px;
         spacing: 8px;
@@ -54,6 +64,10 @@ export component FollowedThreadsPane inherits Rectangle {
                 text: "Close";
                 a11y-label: "Close followed threads";
                 init => { self.take-focus(); }
+                vertical-navigation(direction) => {
+                    root.move-unread(direction > 0 ? -1 : ThreadInbox.rows.length, direction);
+                    return true;
+                }
                 clicked => { ThreadInbox.close(); }
             }
         }
@@ -74,9 +88,23 @@ export component FollowedThreadsPane inherits Rectangle {
             text: "No followed threads in this team.";
             color: #405049;
         }
-        ListView {
+        if ThreadInbox.rows.length > 0 : Text {
+            text: "↑ ↓ Jump between unread threads · Enter opens the focused action";
+            color: #405049;
+            wrap: word-wrap;
+        }
+        rows := ListView {
             vertical-stretch: 1;
-            for result in ThreadInbox.rows : Rectangle {
+            for result[index] in ThreadInbox.rows : Rectangle {
+                property <bool> requested: root.pending-focus != "" && root.pending-focus == result.id;
+                function fulfill-focus() {
+                    if self.requested {
+                        open-thread.take-focus();
+                        root.pending-focus = "";
+                    }
+                }
+                init => { self.fulfill-focus(); }
+                changed requested => { self.fulfill-focus(); }
                 height: 111px;
                 background: #fffdf6;
                 VerticalBox {
@@ -108,12 +136,14 @@ export component FollowedThreadsPane inherits Rectangle {
                         open-thread := ActionButton {
                             text: "Open thread";
                             quiet: true;
+                            vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
                             a11y-label: "Open followed thread: " + result.room + " · " + result.body;
                             clicked => { ThreadInbox.open(result.id); }
                         }
                         if result.unread != "" : ActionButton {
                             text: ThreadInbox.marking == result.id ? "Marking…" : "Mark read";
                             quiet: true;
+                            vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
                             a11y-label: "Mark thread read: " + result.room + " · " + result.body;
                             enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
                             clicked => {
