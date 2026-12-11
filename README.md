@@ -91,7 +91,7 @@ python3 integration/fixture.py down profile tmp/profile.env
 
 The benchmark opens the native window and exercises a workspace with 100 generated channels and 50,000 posts. It reports 36 warm channel switches, 240 display-link intervals during scrolling, process CPU over a 12-second idle sample, and physical memory footprint before and after another pass through the working set. Display-link intervals measure scheduling on the UI thread. Run on a fixed, awake display for comparable results.
 
-On a MacBook Air M5 with 16 GB RAM and macOS 27.0.1, the release benchmark at `f202170` measured 91 ms p95 for a warm channel switch, 16.7 ms p95 between display-link callbacks, 0.07% CPU during the idle sample, and 61.8 to 63.3 MiB physical footprint. The 12-channel working set and test dataset above define this result.
+On a MacBook Air M5 with 16 GB RAM and macOS 27.0.1, the release benchmark at `d3ddd3e` measured 92 ms p95 for a warm channel switch, 16.7 ms p95 between display-link callbacks, 0.10% CPU during the idle sample, and 62.0 to 64.1 MiB physical footprint. The 12-channel working set and test dataset above define this result.
 
 The [desktop client review](docs/desktop-client-review.md) records feature coverage, upstream bugs, their resolutions and remaining daily-use checks.
 

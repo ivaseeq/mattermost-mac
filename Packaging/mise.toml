@@ -1,7 +1,7 @@
 [tools."github:ivaseeq/mattermost-mac"]
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 prerelease = true
 asset_pattern = "MattermostMac-0.1.0-arm64.zip"
 strip_components = 0
 bin_path = "Mattermost Mac.app/Contents/MacOS"
-checksum = "sha256:3474142a4d553741a1d1622cd769225d783903da0904d9043efb76321de43d3c"
+checksum = "sha256:2dc4ee18bfb525034375b12568e1be5a9d6455e55e0096386412719328b1543a"
