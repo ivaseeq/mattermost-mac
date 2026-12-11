@@ -36,6 +36,7 @@ struct WorkspaceView: View {
                 Divider()
                 ThreadInboxButton(workspace: workspace)
                 SavedMessagesButton(workspace: workspace)
+                RecentMentionsButton(workspace: workspace)
                 Picker("Conversations", selection: $unreadOnly) {
                     Text("All").tag(false)
                     Text("Unread").tag(true)
