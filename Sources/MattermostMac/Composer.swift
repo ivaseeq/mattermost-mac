@@ -5,6 +5,7 @@ struct Composer: View {
     @ObservedObject var workspace: Workspace
     let channel: String
     let root: String?
+    @StateObject private var completion = MentionCompletion()
     @State private var focus = 0
     @State private var confirmingDiscard = false
     var key: String { root ?? channel }
@@ -28,6 +29,7 @@ struct Composer: View {
                         .buttonStyle(.link)
                 }.font(.caption)
             }
+            MentionSuggestions(completion: completion)
             HStack(alignment: .bottom, spacing: 8) {
                 Button { pickFile() } label: { Image(systemName: "paperclip") }
                     .buttonStyle(.borderless).accessibilityLabel("Attach file").help("Attach file")
@@ -38,7 +40,10 @@ struct Composer: View {
                             .foregroundStyle(.tertiary).padding(.top, 5).padding(.leading, 5)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    MessageEditor(text: text, focusRequest: focus, label: root == nil ? "Channel message" : "Thread reply", submit: send) { urls in
+                    MessageEditor(text: text, focusRequest: focus, label: root == nil ? "Channel message" : "Thread reply",
+                                  completion: completion, lookup: { [team = workspace.teamID] token in
+                                      try await workspace.mentionOptions(for: token, channel: channel, team: team)
+                                  }, submit: send) { urls in
                         Task { for url in urls { await workspace.upload(url, channel: channel, key: key) } }
                     }
                 }.frame(height: 57)
@@ -55,6 +60,8 @@ struct Composer: View {
         .background(.background, in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).stroke(.quaternary) }
         .padding(12)
+        .onDisappear { completion.dismiss() }
+        .onChange(of: workspace.teamID) { completion.dismiss() }
         .onReceive(NotificationCenter.default.publisher(for: .composeMessage)) { _ in
             if root != nil || workspace.threadID == nil { focus += 1 }
         }
@@ -73,11 +80,14 @@ struct MessageEditor: NSViewRepresentable {
     @Binding var text: String
     let focusRequest: Int
     let label: String
+    let completion: MentionCompletion
+    let lookup: (MentionToken) async throws -> [MentionOption]
     let submit: () -> Void
     let attach: ([URL]) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Editor: NSTextView {
+        weak var completion: MentionCompletion?
         var submit: (() -> Void)?
         var attach: (([URL]) -> Void)?
 
@@ -98,6 +108,7 @@ struct MessageEditor: NSViewRepresentable {
             return true
         }
         override func keyDown(with event: NSEvent) {
+            if !hasMarkedText(), completion?.handle(event) == true { return }
             if [36, 76].contains(event.keyCode), !hasMarkedText() {
                 if event.modifierFlags.intersection([.shift, .option]).isEmpty { submit?() }
                 else { insertNewlineIgnoringFieldEditor(self) }
@@ -112,6 +123,14 @@ struct MessageEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
             parent.text = view.string
+            parent.completion.update(view, lookup: parent.lookup)
+        }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.completion.update(view, lookup: parent.lookup)
+        }
+        func textDidEndEditing(_ notification: Notification) {
+            parent.completion.dismiss()
         }
     }
 
@@ -143,6 +162,7 @@ struct MessageEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
+        editor.completion = completion
         editor.submit = submit
         editor.attach = attach
         if editor.string != text { editor.string = text }
