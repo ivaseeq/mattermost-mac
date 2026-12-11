@@ -3842,6 +3842,7 @@ version = "0.3.0-alpha.1"
 dependencies = [
  "block2 0.6.2",
  "chrono",
+ "futures-util",
  "i-slint-backend-testing",
  "image",
  "local-state",
@@ -3851,6 +3852,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "pulldown-cmark",
+ "raw-window-handle",
  "serde_json",
  "slint",
  "slint-build",
@@ -3859,6 +3861,7 @@ dependencies = [
  "url",
  "uuid",
  "webbrowser",
+ "zbus",
 ]
 
 [[package]]
@@ -4738,6 +4741,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

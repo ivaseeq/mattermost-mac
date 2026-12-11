@@ -401,3 +401,20 @@ and source licenses:
 
 This is a file-format and provenance check for the known build output, not
 Authenticode, SmartScreen, installation or GUI launch verification.
+
+### Linux X11 file chooser contract
+
+Use a private session bus with no running desktop portal to exercise the
+stub portal used by this test:
+
+```sh
+cd slint-client
+dbus-run-session -- cargo test --release --locked --offline portal_contract -- --ignored
+```
+
+This requires an installed `dbus-run-session` (Debian 12: `dbus-daemon`).
+The fixture records the OpenFile/SaveFile request and returns synthetic
+local paths or Cancel through the actual D-Bus interface. It emits the
+response before its method reply to cover the subscription race. It is not a
+native chooser UX test. Native Linux file dialogs require an X11 window and
+a functioning XDG Desktop Portal FileChooser backend in the user session.

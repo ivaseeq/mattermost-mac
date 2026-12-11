@@ -386,7 +386,7 @@ component checks. The OS credential-store test was not run.
 | Send and draft | Fresh offline tests include a controlled accepted POST with lost response, restart, read-only checks and the preserved newer draft. Debug-enabled Slint component events exercise Check delivery and separate discard confirmation. | Not a latest macOS input/assistive-technology run. |
 | Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
 | Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
-| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | An actual desktop session with Wayland/GPU, system credential store and interaction tests remains unverified. The native file chooser/Save dialogs are macOS-only. |
+| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | An actual desktop session with Wayland/GPU, system credential store and interaction tests remains unverified. The Linux X11 portal file chooser now has a D-Bus contract proof; a real desktop portal chooser is not yet verified. |
 | Windows | The package gate passed in Linux PowerShell against a synthetic x64 PE; see the Windows evidence below. Hosted Windows CI is configured but not observed. | Build and launch Postroom itself on Windows, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
 
 The Postroom package workflow now runs Rust formatting and the debug-enabled
@@ -540,3 +540,38 @@ Cancel returns no path and sends no download command. No native dialog was
 opened for this check. The test suite uses throwaway loopback transfers and
 temporary files; its interrupted and redirected transfers still do not
 publish any partial destination.
+
+### Linux X11 attachment dialogs
+
+Postroom uses the [XDG FileChooser portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)
+directly over its existing zbus dependency. It requests a modal **OpenFile**
+or **SaveFile**, with the Winit X11 window as parent, and accepts a single
+local file URI. The selector registers for the predicted
+[Request response](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html)
+before calling the portal; it checks the returned handle. Cancel is distinct
+from portal/permission or malformed response failure. There is no alternate
+external executable, GTK package dependency in Postroom, or fallback to a
+custom picker. The native macOS implementation and Windows limitation are
+unchanged.
+
+The chooser is asynchronous. A pending request blocks re-entry and new
+automatic read samples for its duration. Application logout immediately
+invalidates a result; a new navigation intent or selection revision (even
+A→B→A) invalidates the previous route, and Save checks the attachment still
+belongs to the visible conversation before it dispatches. The existing
+download engine still never overwrites or publishes partial data.
+
+A Debian 12 Linux/amd64 build passed 58 ordinary workspace tests, including
+local-path validation, invalidated chooser/route gating and the existing
+no-clobber tests. A separate private-session D-Bus test passed with a mock
+portal sending its response before its method reply; it checked X11
+parent, OpenFile, sanitized SaveFile title hint, a selected Save path, and
+Cancel. The new package passed extraction and an isolated Xvfb startup
+check. The macOS workspace also passed its 55 ordinary tests. CI runs the
+D-Bus contract before packaging; hosted CI is unobserved.
+
+These are not results from operating an actual user desktop chooser. Native
+Wayland parent export, real desktop portal UI and keyboard/AT follow-up,
+Flatpak document-portal write behavior, and Windows file dialogs are not
+verified or supported by this adapter. Linux portal failures report an
+unavailable chooser instead of silently assuming the user cancelled.

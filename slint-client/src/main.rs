@@ -1,5 +1,7 @@
 mod controller;
 mod draft_io;
+#[cfg(target_os = "linux")]
+mod file_portal;
 mod media;
 mod notifications;
 mod post_actions;
@@ -35,6 +37,8 @@ struct Addons {
 #[derive(Default)]
 struct UiState {
     view: Snapshot,
+    #[cfg(target_os = "linux")]
+    file_dialog: file_portal::DialogGate,
     edit: u64,
     pending: HashMap<Destination, Draft>,
     positions: HashMap<String, f32>,
@@ -219,6 +223,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
     });
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    #[cfg(target_os = "linux")]
+    file_portal::wire(
+        &ui,
+        &state,
+        &commands,
+        &visibility,
+        &navigation,
+        runtime.handle().clone(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    wire_files(&ui, &state, &commands, &visibility);
     let (notification_events, notification_receiver) = mpsc::channel(32);
     let alerts = notifications::wire(
         &ui,
@@ -430,7 +445,11 @@ fn wire_callbacks(
         let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
         move || {
             *visibility.lock().unwrap() = None;
-            let _ = commands.send(Command::SignOut(state.lock().unwrap().view.epoch));
+            #[allow(unused_mut)]
+            let mut current = state.lock().unwrap();
+            #[cfg(target_os = "linux")]
+            current.file_dialog.invalidate();
+            let _ = commands.send(Command::SignOut(current.view.epoch));
         }
     });
     ui.on_save_reading_position({
@@ -467,9 +486,9 @@ fn wire_callbacks(
         let state = state.clone();
         move |address| state.lock().unwrap().recall_anchor(address.as_str())
     });
-    wire_files(ui, state, commands, visibility);
 }
 
+#[cfg(not(target_os = "linux"))]
 fn wire_files(ui: &Postroom, state: &Ui, commands: &Sender, visibility: &Visibility) {
     ui.on_attach_file({
         let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
@@ -553,6 +572,11 @@ fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
         let mut visible = visibility.lock().unwrap();
         let state = state.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        if state.file_dialog.is_open() {
+            *visible = None;
+            return;
+        }
         let eligible = weak
             .upgrade()
             .is_some_and(|ui| channel_surface_visible(&ui) && native_unobscured());

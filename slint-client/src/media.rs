@@ -1,12 +1,12 @@
 use crate::{FileRow, MediaPreview, Postroom, Ui, controller::ClientSlot};
 use mm_client::FileInfo;
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::fmt;
-use std::path::PathBuf;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+#[cfg(not(target_os = "linux"))]
+use std::{fmt, path::PathBuf};
 
 pub(crate) fn rows(files: &[FileInfo]) -> ModelRc<FileRow> {
     ModelRc::new(VecModel::from(
@@ -191,9 +191,11 @@ fn size_label(size: u64) -> String {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 pub(crate) struct DialogError;
 
+#[cfg(not(target_os = "linux"))]
 impl fmt::Display for DialogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("Couldn’t open the system file dialog.")
@@ -255,7 +257,7 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::{DialogError, PathBuf};
 
@@ -268,6 +270,7 @@ mod platform {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) use platform::{pick_file, save_file};
 
 #[cfg(test)]

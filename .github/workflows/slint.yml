@@ -96,11 +96,12 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends file libfontconfig1-dev libxkbcommon-dev libwayland-dev
+          apt-get install -y --no-install-recommends file dbus-daemon libfontconfig1-dev libxkbcommon-dev libwayland-dev
       - name: Test and build the Linux executable
         working-directory: slint-client
         run: |
           cargo test --release --locked --workspace
+          dbus-run-session -- cargo test --release --locked --offline portal_contract -- --ignored
           cargo build --release --locked --offline --bin postroom
       - name: Package and verify Linux
         run: slint-client/scripts/package-linux slint-client/target/release/postroom
