@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${MM_TEST_URL:?Load the disposable fixture environment first}"
+: "${MM_TEST_TOKEN_B:?Missing second user}"
+: "${MM_TEST_USER_A:?Missing first user}"
+: "${MM_TEST_PASSWORD_A:?Missing first login}"
+: "${MM_TEST_CHANNEL:?Missing test channel}"
+case "$MM_TEST_URL" in http://127.0.0.1:*) ;; *) echo "Expected the loopback test fixture" >&2; exit 1;; esac
+mkdir -p tmp
+tools_dir="$PWD/tmp/xcodegen-2.49.1"
+generator="$tools_dir/xcodegen/bin/xcodegen"
+if [[ ! -x "$generator" ]]; then
+    mkdir -p "$tools_dir"
+    curl --fail --silent --show-error --location --retry 3 \
+        https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip \
+        -o "$tools_dir/xcodegen.zip"
+    (cd "$tools_dir" && echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -)
+    unzip -qo "$tools_dir/xcodegen.zip" -d "$tools_dir"
+fi
+"$generator" generate --spec project.yml
+for key in MM_TEST_URL MM_TEST_TOKEN_B MM_TEST_USER_A MM_TEST_PASSWORD_A MM_TEST_CHANNEL; do
+    export "TEST_RUNNER_$key=${!key}"
+done
+xcodebuild -scheme Conversation -project MattermostMac.xcodeproj \
+    -destination 'platform=macOS' -parallel-testing-enabled NO \
+    -derivedDataPath tmp/DerivedData test

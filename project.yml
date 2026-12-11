@@ -1,0 +1,42 @@
+name: MattermostMac
+options:
+  deploymentTarget:
+    macOS: "15.0"
+packages:
+  MattermostSwift:
+    url: https://github.com/randomsnowflake/MattermostSwift.git
+    exactVersion: 0.1.0
+settings:
+  SWIFT_VERSION: "6.0"
+  CODE_SIGN_IDENTITY: "-"
+  CODE_SIGN_STYLE: Manual
+targets:
+  MattermostMac:
+    type: application
+    platform: macOS
+    sources: [Sources/MattermostMac]
+    dependencies:
+      - package: MattermostSwift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: io.github.ivaseeq.mattermost-mac
+      INFOPLIST_FILE: Packaging/Info.plist
+      PRODUCT_NAME: MattermostMac
+  ConversationUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [UITests]
+    dependencies:
+      - target: MattermostMac
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: io.github.ivaseeq.mattermost-mac.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      TEST_TARGET_NAME: MattermostMac
+schemes:
+  Conversation:
+    build:
+      targets:
+        MattermostMac: all
+        ConversationUITests: [test]
+    test:
+      targets: [ConversationUITests]
+      gatherCoverageData: false
