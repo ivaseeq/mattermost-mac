@@ -8,6 +8,8 @@ The macOS driver operated the packaged, ad hoc signed Postroom.app built from `6
 
 One run measured 668 ms between sign-in and a usable channel search, 822 ms between the peer's send and the visible thread reply, and 7 ms between reselecting the channel and observing the restored draft. These are single task observations. In the same session three samples five seconds apart showed a summed process-tree physical footprint of 181.83, 181.88 and 181.88 MiB. The process tree contained one process. Compare multiple runs on matched workloads before making a relative performance claim. [macOS footprint sampler](../../scripts/sample-app-footprint.swift)
 
+The later Apple Silicon preview archive `Postroom-0.3.0-alpha.1-macos-arm64.zip` (SHA-256 `18f15b859db7cc969fe34ea2d1d9c62e8641d9119de5ddd11a8d5029987c052f`) passed the same native workflow, including sign-out and post-sign-out Keychain verification, against an isolated custom 12.0.1 fixture seeded with a fresh channel pair. The macOS input source was Russian. The driver populated text through Accessibility, then used real Return, Escape and pointer events. It confirms one exact post, a visible peer reply, focus restoration, and a restored unsent draft. This run observed 568 ms to channel search, 747 ms to the peer reply, and 10 ms from channel selection to the restored draft. Five single-process RSS samples were 135,312 KiB each; this is not a process-tree physical-footprint measurement.
+
 ## Backend workflows on the custom server
 
 - Two accounts exchanged a channel post and thread reply. The backend verified its WebSocket invalidations, creation markers and collapsed-thread semantics. [Live integration tests](../crates/mm-client/tests/live.rs)

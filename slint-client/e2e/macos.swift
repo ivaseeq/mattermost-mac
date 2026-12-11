@@ -58,6 +58,16 @@ struct PostroomWindow {
         try await wait(names[0]) { $0.named(names, prefix: prefix) && self.isAction($0) }
     }
 
+    func roomAction(_ name: String) async throws -> AXUIElement {
+        try await wait(name) { self.isRoomAction($0, named: name) }
+    }
+
+    func isRoomAction(_ item: AXUIElement, named name: String) -> Bool {
+        // Slint's selectable list-item bridges to AXStaticText with its full
+        // label in AXValue, even when the painted text is ellipsized.
+        item.displays(name) && isAction(item)
+    }
+
     func input(_ names: [String]) async throws -> AXUIElement {
         try await wait(names[0]) { $0.isInput && $0.named(names) }
     }
@@ -378,20 +388,24 @@ struct MacOSE2E {
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
 
-        _ = try await ui.action([scenario.alternate], prefix: true)
+        _ = try await ui.roomAction(scenario.alternate)
         try await ui.fill(search, scenario.search)
         _ = try await until("the unrelated channel to leave the filtered results") {
-            ui.find({ $0.named([scenario.alternate], prefix: true) && ui.isAction($0) }) == nil ? true : nil
+            ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
         }
-        try ui.click(await ui.action([scenario.channel], prefix: true))
+        try ui.click(await ui.roomAction(scenario.channel))
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
         }
         let composer = try await ui.input(composerNames)
         try await ui.fill(composer, scenario.sent)
         try ui.key(36) // Plain Return inserts a line break.
-        _ = try await until("a line break without posting", seconds: 4) {
-            (composer.attribute(kAXValueAttribute) as String?) == scenario.sent + "\n" ? true : nil
+        _ = try await until("a line break without posting", seconds: 4) { () -> Bool? in
+            guard let value: String = composer.attribute(kAXValueAttribute) else { return nil }
+            // The native AX value setter does not promise a caret position.
+            // Require one real line break and preserve every other character.
+            let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
+            return lines.count == 2 && lines.joined() == scenario.sent ? true : nil
         }
         guard !(try await peer.posts(in: scenario.channelID)).contains(where: {
             $0.message.trimmingCharacters(in: .whitespacesAndNewlines) == scenario.sent
@@ -427,12 +441,12 @@ struct MacOSE2E {
 
         try await ui.fill(ui.input(composerNames), scenario.draft)
         try await ui.fill(ui.input(searchNames), "")
-        try ui.click(await ui.action([scenario.alternate], prefix: true))
+        try ui.click(await ui.roomAction(scenario.alternate))
         _ = try await ui.wait("alternate channel history") {
             $0.displays("The reading notes are ready. Keep follow-up questions in this channel.")
         }
         let returnStarted = ContinuousClock.now
-        try ui.click(await ui.action([scenario.channel], prefix: true))
+        try ui.click(await ui.roomAction(scenario.channel))
         _ = try await ui.wait("the restored channel draft") {
             $0.isInput && $0.named(composerNames) && ($0.attribute(kAXValueAttribute) as String?) == scenario.draft
         }
