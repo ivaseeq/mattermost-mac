@@ -301,6 +301,10 @@ export component MessageList inherits Rectangle {
     private property <bool> capture-is-complete;
     private property <int> measure-epoch;
     private property <bool> correcting;
+    private property <bool> capturing;
+    private property <bool> measured-anchor;
+    private property <float> measured-anchor-y;
+    private property <int> correction-round;
     private property <int> message-count: root.messages.length;
     private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
     private property <int> focus-epoch;
@@ -315,8 +319,7 @@ export component MessageList inherits Rectangle {
     }
 
     changed address => {
-        capture-timer.running = false;
-        root.correcting = false;
+        root.cancel-measurements();
         root.saved-offset = root.address == "" ? 0 : root.restore-position(root.address);
         root.anchor = root.address == "" ? { } : root.recall-anchor(root.address);
         root.follow-latest = root.saved-offset <= 0 && root.anchor.post-id == "";
@@ -327,20 +330,28 @@ export component MessageList inherits Rectangle {
     changed viewport-end => { if root.follow-latest { root.schedule-restore(); } }
 
     function schedule-restore() {
-        if root.message-count > 0 && !capture-timer.running {
+        if root.message-count > 0 && !capture-timer.running && !root.capturing && !root.correcting {
             restore-timer.start();
         }
+    }
+
+    function cancel-measurements() {
+        capture-timer.running = false;
+        capture-commit.running = false;
+        correction-measure.running = false;
+        correction-commit.running = false;
+        root.capturing = false;
+        root.correcting = false;
     }
 
     function consider-row(id: string, index: int, relative-top: length, row-height: length) {
         let relative-y = relative-top / 1px;
         if root.correcting && id == root.anchor.post-id && index == root.anchor.row {
-            root.correcting = false;
-            let target-y = list.content-y + (root.anchor.relative-y - relative-y) * 1px;
-            list.content-y = clamp(target-y, min(0px, list.visible-height - list.content-height), 0px);
+            root.measured-anchor = true;
+            root.measured-anchor-y = relative-y;
             return;
         }
-        if !capture-timer.running || relative-top >= list.visible-height || relative-top + row-height <= 0px {
+        if !root.capturing || relative-top >= list.visible-height || relative-top + row-height <= 0px {
             return;
         }
         let complete = relative-top >= 0px && relative-top + row-height <= list.visible-height;
@@ -367,8 +378,9 @@ export component MessageList inherits Rectangle {
                 let index = root.anchor.row;
                 if root.anchor.post-id != "" && root.messages[index].id == root.anchor.post-id {
                     root.correcting = true;
+                    root.correction-round = 0;
                     list.ensure-row-visible(index, ScrollBehavior.instant);
-                    root.measure-epoch += 1;
+                    correction-measure.start();
                 } else {
                     root.correcting = false;
                     list.content-y = clamp(-(root.saved-offset - 1) * 1px, root.viewport-end, 0px);
@@ -377,11 +389,65 @@ export component MessageList inherits Rectangle {
         }
     }
 
-    capture-timer := Timer {
-        interval: 23ms;
+    // A scrollbar jump can remount differently sized rows over more than
+    // one layout pass. Read geometry after the estimated scroll is applied,
+    // then adjust it on a later tick (not inside a row's measurement).
+    correction-measure := Timer {
+        interval: 35ms;
         running: false;
         triggered => {
             self.running = false;
+            root.measured-anchor = false;
+            root.measure-epoch += 1;
+            correction-commit.start();
+        }
+    }
+
+    correction-commit := Timer {
+        interval: 26ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.correcting { return; }
+            root.correction-round += 1;
+            if root.measured-anchor {
+                let delta = (root.anchor.relative-y - root.measured-anchor-y) * 1px;
+                if abs(delta / 1px) <= 1 || root.correction-round >= 4 {
+                    root.correcting = false;
+                } else {
+                    list.content-y = clamp(list.content-y + delta, root.viewport-end, 0px);
+                    correction-measure.start();
+                }
+            } else if root.correction-round < 4
+                && root.anchor.row >= 0
+                && root.messages[root.anchor.row].id == root.anchor.post-id {
+                list.ensure-row-visible(root.anchor.row, ScrollBehavior.instant);
+                correction-measure.start();
+            } else {
+                root.correcting = false;
+            }
+        }
+    }
+
+    capture-timer := Timer {
+        interval: 45ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.capture = { };
+            root.capture-is-complete = false;
+            root.capturing = true;
+            root.measure-epoch += 1;
+            capture-commit.start();
+        }
+    }
+
+    capture-commit := Timer {
+        interval: 26ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.capturing = false;
             if root.address != "" && root.capture.post-id != "" {
                 root.anchor = root.capture;
                 root.remember-anchor(root.address, root.anchor);
@@ -409,7 +475,7 @@ export component MessageList inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
         scrolled => {
             restore-timer.running = false;
-            root.correcting = false;
+            root.cancel-measurements();
             root.follow-latest = root.at-latest;
             root.saved-offset = root.follow-latest ? 0 : 1 - self.content-y / 1px;
             if root.address != "" {
@@ -419,10 +485,7 @@ export component MessageList inherits Rectangle {
                     root.anchor = { };
                     root.remember-anchor(root.address, root.anchor);
                 } else {
-                    root.capture = { };
-                    root.capture-is-complete = false;
-                    if capture-timer.running { capture-timer.restart(); } else { capture-timer.start(); }
-                    root.measure-epoch += 1;
+                    capture-timer.start();
                 }
             }
         }

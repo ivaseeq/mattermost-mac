@@ -207,3 +207,35 @@ requiring anonymous Dynamic Client Registration. Keep the callback separate
 from the official application's `mattermost://` association and verify which
 registered redirects the target server accepts. Test user cancellation, wrong
 state/code, token expiry, and sign-out before making a compatibility claim.
+
+### Long mixed-height timeline and stable reading anchor
+
+On Apple M5 / macOS 27.0.1, the packaged client ran against two synthetic
+channels with 120 mixed-height messages apiece on the same disposable
+Mattermost workspace. The Accessibility driver samples from a room activation
+to a visible marker in that room at 15 ms intervals. In one matched
+before/after launch using the same fixture, first dense entry was 159/161 ms;
+eight warm alternations had medians 125/130 ms (ranges 106–249 / 101–413 ms).
+Other baseline launches produced occasional larger outliers, including 774 ms.
+These are small end-to-end samples including the fixture route and observer,
+not evidence that one build is faster or slower.
+
+The baseline reproduced a user-facing position error after a scrollbar jump:
+visible marker `PERF COAST 108` was replaced by `PERF COAST 104` when
+returning to the same room with no new message. The fixed bundle retained
+108 at **0 pt measured displacement** when returning and when a peer append
+rolled the page. The test separately found that peer post at the live end.
+The fix takes measurements after the virtualized
+[Slint ListView](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/listview/)
+has applied the estimated jump, then adjusts on a later tick with at most
+four passes. It retains a stable post rather than a guessed index or pixel
+scroll offset across mixed heights. This follows the orientation principle
+in [Apple's scroll-view guidance](https://developer.apple.com/design/human-interface-guidelines/scroll-views).
+It does not change page size, message search or notification behavior.
+
+The pinned server test also returned **60 of 121** messages for Postroom's
+latest-page size. Loading older pages through ordinary scrolling remains a
+separate gap. Implement cursor-based `before` pagination only with bounded
+loaded history, deduplication, deletion/membership handling and an anchor
+invariant at every prepend. No full-history or cross-client performance
+claim follows from this scenario. [Reproduce](../e2e/README.md#long-mixed-height-conversations).
