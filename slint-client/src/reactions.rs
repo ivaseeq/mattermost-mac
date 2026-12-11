@@ -46,7 +46,7 @@ pub(crate) fn wire_reactions(
     ui: &Postroom,
     runtime: Handle,
     current_client: impl Fn() -> Option<(Client, u64)> + 'static,
-) -> Reactions {
+) -> Rc<Reactions> {
     let state = Rc::new(RefCell::new(State {
         current_client: Box::new(current_client),
         epoch: None,
@@ -147,10 +147,10 @@ pub(crate) fn wire_reactions(
         }
     });
 
-    Reactions {
+    Rc::new(Reactions {
         state,
         ui: ui.as_weak(),
-    }
+    })
 }
 
 impl Reactions {
