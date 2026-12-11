@@ -5,12 +5,12 @@ import Testing
 
 struct RecentMentionsTests {
     @Test func profileUsesPersonalKeysAndFirstNamePreference() throws {
-        let data = Data(#"{"username":"linden","first_name":"Lin","notify_props":{"mention_keys":"lindy, @all, @channel, @here, @linden-alt","first_name":"true","channel":"true"}}"#.utf8)
+        let data = Data(#"{"username":"linden","first_name":"Lin","notify_props":{"mention_keys":"lindy, @all, @channel, @here, @linden-alt, @linden","first_name":"true","channel":"true"}}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        #expect(try decoder.decode(RecentMentionProfile.self, from: data).terms == "@linden lindy @linden-alt Lin")
-        #expect(RecentMentionProfile(username: "linden", firstName: "Lin", notifyProps: ["first_name": "false"]).terms == "@linden")
-        #expect(RecentMentionProfile(username: "linden", firstName: nil, notifyProps: nil).terms == "@linden")
+        #expect(try decoder.decode(RecentMentionProfile.self, from: data).terms == #""lindy" "@linden-alt" "@linden" "Lin""#)
+        #expect(RecentMentionProfile(username: "linden", firstName: "Lin", notifyProps: ["first_name": "false"]).terms == #""@linden""#)
+        #expect(RecentMentionProfile(username: "linden", firstName: nil, notifyProps: nil).terms == #""@linden""#)
     }
 }
 
@@ -41,6 +41,7 @@ struct RecentMentionsLiveTests {
         let marker = "mentions-" + UUID().uuidString.lowercased()
         let hidden = try await b.createChannel(teamID: team, name: marker, displayName: marker, type: "P")
         var created: [String] = []
+        var archived = false
         do {
             let root = try await b.sendPost(channelID: channel, message: "@\(me.username) \(marker)")
             created.append(root.id)
@@ -59,16 +60,25 @@ struct RecentMentionsLiveTests {
             #expect(!mine.order.contains(privatePost.id) && !mine.order.contains(broadcast.id))
             let theirs = try await peerSearch.recentMentions(terms: peerTerms, page: 0, perPage: 100)
             #expect(Set(theirs.order).isDisjoint(with: created))
+            #expect(try await a.recentMentionChannel(hidden.id) == .inaccessible)
+            _ = try await b.addChannelMember(channelID: hidden.id, userID: me.id)
+            _ = try await b.deleteChannel(id: hidden.id)
+            archived = true
+            let withArchived = try await workspace.postSender.recentMentions(terms: terms, page: 0, perPage: 20)
+            #expect(withArchived.order.contains(privatePost.id))
+            #expect(try await a.recentMentionChannel(hidden.id) == .archived(Room(hidden)))
             await workspace.reloadDirectory()
             #expect(await workspace.openPost(root.id))
             #expect(workspace.channelID == channel && workspace.threadID == nil && workspace.highlightedID == root.id)
             #expect(await workspace.openPost(reply.id))
             #expect(workspace.channelID == channel && workspace.threadID == root.id && workspace.highlightedID == reply.id)
         } catch {
+            if archived { _ = try? await a.restoreChannel(id: hidden.id) }
             for id in created.reversed() { _ = try? await b.deletePost(id: id) }
             _ = try? await b.deleteChannel(id: hidden.id)
             throw error
         }
+        if archived { _ = try await a.restoreChannel(id: hidden.id) }
         for id in created.reversed() { _ = try await b.deletePost(id: id) }
         _ = try await b.deleteChannel(id: hidden.id)
     }

@@ -7,15 +7,19 @@ struct RecentMentionProfile: Decodable {
     let notifyProps: [String: String]?
 
     var terms: String {
-        let custom = (notifyProps?["mention_keys"] ?? "").split(separator: ",").map {
+        var keys = (notifyProps?["mention_keys"] ?? "").split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        var keys = ["@" + username] + custom
         if notifyProps?["first_name"] == "true", let firstName {
             keys.append(firstName)
         }
-        return keys.filter { !$0.isEmpty && !["@all", "@channel", "@here"].contains($0.lowercased()) }
-            .joined(separator: " ")
+        let usernameKey = "@" + username
+        if !keys.contains(usernameKey) { keys.append(usernameKey) }
+        let broadcasts = ["@all", "@channel", "@here"]
+        return keys.filter { !broadcasts.contains($0.lowercased()) }
+            .joined(separator: " ").split(separator: " ")
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { "\"\($0)\"" }.joined(separator: " ")
     }
 }
 
@@ -32,7 +36,7 @@ extension PostSender {
             let page: Int
             let perPage: Int
             let isOrSearch = true
-            let includeDeletedChannels = false
+            let includeDeletedChannels = true
         }
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -57,6 +61,33 @@ extension PostSender {
     }
 }
 
+enum RecentMentionChannel: Equatable {
+    case active(Room)
+    case archived(Room)
+    case inaccessible
+
+    var room: Room? {
+        switch self {
+        case .active(let room), .archived(let room): room
+        case .inaccessible: nil
+        }
+    }
+}
+
+extension MattermostClient {
+    func recentMentionChannel(_ id: String) async throws -> RecentMentionChannel {
+        do {
+            let channel = try await channel(id: id)
+            let room = Room(channel)
+            // Channel metadata can be available to administrators without a matching membership.
+            _ = try await channelMember(channelID: id)
+            return channel.isDeleted ? .archived(room) : .active(room)
+        } catch MattermostError.httpStatus(code: let code, message: _) where code == 403 || code == 404 {
+            return .inaccessible
+        }
+    }
+}
+
 struct RecentMentionsButton: View {
     @ObservedObject var workspace: Workspace
     @State private var showing = false
@@ -76,6 +107,7 @@ private struct RecentMentionsPanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var terms: String?
     @State private var rows: [Message] = []
+    @State private var channelAccess: [String: RecentMentionChannel] = [:]
     @State private var visibleCount = 40
     @State private var nextPage = 0
     @State private var hasMore = false
@@ -84,7 +116,7 @@ private struct RecentMentionsPanel: View {
     @State private var attempt = 0
     @State private var opening: Message?
     @State private var openFailed = false
-    private let pageSize = 100
+    private let pageSize = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -93,25 +125,21 @@ private struct RecentMentionsPanel: View {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            let visible = rows.filter { !workspace.revoked.contains($0.channel) }
+            let visible = rows.filter { post in
+                if case .archived = channelAccess[post.channel] { return true }
+                return !workspace.revoked.contains(post.channel) && channelAccess[post.channel] != .inaccessible
+            }
             if !visible.isEmpty {
                 List(visible.prefix(visibleCount)) { post in
-                    Button {
-                        openFailed = false
-                        opening = post
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(workspace.names[post.user] ?? "Message").fontWeight(.semibold)
-                                if let room = workspace.rooms.first(where: { $0.id == post.channel }) {
-                                    Text(workspace.title(room)).lineLimit(1)
-                                }
-                                Spacer()
-                                Text(post.date, format: .dateTime.month().day().hour().minute())
-                            }.font(.caption)
-                            Text(post.body.isEmpty ? "Attachment" : post.body).lineLimit(3)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(opening != nil).help("Open original message")
+                    if case .archived = channelAccess[post.channel] {
+                        mentionRow(post)
+                    } else {
+                        Button {
+                            openFailed = false
+                            opening = post
+                        } label: { mentionRow(post) }
+                        .buttonStyle(.plain).disabled(opening != nil).help("Open original message")
+                    }
                 }
             } else if !loading, !loadFailed {
                 ContentUnavailableView("No recent mentions", systemImage: "at")
@@ -139,6 +167,23 @@ private struct RecentMentionsPanel: View {
         }
     }
 
+    private func mentionRow(_ post: Message) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(workspace.names[post.user] ?? "Message").fontWeight(.semibold)
+                if let room = workspace.rooms.first(where: { $0.id == post.channel }) ?? channelAccess[post.channel]?.room {
+                    Text(workspace.title(room)).lineLimit(1)
+                }
+                Spacer()
+                Text(post.date, format: .dateTime.month().day().hour().minute())
+            }.font(.caption)
+            Text(post.body.isEmpty ? "Attachment" : post.body).lineLimit(3)
+            if case .archived = channelAccess[post.channel] {
+                Text("Archived channel · Preview only").font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+
     private func loadAgain() {
         loading = true
         loadFailed = false
@@ -155,19 +200,30 @@ private struct RecentMentionsPanel: View {
             guard !query.isEmpty else { loading = false; return }
             let result = try await workspace.postSender.recentMentions(terms: query, page: nextPage, perPage: pageSize)
             guard workspace.active, !Task.isCancelled else { return }
-            terms = query
             let existing = Set(rows.map(\.id))
-            let visible = result.orderedPosts.map(Message.init).filter {
-                !$0.deleted && !workspace.revoked.contains($0.channel) && !existing.contains($0.id)
+            let posts = result.orderedPosts.map(Message.init).filter { !$0.deleted && !existing.contains($0.id) }
+            let unknownChannels = Set(posts.map(\.channel)).subtracting(workspace.rooms.map(\.id))
+            let client = workspace.client
+            let checked = try await withThrowingTaskGroup(of: (String, RecentMentionChannel).self) { group in
+                for id in unknownChannels {
+                    group.addTask { (id, try await client.recentMentionChannel(id)) }
+                }
+                var checked: [String: RecentMentionChannel] = [:]
+                for try await (id, access) in group { checked[id] = access }
+                return checked
             }
+            guard workspace.active, !Task.isCancelled else { return }
+            terms = query
+            channelAccess.merge(checked) { _, current in current }
             if nextPage > 0 { visibleCount = rows.count + 40 }
-            rows.append(contentsOf: visible)
-            // The PostgreSQL search returns up to 100 rows regardless of per_page.
-            hasMore = (result.order.count >= pageSize && !visible.isEmpty) ||
+            let accessible = posts.filter { channelAccess[$0.channel] != .inaccessible }
+            rows.append(contentsOf: accessible)
+            // PostgreSQL may return up to 100 rows even when requesting 20.
+            hasMore = (result.order.count >= pageSize && !posts.isEmpty) ||
                 !(result.nextPostId ?? "").isEmpty
             nextPage += 1
             loading = false
-            await workspace.resolve(visible.map(\.user))
+            await workspace.resolve(accessible.map(\.user))
         } catch {
             guard workspace.active, !Task.isCancelled else { return }
             if case MattermostError.httpStatus(code: 401, message: _) = error { workspace.handle(error) }
