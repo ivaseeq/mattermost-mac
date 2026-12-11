@@ -243,7 +243,10 @@ mod tests {
         let mut state = open(base.path());
         let send = fixture_send("fixture-submit-one", Some("fixture-thread"));
         let root = send.root_id.as_deref();
-        assert_eq!(state.pending_sends().unwrap(), [send.clone()]);
+        assert_eq!(
+            state.pending_sends().unwrap().as_slice(),
+            std::slice::from_ref(&send)
+        );
         assert_eq!(
             state.pending_send(&send.channel_id, root).unwrap(),
             Some(send.clone())
@@ -293,7 +296,10 @@ mod tests {
         ] {
             assert!(state.confirm_send(wrong).unwrap().is_none());
         }
-        assert_eq!(state.pending_sends().unwrap(), [send.clone()]);
+        assert_eq!(
+            state.pending_sends().unwrap().as_slice(),
+            std::slice::from_ref(&send)
+        );
 
         let completed = state.confirm_send(proof(&send)).unwrap().unwrap();
         assert!(completed.draft_cleared);
@@ -410,7 +416,10 @@ mod tests {
         // Reopening after an expiry leaves local state alone.
         let resumed = open(base.path());
         assert_eq!(resumed.draft(&send.channel_id, None), "First account");
-        assert_eq!(resumed.pending_sends().unwrap(), [send.clone()]);
+        assert_eq!(
+            resumed.pending_sends().unwrap().as_slice(),
+            std::slice::from_ref(&send)
+        );
 
         selected.erase_account().unwrap();
         selected.erase_account().unwrap();
@@ -420,8 +429,14 @@ mod tests {
             other.draft(&send.channel_id, None),
             "Different installation"
         );
-        assert_eq!(peer.pending_sends().unwrap(), [send.clone()]);
-        assert_eq!(other.pending_sends().unwrap(), [send.clone()]);
+        assert_eq!(
+            peer.pending_sends().unwrap().as_slice(),
+            std::slice::from_ref(&send)
+        );
+        assert_eq!(
+            other.pending_sends().unwrap().as_slice(),
+            std::slice::from_ref(&send)
+        );
 
         let mut fresh = open(base.path());
         assert!(fresh.draft(&send.channel_id, None).is_empty());
