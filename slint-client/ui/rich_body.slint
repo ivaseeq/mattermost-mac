@@ -1,3 +1,36 @@
+import { Paper } from "theme.slint";
+
 export global PostLinks {
     callback open(string);
+}
+
+export struct BodyBlock {
+    text: styled-text,
+    source: string,
+    code: bool,
+}
+
+export component RichBody inherits VerticalLayout {
+    in property <[BodyBlock]> blocks;
+    spacing: 6px;
+
+    for block in root.blocks : Rectangle {
+        border-radius: 5px;
+        background: block.code ? Paper.soft : transparent;
+
+        VerticalLayout {
+            padding: block.code ? 8px : 0px;
+            StyledText {
+                text: block.text;
+                default-font-size: block.code ? 13px : 14px;
+                default-font-family: block.code ? "Menlo" : "";
+                default-color: Paper.ink;
+                link-color: Paper.focus;
+                selectable: true;
+                accessible-role: text;
+                accessible-label: block.source;
+                link-clicked(link) => { PostLinks.open(link); }
+            }
+        }
+    }
 }

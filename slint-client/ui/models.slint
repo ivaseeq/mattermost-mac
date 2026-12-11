@@ -1,3 +1,4 @@
+import { BodyBlock } from "rich_body.slint";
 import { FileRow } from "media.slint";
 
 export struct RoomRow {
@@ -12,7 +13,7 @@ export struct PostRow {
     id: string,
     author: string,
     body: string,
-    formatted: styled-text,
+    formatted: [BodyBlock],
     files: [FileRow],
     time: string,
     initials: string,

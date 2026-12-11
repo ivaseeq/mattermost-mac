@@ -7,9 +7,9 @@ import { RoomRow, TeamRow, PostRow, ReadingAnchor } from "models.slint";
 import { PostActions, PostActionsPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow } from "media.slint";
-import { PostLinks } from "rich_body.slint";
+import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, PostLinks }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, BodyBlock, PostLinks }
 
 component SendRecovery inherits VerticalLayout {
     in property <bool> active;

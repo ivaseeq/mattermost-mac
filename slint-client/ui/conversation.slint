@@ -3,7 +3,7 @@ import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
 import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
-import { PostLinks } from "rich_body.slint";
+import { RichBody } from "rich_body.slint";
 import { PostReactions, Reactions, ReactionState } from "reactions.slint";
 import { FileRow, FileList, AttachFileButton } from "media.slint";
 
@@ -238,15 +238,8 @@ export component MessageItem inherits Rectangle {
                 }
             }
 
-            if root.message.body != "" : StyledText {
-                text: root.message.formatted;
-                default-font-size: 14px;
-                default-color: Paper.ink;
-                link-color: Paper.focus;
-                selectable: true;
-                accessible-role: text;
-                accessible-label: root.message.body;
-                link-clicked(link) => { PostLinks.open(link); }
+            if root.message.body != "" : RichBody {
+                blocks: root.message.formatted;
             }
             if root.message.files.length > 0 : FileList {
                 files: root.message.files;
