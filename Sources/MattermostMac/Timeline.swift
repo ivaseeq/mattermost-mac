@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 
 enum MessageAction {
-    case thread, edit, delete, react, pin, download(String), copyLink
+    case thread, edit, delete, react, pin, save(Bool), download(String), copyLink, markUnread
 }
 
 struct MessageRow: View {
     let message: Message
     let author: String
     let width: CGFloat
+    let saved: Bool?
     let own: Bool
     let previews: AttachmentPreviews?
     let formatter: MessageFormatter?
@@ -33,6 +34,7 @@ struct MessageRow: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         .help(message.date.formatted())
                     if message.pinned == true { Image(systemName: "pin.fill").font(.caption).accessibilityLabel("Pinned in channel") }
+                    if saved == true { Image(systemName: "bookmark.fill").font(.caption).accessibilityLabel("Saved for later") }
                     if message.edited { Text("edited").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     if width >= 340 {
@@ -45,7 +47,10 @@ struct MessageRow: View {
                         Button("Open Thread") { action(.thread) }
                         Button("React…") { action(.react) }
                         Button(message.pinned == true ? "Unpin from Channel" : "Pin to Channel") { action(.pin) }
+                        Button(saved == true ? "Remove from Saved Messages" : "Save for Later") { action(.save(saved != true)) }
+                            .disabled(saved == nil)
                         Button("Copy Link") { action(.copyLink) }
+                        Button("Mark as Unread") { action(.markUnread) }
                         if own {
                             Divider()
                             Button("Edit Message…") { action(.edit) }
@@ -53,6 +58,7 @@ struct MessageRow: View {
                         }
                     } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Message actions")
+                    .accessibilityIdentifier("message-actions-" + message.id)
                 }
                 if !message.body.isEmpty {
                     MessageBody(bodyText: message.body, formatter: formatter)
@@ -74,6 +80,7 @@ struct MessageRow: View {
         .padding(.horizontal, 16).padding(.vertical, 7)
         .frame(width: max(1, width), alignment: .leading)
         .accessibilityElement(children: .contain)
+        .accessibilityAction(named: Text("Mark as Unread")) { action(.markUnread) }
     }
 }
 
@@ -130,6 +137,7 @@ struct Timeline: NSViewRepresentable {
     var formatter: MessageFormatter? = nil
     var positions: ReadingPositions? = nil
     var jumpToLatest = 0
+    var savedIDs: Set<String>? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -209,7 +217,7 @@ struct Timeline: NSViewRepresentable {
             guard input.rows.indices.contains(row) else { return nil }
             let message = input.rows[row]
             let author = input.names[message.user] ?? String(message.user.prefix(8))
-            let view = MessageRow(message: message, author: author, width: tableColumn?.width ?? tableView.bounds.width, own: input.currentUser == message.user,
+            let view = MessageRow(message: message, author: author, width: tableColumn?.width ?? tableView.bounds.width, saved: input.savedIDs?.contains(message.id), own: input.currentUser == message.user,
                                   previews: input.previews, formatter: input.formatter) { [weak self] in
                 self?.input.action(message, $0)
             }
@@ -276,6 +284,7 @@ struct Timeline: NSViewRepresentable {
                 let row = input.rows[i]
                 guard let old = oldByID[row.id] else { return false }
                 return old != row || previous.names[row.user] != input.names[row.user]
+                    || previous.savedIDs?.contains(row.id) != input.savedIDs?.contains(row.id)
             })
             if !changed.isEmpty {
                 table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
@@ -289,7 +298,7 @@ struct Timeline: NSViewRepresentable {
             let replacing = !installed || input.channel != value.channel
             let jump = input.highlighted != value.highlighted || replacing
             let latest = input.jumpToLatest != value.jumpToLatest
-            let changed = replacing || input.rows != value.rows || input.names != value.names
+            let changed = replacing || input.rows != value.rows || input.names != value.names || input.savedIDs != value.savedIDs
             guard changed || jump || latest else { input = value; return }
             let wasBottom = isAtBottom
             let anchor = replacing ? value.positions?.channels[value.channel] : currentAnchor()

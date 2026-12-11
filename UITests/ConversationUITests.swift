@@ -80,7 +80,9 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(confirmed, "The second user should see the post sent through the composer")
 
         let inbound = "Live reply \(nonce)"
-        _ = try await request("posts", body: ["channel_id": channel, "message": inbound])
+        let inboundPost = try await request("posts", body: ["channel_id": channel, "message": inbound])
+        let inboundID = try XCTUnwrap(inboundPost["id"] as? String)
+        let inboundCreated = try XCTUnwrap(inboundPost["create_at"] as? Int64)
         let liveRow = app.staticTexts[inbound].firstMatch
         XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "WebSocket delivery to the open window")
 
@@ -98,9 +100,48 @@ final class ConversationUITests: XCTestCase {
         writer.click()
         let draft = "Draft \(nonce)"
         writer.typeText(draft)
+
+        let me = try await request("users/me", tokenKey: "MM_TEST_TOKEN_A")
+        let userID = try XCTUnwrap(me["id"] as? String)
+        let actions = app.descendants(matching: .any).matching(identifier: "message-actions-" + inboundID).firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.click()
+        app.menuItems["Mark as Unread"].click()
+
+        let memberPath = "channels/\(channel)/members/" + userID
+        func lastViewed() async throws -> Int64 {
+            let member = try await request(memberPath, tokenKey: "MM_TEST_TOKEN_A")
+            return try XCTUnwrap(member["last_viewed_at"] as? Int64)
+        }
+        var marker: Int64?
+        for _ in 0..<40 {
+            marker = try await lastViewed()
+            if marker == inboundCreated - 1 { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertEqual(marker, inboundCreated - 1, "Mattermost moved the read marker before the selected post")
+        let markedCount = try await unreadCount(in: channel)
+        XCTAssertEqual(markedCount, 2)
+        app.radioButtons["Unread"].click()
+        XCTAssertTrue(room.exists, "The marked conversation appears in the unread sidebar")
+        XCTAssertFalse(app.staticTexts["Current conversation"].exists)
+
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts[inbound].firstMatch.waitForExistence(timeout: 20))
         XCTAssertEqual(app.textViews["Channel message"].value as? String, draft)
+        try await Task.sleep(for: .seconds(1))
+        let restoredMarker = try await lastViewed()
+        XCTAssertEqual(restoredMarker, marker, "Restoring the open conversation must preserve the explicit marker")
+        let restoredCount = try await unreadCount(in: channel)
+        XCTAssertEqual(restoredCount, markedCount)
+
+        let channelInfo = try await request("channels/" + channel)
+        let teamID = try XCTUnwrap(channelInfo["team_id"] as? String)
+        let otherChannel = try await request("teams/\(teamID)/channels/name/off-topic")
+        let otherID = try XCTUnwrap(otherChannel["id"] as? String)
+        app.descendants(matching: .any).matching(identifier: "room-" + otherID).firstMatch.click()
+        room.click()
+        try await waitUntilRead(channel)
     }
 }

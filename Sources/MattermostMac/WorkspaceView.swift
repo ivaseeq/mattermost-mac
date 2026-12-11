@@ -4,10 +4,13 @@ import MattermostSwift
 
 enum Panel: Identifiable {
     case search, switcher, people, link
+    case browseChannels(Team), createChannel(Team)
     case edit(Message), react(Message), delete(Message), pins(Room)
 
     var id: String {
         switch self {
+        case .browseChannels(let team): "browse-" + team.id
+        case .createChannel(let team): "create-" + team.id
         case .search: "search"
         case .switcher: "switch"
         case .people: "people"
@@ -34,12 +37,26 @@ struct WorkspaceView: View {
                     ForEach(workspace.teams) { team in Text(team.title).tag(team.id) }
                 }.labelsHidden().accessibilityLabel("Team").padding()
                 Divider()
+                ThreadInboxButton(workspace: workspace)
+                SavedMessagesButton(workspace: workspace)
+                RecentMentionsButton(workspace: workspace)
                 Picker("Conversations", selection: $unreadOnly) {
                     Text("All").tag(false)
                     Text("Unread").tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Conversation filter")
                 .padding(.horizontal, 10).padding(.vertical, 6)
+                if let team = workspace.teams.first(where: { $0.id == workspace.teamID }) {
+                    HStack {
+                        Button { panel = .browseChannels(team) } label: {
+                            Label("Browse Channels", systemImage: "rectangle.stack")
+                        }.accessibilityIdentifier("browse-channels")
+                        Spacer()
+                        Button { panel = .createChannel(team) } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("Create Channel").help("Create channel")
+                            .accessibilityIdentifier("create-channel")
+                    }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.vertical, 4)
+                }
                 SidebarConversations(workspace: workspace, unreadOnly: unreadOnly)
                 Divider()
                 Menu {
@@ -87,7 +104,7 @@ struct WorkspaceView: View {
                                      onBottom: { bottom in
                                          workspace.atBottom = bottom
                                          workspace.scheduleReceipt()
-                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: workspace.positions, jumpToLatest: jumpToLatest)
+                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: workspace.positions, jumpToLatest: jumpToLatest, savedIDs: workspace.savedPostIDs)
                                 .overlay(alignment: .bottomTrailing) {
                                     if !workspace.atBottom {
                                         Button { jumpToLatest += 1 } label: {
@@ -101,20 +118,8 @@ struct WorkspaceView: View {
                         Composer(workspace: workspace, channel: room.id, root: nil).id(room.id)
                     }.frame(minWidth: 280, maxWidth: .infinity)
                     if let root = workspace.threadID {
-                        VStack(spacing: 0) {
-                            HStack {
-                                Text("Thread").font(.headline)
-                                Spacer()
-                                Button { workspace.closeThread() } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Close thread").keyboardShortcut(.cancelAction)
-                            }.padding()
-                            Divider()
-                            Timeline(channel: root, rows: workspace.thread.filter { !$0.deleted },
-                                     names: workspace.names, currentUser: workspace.account.userID,
-                                     highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
-                                     previews: workspace.previews, formatter: workspace.formatter)
-                            Composer(workspace: workspace, channel: room.id, root: root).id(root)
-                        }.frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
+                        ThreadConversationPane(workspace: workspace, channel: room.id, root: root, action: act)
+                            .id(root).frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
                     }
                 }
                 .navigationTitle(workspace.title(room))
@@ -157,10 +162,12 @@ struct WorkspaceView: View {
     func act(_ message: Message, _ action: MessageAction) {
         switch action {
         case .thread: Task { await workspace.openThread(message.threadID) }
+        case .save(let saved): Task { await workspace.setSaved(message.id, saved: saved) }
         case .pin: Task { await workspace.setPinned(message, pinned: message.pinned != true) }
         case .edit: panel = .edit(message)
         case .delete: panel = .delete(message)
         case .react: panel = .react(message)
+        case .markUnread: Task { await workspace.markUnread(from: message) }
         case .copyLink:
             if let team = workspace.teams.first(where: { $0.id == workspace.teamID }) {
                 let url = workspace.account.server.appending(path: team.name + "/pl/" + message.id)

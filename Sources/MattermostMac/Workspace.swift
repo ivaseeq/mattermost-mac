@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MattermostSwift
 import SwiftUI
 import UserNotifications
@@ -13,6 +14,9 @@ final class Workspace: ObservableObject {
     let store: LocalStore
     private let snapshotQueue = DispatchQueue(label: "MattermostMac.cache", qos: .utility)
     private let recentHistory = NSCache<NSString, HistorySnapshot>()
+    @Published var savedPostIDs: Set<String>?
+    var savingPosts = Set<String>()
+    var savedRefreshID = UUID()
     let postSender: PostSender
     let transport: URLSession
     let sidebarAPI: SidebarAPI
@@ -26,6 +30,8 @@ final class Workspace: ObservableObject {
     @Published var channelID: String?
     @Published var messages: [Message] = []
     @Published var threadID: String?
+    @Published var followsOpenThread: Bool?
+    let threadInboxChanged = PassthroughSubject<Void, Never>()
     @Published var thread: [Message] = []
     @Published var names: [String: String] = [:]
     @Published var unread: [String: Int] = [:]
@@ -55,10 +61,14 @@ final class Workspace: ObservableObject {
     private var directoryNeedsRefresh = false
     private var unreadRequest: [String: UUID] = [:]
     private var generation = UUID()
+    private(set) var navigationIntent = UUID()
     private var activationTask: Task<Void, Never>?
     private var sidebarTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var receiptTask: Task<Void, Never>?
+    private var receiptsInFlight: [String: Task<Void, Never>] = [:]
+    private var markingUnread = Set<String>()
+    private var manuallyUnread: Set<String>
     private(set) var active = true
     @Published var outbox: [String: OutgoingPost] = [:]
     var room: Room? { rooms.first { $0.id == channelID } }
@@ -79,6 +89,7 @@ final class Workspace: ObservableObject {
         teams = store.load([Team].self, key: "teams") ?? []
         rooms = store.load([Room].self, key: "rooms") ?? []
         names = store.load([String: String].self, key: "names") ?? [:]
+        manuallyUnread = store.load(Set<String>.self, key: "manually-unread") ?? []
         drafts = store.load([String: String].self, key: "drafts") ?? [:]
         teamID = store.load(String.self, key: "team") ?? teams.first?.id ?? ""
         channelID = store.load(String.self, key: "channel")
@@ -113,8 +124,9 @@ final class Workspace: ObservableObject {
     func start() async {
         guard liveTask == nil else { return }
         liveTask = Task { [weak self] in await self?.listen() }
+        let intent = navigationIntent
         await reloadDirectory()
-        if let channel = channelID ?? visibleRooms.first?.id { await select(channel) }
+        if isCurrentNavigation(intent), let channel = channelID ?? visibleRooms.first?.id { await select(channel, intent: intent) }
     }
 
     func stop() {
@@ -188,6 +200,10 @@ final class Workspace: ObservableObject {
             revoked.formUnion(removed)
             revoked.subtract(joined)
             if !removed.isEmpty { flushSnapshots() }
+            if !manuallyUnread.isDisjoint(with: removed) {
+                manuallyUnread.subtract(removed)
+                save(manuallyUnread, "manually-unread")
+            }
             for id in removed {
                 positions.channels.removeValue(forKey: id)
                 recentHistory.removeObject(forKey: id as NSString)
@@ -207,7 +223,7 @@ final class Workspace: ObservableObject {
                 channelID = nil
                 try store.remove("channel")
                 messages = []
-                closeThread()
+                clearThread()
             }
             save(teams, "teams")
             save(rooms, "rooms")
@@ -259,22 +275,50 @@ final class Workspace: ObservableObject {
     }
 
     func refreshUnread(_ id: String) async {
-        guard active, !Task.isCancelled, !revoked.contains(id) else { return }
+        guard active, !Task.isCancelled, !revoked.contains(id), !markingUnread.contains(id) else { return }
         let request = UUID()
         unreadRequest[id] = request
         do {
             let count = try await client.channelUnread(channelID: id)
             guard active, unreadRequest[id] == request, !revoked.contains(id) else { return }
-            unread[id] = unreadRules[id] == "mention" ? count.mentionCount : max(count.msgCount, count.mentionCount)
+            let total = max(count.msgCount, count.mentionCount)
+            if total == 0, manuallyUnread.remove(id) != nil { save(manuallyUnread, "manually-unread") }
+            unread[id] = unreadRules[id] == "mention" && !manuallyUnread.contains(id) ? count.mentionCount : total
         } catch { if !revoked.contains(id) { handle(error) } }
     }
 
+    @discardableResult
+    func beginNavigation() -> UUID {
+        navigationIntent = UUID()
+        return navigationIntent
+    }
+
+    func isCurrentNavigation(_ intent: UUID) -> Bool {
+        active && !Task.isCancelled && intent == navigationIntent
+    }
+
     func selectTeam(_ id: String) async {
+        guard active, !Task.isCancelled else { return }
+        let intent = beginNavigation()
         teamID = id
         save(id, "team")
-        if let first = visibleRooms.first { await select(first.id) }
-        else { channelID = nil; messages = []; closeThread() }
-        await refreshUnread()
+        if let first = visibleRooms.first { await select(first.id, intent: intent) }
+        else {
+            generation = UUID()
+            receiptTask?.cancel()
+            saveReadingPosition()
+            channelID = nil
+            messages = []
+            loading = false
+            fetchingEarlier = false
+            historyBoundary = nil
+            hasEarlier = false
+            atBottom = false
+            highlightedID = nil
+            clearThread()
+            try? store.remove("channel")
+        }
+        if isCurrentNavigation(intent) { await refreshUnread() }
     }
 
     func cached(_ id: String) -> [Message] {
@@ -285,19 +329,12 @@ final class Workspace: ObservableObject {
         return rows
     }
 
-    func select(_ id: String) async {
-        guard active, !revoked.contains(id) else { return }
-        let token = UUID()
-        generation = token
-        let changed = channelID != id
-        if changed { saveReadingPosition() }
-        channelID = id
-        if changed { closeThread(); highlightedID = nil; atBottom = false }
-        messages = cached(id)
-        save(id, "channel")
-        historyBoundary = nil
-        hasEarlier = true
-        fetchingEarlier = false
+    func select(_ id: String, intent: UUID? = nil) async {
+        guard active, !Task.isCancelled, !revoked.contains(id) else { return }
+        let intent = intent ?? beginNavigation()
+        guard isCurrentNavigation(intent) else { return }
+        activateChannel(id)
+        let token = generation
         loading = true
         defer { if generation == token { loading = false; scheduleReceipt() } }
         do {
@@ -305,12 +342,32 @@ final class Workspace: ObservableObject {
             guard active, generation == token else { return }
             let fresh = try await client.posts(channelID: id, perPage: 60)
             guard active, generation == token, !Task.isCancelled else { return }
-            apply(fresh.posts.values.map(Message.init), to: id)
-            if store.load(Int64.self, key: "cursor." + id) == nil, let latest = fresh.posts.values.map(\.cacheTimestamp).max() { save(latest, "cursor." + id) }
-            historyBoundary = fresh.orderedPosts.last.map(Message.init)
-            hasEarlier = fresh.order.count >= 60
+            installFirstPage(fresh, channel: id)
             await resolve(fresh.posts.values.map(\.userId))
         } catch { if generation == token { handle(error) } }
+    }
+
+    private func activateChannel(_ id: String) {
+        generation = UUID()
+        let changed = channelID != id
+        if changed { saveReadingPosition() }
+        // A deliberate return to this channel resumes automatic reading. Restoring
+        // the selected channel on launch keeps the explicit unread marker.
+        if changed, manuallyUnread.remove(id) != nil { save(manuallyUnread, "manually-unread") }
+        channelID = id
+        if changed { clearThread(); highlightedID = nil; atBottom = false }
+        messages = cached(id)
+        save(id, "channel")
+        historyBoundary = nil
+        hasEarlier = true
+        fetchingEarlier = false
+    }
+
+    private func installFirstPage(_ fresh: MattermostPostList, channel id: String) {
+        apply(fresh.posts.values.map(Message.init), to: id)
+        if store.load(Int64.self, key: "cursor." + id) == nil, let latest = fresh.posts.values.map(\.cacheTimestamp).max() { save(latest, "cursor." + id) }
+        historyBoundary = fresh.orderedPosts.last.map(Message.init)
+        hasEarlier = fresh.order.count >= 60
     }
 
     func apply(_ incoming: [Message], to id: String) {
@@ -345,19 +402,33 @@ final class Workspace: ObservableObject {
         } catch { handle(error) }
     }
 
-    func openThread(_ id: String) async {
+    func openThread(_ id: String, intent: UUID? = nil) async {
+        guard active, !Task.isCancelled else { return }
+        let intent = intent ?? beginNavigation()
+        guard isCurrentNavigation(intent) else { return }
         let current = generation
+        followsOpenThread = nil
         threadID = id
         thread = messages.filter { $0.threadID == id }
         do {
-            let result = try await client.thread(postID: id)
-            guard generation == current, threadID == id else { return }
+            let result = try await client.thread(postID: id, collapsedThreads: true)
+            guard isCurrentNavigation(intent), generation == current, threadID == id else { return }
+            followsOpenThread = result.posts[id]?.isFollowing ?? false
             thread = Message.merge(thread, result.posts.values.map(Message.init))
             await resolve(thread.map(\.user))
-        } catch { handle(error) }
+        } catch { if isCurrentNavigation(intent) { handle(error) } }
     }
 
-    func closeThread() { threadID = nil; thread = [] }
+    func closeThread() {
+        beginNavigation()
+        clearThread()
+    }
+
+    private func clearThread() {
+        threadID = nil
+        thread = []
+        followsOpenThread = nil
+    }
 
     weak var readingWindow: NSWindow?
     var routingNotification = false { didSet { scheduleReceipt() } }
@@ -372,15 +443,44 @@ final class Workspace: ObservableObject {
         receiptTask?.cancel()
         // AppKit sends key-window and sheet notifications before their transitions settle.
         // Check visibility at delivery, after the debounce, so dismissal can start a receipt.
-        guard active, atBottom, !loading, !routingNotification, let id = channelID else { return }
+        guard let id = channelID, atBottom, !loading, !routingNotification, permitsReceipt(id) else { return }
         receiptTask = Task {
-            do {
-                try await Task.sleep(for: .milliseconds(350))
-                guard !loading, atBottom, channelID == id, conversationIsVisible else { return }
-                _ = try await client.viewChannel(channelID: id)
-                if !Task.isCancelled { unreadRequest[id] = nil; await refreshUnread(id) }
-            } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            await receiptsInFlight[id]?.value
+            guard !Task.isCancelled, !loading, atBottom, channelID == id, conversationIsVisible,
+                  permitsReceipt(id), receiptsInFlight[id] == nil else { return }
+            // The debounce may be cancelled. Once a request starts, let it finish so
+            // an explicit unread mutation can reliably run after it on the server.
+            receiptsInFlight[id] = Task {
+                defer { receiptsInFlight[id] = nil }
+                do { _ = try await client.viewChannel(channelID: id) }
+                catch { handle(error); return }
+                await refreshUnread(id)
+            }
         }
+    }
+
+    private func permitsReceipt(_ id: String) -> Bool {
+        active && !revoked.contains(id) && !manuallyUnread.contains(id)
+            && !markingUnread.contains(id)
+    }
+
+    func markUnread(from message: Message) async {
+        let id = message.channel
+        guard active, !message.deleted, rooms.contains(where: { $0.id == id }),
+              !revoked.contains(id), markingUnread.insert(id).inserted else { return }
+        if channelID == id { receiptTask?.cancel() }
+        unreadRequest[id] = nil
+        await receiptsInFlight[id]?.value
+        do {
+            guard active, !revoked.contains(id) else { throw CancellationError() }
+            try await postSender.markUnread(postID: message.id, userID: account.userID)
+            if active, !revoked.contains(id), manuallyUnread.insert(id).inserted {
+                save(manuallyUnread, "manually-unread")
+            }
+        } catch { handle(error) }
+        markingUnread.remove(id)
+        await refreshUnread(id)
     }
 
     func setDraft(_ text: String, key: String) {
@@ -403,25 +503,56 @@ final class Workspace: ObservableObject {
         } catch { handle(error) }
     }
 
-    func jump(to post: Message) async {
-        if !rooms.contains(where: { $0.id == post.channel }),
-           let channel = try? await client.channel(id: post.channel) { rooms.append(Room(channel)) }
-        if let target = rooms.first(where: { $0.id == post.channel }), !target.team.isEmpty {
-            teamID = target.team
-            save(teamID, "team")
-        }
-        if channelID != post.channel { await select(post.channel) }
-        guard channelID == post.channel else { return }
-        if !messages.contains(where: { $0.id == post.id }) {
-            do {
+    @discardableResult
+    func jump(to post: Message, intent: UUID? = nil, asThread: Bool = false) async -> Bool {
+        guard active, !Task.isCancelled, !revoked.contains(post.channel) else { return false }
+        let intent = intent ?? beginNavigation()
+        guard isCurrentNavigation(intent) else { return false }
+        do {
+            let target: Room
+            if let known = rooms.first(where: { $0.id == post.channel }) { target = known }
+            else { target = Room(try await client.channel(id: post.channel)) }
+            guard isCurrentNavigation(intent) else { return false }
+            let switching = channelID != post.channel
+            if switching, !cached(post.channel).isEmpty { await backfill(post.channel) }
+            guard isCurrentNavigation(intent) else { return false }
+            let fresh = switching ? try await client.posts(channelID: post.channel, perPage: 60) : nil
+            guard isCurrentNavigation(intent) else { return false }
+            var context = [post]
+            let existing = switching ? cached(post.channel) : messages
+            if fresh?.posts[post.id] == nil, !existing.contains(where: { $0.id == post.id }) {
                 async let before = client.posts(channelID: post.channel, perPage: 30, before: post.id)
                 async let after = client.posts(channelID: post.channel, perPage: 30, after: post.id)
                 let (earlier, later) = try await (before, after)
-                guard channelID == post.channel else { return }
-                apply([post] + (Array(earlier.posts.values) + Array(later.posts.values)).map(Message.init), to: post.channel)
-            } catch { handle(error) }
+                context += (Array(earlier.posts.values) + Array(later.posts.values)).map(Message.init)
+            }
+            guard isCurrentNavigation(intent) else { return false }
+            let root = asThread ? post.threadID : post.root
+            let replies = root.isEmpty ? nil : try await client.thread(postID: root, collapsedThreads: true)
+            guard isCurrentNavigation(intent), !revoked.contains(post.channel) else { return false }
+
+            // Commit the visible route together, after every cancellable lookup has finished.
+            if !rooms.contains(where: { $0.id == target.id }) { rooms.append(target) }
+            if !target.team.isEmpty { teamID = target.team; save(teamID, "team") }
+            if let fresh {
+                activateChannel(post.channel)
+                installFirstPage(fresh, channel: post.channel)
+                loading = false
+                scheduleReceipt()
+            }
+            apply(context, to: post.channel)
+            highlightedID = post.id
+            if let replies {
+                threadID = root
+                followsOpenThread = replies.posts[root]?.isFollowing ?? false
+                thread = Message.merge(messages.filter { $0.threadID == root }, replies.posts.values.map(Message.init))
+            } else { clearThread() }
+            let authors = context.map(\.user) + thread.map(\.user) + (fresh?.posts.values.map(\.userId) ?? [])
+            Task { [weak self] in await self?.resolve(authors) }
+            return true
+        } catch {
+            if isCurrentNavigation(intent) { handle(error) }
+            return false
         }
-        highlightedID = post.id
-        if !post.root.isEmpty { await openThread(post.root) }
     }
 }
