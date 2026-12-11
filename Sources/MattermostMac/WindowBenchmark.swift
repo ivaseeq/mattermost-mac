@@ -39,7 +39,7 @@ private final class BenchmarkDelegate: NSObject, NSApplicationDelegate {
         let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: cache) }
         let model = Workspace(account: Account(server: url, userID: user.id, username: user.username),
-                              client: client, transport: transport, cacheRoot: cache)
+                              client: client, transport: transport, storageRoot: cache)
         workspace = model
         defer { model.stop() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),

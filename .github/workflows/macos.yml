@@ -13,12 +13,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - run: swift test
       - run: scripts/package-app
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: MattermostMac-arm64
           path: dist/MattermostMac-*
@@ -28,7 +28,7 @@ jobs:
           swift build -c release -Xswiftc -DMMAC_BENCHMARK
           cp "$(swift build -c release --show-bin-path)/MattermostMac" tmp-benchmark
           zip -q -j dist/WindowBenchmark.zip tmp-benchmark
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: WindowBenchmark-arm64
           path: dist/WindowBenchmark.zip

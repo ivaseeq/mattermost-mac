@@ -13,11 +13,11 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Prepare Docker
-        uses: douglascamata/setup-docker-macos-action@d5ccc6aae0ce23e7700154f5e63cc53e6433ac48
+        run: scripts/ci-docker
       - name: Start isolated Mattermost
         run: python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
       - name: Run client integration and UI tests

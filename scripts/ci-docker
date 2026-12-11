@@ -1,0 +1,29 @@
+#!/bin/bash
+# Bootstrap the disposable Intel GitHub runner from pinned binary distributions.
+set -euo pipefail
+: "${RUNNER_TEMP:?Use the hosted integration runner}"
+case "$(uname -sm)" in "Darwin x86_64") ;; *) exit 2;; esac
+prefix="$RUNNER_TEMP/fixture-tools"
+mkdir -p "$prefix/bin" "$HOME/.docker/cli-plugins"
+cd "$prefix"
+fetch() {
+    curl -fsSL --retry 3 "$1" -o "$2"
+    echo "$3  $2" | shasum -a 256 -c -
+}
+fetch https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz \
+    lima.tgz 56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf
+tar -xzf lima.tgz
+fetch https://github.com/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-x86_64 \
+    bin/colima 3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b
+fetch https://download.docker.com/mac/static/stable/x86_64/docker-29.3.1.tgz \
+    docker.tgz e3c8b6b87399e58080263a7294fdd5c7d1fb8cbc1712f99d3f6de20acee949cb
+tar -xzf docker.tgz
+install docker/docker bin/docker
+fetch https://github.com/docker/compose/releases/download/v5.1.1/docker-compose-darwin-x86_64 \
+    docker-compose 2d1845ad583a08095b469547dc1bee2a985d1db3b62bc478f88361b85c8ff0e9
+chmod +x bin/colima
+install docker-compose "$HOME/.docker/cli-plugins/docker-compose"
+export PATH="$prefix/bin:$PATH"
+echo "$prefix/bin" >> "$GITHUB_PATH"
+colima start --cpu 2 --memory 4 --disk 16 --arch x86_64 --vm-type vz --mount-type virtiofs
+docker info --format '{{.ServerVersion}}'
