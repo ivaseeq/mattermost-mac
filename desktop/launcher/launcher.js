@@ -24,21 +24,21 @@ form.addEventListener("submit", async (event) => {
   const address = addressInput.value.trim();
   if (!address) {
     addressInput.focus();
-    statusLine.textContent = "Enter your workspace address.";
+    statusLine.textContent = launcherText.empty;
     return;
   }
 
   submitButton.disabled = true;
-  submitButton.textContent = "Opening…";
+  submitButton.textContent = launcherText.opening;
   statusLine.textContent = "";
   try {
     await window.__TAURI__.core.invoke("open_workspace", { address });
   } catch (error) {
-    statusLine.textContent = typeof error === "string" ? error : "Couldn’t open the workspace. Check the address and try again.";
+    statusLine.textContent = typeof error === "string" ? error : launcherText.failed;
     addressInput.focus();
   } finally {
     submitButton.disabled = false;
-    submitButton.textContent = "Open workspace";
+    submitButton.textContent = launcherText.open;
   }
 });
 

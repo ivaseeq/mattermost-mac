@@ -22,6 +22,7 @@ function launcher(invoke) {
   const elements = { "#workspace-form": form, "#status": status, "#server-address": input };
   runInNewContext(script, {
     document: { querySelector: (key) => elements[key] },
+    launcherText: { empty: "Enter your workspace address.", opening: "Opening…", open: "Open workspace", failed: "Couldn’t open the workspace." },
     window: { __TAURI__: { core: { invoke } } },
   });
   return {
