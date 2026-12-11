@@ -176,6 +176,26 @@ impl Client {
         Ok(())
     }
 
+    /// Drop an unavailable message anchor without treating its status as
+    /// proof of lost room access. Fallback data is returned only after an
+    /// independent joined-room check, including for readable public rooms.
+    pub async fn refresh_anchored_timeline(
+        &self,
+        room: &str,
+        anchor: &str,
+    ) -> Result<(Vec<Post>, bool)> {
+        match self.open_original(anchor).await {
+            Ok(context) if context.post.channel_id == room => Ok((context.timeline, false)),
+            Ok(_) => Err(Error::InvalidResponse),
+            Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => {
+                let posts = self.posts(room).await?;
+                self.require_membership(room).await?;
+                Ok((posts, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn open_original(&self, id: &str) -> Result<OpenOriginal> {
         self.open_post_context(id, false).await
     }

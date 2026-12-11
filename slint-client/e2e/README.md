@@ -133,3 +133,21 @@ the system prompt for that disposable identity. The driver verifies default-off,
 makes the explicit opt-in request and observes the UI result; on allow it
 checks local withdrawal, then signs out. The driver does not manipulate macOS
 settings or test the clicking of a delivered banner.
+
+## Reconnect with a deleted permalink anchor and unsent draft
+
+Set `MM_TEST_RECONNECT_ONLY=1` with a fresh scenario. Start the loopback
+gate with the disposable Mattermost port, an output port file and a scratch
+marker path. Set `MM_TEST_PEER_URL` to the test server's direct **HTTP loopback**
+address; set `MM_TEST_URL` to the gate's printed HTTP loopback address and
+`MM_TEST_OUTAGE_PATH` to the marker path. Once the fixture app is signed in,
+the driver opens an exact reply link and writes an unsent thread draft. It
+breaks only its own relay connection; through the peer's separate route it
+deletes the anchor and commits another reply. Reconnection must find the new
+reply in the original surviving thread, hide the deleted reply, and preserve
+the unsent draft. The peer verifies the new reply exists exactly once and
+the draft was never sent. Stop the dedicated gate after the run.
+
+```sh
+python3 slint-client/e2e/loopback_gate.py "$FIXTURE_LOOPBACK_PORT" "$scratch/relay-port" "$scratch/offline"
+```

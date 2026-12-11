@@ -145,7 +145,7 @@ enum Job {
         u64,
         u64,
         Selection,
-        Result<Vec<Post>>,
+        Result<(Vec<Post>, bool)>,
         Option<Result<Vec<Post>>>,
     ),
     Read(u64, Result<()>),
@@ -900,14 +900,8 @@ impl Controller {
             let (posts, replies) = tokio::join!(
                 async {
                     match context {
-                        Some(id) => {
-                            let original = client.open_original(&id).await?;
-                            if original.post.channel_id != room {
-                                return Err(Error::InvalidResponse);
-                            }
-                            Ok(original.timeline)
-                        }
-                        None => client.posts(&room).await,
+                        Some(id) => client.refresh_anchored_timeline(&room, &id).await,
+                        None => client.posts(&room).await.map(|posts| (posts, false)),
                     }
                 },
                 async {
@@ -924,13 +918,13 @@ impl Controller {
     fn install_view(
         &mut self,
         selection: Selection,
-        posts: Result<Vec<Post>>,
+        posts: Result<(Vec<Post>, bool)>,
         replies: Option<Result<Vec<Post>>>,
     ) {
         let Some(room) = selection.room.as_deref() else {
             return;
         };
-        let posts = match posts {
+        let (posts, anchor_gone) = match posts {
             Ok(posts) => posts,
             Err(error) => {
                 match status(error) {
@@ -959,6 +953,9 @@ impl Controller {
             }
         };
 
+        if anchor_gone {
+            self.active_context = None;
+        }
         self.view_ready = Some(selection.clone());
         self.workspace.posts = posts
             .into_iter()

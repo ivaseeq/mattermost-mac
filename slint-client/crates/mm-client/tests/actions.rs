@@ -239,6 +239,39 @@ async fn search_saved_and_open_original_respect_membership() {
             a.set_post_saved(&post.id, false).await.unwrap();
             assert!(!a.saved_post_ids().await.unwrap().contains(&post.id));
         }
+
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            &token_b,
+            Method::DELETE,
+            &format!("posts/{}", root.id),
+            None,
+        )
+        .await;
+        let (fallback, anchor_gone) = b
+            .refresh_anchored_timeline(public_id, &root.id)
+            .await
+            .unwrap();
+        assert!(anchor_gone);
+        assert!(fallback.iter().any(|post| post.id == later.id));
+        assert!(!fallback.iter().any(|post| post.id == root.id));
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            &token_a,
+            Method::DELETE,
+            &format!("channels/{public_id}/members/{}", b.me().id),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                b.refresh_anchored_timeline(public_id, &root.id).await,
+                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+            ),
+            "Fall back only for a still-joined room, even if public REST history is readable"
+        );
     })
     .catch_unwind()
     .await;

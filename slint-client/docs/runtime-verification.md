@@ -120,3 +120,22 @@ not approved, so the run timed out. The allowed, denied, focused, and
 late-delivery paths were exercised with an in-process mock; the production
 Mattermost account or macOS notification settings were not accessed or changed.
 Actual OS delivery/click still needs an isolated allow run.
+
+### Reconnect when a permalink target disappears
+
+The pinned [Mattermost post API](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/post.go)
+treats reading a particular post and reading channel history as different
+operations. A revoked channel and a deleted message can both make a saved
+anchor unavailable; only the separate channel and current membership checks
+authorize displaying fallback history. The controller drops a missing anchor
+after one latest-page fetch and membership recheck. It retains the open thread
+when its root is still available, and never resends a draft or treats an HTTP
+transport failure as an authorization result. An obsolete navigation epoch
+still cannot install a response. This uses the existing bounded WebSocket
+backoff and REST snapshot refresh rather than adding retry loops at a second
+layer, consistent with [AWS's retry guidance](https://docs.aws.amazon.com/wellarchitected/latest/framework/rel_mitigate_interaction_failure_limit_retries.html).
+
+This is limited to the surviving view's latest page and open thread. It is not
+a guarantee of complete multi-channel event replay while offline, delivery of
+offline notifications, or retaining the exact position of a post deleted on
+the server.

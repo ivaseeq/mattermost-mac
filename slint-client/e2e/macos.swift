@@ -333,6 +333,13 @@ struct Peer {
         _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
     }
 
+    func delete(_ id: String) async throws {
+        guard id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
+            throw E2EFailure("Expected a synthetic post ID.")
+        }
+        _ = try await request("posts/\(id)", method: "DELETE")
+    }
+
     func unread(in channel: String) async throws -> Int {
         let data = try await request("users/me/channels/\(channel)/unread")
         return try JSONDecoder().decode(Unread.self, from: data).msg_count
@@ -346,11 +353,12 @@ struct Peer {
         return try JSONDecoder().decode(ThreadUnread.self, from: data).unread_replies
     }
 
-    private func request(_ path: String, _ body: [String: String]? = nil) async throws -> Data {
+    private func request(_ path: String, _ body: [String: String]? = nil, method: String = "GET") async throws -> Data {
         guard let url = URL(string: "/api/v4/" + path, relativeTo: base)?.absoluteURL else {
             throw E2EFailure("Invalid fixture API path.")
         }
         var input = URLRequest(url: url, timeoutInterval: 10)
+        input.httpMethod = method
         input.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         if let body {
             input.httpMethod = "POST"
@@ -401,7 +409,20 @@ struct MacOSE2E {
         guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
             throw E2EFailure("Expected an unmodified fixture scenario.")
         }
-        let peer = Peer(base: base, token: try required("MM_TEST_TOKEN_B"))
+        let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
+        let peerBase: URL
+        if reconnect {
+            guard let bypass = URL(string: try required("MM_TEST_PEER_URL")),
+                  bypass.scheme == "http", bypass.host == "127.0.0.1",
+                  bypass.user == nil, bypass.password == nil, bypass.query == nil, bypass.fragment == nil,
+                  bypass.path.isEmpty || bypass.path == "/", base != bypass else {
+                throw E2EFailure("Expected separate loopback server and gated client addresses.")
+            }
+            peerBase = bypass
+        } else {
+            peerBase = base
+        }
+        let peer = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_B"))
         _ = try await peer.posts(in: scenario.channelID)
 
         let app = URL(fileURLWithPath: args[1])
@@ -411,7 +432,7 @@ struct MacOSE2E {
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
-        let isDisposableLinkTest = disposableID && notificationPermission == nil && environment["MM_TEST_LINK_ONLY"] == "1"
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect)
         guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest,
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
               NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
@@ -466,6 +487,63 @@ struct MacOSE2E {
             }
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("Disposable macOS permission decision was reflected; signed out.")
+            return
+        }
+
+        if reconnect {
+            let outage = URL(fileURLWithPath: try required("MM_TEST_OUTAGE_PATH"))
+            let observed = outage.deletingPathExtension().appendingPathExtension("observed")
+            defer { try? FileManager.default.removeItem(at: outage) }
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic reconnect root is missing.") }
+            let anchored = "Before disconnect: " + scenario.reply
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: anchored)
+            guard let target = try await peer.posts(in: scenario.alternateID).first(where: { $0.message == anchored }) else {
+                throw E2EFailure("The synthetic anchor reply is missing.")
+            }
+            let draft = "Unsent during outage: " + scenario.draft
+            do {
+                try ui.click(await ui.action(["Search messages"]))
+                try ui.click(await ui.action(["Open a message link"]))
+                try await ui.fill(ui.input(["Open message link"]), base.appendingPathComponent("_redirect/pl/\(target.id)").absoluteString)
+                try ui.key(36)
+                _ = try await ui.wait("exact linked reply before going offline") { $0.displays(anchored) }
+                try await ui.fill(ui.input(replyNames), draft)
+                try Data().write(to: outage)
+                _ = try await until("relay closed existing client sockets") {
+                    FileManager.default.fileExists(atPath: observed.path) ? true : nil
+                }
+                _ = try await ui.wait("Postroom notices lost live connection", seconds: 10) { $0.displays("Reconnecting…") }
+                try await peer.delete(target.id)
+                try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+                let offlinePosts = try await peer.posts(in: scenario.alternateID)
+                guard offlinePosts.filter({ $0.message == scenario.reply }).count == 1 else {
+                    throw E2EFailure("Peer reply was not committed exactly once while client was offline.")
+                }
+                try FileManager.default.removeItem(at: outage)
+                _ = try await ui.wait("peer reply appears once native reconnect catches up", seconds: 22) {
+                    $0.displays(scenario.reply)
+                }
+                _ = try await ui.wait("surviving thread keeps the unsent draft") {
+                    $0.isInput && $0.named(replyNames) && ($0.attribute(kAXValueAttribute) as String?) == draft
+                }
+                guard ui.find({ $0.displays(anchored) }) == nil else {
+                    throw E2EFailure("A deleted reply remained visible.")
+                }
+                let posts = try await peer.posts(in: scenario.alternateID)
+                guard posts.filter({ $0.message == scenario.reply }).count == 1,
+                      posts.allSatisfy({ $0.message != draft }) else {
+                    throw E2EFailure("Reconnect duplicated a reply or submitted the unsent draft.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+                print("Loopback outage: surviving thread caught up after linked reply deletion, draft stayed unsent; signed out.")
+            } catch {
+                try? FileManager.default.removeItem(at: outage)
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
             return
         }
 
