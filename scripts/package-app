@@ -1,0 +1,40 @@
+#!/bin/bash
+# Build a relocatable app bundle and preserve its signature and resources in the ZIP.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${APP_VERSION:-0.1.0}
+build_number=${APP_BUILD:-1}
+configuration=${CONFIGURATION:-release}
+swift build -c "$configuration" --product MattermostMac
+bin_dir=$(swift build -c "$configuration" --show-bin-path)
+mkdir -p dist
+staging=$(mktemp -d "$PWD/dist/stage.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+app="$staging/Mattermost Mac.app"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$resources"
+install -m 755 "$bin_dir/MattermostMac" "$app/Contents/MacOS/MattermostMac"
+cp Packaging/Info.plist "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$build_number" "$app/Contents/Info.plist"
+cp LICENSE "$resources/LICENSE"
+sdk_license=$(find .build/checkouts -iname license -ipath '*/mattermostswift/license' -print -quit)
+test -n "$sdk_license"
+cp "$sdk_license" "$resources/MattermostSwift-LICENSE"
+swift Packaging/Icon.swift "$staging/master.png"
+iconset="$staging/AppIcon.iconset"
+mkdir "$iconset"
+for pixels in 16 32 128 256 512; do
+    sips -z "$pixels" "$pixels" "$staging/master.png" --out "$iconset/icon_${pixels}x${pixels}.png" >/dev/null
+    twice=$((pixels * 2))
+    sips -z "$twice" "$twice" "$staging/master.png" --out "$iconset/icon_${pixels}x${pixels}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$resources/AppIcon.icns"
+identity=${SIGN_IDENTITY:--}
+codesign --force --options runtime --sign "$identity" "$app"
+codesign --verify --strict --verbose=2 "$app"
+archive="MattermostMac-$version-$(uname -m).zip"
+ditto -c -k --keepParent "$app" "$staging/$archive"
+mv -f "$staging/$archive" "dist/$archive"
+(cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+echo "$PWD/dist/$archive"
