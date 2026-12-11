@@ -64,7 +64,7 @@ def provision(project, output):
     team, _ = api(base, "teams/name/native-client", token=accounts[0][3])
     channel, _ = api(base, f"teams/{team['id']}/channels/name/town-square", token=accounts[0][3])
     values = {"MM_TEST_URL": base, "MM_TEST_CHANNEL": channel["id"],
-              "MM_TEST_TEAM": team["id"]}
+              "MM_TEST_TEAM": team["id"], "MM_TEST_OAUTH": "1"}
     for label, (username, secret, user_id, token) in zip("AB", accounts):
         values.update({f"MM_TEST_USER_{label}": username, f"MM_TEST_PASSWORD_{label}": secret,
                        f"MM_TEST_USER_ID_{label}": user_id, f"MM_TEST_TOKEN_{label}": token})

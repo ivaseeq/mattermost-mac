@@ -7,3 +7,4 @@ tmp/
 DerivedData/
 *.xcodeproj/
 xcuserdata/
+__pycache__/
