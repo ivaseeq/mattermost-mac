@@ -4,11 +4,12 @@ import MattermostSwift
 
 enum Panel: Identifiable {
     case search, switcher, people, link
-    case browseChannels(Team), createChannel(Team)
+    case browseChannels(Team), createChannel(Team), channelMembers(Room)
     case edit(Message), react(Message), delete(Message), pins(Room)
 
     var id: String {
         switch self {
+        case .channelMembers(let room): "members-" + room.id
         case .browseChannels(let team): "browse-" + team.id
         case .createChannel(let team): "create-" + team.id
         case .search: "search"
@@ -151,6 +152,11 @@ struct WorkspaceView: View {
         }
         .toolbar {
             if let room = workspace.room {
+                if !room.direct {
+                    Button { panel = .channelMembers(room) } label: {
+                        Label("Channel Members", systemImage: "person.2")
+                    }.help("View and manage channel members").accessibilityIdentifier("channel-members")
+                }
                 Button { panel = .pins(room) } label: { Label("Pinned Messages", systemImage: "pin") }.help("Pinned messages in this conversation")
             }
             Button { panel = .people } label: { Label("New Direct Message", systemImage: "square.and.pencil") }
