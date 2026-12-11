@@ -36,8 +36,14 @@ def provision(project, output):
     endpoint = compose(project, password, "port", "chat", "8065", capture=True).strip()
     if not re.fullmatch(r"127\.0\.0\.1:\d+", endpoint):
         raise ValueError("Expected a loopback-only test endpoint")
+    forwarded_port = os.environ.get("MM_TEST_FORWARDED_PORT")
+    if forwarded_port:
+        port = int(forwarded_port)
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid forwarded port")
+        endpoint = f"127.0.0.1:{port}"
     base = f"http://{endpoint}"
-    for _ in range(120):
+    for _ in range(420):
         try:
             if api(base, "system/ping")[0]["status"] == "OK":
                 break
@@ -45,6 +51,7 @@ def provision(project, output):
             pass
         time.sleep(1)
     else:
+        compose(project, password, "ps", "-a")
         raise RuntimeError("Test server did not start")
 
     # Use the local administration socket to bootstrap an isolated workspace.

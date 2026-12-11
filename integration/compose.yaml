@@ -28,6 +28,6 @@ services:
       MM_LOGSETTINGS_ENABLEFILE: "false"
       MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
     ports:
-      - "127.0.0.1::8065"
+      - "127.0.0.1:${MM_TEST_PUBLISHED_PORT:-}:8065"
 volumes:
   database:

@@ -11,7 +11,7 @@ concurrency:
 jobs:
   integration:
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -21,7 +21,14 @@ jobs:
       - name: Prepare Docker
         run: scripts/ci-docker
       - name: Start isolated Mattermost
-        run: python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
+        env:
+          MM_TEST_PUBLISHED_PORT: "18065"
+          MM_TEST_FORWARDED_PORT: "18066"
+        run: |
+          colima ssh-config > "$RUNNER_TEMP/colima-ssh"
+          ssh -F "$RUNNER_TEMP/colima-ssh" -o ControlPath=none -o ExitOnForwardFailure=yes -fNT \
+            -L 127.0.0.1:18066:127.0.0.1:18065 colima
+          python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
       - name: Run client integration and UI tests
         run: |
           source "$RUNNER_TEMP/fixture.env"
