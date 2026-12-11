@@ -81,9 +81,12 @@ struct PostroomWindow {
 
     func threadAction(for message: String, id: String) async throws -> AXUIElement {
         if let item = find({ $0.named(["thread-" + id]) && self.isAction($0) }) { return item }
-        let body = try await wait("sent message") { $0.displays(message) }
+        return try await actionAboveMessage(message, labels: ["Open thread", "View thread"])
+    }
+
+    func actionAboveMessage(_ message: String, labels: [String]) async throws -> AXUIElement {
+        let body = try await wait("the synthetic message") { $0.displays(message) }
         var cursor: AXUIElement? = body
-        let labels = ["Open thread", "View thread"]
         for _ in 0..<6 {
             guard let row = cursor else { break }
             let hits = descendants(of: row).filter {
@@ -106,7 +109,7 @@ struct PostroomWindow {
                 return first.0
             }
         }
-        throw E2EFailure("The sent message has no unambiguous accessible thread action.")
+        throw E2EFailure("The message has no unambiguous accessible action: \(labels[0]).")
     }
 
     func openOriginalAction(for message: String) async throws -> AXUIElement {
@@ -318,6 +321,7 @@ struct Peer {
 
     struct Post: Decodable { let id: String; let message: String }
     struct Page: Decodable { let posts: [String: Post] }
+    struct Unread: Decodable { let msg_count: Int }
 
     func posts(in channel: String) async throws -> [Post] {
         let data = try await request("channels/\(channel)/posts?per_page=40")
@@ -326,6 +330,11 @@ struct Peer {
 
     func reply(to root: String, in channel: String, text: String) async throws {
         _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
+    }
+
+    func unread(in channel: String) async throws -> Int {
+        let data = try await request("users/me/channels/\(channel)/unread")
+        return try JSONDecoder().decode(Unread.self, from: data).msg_count
     }
 
     private func request(_ path: String, _ body: [String: String]? = nil) async throws -> Data {
@@ -424,9 +433,10 @@ struct MacOSE2E {
 
         let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
         let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
-        if !footprintOnly && !mentionsOnly { _ = try await ui.roomAction(scenario.alternate) }
+        let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly && !unreadOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
-        if !footprintOnly && !mentionsOnly {
+        if !footprintOnly && !mentionsOnly && !unreadOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {
                 ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
             }
@@ -461,6 +471,36 @@ struct MacOSE2E {
             try ui.screenshot(URL(fileURLWithPath: args[3]))
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("Native mention result opened the exact reply from the other channel; signed out.")
+            return
+        }
+        if unreadOnly {
+            let reader = Peer(base: base, token: try required("MM_TEST_TOKEN_A"))
+            _ = try await until("the initial read receipt on the server") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) == 0 ? true : nil
+            }
+            let text = "Yes. I'll run the smoke tests against our preview workspace this afternoon."
+            try ui.click(await ui.actionAboveMessage(text, labels: ["More message actions"]))
+            try ui.click(await ui.action(["Mark as unread"]))
+            _ = try await until("the explicit unread on the server") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) > 0 ? true : nil
+            }
+            try await Task.sleep(for: .seconds(3))
+            guard try await reader.unread(in: scenario.channelID) > 0 else {
+                throw E2EFailure("Automatic receipts cleared the deliberate unread in the same visit.")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await ui.fill(ui.input(searchNames), scenario.alternate)
+            try ui.click(await ui.roomAction(scenario.alternate))
+            _ = try await ui.wait("alternate channel history") {
+                $0.displays("The reading notes are ready. Keep follow-up questions in this channel.")
+            }
+            try await ui.fill(ui.input(searchNames), scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await until("the read receipt after leaving and returning") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) == 0 ? true : nil
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Explicit channel unread persisted while open, then cleared after leaving and returning.")
             return
         }
         let composer = try await ui.input(composerNames)

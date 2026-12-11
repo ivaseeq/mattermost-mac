@@ -90,3 +90,11 @@ channel. The driver opens **Recent mentions**, then **Open original** on the
 matching result. The exact reply must appear in the native thread before the
 driver captures the screenshot and verifies sign-out. The ordinary scenario
 fixture and cleanup requirements apply.
+
+## Mark a channel message unread
+
+Seed a fresh scenario and set `MM_TEST_UNREAD_ONLY=1`. The native driver waits
+for a read receipt, marks the peer's post unread from its **More** menu, and
+reads the synthetic user's server counter. It checks the marker is still
+present with the room open, then navigates away and back and verifies a new
+read receipt clears it. It signs out as in the main scenario.

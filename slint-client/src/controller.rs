@@ -66,6 +66,7 @@ pub(crate) enum Command {
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String),
+    MarkUnread(u64, String, String),
     PickAttachment(u64, Destination, PathBuf),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
@@ -146,11 +147,48 @@ enum Job {
         Result<Vec<Post>>,
         Option<Result<Vec<Post>>>,
     ),
-    Read(u64, Selection, Result<()>),
+    Read(u64, Result<()>),
+    Unread(u64, String, Result<()>),
     Original(u64, u64, Result<Box<(Directory, OpenOriginal)>>),
     Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
     Download(u64, u64, Selection, std::result::Result<(), FileError>),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
+}
+
+#[derive(Default)]
+struct ReadOrder {
+    // Deliberate unread persists through refreshes, thread switches and new
+    // posts in the same conversation visit, but not a later return to it.
+    unread_visit: Option<String>,
+    pending_unread: Option<(String, String)>,
+}
+
+impl ReadOrder {
+    fn request_unread(&mut self, room: String, post: String) -> bool {
+        if self.pending_unread.is_some() {
+            return false;
+        }
+        self.unread_visit = Some(room.clone());
+        self.pending_unread = Some((room, post));
+        true
+    }
+
+    fn observe_room(&mut self, room: Option<&str>) {
+        if self.unread_visit.as_deref() != room {
+            self.unread_visit = None;
+        }
+    }
+
+    fn next_unread(&mut self, receipt_in_flight: bool) -> Option<(String, String)> {
+        if receipt_in_flight {
+            return None;
+        }
+        self.pending_unread.take()
+    }
+
+    fn blocks_auto_read(&self, room: &str) -> bool {
+        self.pending_unread.is_some() || self.unread_visit.as_deref() == Some(room)
+    }
 }
 
 struct Controller {
@@ -176,6 +214,7 @@ struct Controller {
     uploads: HashSet<Destination>,
     view_ready: Option<Selection>,
     receipt_job: Option<AbortHandle>,
+    read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
     directory_id: u64,
@@ -219,6 +258,7 @@ impl Default for Controller {
             uploads: HashSet::new(),
             view_ready: None,
             receipt_job: None,
+            read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
             directory_id: 0,
@@ -339,6 +379,9 @@ impl Controller {
             Command::OpenOriginal(epoch, intent, id) if self.current(epoch) => {
                 self.open_original(intent, id)
             }
+            Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
+                self.request_unread(room, post);
+            }
             Command::PickAttachment(epoch, key, path) if self.current(epoch) => {
                 self.upload(key, path)
             }
@@ -407,6 +450,7 @@ impl Controller {
         self.active_context = None;
         self.open_job = None;
         self.receipt_job = None;
+        self.read_order = ReadOrder::default();
         self.view_ready = None;
         self.attachments.clear();
         self.uploads.clear();
@@ -531,14 +575,28 @@ impl Controller {
                     self.view_dirty = true;
                 }
             }
-            Job::Read(epoch, selection, result)
-                if self.current(epoch) && self.workspace.selection.matches(&selection) =>
-            {
+            Job::Read(epoch, result) if self.current(epoch) => {
                 self.receipt_job = None;
                 match result {
                     Ok(()) => self.directory_dirty = true,
                     Err(error) if status(error) == Some(401) => self.expired(),
                     Err(_) => self.mark_read = None,
+                }
+            }
+            Job::Unread(epoch, room, result) if self.current(epoch) => {
+                self.receipt_job = None;
+                match result {
+                    Ok(()) => {
+                        self.directory_dirty = true;
+                        if self.workspace.selection.room.as_ref() == Some(&room) {
+                            self.status = "Marked unread for this visit".into();
+                        }
+                    }
+                    Err(error) if status(error) == Some(401) => self.expired(),
+                    Err(error) => {
+                        self.error = format!("Could not confirm Mark as unread: {error}");
+                        self.directory_dirty = true;
+                    }
                 }
             }
             Job::Original(epoch, intent, result)
@@ -651,6 +709,9 @@ impl Controller {
             return;
         }
         let now = Instant::now();
+        self.read_order
+            .observe_room(self.workspace.selection.room.as_deref());
+        self.maybe_mark_unread();
         self.maybe_mark_read(now);
         if self.directory_job.is_none() && (self.directory_dirty || now >= self.next_directory) {
             self.refresh_directory();
@@ -788,9 +849,10 @@ impl Controller {
         if let Some(job) = self.view_job.take() {
             job.abort();
         }
-        if let Some(job) = self.receipt_job.take() {
-            job.abort();
-        }
+        // A read already sent may still commit after aborting its local
+        // future. Keep its task in the shared mutation lane until it resolves.
+        self.read_order
+            .observe_room(self.workspace.selection.room.as_deref());
         self.view_ready = None;
         self.root_post = None;
         self.ensure_editors();
@@ -920,6 +982,40 @@ impl Controller {
         }
     }
 
+    fn request_unread(&mut self, room: String, post: String) {
+        if self.workspace.selection.room.as_ref() != Some(&room)
+            || !self
+                .workspace
+                .posts
+                .iter()
+                .any(|row| row.id == post && row.channel_id == room && row.root_id.is_empty())
+        {
+            return;
+        }
+        if !self.read_order.request_unread(room, post) {
+            self.error = "An unread update is already queued. Try again in a moment.".into();
+            return;
+        }
+        self.error.clear();
+        // The successful read cache must not prevent a later deliberate
+        // return from clearing this new unread marker.
+        self.mark_read = None;
+        self.maybe_mark_unread();
+    }
+
+    fn maybe_mark_unread(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some((room, post)) = self.read_order.next_unread(self.receipt_job.is_some()) else {
+            return;
+        };
+        let epoch = self.epoch;
+        self.receipt_job = Some(self.jobs.spawn(async move {
+            Job::Unread(epoch, room, client.mark_channel_unread_from(&post).await)
+        }));
+    }
+
     fn maybe_mark_read(&mut self, now: Instant) {
         let selection = &self.workspace.selection;
         let Some(room) = selection.room.clone() else {
@@ -928,6 +1024,7 @@ impl Controller {
         if self.active_context.is_some()
             || !navigation_is_current(&self.navigation, self.intent)
             || self.receipt_job.is_some()
+            || self.read_order.blocks_auto_read(&room)
             || self.view_ready.as_ref() != Some(selection)
         {
             return;
@@ -962,7 +1059,7 @@ impl Controller {
                     "The conversation is no longer visible.",
                 ))
             };
-            Job::Read(epoch, selection, result)
+            Job::Read(epoch, result)
         }));
     }
 
@@ -1030,9 +1127,6 @@ impl Controller {
         if let Some(job) = self.view_job.take() {
             job.abort();
         }
-        if let Some(job) = self.receipt_job.take() {
-            job.abort();
-        }
         self.directory_id += 1;
         self.view_ready = None;
         self.root_post = None;
@@ -1042,6 +1136,8 @@ impl Controller {
         let room = original.post.channel_id;
         self.denied.remove(&room);
         self.workspace.select_room(Some(room.clone()));
+        self.read_order
+            .observe_room(self.workspace.selection.room.as_deref());
         self.workspace.posts = original
             .timeline
             .into_iter()
@@ -1643,6 +1739,39 @@ fn status(error: Error) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_unread_waits_for_a_late_read_and_resumes_only_after_leaving() {
+        let mut order = super::ReadOrder::default();
+        assert!(order.request_unread("alpha".into(), "post".into()));
+        assert!(!order.request_unread("alpha".into(), "other".into()));
+        assert!(order.blocks_auto_read("alpha"));
+        assert_eq!(order.next_unread(true), None);
+        assert_eq!(
+            order.next_unread(false),
+            Some(("alpha".into(), "post".into()))
+        );
+        order.observe_room(Some("alpha"));
+        assert!(order.blocks_auto_read("alpha")); // same room after thread switch or new post
+        order.observe_room(Some("beta"));
+        assert!(!order.blocks_auto_read("beta"));
+        order.observe_room(Some("alpha"));
+        assert!(!order.blocks_auto_read("alpha"));
+    }
+
+    #[test]
+    fn queued_unread_is_not_lost_to_navigation() {
+        let mut order = super::ReadOrder::default();
+        assert!(order.request_unread("alpha".into(), "post".into()));
+        order.observe_room(Some("beta"));
+        assert!(order.blocks_auto_read("beta")); // pending mutation wins the lane
+        assert_eq!(order.next_unread(true), None);
+        assert_eq!(
+            order.next_unread(false),
+            Some(("alpha".into(), "post".into()))
+        );
+        assert!(!order.blocks_auto_read("beta"));
+    }
+
     use super::*;
 
     #[test]

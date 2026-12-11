@@ -432,6 +432,18 @@ impl Client {
         Ok(None)
     }
 
+    pub async fn mark_channel_unread_from(&self, post: &str) -> Result<()> {
+        checked(
+            self.request(
+                Method::POST,
+                &["users", &self.me().id, "posts", post, "set_unread"],
+            )?
+            .send()
+            .await,
+        )?;
+        Ok(())
+    }
+
     pub async fn mark_read(&self, channel: &str) -> Result<()> {
         address::endpoint(&self.server, &[channel])?;
         checked(

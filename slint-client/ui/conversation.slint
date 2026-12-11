@@ -229,6 +229,15 @@ export component MessageItem inherits Rectangle {
                                                 more-button.take-focus();
                                             }
                                         }
+                                        if root.threading : ActionButton {
+                                            text: "Mark as unread";
+                                            quiet: true;
+                                            clicked => {
+                                                PostActions.mark-unread(root.message.id);
+                                                post-menu.close();
+                                                more-button.take-focus();
+                                            }
+                                        }
                                         PostReactions { post-id: root.message.id; }
                                     }
                                 }

@@ -151,6 +151,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = commands.send(Command::OpenOriginal(epoch, intent, id));
             }
         });
+    ui.global::<PostActions>().on_mark_unread({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |post| {
+            let state = state.lock().unwrap();
+            if let Some(room) = state.view.selection.room.as_ref() {
+                let _ = commands.send(Command::MarkUnread(
+                    state.view.epoch,
+                    room.clone(),
+                    post.into(),
+                ));
+            }
+        }
+    });
     ui.on_open_web_workspace({
         let client_slot = slot.clone();
         let state = state.clone();

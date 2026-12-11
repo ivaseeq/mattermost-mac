@@ -323,3 +323,66 @@ async fn recent_mentions_find_reply_and_open_original_without_broadcast_matches(
     assert_eq!(original.post.root_id, root.id);
     assert!(original.thread.iter().any(|post| post.id == reply.id));
 }
+
+#[tokio::test]
+#[ignore = "requires two ordinary accounts on the disposable loopback fixture"]
+async fn mark_unread_from_post_changes_only_the_calling_users_channel_count() {
+    let env = |name: &str| std::env::var(name).unwrap();
+    let base = Url::parse(&env("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    let a = Client::resume(base.as_str(), &env("MM_TEST_TOKEN_A"))
+        .await
+        .unwrap();
+    let b = Client::resume(base.as_str(), &env("MM_TEST_TOKEN_B"))
+        .await
+        .unwrap();
+    assert_ne!(a.me().id, b.me().id);
+    let channel = env("MM_TEST_CHANNEL");
+    let team = env("MM_TEST_TEAM");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let target = b
+        .send(
+            &channel,
+            None,
+            "Postroom unread fixture",
+            &format!("unread-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let count = |client: Client| {
+        let channel = channel.clone();
+        let team = team.clone();
+        async move {
+            client
+                .rooms(&team)
+                .await
+                .unwrap()
+                .iter()
+                .find(|row| row.id == channel)
+                .unwrap()
+                .unread
+        }
+    };
+    a.mark_read(&channel).await.unwrap();
+    b.mark_read(&channel).await.unwrap();
+    assert_eq!(count(a.clone()).await, 0);
+    assert_eq!(count(b.clone()).await, 0);
+    a.mark_channel_unread_from(&target.id).await.unwrap();
+    assert!(
+        count(a.clone()).await > 0,
+        "the caller's sidebar count must be nonzero"
+    );
+    assert_eq!(count(b).await, 0, "other participants must stay read");
+    a.mark_read(&channel).await.unwrap();
+    assert_eq!(
+        count(a).await,
+        0,
+        "a new deliberate read may clear the marker"
+    );
+}

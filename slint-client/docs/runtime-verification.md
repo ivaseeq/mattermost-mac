@@ -38,6 +38,12 @@ The native Mentions pane searches all teams using the signed-in user's direct us
 
 On the disposable 12.0.1 fixture, the backend test found a direct mention in a reply, skipped a neutral post and a broadcast-only post, and reopened the correct root and reply. The packaged Apple Silicon smoke clicked **Recent mentions**, then **Open original**; the reply from another channel appeared in the native thread, and sign-out cleared the test credential. Custom keys with punctuation, multiword keys, optional first-name keys and broadcast exclusion are covered at the query-construction level; enterprise index, group mentions, unread-only behavior and large result sets have not been verified.
 
+## Explicit channel unread
+
+A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
+
+The two-account fixture verified that only the caller became unread and that a later read cleared the marker. The packaged Apple Silicon smoke drove the post menu, checked the live server counter stayed nonzero while the channel remained open, and then verified that returning to the conversation cleared it. The tests do not cover explicit followed-thread unread, notification preferences, or missed-event reconciliation.
+
 ## Reading position and compact window
 
 A separate 58-row test ran the compiled Slint components with the software renderer. It scrolled away from the latest post, verified that the channel stopped qualifying for a read receipt, prepended five rows and recovered the original visible post. Switching rooms and returning restored the same identity and offset. On a narrow window the test clicked Reply, escaped from the reply editor and used Return to reopen the same thread. These are component interaction tests with synthetic state.
