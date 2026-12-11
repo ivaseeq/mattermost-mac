@@ -65,6 +65,7 @@ pub enum FileError {
     Api(Error),
     Read,
     Save,
+    DestinationExists,
 }
 
 impl FileError {
@@ -90,6 +91,9 @@ impl fmt::Display for FileError {
             Self::Save => {
                 output.write_str("Couldn’t save the attachment to the selected location.")
             }
+            Self::DestinationExists => output.write_str(
+                "A file with that name already exists. Choose a different name or location.",
+            ),
         }
     }
 }
@@ -187,7 +191,8 @@ impl Client {
         Ok(bytes)
     }
 
-    /// Stream into a sibling temporary file before replacing the user-chosen destination.
+    /// Stream into a sibling temporary file and publish only to a free path.
+    /// A chooser result does not authorize replacing a file.
     pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
         if !valid_file_id(id) {
             return Err(Error::InvalidInput("Invalid attachment identifier.").into());
@@ -197,12 +202,11 @@ impl Client {
             .filter(|path| !path.as_os_str().is_empty())
             .ok_or(FileError::Save)?;
         let save_error = |_: std::io::Error| FileError::Save;
-        let overwrite = match fs::symlink_metadata(path).await {
-            Ok(metadata) if metadata.is_file() => true,
-            Ok(_) => return Err(FileError::Save),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        match fs::symlink_metadata(path).await {
+            Ok(_) => return Err(FileError::DestinationExists),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(FileError::Save),
-        };
+        }
 
         let mut response = checked(
             self.request(Method::GET, &["files", id])?
@@ -228,16 +232,16 @@ impl Client {
         drop(file);
 
         let destination = path.to_owned();
-        tokio::task::spawn_blocking(move || {
-            if overwrite {
-                temporary_path.persist(destination)
-            } else {
-                temporary_path.persist_noclobber(destination)
-            }
-        })
-        .await
-        .map_err(|_| FileError::Save)?
-        .map_err(|_| FileError::Save)
+        tokio::task::spawn_blocking(move || temporary_path.persist_noclobber(destination))
+            .await
+            .map_err(|_| FileError::Save)?
+            .map_err(|failure| {
+                if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    FileError::DestinationExists
+                } else {
+                    FileError::Save
+                }
+            })
     }
 
     pub async fn send_with_files(

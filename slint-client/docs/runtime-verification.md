@@ -520,3 +520,23 @@ before artifact upload. A hosted run and the exact native Windows x64
 build, launch, GUI/credential store and distribution trust checks remain
 unobserved. No Windows VM or compatibility layer was installed, no synthetic
 PE was executed, and the product executable was not changed.
+
+### Attachment Save never replaces an existing destination
+
+A loopback regression reproduced the old Save race with a disposable file:
+the path was empty when chosen, another writer created it before the download
+started, and the old client replaced that writer's bytes. Save now rejects a
+known existing path before issuing a download and always commits the staged
+file with no-clobber semantics. If a destination appears while the bytes are
+streaming, the commit fails, the existing file stays untouched, and the
+temporary sibling is cleaned up. A distinct free path saves the complete file.
+
+This intentionally does not implement overwriting. Even if a native Save
+dialog offers its own Replace prompt, Postroom asks for a different name or
+location rather than assuming a path authorizes replacement. A future
+explicit replacement action would need to tie confirmation to the actual
+destination and reject a changed target. The dialog callbacks are unchanged:
+Cancel returns no path and sends no download command. No native dialog was
+opened for this check. The test suite uses throwaway loopback transfers and
+temporary files; its interrupted and redirected transfers still do not
+publish any partial destination.

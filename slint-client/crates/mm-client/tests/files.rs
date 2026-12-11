@@ -102,8 +102,14 @@ async fn attachments_round_trip_in_channel_and_thread() {
     fs::write(&saved, "previous content").unwrap();
     assert!(author.download_file("not-a-file", &saved).await.is_err());
     assert_eq!(fs::read(&saved).unwrap(), b"previous content");
-    author.download_file(&reply_file.id, &saved).await.unwrap();
-    assert_eq!(fs::read(&saved).unwrap(), bytes);
+    assert_eq!(
+        author.download_file(&reply_file.id, &saved).await,
+        Err(FileError::DestinationExists)
+    );
+    assert_eq!(fs::read(&saved).unwrap(), b"previous content");
+    let fresh = directory.path().join("from-thread.txt");
+    author.download_file(&reply_file.id, &fresh).await.unwrap();
+    assert_eq!(fs::read(&fresh).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -163,7 +169,6 @@ async fn interrupted_and_redirected_downloads_preserve_the_destination() {
         .unwrap();
     let directory = tempdir().unwrap();
     let saved = directory.path().join("attachment.txt");
-    fs::write(&saved, "previous content").unwrap();
     assert_eq!(
         client.download_file("current", &saved).await,
         Err(FileError::Api(Error::Transport))
@@ -172,13 +177,136 @@ async fn interrupted_and_redirected_downloads_preserve_the_destination() {
         client.download_file("elsewhere", &saved).await,
         Err(FileError::Api(Error::Redirect))
     );
-    assert_eq!(fs::read(&saved).unwrap(), b"previous content");
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    assert!(!saved.exists());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     assert_eq!(
         outside.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
     mock.join().unwrap();
+}
+
+async fn accept_download(
+    listener: &tokio::net::TcpListener,
+    expected: &str,
+) -> tokio::net::TcpStream {
+    use tokio::io::AsyncReadExt;
+
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        assert!(request.len() < 4096);
+        request.push(stream.read_u8().await.unwrap());
+    }
+    let request = String::from_utf8(request).unwrap();
+    assert!(request.starts_with(&format!("GET {expected} ")));
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-token\r\n")
+    );
+    stream
+}
+
+async fn sign_in_download_fixture(listener: &tokio::net::TcpListener) {
+    use tokio::io::AsyncWriteExt;
+
+    let profile = r#"{"id":"author","username":"fixture"}"#;
+    let mut stream = accept_download(listener, "/api/v4/users/me").await;
+    stream
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{profile}",
+                profile.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn save_does_not_replace_a_file_created_after_choosing_the_path() {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+
+    timeout(Duration::from_secs(5), async {
+        let directory = tempdir().unwrap();
+        let selected = directory.path().join("selected.txt");
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            sign_in_download_fixture(&server).await;
+            if let Ok(mut stream) = timeout(
+                Duration::from_millis(300), accept_download(&server, "/api/v4/files/attachment")
+            ).await {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nreplacement").await.unwrap();
+                return false;
+            }
+            true
+        });
+        let client = Client::resume(&url, "fixture-token").await.unwrap();
+        // The file did not exist when the chooser selected the path.
+        assert!(!selected.exists());
+        fs::write(&selected, b"concurrent writer").unwrap();
+        let result = client.download_file("attachment", &selected).await;
+        assert_eq!(fs::read(&selected).unwrap(), b"concurrent writer");
+        assert_eq!(result, Err(FileError::DestinationExists));
+        assert!(fixture.await.unwrap(), "known collisions must not fetch the attachment");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn save_keeps_a_concurrent_file_during_streaming_and_publishes_a_fresh_path() {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+        sync::oneshot,
+        time::{Duration, timeout},
+    };
+
+    timeout(Duration::from_secs(5), async {
+        let directory = tempdir().unwrap();
+        let selected = directory.path().join("raced.txt");
+        let alternate = directory.path().join("separate.txt");
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let (headers_sent, headers_ready) = oneshot::channel();
+        let (created, path_available) = oneshot::channel();
+        let fixture = tokio::spawn(async move {
+            sign_in_download_fixture(&server).await;
+            let mut stream = accept_download(&server, "/api/v4/files/attachment").await;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello ").await.unwrap();
+            headers_sent.send(()).unwrap();
+            path_available.await.unwrap();
+            stream.write_all(b"world!").await.unwrap();
+            drop(stream);
+
+            let mut stream = accept_download(&server, "/api/v4/files/attachment").await;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello world!").await.unwrap();
+        });
+        let client = Client::resume(&url, "fixture-token").await.unwrap();
+        let (result, ()) = tokio::join!(
+            client.download_file("attachment", &selected),
+            async {
+                headers_ready.await.unwrap();
+                assert!(!selected.exists(), "must not publish partial data");
+                fs::write(&selected, b"other bytes").unwrap();
+                created.send(()).unwrap();
+            }
+        );
+        assert_eq!(result, Err(FileError::DestinationExists));
+        assert_eq!(fs::read(&selected).unwrap(), b"other bytes");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+        client.download_file("attachment", &alternate).await.unwrap();
+        assert_eq!(fs::read(&alternate).unwrap(), b"hello world!");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+        fixture.await.unwrap();
+    }).await.unwrap();
 }
 
 #[tokio::test]
