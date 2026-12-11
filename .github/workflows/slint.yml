@@ -45,7 +45,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: Check Rust formatting
+        if: runner.os == 'macOS'
+        working-directory: slint-client
+        run: cargo fmt --all --check
       - name: Test the workspace
         working-directory: slint-client
         run: cargo test --release --locked --workspace
@@ -59,6 +63,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
+      - name: Verify headless native-component interactions
+        if: runner.os == 'macOS'
+        working-directory: slint-client
+        env:
+          SLINT_EMIT_DEBUG_INFO: '1'
+        run: |
+          cargo test --release --locked delayed_preview_cannot_shift -- --ignored
+          cargo test --release --locked delivery_recovery_uses_check_action
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ matrix.artifact }}

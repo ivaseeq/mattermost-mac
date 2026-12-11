@@ -269,12 +269,11 @@ even with a separate scratch credential service and HOME. The driver stopped
 without approving or interacting with that prompt. Do not treat exact
 prepend Y, Retry presentation, deselection or live append handling as observed
 package outcomes until that test passes on a disposable interactive profile.
-Postroom currently displays filename/Save file rather than delayed inline
-thumbnails; the late-image resize case in
-[Mattermost PR #37007](https://github.com/mattermost/mattermost/pull/37007)
-is not covered. When inline previews are added, delay a fixture image response
-until after the prepend and peer append, then compare the same visible post
-ID/Y before and after image reflow and check unique IDs again.
+The current Preview action opens a separate overlay (see below); no delayed
+image is inserted into a timeline row. The combined prepend + live append +
+image-arrival case in [the upstream regression class](https://github.com/mattermost/mattermost/pull/37007)
+is not a native package result. An eventual inline image implementation should
+test that exact combined case before claiming stable reading position.
 
 ### Followed-thread keyboard triage
 
@@ -369,3 +368,28 @@ saving of the original. The transport test also verifies streamed and declared
 size limits and blocked redirects. JPEG and rejected raster sizes are decoder
 unit tests. A headless geometry pass is not live macOS/VoiceOver verification;
 simultaneous late decode and native timeline catch-up were not exercised together.
+
+## Latest integrated readiness
+
+The executable under review is the Apple Silicon build from `3d59cbf`. The
+following documentation, regression test and workflow changes do not change
+that executable's sources. Results are not substitutes for the independent
+desktop and enterprise checks listed below. The run passed 53 standard
+workspace tests, all 10 opt-in `mm-client` tests against the disposable custom
+Mattermost 12.0.1 development build, and both debug-enabled headless
+component checks. The OS credential-store test was not run.
+
+| Area | Evidence for this tree | Still required |
+| --- | --- | --- |
+| Apple Silicon artifact | Fresh source export, separate Cargo target, offline locked Rust 1.99.1 release build; ZIP, SHA-256, arm64 binary and strict ad-hoc bundle signature verified. | Run this exact package's native acceptance driver in an isolated interactive macOS profile. The earlier latest-UI attempt couldn't acquire foreground from SecurityAgent. Local ad-hoc checks are not Developer ID/notarization or Gatekeeper distribution evidence. |
+| History and exact links | Disposable Mattermost 12.0.1: fresh seeded mixed history verifies cursor exclusivity, deduplication and final short page. Two accounts exercise a standard permalink to an exact reply/root and deny a private link to a nonmember. | Confirm packaged Retry, stale navigation during late older-page response, and exact anchor position after prepend plus a peer append. |
+| Send and draft | Fresh offline tests include a controlled accepted POST with lost response, restart, read-only checks and the preserved newer draft. Debug-enabled Slint component events exercise Check delivery and separate discard confirmation. | Not a latest macOS input/assistive-technology run. |
+| Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
+| Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
+| Windows and Linux | Windows package CI is configured, not freshly observed for this tree. Linux x86-64 package verification shown above belongs to an earlier revision. | Run the latest binaries on their own platforms with system credential stores. File chooser/Save dialogs in the current source are macOS-only, so a build alone would not provide attachment parity on either platform. |
+
+The Postroom package workflow now runs Rust formatting and the debug-enabled
+headless component checks on the macOS runner, after building the ordinary
+archive. Its hosted run on this change has not been started or observed. The
+separate Live Mattermost workflow targets the older Swift client; use the
+synthetic Slint fixture tests documented here for current backend evidence.

@@ -17,7 +17,10 @@ A read-only check on 11 December 2026 confirmed the following settings. The ordi
 
 ## Release coverage
 
-**Contract** means the interface names the operation. **Gap** means the interface needs a product decision or an additive change. **Unverified** applies to Postroom runtime behavior across the matrix at this review.
+The matrix below defines acceptance goals rather than reporting the current build.
+Some original gaps listed here now have working slices. See
+[latest integrated evidence and remaining blockers](runtime-verification.md#latest-integrated-readiness);
+an API or component test does not by itself pass the packaged desktop workflow.
 
 | Priority and user task | Contract or scope gap | Observable acceptance |
 | --- | --- | --- |

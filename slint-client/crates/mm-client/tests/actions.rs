@@ -162,7 +162,10 @@ async fn search_saved_and_open_original_respect_membership() {
                 .any(|post| post.id == private_post.id)
         );
 
-        let context = a.open_original(&reply.id).await.unwrap();
+        let reply_link = b.post_permalink(&reply.id).unwrap();
+        let reply_target = a.message_id_from_link(&reply_link).unwrap();
+        assert_eq!(reply_target, reply.id);
+        let context = a.open_original(&reply_target).await.unwrap();
         assert_eq!(context.post.id, reply.id);
         assert_eq!(context.post.root_id, root.id);
         assert_eq!(context.team_id, team);

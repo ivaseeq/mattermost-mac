@@ -8,7 +8,7 @@ The preview shows the actual Slint components rendered with synthetic conversati
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
-Read the [packaged app verification](slint-client/docs/runtime-verification.md) for the two-account macOS scenario and the exact build tested.
+The strongest locally verified target is Apple Silicon macOS. The source includes Windows and Linux packaging, but a package build is not a desktop acceptance pass. See [current readiness and limits](slint-client/docs/runtime-verification.md#latest-integrated-readiness) and the separately dated macOS scenarios.
 
 ## Development
 

@@ -273,3 +273,31 @@ request is pending, then returns to the original room and loads two pages.
 It measures an exact visible post's position across the first prepend with
 one concurrent synthetic peer append, checks the actual beginning appears after the final short page, and scrolls to a
 post that was outside the initial 60. Stop the relay after the scenario.
+
+## Integrated checks without an interactive macOS session
+
+Use an already provisioned disposable loopback fixture as described above;
+these checks mutate only synthetic channels. Seed the history and functional
+scenarios separately so that send or attachment tests cannot change the
+pagination fixture. Keep `scenario.json` files in scratch space.
+
+```sh
+. "$scratch/fixture.env"
+MM_TEST_OLDER_ONLY=1 python3 slint-client/e2e/seed.py > "$scratch/history.json"
+MM_TEST_OLDER_ONLY=0 python3 slint-client/e2e/seed.py > "$scratch/functional.json"
+export MM_TEST_OLDER_CHANNEL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["channelID"])' "$scratch/history.json")"
+export MM_TEST_CHANNEL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["channelID"])' "$scratch/functional.json")"
+cd slint-client
+cargo fmt --all --check
+cargo test --release --locked --workspace
+cargo test --release --locked -p mm-client --tests -- --ignored --test-threads=1
+SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delayed_preview_cannot_shift -- --ignored
+SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delivery_recovery_uses_check_action
+```
+
+The real-server command exercises Rust network and storage-facing paths, not
+the operating system, and does not run the credential-store test in
+`local-state`. The final two commands use real Slint components with a
+headless event backend. The packaged native macOS driver remains a separate
+acceptance layer. Prepare a clean distribution build without
+`SLINT_EMIT_DEBUG_INFO` when validating package signing or install behavior.
