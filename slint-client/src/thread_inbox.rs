@@ -1,6 +1,8 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 
 use mm_client::{Client, FollowedPage};
@@ -21,6 +23,11 @@ pub struct Inbox {
     cursor: RefCell<Option<String>>,
     list_revision: Cell<u64>,
     follow_revision: Cell<u64>,
+    cutoffs: RefCell<HashMap<String, u64>>,
+    read_revision: Cell<u64>,
+    live_dirty: Cell<bool>,
+    live_timer: Cell<bool>,
+    paged: Cell<bool>,
 }
 
 pub fn wire(
@@ -39,6 +46,11 @@ pub fn wire(
         cursor: RefCell::default(),
         list_revision: Cell::default(),
         follow_revision: Cell::default(),
+        cutoffs: RefCell::default(),
+        read_revision: Cell::default(),
+        live_dirty: Cell::default(),
+        live_timer: Cell::default(),
+        paged: Cell::default(),
     });
     let global = window.global::<ThreadInbox>();
     global.set_rows(ModelRc::from(inbox.model.clone()));
@@ -57,6 +69,13 @@ pub fn wire(
     });
     let work = inbox.clone();
     global.on_load_more(move || work.fetch(true));
+    let work = inbox.clone();
+    global.on_refresh(move || {
+        work.paged.set(false);
+        work.fetch(false);
+    });
+    let work = inbox.clone();
+    global.on_mark_read(move |id| work.mark_read(id.into()));
     let work = inbox.clone();
     global.on_context(move |team, root| work.follow(team.into(), root.into(), None));
     let work = inbox.clone();
@@ -85,6 +104,9 @@ impl Inbox {
         Self::advance(&self.list_revision);
         self.model.set_vec(Vec::new());
         self.cursor.replace(None);
+        self.cutoffs.borrow_mut().clear();
+        self.paged.set(false);
+        self.live_dirty.set(false);
         if let Some(window) = self.window.upgrade() {
             let global = window.global::<ThreadInbox>();
             global.set_visible(false);
@@ -97,8 +119,12 @@ impl Inbox {
     pub fn reset(&self) {
         self.close();
         Self::advance(&self.follow_revision);
+        Self::advance(&self.read_revision);
         if let Some(window) = self.window.upgrade() {
-            window.global::<ThreadInbox>().set_follow_state("".into());
+            let global = window.global::<ThreadInbox>();
+            global.set_follow_state("".into());
+            global.set_marking("".into());
+            global.set_notice("".into());
         }
     }
 
@@ -123,8 +149,12 @@ impl Inbox {
         self.model.set_vec(Vec::new());
         self.team.replace(team);
         self.cursor.replace(None);
+        self.cutoffs.borrow_mut().clear();
+        self.paged.set(false);
+        self.live_dirty.set(false);
         let global = window.global::<ThreadInbox>();
         global.set_visible(true);
+        global.set_notice("".into());
         global.set_more(false);
         self.fetch(false);
     }
@@ -152,6 +182,9 @@ impl Inbox {
         let revision = Self::advance(&self.list_revision);
         global.set_busy(true);
         global.set_error_text("".into());
+        if !more {
+            self.live_dirty.set(false);
+        }
         let task = self
             .runtime
             .spawn(async move { client.followed_threads(&team, before.as_deref()).await });
@@ -169,26 +202,28 @@ impl Inbox {
             let global = window.global::<ThreadInbox>();
             global.set_busy(false);
             match result {
-                Ok(Ok(page)) => work.install(page),
+                Ok(Ok(page)) => work.install(page, more),
                 Ok(Err(error)) => global.set_error_text(error.to_string().into()),
                 Err(_) => global.set_error_text("Could not load followed threads.".into()),
             }
+            work.schedule_live();
         });
     }
 
-    fn install(&self, page: FollowedPage) {
+    fn install(&self, page: FollowedPage, append: bool) {
         self.cursor.replace(page.older_than);
+        self.paged.set(append);
+        let mut rows = Vec::new();
+        if !append {
+            self.cutoffs.borrow_mut().clear();
+        }
         for thread in page.threads {
-            if (0..self.model.row_count()).any(|i| {
-                self.model
-                    .row_data(i)
-                    .is_some_and(|r| r.id.as_str() == thread.root.id)
-            }) {
-                continue;
-            }
+            self.cutoffs
+                .borrow_mut()
+                .insert(thread.root.id.clone(), thread.last_reply_at);
             let unread = unread_label(thread.unread_replies, thread.unread_mentions);
             let snippet: String = thread.root.body.chars().take(180).collect();
-            self.model.push(FollowedRow {
+            rows.push(FollowedRow {
                 id: thread.root.id.into(),
                 author: thread.root.author.into(),
                 room: thread.room_name.into(),
@@ -200,11 +235,166 @@ impl Inbox {
                 unread: unread.into(),
             });
         }
+        // Leave surviving rows mounted and in place on a live refresh, so an
+        // incoming message cannot move a keyboard user's target under focus.
+        let mut incoming: HashMap<_, _> = rows
+            .iter()
+            .map(|row| (row.id.clone(), row.clone()))
+            .collect();
+        for i in (0..self.model.row_count()).rev() {
+            let Some(before) = self.model.row_data(i) else {
+                continue;
+            };
+            if let Some(after) = incoming.remove(&before.id) {
+                if before != after {
+                    self.model.set_row_data(i, after);
+                }
+            } else if !append {
+                self.model.remove(i);
+            }
+        }
+        for row in rows {
+            if incoming.remove(&row.id).is_some() {
+                self.model.push(row);
+            }
+        }
         if let Some(window) = self.window.upgrade() {
             window
                 .global::<ThreadInbox>()
                 .set_more(self.cursor.borrow().is_some());
         }
+    }
+
+    pub fn invalidate_live(self: &Rc<Self>) {
+        if self
+            .window
+            .upgrade()
+            .is_some_and(|w| w.global::<ThreadInbox>().get_visible())
+        {
+            self.live_dirty.set(true);
+            self.schedule_live();
+        }
+    }
+
+    fn schedule_live(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let global = window.global::<ThreadInbox>();
+        if !global.get_visible()
+            || global.get_busy()
+            || !global.get_marking().is_empty()
+            || self.paged.get()
+            || !self.live_dirty.get()
+            || self.live_timer.replace(true)
+        {
+            return;
+        }
+        let work = self.clone();
+        slint::Timer::single_shot(Duration::from_millis(500), move || {
+            work.live_timer.set(false);
+            if let Some(window) = work.window.upgrade() {
+                let global = window.global::<ThreadInbox>();
+                if global.get_visible()
+                    && !global.get_busy()
+                    && global.get_marking().is_empty()
+                    && !work.paged.get()
+                    && work.live_dirty.get()
+                {
+                    work.fetch(false);
+                }
+            }
+        });
+    }
+
+    fn mark_read(self: &Rc<Self>, root: String) {
+        let Some((client, epoch)) = (self.session)() else {
+            return;
+        };
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let global = window.global::<ThreadInbox>();
+        if !global.get_visible() || global.get_busy() || !global.get_marking().is_empty() {
+            return;
+        }
+        if !(0..self.model.row_count())
+            .filter_map(|i| self.model.row_data(i))
+            .any(|row| row.id.as_str() == root && !row.unread.is_empty())
+        {
+            return;
+        }
+        let Some(through) = self
+            .cutoffs
+            .borrow()
+            .get(&root)
+            .copied()
+            .filter(|cutoff| *cutoff > 0)
+        else {
+            return;
+        };
+        let team = self.team.borrow().clone();
+        global.set_marking(root.as_str().into());
+        global.set_notice("".into());
+        global.set_error_text("".into());
+        let revision = Self::advance(&self.read_revision);
+        let job_team = team.clone();
+        let job_root = root.clone();
+        let task = self.runtime.spawn(async move {
+            client
+                .mark_followed_thread_read_through(&job_team, &job_root, through)
+                .await
+        });
+        let work = self.clone();
+        let _ = slint::spawn_local(async move {
+            let result = task.await;
+            if work.read_revision.get() != revision
+                || (work.session)().map(|(_, e)| e) != Some(epoch)
+            {
+                return;
+            }
+            let Some(window) = work.window.upgrade() else {
+                return;
+            };
+            let global = window.global::<ThreadInbox>();
+            global.set_marking("".into());
+            if global.get_visible() && *work.team.borrow() == team {
+                match result {
+                    Ok(Ok(updated)) => {
+                        for i in 0..work.model.row_count() {
+                            if let Some(mut row) =
+                                work.model.row_data(i).filter(|r| r.id.as_str() == root)
+                            {
+                                row.unread =
+                                    unread_label(updated.unread_replies, updated.unread_mentions)
+                                        .into();
+                                work.model.set_row_data(i, row);
+                                // A newer server reply must first surface in inbox data
+                                // before a later click is allowed to acknowledge it.
+                                if updated.last_reply_at <= through {
+                                    work.cutoffs
+                                        .borrow_mut()
+                                        .insert(root.clone(), updated.last_reply_at);
+                                }
+                                break;
+                            }
+                        }
+                        global.set_notice(
+                            if updated.unread_replies == 0 && updated.unread_mentions == 0 {
+                                "Thread marked read."
+                            } else {
+                                "Marked earlier replies read. Newer replies remain unread."
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(Err(error)) => global
+                        .set_error_text(format!("Could not confirm Mark read: {error}").into()),
+                    Err(_) => global.set_error_text("Could not confirm Mark read.".into()),
+                }
+            }
+            work.schedule_live();
+        });
     }
 
     fn follow(self: &Rc<Self>, team: String, root: String, intent: Option<bool>) {

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-pub use threads::{FollowedPage, FollowedThread};
+pub use threads::{FollowedPage, FollowedThread, ThreadReadState};
 use url::Url;
 
 pub type Result<T> = std::result::Result<T, Error>;

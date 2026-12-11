@@ -478,6 +478,47 @@ async fn followed_thread_is_personal_across_two_channels_and_preserves_reply_con
         .unwrap();
     assert_eq!(followed.root.channel_id, second);
     assert!(followed.unread_replies >= 1);
+    let displayed_cutoff = followed.last_reply_at;
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    let later_reply = b
+        .send(
+            second,
+            Some(&root.id),
+            "Later fixture reply",
+            &format!("followed-later-{nonce}"),
+        )
+        .await
+        .unwrap();
+    assert!(later_reply.created_at > displayed_cutoff as i64);
+    let marked = a
+        .mark_followed_thread_read_through(&team, &root.id, displayed_cutoff)
+        .await
+        .unwrap();
+    assert_eq!(
+        marked.unread_replies, 1,
+        "a reply newer than the confirmed inbox row stays unread"
+    );
+    let updated = a.followed_threads(&team, None).await.unwrap();
+    let newest = updated
+        .threads
+        .iter()
+        .find(|thread| thread.root.id == root.id)
+        .unwrap();
+    assert_eq!(newest.unread_replies, 1);
+    let marked_all = a
+        .mark_followed_thread_read_through(&team, &root.id, newest.last_reply_at)
+        .await
+        .unwrap();
+    assert_eq!(marked_all.unread_replies, 0);
+    let stale_click = a
+        .mark_followed_thread_read_through(&team, &root.id, displayed_cutoff)
+        .await
+        .unwrap();
+    assert_eq!(
+        stale_click.unread_replies, 0,
+        "don't roll back a confirmed newer read"
+    );
+
     let b_following = b.is_following_thread(&team, &root.id).await.unwrap();
     let original = a.open_followed_original(&root.id).await.unwrap();
     assert_eq!(original.post.id, root.id);

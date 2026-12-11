@@ -105,6 +105,7 @@ pub(crate) struct PostLine {
 pub(crate) struct Snapshot {
     pub epoch: u64,
     pub intent: u64,
+    pub thread_revision: u64,
     pub signed_in: bool,
     pub busy: bool,
     pub account: String,
@@ -204,6 +205,7 @@ struct Controller {
     jobs: JoinSet<Job>,
     live: Option<mpsc::Receiver<LiveEvent>>,
     connected: bool,
+    thread_revision: u64,
     active_context: Option<String>,
     open_job: Option<AbortHandle>,
     slot: ClientSlot,
@@ -248,6 +250,7 @@ impl Default for Controller {
             jobs: JoinSet::new(),
             live: None,
             connected: false,
+            thread_revision: 0,
             active_context: None,
             open_job: None,
             slot: ClientSlot::default(),
@@ -662,6 +665,7 @@ impl Controller {
     fn live_event(&mut self, event: Option<LiveEvent>) -> bool {
         match event {
             Some(LiveEvent::Connected) => {
+                self.thread_revision = self.thread_revision.wrapping_add(1);
                 self.connected = true;
                 self.status = "Connected".into();
                 self.directory_dirty = true;
@@ -689,10 +693,11 @@ impl Controller {
                 false
             }
             Some(LiveEvent::ThreadChanged(ref id)) => {
+                self.thread_revision = self.thread_revision.wrapping_add(1);
                 if self.workspace.selection.root.as_ref() == Some(id) {
                     self.view_dirty = true;
                 }
-                false
+                true
             }
             #[allow(unreachable_patterns)]
             Some(_) => false,
@@ -1647,6 +1652,7 @@ impl Controller {
         Snapshot {
             epoch: self.epoch,
             intent: self.intent,
+            thread_revision: self.thread_revision,
             signed_in: account.is_some(),
             busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
             account: account.cloned().unwrap_or_default(),

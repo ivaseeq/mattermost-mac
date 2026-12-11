@@ -675,6 +675,13 @@ fn render(
             }
         });
     }
+    if !new_epoch && old.thread_revision != view.thread_revision {
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.threads.invalidate_live();
+            }
+        });
+    }
     if view.posts != old.posts
         || view.replies != old.replies
         || view.thread_parent != old.thread_parent

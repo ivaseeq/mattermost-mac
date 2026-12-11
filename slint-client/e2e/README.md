@@ -104,7 +104,10 @@ read receipt clears it. It signs out as in the main scenario.
 Seed a fresh scenario and set `MM_TEST_THREADS_ONLY=1`. The synthetic peer first
 adds a reply to materialize the thread on Mattermost. The driver follows it
 from the thread header, switches channels after the peer adds another reply,
-and checks the server-derived unread badge in **Threads**. It reopens the
-original thread and checks that the exact reply is visible. Unfollow must
+and checks the server-derived unread badge in **Threads**. It marks that thread
+read explicitly and checks the server counter and row focus. A new reply while
+the inbox remains open must restore the unread action without reopening the
+pane. The driver reopens the original thread, checks the exact reply appears
+and confirms opening did not acknowledge it. Unfollow must
 remove the result on the next inbox open. The driver captures the synthetic
 inbox before navigation and signs out at the end.

@@ -322,6 +322,7 @@ struct Peer {
     struct Post: Decodable { let id: String; let message: String }
     struct Page: Decodable { let posts: [String: Post] }
     struct Unread: Decodable { let msg_count: Int }
+    struct ThreadUnread: Decodable { let unread_replies: Int }
 
     func posts(in channel: String) async throws -> [Post] {
         let data = try await request("channels/\(channel)/posts?per_page=40")
@@ -335,6 +336,14 @@ struct Peer {
     func unread(in channel: String) async throws -> Int {
         let data = try await request("users/me/channels/\(channel)/unread")
         return try JSONDecoder().decode(Unread.self, from: data).msg_count
+    }
+
+    func unreadReplies(team: String, root: String) async throws -> Int {
+        guard [team, root].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
+            throw E2EFailure("Expected fixture team and thread IDs.")
+        }
+        let data = try await request("users/me/teams/\(team)/threads/\(root)")
+        return try JSONDecoder().decode(ThreadUnread.self, from: data).unread_replies
     }
 
     private func request(_ path: String, _ body: [String: String]? = nil) async throws -> Data {
@@ -521,13 +530,34 @@ struct MacOSE2E {
             try await ui.fill(ui.input(searchNames), scenario.search)
             try ui.click(await ui.roomAction(scenario.channel))
             try ui.click(await ui.action(["Followed threads"]))
-            let open = try await ui.action(["Open followed thread: " + scenario.alternate + " · " + rootText])
+            let openLabel = "Open followed thread: " + scenario.alternate + " · " + rootText
+            let markLabel = "Mark thread read: " + scenario.alternate + " · " + rootText
+            let reader = Peer(base: base, token: try required("MM_TEST_TOKEN_A"))
+            let team = try required("MM_TEST_TEAM")
+            _ = try await ui.action([openLabel])
             _ = try await ui.wait("the server's unread reply badge") { $0.displays("1 unread reply") }
+            try ui.click(await ui.action([markLabel]))
+            _ = try await ui.wait("confirmation of the explicit thread read") { $0.displays("Thread marked read.") }
+            guard try await reader.unreadReplies(team: team, root: root.id) == 0 else {
+                throw E2EFailure("Mark read did not clear the thread counter on the server.")
+            }
+            let row = try await ui.action([openLabel])
+            guard ui.isFocused(row) else { throw E2EFailure("Mark read did not preserve focus in its row.") }
+
+            let later = "New while the inbox is open. " + scenario.reply
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: later)
+            _ = try await ui.action([markLabel]) // incoming unread action reappears without reopening the inbox
+            guard try await reader.unreadReplies(team: team, root: root.id) == 1 else {
+                throw E2EFailure("The later reply did not remain unread.")
+            }
             try ui.screenshot(URL(fileURLWithPath: args[3]))
-            try ui.click(open)
+            try ui.click(await ui.action([openLabel]))
             _ = try await ui.input(replyNames)
             _ = try await ui.wait("the exact followed-thread reply in its original channel") {
-                $0.displays(scenario.reply)
+                $0.displays(later)
+            }
+            guard try await reader.unreadReplies(team: team, root: root.id) == 1 else {
+                throw E2EFailure("Opening the thread acknowledged an unread reply.")
             }
             try ui.click(await ui.action(["Unfollow thread"]))
             _ = try await ui.action(["Follow thread"])
@@ -538,7 +568,7 @@ struct MacOSE2E {
             }
             try ui.click(await ui.action(["Close followed threads"]))
             try await signOut(ui: ui, running: running, serverNames: serverNames)
-            print("Follow, unread badge, exact original thread and Unfollow passed.")
+            print("Follow, explicit read with focus, live unread refresh, exact original thread and Unfollow passed.")
             return
         }
         let composer = try await ui.input(composerNames)

@@ -15,11 +15,15 @@ export global ThreadInbox {
     in-out property <bool> busy;
     in-out property <bool> more;
     in-out property <string> error-text;
+    in-out property <string> notice;
+    in-out property <string> marking;
     in-out property <string> follow-state;
     in-out property <[FollowedRow]> rows;
     callback show(string);
     callback close();
     callback load-more();
+    callback refresh();
+    callback mark-read(string);
     callback open(string);
     callback context(string, string);
     callback toggle(string, string);
@@ -41,13 +45,25 @@ export component FollowedThreadsPane inherits Rectangle {
                 vertical-alignment: center;
             }
             ActionButton {
+                text: "Refresh";
+                a11y-label: "Refresh followed threads";
+                enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
+                clicked => { ThreadInbox.refresh(); }
+            }
+            ActionButton {
                 text: "Close";
                 a11y-label: "Close followed threads";
                 init => { self.take-focus(); }
                 clicked => { ThreadInbox.close(); }
             }
         }
-        if ThreadInbox.busy : Text { text: "Loading threads…"; color: #405049; }
+        if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: "Loading threads…"; color: #405049; }
+        if ThreadInbox.notice != "" : Text {
+            text: ThreadInbox.notice;
+            color: #405049;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
         if ThreadInbox.error-text != "" : Text {
             text: ThreadInbox.error-text;
             color: #8c3c23;
@@ -85,18 +101,33 @@ export component FollowedThreadsPane inherits Rectangle {
                         wrap: word-wrap;
                         overflow: elide;
                     }
-                    ActionButton {
-                        text: "Open thread";
-                        quiet: true;
-                        a11y-label: "Open followed thread: " + result.room + " · " + result.body;
-                        clicked => { ThreadInbox.open(result.id); }
+                    HorizontalBox {
+                        padding: 0px;
+                        alignment: start;
+                        spacing: 8px;
+                        open-thread := ActionButton {
+                            text: "Open thread";
+                            quiet: true;
+                            a11y-label: "Open followed thread: " + result.room + " · " + result.body;
+                            clicked => { ThreadInbox.open(result.id); }
+                        }
+                        if result.unread != "" : ActionButton {
+                            text: ThreadInbox.marking == result.id ? "Marking…" : "Mark read";
+                            quiet: true;
+                            a11y-label: "Mark thread read: " + result.room + " · " + result.body;
+                            enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
+                            clicked => {
+                                open-thread.take-focus();
+                                ThreadInbox.mark-read(result.id);
+                            }
+                        }
                     }
                 }
             }
         }
         if ThreadInbox.more : ActionButton {
             text: "Load more";
-            enabled: !ThreadInbox.busy;
+            enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
             clicked => { ThreadInbox.load-more(); }
         }
     }

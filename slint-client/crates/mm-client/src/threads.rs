@@ -14,6 +14,10 @@ struct RawThread {
     unread_replies: u32,
     #[serde(default)]
     unread_mentions: u32,
+    #[serde(default)]
+    last_reply_at: u64,
+    #[serde(default)]
+    last_viewed_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -28,12 +32,30 @@ pub struct FollowedThread {
     pub room_name: String,
     pub unread_replies: u32,
     pub unread_mentions: u32,
+    pub last_reply_at: u64,
 }
 
 #[derive(Debug)]
 pub struct FollowedPage {
     pub threads: Vec<FollowedThread>,
     pub older_than: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct ThreadReadState {
+    pub unread_replies: u32,
+    pub unread_mentions: u32,
+    pub last_reply_at: u64,
+}
+
+impl From<RawThread> for ThreadReadState {
+    fn from(row: RawThread) -> Self {
+        Self {
+            unread_replies: row.unread_replies,
+            unread_mentions: row.unread_mentions,
+            last_reply_at: row.last_reply_at,
+        }
+    }
 }
 
 impl Client {
@@ -66,28 +88,35 @@ impl Client {
             .into_iter()
             .map(|room| (room.id, room.name))
             .collect();
-        let posts: Vec<_> =
-            records
-                .into_iter()
-                .filter_map(|row| {
-                    let post = row.post?;
-                    let room = rooms.get(&post.channel_id)?;
-                    (post.id == row.id && post.root_id.is_empty() && post.delete_at == 0)
-                        .then_some((post, room.clone(), row.unread_replies, row.unread_mentions))
-                })
-                .collect();
-        self.resolve_profiles(posts.iter().map(|(raw, _, _, _)| raw.user_id.as_str()))
+        let posts: Vec<_> = records
+            .into_iter()
+            .filter_map(|row| {
+                let post = row.post?;
+                let room = rooms.get(&post.channel_id)?;
+                (post.id == row.id && post.root_id.is_empty() && post.delete_at == 0).then_some((
+                    post,
+                    room.clone(),
+                    row.unread_replies,
+                    row.unread_mentions,
+                    row.last_reply_at,
+                ))
+            })
+            .collect();
+        self.resolve_profiles(posts.iter().map(|(raw, _, _, _, _)| raw.user_id.as_str()))
             .await;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         Ok(FollowedPage {
             threads: posts
                 .into_iter()
                 .map(
-                    |(raw, room_name, unread_replies, unread_mentions)| FollowedThread {
-                        root: raw.to_post(&profiles),
-                        room_name,
-                        unread_replies,
-                        unread_mentions,
+                    |(raw, room_name, unread_replies, unread_mentions, last_reply_at)| {
+                        FollowedThread {
+                            root: raw.to_post(&profiles),
+                            room_name,
+                            unread_replies,
+                            unread_mentions,
+                            last_reply_at,
+                        }
                     },
                 )
                 .collect(),
@@ -95,13 +124,55 @@ impl Client {
         })
     }
 
-    pub async fn is_following_thread(&self, team: &str, root: &str) -> Result<bool> {
-        let result: Result<RawThread> = self
+    async fn followed_thread(&self, team: &str, root: &str) -> Result<RawThread> {
+        let row: RawThread = self
             .get(&["users", &self.me().id, "teams", team, "threads", root])
-            .await;
-        match result {
-            Ok(row) if row.id == root => Ok(true),
-            Ok(_) => Err(Error::InvalidResponse),
+            .await?;
+        if row.id != root {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(row)
+    }
+
+    pub async fn mark_followed_thread_read_through(
+        &self,
+        team: &str,
+        root: &str,
+        displayed_at: u64,
+    ) -> Result<ThreadReadState> {
+        let row = self.followed_thread(team, root).await?;
+        // Never use client wall clock or acknowledge a reply the row didn't show.
+        let Some(through) = read_through(displayed_at, row.last_reply_at, row.last_viewed_at)
+        else {
+            return Ok(row.into());
+        };
+        let response = checked(
+            self.request(
+                Method::PUT,
+                &[
+                    "users",
+                    &self.me().id,
+                    "teams",
+                    team,
+                    "threads",
+                    root,
+                    "read",
+                    &through.to_string(),
+                ],
+            )?
+            .send()
+            .await,
+        )?;
+        let updated: RawThread = body(response).await?;
+        if updated.id != root {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(updated.into())
+    }
+
+    pub async fn is_following_thread(&self, team: &str, root: &str) -> Result<bool> {
+        match self.followed_thread(team, root).await {
+            Ok(_) => Ok(true),
             Err(Error::Http(StatusCode::NOT_FOUND)) => Ok(false),
             Err(error) => Err(error),
         }
@@ -125,5 +196,21 @@ impl Client {
             .await,
         )?;
         Ok(())
+    }
+}
+
+fn read_through(displayed_at: u64, last_reply_at: u64, last_viewed_at: u64) -> Option<u64> {
+    let bound = displayed_at.min(last_reply_at);
+    (bound > last_viewed_at).then_some(bound)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn receipts_are_bounded_and_never_intentionally_go_backwards() {
+        assert_eq!(super::read_through(100, 120, 80), Some(100));
+        assert_eq!(super::read_through(100, 90, 80), Some(90));
+        assert_eq!(super::read_through(100, 120, 110), None);
+        assert_eq!(super::read_through(0, 120, 0), None);
     }
 }
