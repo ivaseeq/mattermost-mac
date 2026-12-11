@@ -1,0 +1,15 @@
+{
+  "originHash" : "55a3943c257d81f4617ecab8493aa7fb84227fac0373ca2eba2334b3e2eedc52",
+  "pins" : [
+    {
+      "identity" : "mattermostswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/randomsnowflake/MattermostSwift.git",
+      "state" : {
+        "revision" : "ec9b42869b662fc24af6bbc39d6147db05cfeff3",
+        "version" : "0.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}

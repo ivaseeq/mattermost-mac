@@ -1,0 +1,117 @@
+import SwiftUI
+import UserNotifications
+
+extension Notification.Name {
+    static let openMention = Notification.Name("MattermostMac.openMention")
+    static let searchMessages = Notification.Name("MattermostMac.searchMessages")
+    static let chooseRoom = Notification.Name("MattermostMac.chooseRoom")
+    static let composeMessage = Notification.Name("MattermostMac.composeMessage")
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if Bundle.main.bundleURL.pathExtension == "app" { UNUserNotificationCenter.current().delegate = self }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        guard let post = info["post"] as? String, let scope = info["account"] as? String else { return }
+        await MainActor.run {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .openMention, object: nil, userInfo: ["post": post, "account": scope])
+        }
+    }
+}
+
+@main
+struct MattermostMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var session = Session()
+
+    var body: some Scene {
+        Window("Mattermost", id: "workspace") {
+            Group {
+                if let workspace = session.workspace {
+                    WorkspaceView(workspace: workspace, signOut: session.signOut)
+                        .id(workspace.account.scope)
+                        .task { await workspace.start() }
+                        .onReceive(NotificationCenter.default.publisher(for: .openMention)) { notification in
+                            if let id = notification.userInfo?["post"] as? String,
+                               notification.userInfo?["account"] as? String == workspace.account.scope {
+                                Task { await workspace.openPost(id) }
+                            }
+                        }
+                } else { LoginView(session: session) }
+            }
+            .frame(minWidth: 720, minHeight: 460)
+            .onAppear { session.restore() }
+            .onOpenURL { url in
+                if let workspace = session.workspace { Task { await workspace.openLink(url) } }
+            }
+            .alert("Account", isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })) {
+                Button("OK") { session.error = nil }
+            } message: { Text(session.error ?? "") }
+        }
+        .defaultSize(width: 1100, height: 760)
+        .commands {
+            CommandMenu("Conversation") {
+                Button("Find Messages…") { NotificationCenter.default.post(name: .searchMessages, object: nil) }
+                    .keyboardShortcut("f")
+                Button("Switch Channel…") { NotificationCenter.default.post(name: .chooseRoom, object: nil) }
+                    .keyboardShortcut("k")
+                Button("Focus Composer") { NotificationCenter.default.post(name: .composeMessage, object: nil) }
+                    .keyboardShortcut("l")
+            }
+        }
+    }
+}
+
+struct LoginView: View {
+    @ObservedObject var session: Session
+    @State private var address = ""
+    @State private var method = SignInMethod.password
+    @State private var login = ""
+    @State private var secret = ""
+    @State private var mfa = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Label("Mattermost", systemImage: "bubble.left.and.bubble.right.fill")
+                .font(.title.bold()).foregroundStyle(.tint)
+            Text("Sign in to your workspace").font(.title2.weight(.semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Server address")
+                TextField("https://chat.example.com", text: $address).accessibilityLabel("Server address").accessibilityIdentifier("serverAddress")
+            }
+            Picker("Sign-in method", selection: $method) {
+                ForEach(SignInMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            switch method {
+            case .password:
+                TextField("Email or username", text: $login).accessibilityIdentifier("loginUser")
+                SecureField("Password", text: $secret).accessibilityIdentifier("loginPassword")
+                TextField("MFA code (if required)", text: $mfa)
+            case .token: SecureField("Personal access token", text: $secret)
+            case .browser:
+                TextField("Public OAuth client ID", text: $login)
+                Text("Use a public OAuth app registered on this server with the callback \(OAuthRequest.callback).")
+                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                Button(method == .browser ? "Continue in Browser" : "Sign In") {
+                    Task { await session.signIn(server: address, method: method, login: login, secret: secret, mfa: mfa) }
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(address.isEmpty || (method != .token && login.isEmpty) || (method != .browser && secret.isEmpty))
+                if session.busy { ProgressView().controlSize(.small) }
+            }
+        }
+        .textFieldStyle(.roundedBorder).controlSize(.large).frame(width: 380).padding(36)
+        .disabled(session.busy)
+        .onChange(of: method) { secret = ""; login = ""; mfa = "" }
+    }
+}
