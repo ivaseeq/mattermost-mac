@@ -4,6 +4,7 @@ mod actions;
 mod address;
 mod files;
 mod live;
+mod mfa;
 mod reactions;
 
 pub use actions::{ActionPage, OpenOriginal};
@@ -29,6 +30,8 @@ pub enum Error {
     Transport,
     Redirect,
     Http(StatusCode),
+    MfaRequired(StatusCode),
+    MfaCodeRejected(StatusCode),
     InvalidResponse,
     MissingToken,
 }
@@ -36,7 +39,9 @@ pub enum Error {
 impl Error {
     pub fn status(self) -> Option<u16> {
         match self {
-            Self::Http(status) => Some(status.as_u16()),
+            Self::Http(status) | Self::MfaRequired(status) | Self::MfaCodeRejected(status) => {
+                Some(status.as_u16())
+            }
             _ => None,
         }
     }
@@ -78,6 +83,12 @@ impl fmt::Display for Error {
             }
             Self::Http(StatusCode::TOO_MANY_REQUESTS) => {
                 output.write_str("Mattermost is rate limiting requests. Try again shortly.")
+            }
+            Self::MfaRequired(_) => {
+                output.write_str("Enter the verification code from your authenticator app.")
+            }
+            Self::MfaCodeRejected(_) => {
+                output.write_str("Mattermost could not verify that code. Try a current code.")
             }
             Self::Http(code) => write!(output, "Mattermost returned HTTP {}.", code.as_u16()),
             Self::InvalidResponse => {
@@ -159,11 +170,7 @@ impl Client {
         password: &str,
         code: &str,
     ) -> Result<Self> {
-        let code = code.trim();
-        if code.is_empty() {
-            return Err(Error::InvalidInput("Enter a verification code."));
-        }
-        Self::password(server, login, password, Some(code)).await
+        Self::password(server, login, password, Some(mfa::verification_code(code)?)).await
     }
 
     async fn password(
@@ -187,7 +194,7 @@ impl Client {
             token: Option<&'a str>,
         }
         let endpoint = address::endpoint(&server, &["users", "login"])?;
-        let response = checked(
+        let response = mfa::checked(
             http.post(endpoint)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .json(&Login {
@@ -197,7 +204,9 @@ impl Client {
                 })
                 .send()
                 .await,
-        )?;
+            otp.is_some(),
+        )
+        .await?;
         let token = login_token(response.headers()).ok_or(Error::MissingToken)?;
         let me = body(response).await?;
         Self::authenticated(http, server, token, me)
