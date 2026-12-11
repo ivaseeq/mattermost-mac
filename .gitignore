@@ -8,3 +8,4 @@ DerivedData/
 *.xcodeproj/
 xcuserdata/
 __pycache__/
+/slint-client/target/
