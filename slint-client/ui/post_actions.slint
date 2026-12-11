@@ -12,6 +12,7 @@ export global PostActions {
     in-out property <bool> visible;
     in-out property <bool> saved-mode;
     in-out property <bool> mentions-mode;
+    in-out property <bool> link-mode;
     in-out property <bool> busy;
     in-out property <bool> saving;
     in-out property <bool> has-more;
@@ -26,6 +27,7 @@ export global PostActions {
     callback close();
     callback membership-changed();
     callback submit-search(string);
+    callback toggle-link-mode();
     callback load-more();
     callback open-result(string);
     callback save-post(string);
@@ -46,7 +48,7 @@ export component PostActionsPane inherits Rectangle {
             alignment: space-between;
             spacing: 8px;
             Text {
-                text: PostActions.saved-mode ? "Saved messages" : PostActions.mentions-mode ? "Recent mentions" : "Search messages";
+                text: PostActions.saved-mode ? "Saved messages" : PostActions.mentions-mode ? "Recent mentions" : PostActions.link-mode ? "Open message link" : "Search messages";
                 color: #24342b;
                 font-weight: 700;
                 font-size: 18px;
@@ -64,18 +66,23 @@ export component PostActionsPane inherits Rectangle {
         if !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            LineEdit {
+            input := LineEdit {
                 text <=> PostActions.query;
-                placeholder-text: "Search messages";
-                accessible-label: "Search messages";
+                placeholder-text: PostActions.link-mode ? "Paste a Mattermost message link" : "Search messages";
+                accessible-label: PostActions.link-mode ? "Open message link" : "Search messages";
                 horizontal-stretch: 1;
                 accepted(text) => { PostActions.submit-search(text); }
                 init => { self.focus(); }
             }
             Button {
-                text: "Search";
+                text: PostActions.link-mode ? "Open" : "Search";
                 enabled: PostActions.query != "";
                 clicked => { PostActions.submit-search(PostActions.query); }
+            }
+            Button {
+                text: PostActions.link-mode ? "Search instead" : "Open link…";
+                accessible-label: PostActions.link-mode ? "Back to message search" : "Open a message link";
+                clicked => { PostActions.toggle-link-mode(); input.focus(); }
             }
         }
         if PostActions.error-text != "" : Text {

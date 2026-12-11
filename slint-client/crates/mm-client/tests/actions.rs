@@ -139,8 +139,11 @@ async fn search_saved_and_open_original_respect_membership() {
                 .posts
                 .is_empty()
         );
+        let private_link = a.post_permalink(&private_post.id).unwrap();
+        let linked_id = b.message_id_from_link(&private_link).unwrap();
+        assert_eq!(linked_id, private_post.id);
         assert!(matches!(
-            b.open_original(&private_post.id).await,
+            b.open_original(&linked_id).await,
             Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
         ));
 
@@ -221,7 +224,7 @@ async fn search_saved_and_open_original_respect_membership() {
                 .iter()
                 .any(|post| post.id == private_post.id)
         );
-        assert!(b.open_original(&private_post.id).await.is_err());
+        assert!(b.open_original(&linked_id).await.is_err());
         assert!(
             b.search_posts(&private_term, 0)
                 .await

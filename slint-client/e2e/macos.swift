@@ -444,9 +444,10 @@ struct MacOSE2E {
         let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
         let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"
         let threadsOnly = environment["MM_TEST_THREADS_ONLY"] == "1"
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly { _ = try await ui.roomAction(scenario.alternate) }
+        let linkOnly = environment["MM_TEST_LINK_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly {
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {
                 ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
             }
@@ -466,6 +467,39 @@ struct MacOSE2E {
             try ui.sampleFootprint(script: script, report: report)
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("window: \(geometry.width) × \(geometry.height) pt")
+            return
+        }
+        if linkOnly {
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic link root is missing.") }
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+            guard let reply = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == scenario.reply
+            }) else { throw E2EFailure("The synthetic link reply is missing.") }
+            try ui.click(await ui.action(["Search messages"]))
+            try ui.click(await ui.action(["Open a message link"]))
+            let input = try await ui.input(["Open message link"])
+            _ = try await until("focus moves to the link entry") { ui.isFocused(input) ? true : nil }
+            try await ui.fill(input, "https://other-workspace.invalid/team/pl/\(reply.id)")
+            try ui.key(36)
+            _ = try await ui.wait("foreign workspace rejected inline") {
+                $0.displays("This link belongs to a different Mattermost server.")
+            }
+            try await ui.fill(input, base.appendingPathComponent("_redirect/pl/aaaaaaaaaaaaaaaaaaaaaaaaaa").absoluteString)
+            try ui.key(36)
+            _ = try await ui.wait("missing post rejected without navigation") {
+                $0.displays("This message is no longer available to this account.")
+            }
+            try ui.click(await ui.action(["Search messages"]))
+            try ui.click(await ui.action(["Open a message link"]))
+            try await ui.fill(ui.input(["Open message link"]), base.appendingPathComponent("_redirect/pl/\(reply.id)").absoluteString)
+            try ui.key(36)
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("exact reply in other channel") { $0.displays(scenario.reply) }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Message link rejected another workspace and missing post, then opened exact reply; signed out.")
             return
         }
         if mentionsOnly {

@@ -111,3 +111,12 @@ pane. The driver reopens the original thread, checks the exact reply appears
 and confirms opening did not acknowledge it. Unfollow must
 remove the result on the next inbox open. The driver captures the synthetic
 inbox before navigation and signs out at the end.
+
+## Open an exact message link
+
+Seed a fresh scenario and set `MM_TEST_LINK_ONLY=1`. The peer replies in the
+second channel. In **Search → Open link…**, the driver checks keyboard focus,
+rejects a link to another server, reports an unavailable message without
+switching channels, then presses Return on a valid link and verifies that the
+exact reply appears in the native thread. This does not test macOS system link
+registration or notifications.

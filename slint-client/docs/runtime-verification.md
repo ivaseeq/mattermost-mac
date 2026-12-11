@@ -69,3 +69,18 @@ At `6b82ac6` the offline locked release build completed on Linux x86-64. The wor
 ## Remaining evidence
 
 The packaged interaction above covers specific daily tasks. Browser sign-in on a configured enterprise IdP, full plugin UI, live two-party media, screen sharing, foreground notification policy, organizations with multiple signed-in workspaces and participant preference comparisons each require separate end-to-end evidence. Use the [design study](slint-design.md) for matched usability tasks and the [coverage study](coverage.md) for scenario boundaries.
+
+### Open message links
+
+The [Mattermost permalink guide](https://docs.mattermost.com/end-user-guide/collaborate/share-links#deep-links)
+specifies the team-scoped message route. Postroom also accepts the
+`/_redirect/pl/<id>` form emitted by its own Copy link. Search → Open link…
+matches the signed-in origin, port and reverse-proxy path, then gives only
+the validated ID to the existing authenticated original-context loader. The
+link itself is never fetched, and no team/channel is joined on behalf of the
+user. Missing/deleted or unauthorized messages leave the current conversation
+intact. The team slug in the link does not supply authority: server-side post,
+channel and joined-room checks determine the actual context. The window
+anchors the exact target using the same path as search and mentions.
+This is the navigation baseline, not macOS protocol registration or
+notification delivery.

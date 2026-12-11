@@ -69,6 +69,8 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_submit_search(move |terms| handler.search(terms.trim()));
     let handler = actions.clone();
+    global.on_toggle_link_mode(move || handler.toggle_link_mode());
+    let handler = actions.clone();
     global.on_load_more(move || handler.load_more());
     let handler = actions.clone();
     global.on_open_result(move |id| handler.open(id.to_string()));
@@ -180,11 +182,34 @@ impl Actions {
         };
         let global = window.global::<PostActions>();
         global.set_saved_mode(matches!(query, Some(Query::Saved)));
+        global.set_link_mode(false);
         global.set_mentions_mode(matches!(query, Some(Query::Mentions)));
         global.set_visible(true);
         if let Some(query) = query {
             self.fetch(query, 0);
         }
+    }
+
+    fn toggle_link_mode(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let global = window.global::<PostActions>();
+        if !global.get_visible() || global.get_saved_mode() || global.get_mentions_mode() {
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            state.clear_results();
+            state.query = None;
+        }
+        self.render(&window);
+        global.set_link_mode(!global.get_link_mode());
+        global.set_query("".into());
+        global.set_busy(false);
+        global.set_searched(false);
+        global.set_error_text("".into());
+        global.set_notice("".into());
     }
 
     fn search(self: &Rc<Self>, terms: &str) {
@@ -193,6 +218,19 @@ impl Actions {
         };
         let global = window.global::<PostActions>();
         if global.get_saved_mode() || global.get_mentions_mode() || !global.get_visible() {
+            return;
+        }
+        if global.get_link_mode() {
+            let Some((client, _)) = self.session() else {
+                return;
+            };
+            match client.message_id_from_link(terms) {
+                Ok(id) => {
+                    self.close();
+                    (self.open_result)(id);
+                }
+                Err(error) => global.set_error_text(error.to_string().into()),
+            }
             return;
         }
         {

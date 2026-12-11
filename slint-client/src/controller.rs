@@ -614,7 +614,11 @@ impl Controller {
                     Err(error) if status(error) == Some(401) => self.expired(),
                     Err(error) => {
                         self.intent = intent;
-                        self.error = error.to_string();
+                        self.error = if matches!(status(error), Some(403 | 404)) {
+                            "This message is no longer available to this account.".into()
+                        } else {
+                            error.to_string()
+                        };
                     }
                 }
             }
