@@ -34,7 +34,7 @@ A passing run exercises the following steps.
 
 1. Use the server, username and password fields in the Postroom window to sign in.
 2. Search for the seeded Coastal Launch channel by name. Select it in the filtered result and verify the existing conversation.
-3. Compose and send a message. The peer account must read the matching server post. Open that post's thread in Postroom, send a peer reply through the fixture API and wait for it to appear in the open thread.
+3. Type a message and press plain Return to add a line break. Confirm that the peer sees no post until the pointer clicks Send and that the click creates exactly one post. Open the post’s thread, send a peer reply through the fixture API and wait for it to appear. Click Close thread and verify focus returns to its opener. Press Return on that opener, verify the same thread is visible, then press Escape in the reply editor and verify focus returns again.
 4. Type a channel draft. Visit Design Notes and return to Coastal Launch. Verify the same draft in the editor and confirm through the peer that it was never sent.
 5. Reopen the thread, capture the actual window and sample RSS. Sign out of the synthetic account before closing.
 
@@ -42,7 +42,7 @@ The driver reports one launch's timings from Accessibility observations. Login e
 
 If Accessibility is unavailable, use this sequence as a manual acceptance check. Open the same fixture as the synthetic peer in a separate browser profile for the message and reply steps. Record manual results without reporting driver timings. An Accessibility failure in the product remains an acceptance finding.
 
-On a failed run, sign out only if the app is still connected to the disposable fixture. Quit the test copy and tear down its Compose project on the fixture host.
+Set `MM_TEST_KEEP_WINDOW=1` to leave a failed fixture window available for inspection. Sign out only if the app is still connected to the disposable fixture. Quit the test copy and tear down its Compose project on the fixture host.
 
 ```sh
 python3 integration/fixture.py down postroom-e2e "$scratch/fixture.env"

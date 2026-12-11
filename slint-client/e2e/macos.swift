@@ -64,24 +64,81 @@ struct PostroomWindow {
 
     func isAction(_ item: AXUIElement) -> Bool {
         var actions: CFArray?
-        return AXUIElementCopyActionNames(item, &actions) == .success
+        return (item.attribute(kAXEnabledAttribute) as Bool?) != false
+            && AXUIElementCopyActionNames(item, &actions) == .success
             && (actions as? [String])?.contains(kAXPressAction) == true
     }
 
-    func openThread(for message: String) async throws {
+    func threadAction(for message: String, id: String) async throws -> AXUIElement {
+        if let item = find({ $0.named(["thread-" + id]) && self.isAction($0) }) { return item }
         let body = try await wait("sent message") { $0.displays(message) }
         var cursor: AXUIElement? = body
+        let labels = ["Open thread", "View thread"]
         for _ in 0..<6 {
             guard let row = cursor else { break }
-            if let action = find({
-                $0.named(["Open thread", "Reply", "View thread"], prefix: true) && self.isAction($0)
-            }, in: row) {
-                try click(action)
-                return
+            let hits = descendants(of: row).filter {
+                $0.named(labels, prefix: true) && self.isAction($0)
             }
+            if hits.count == 1, let action = hits.first { return action }
+            if hits.count > 1 { break }
             cursor = row.attribute(kAXParentAttribute)
         }
-        throw E2EFailure("The sent message has no accessible thread action.")
+        // AccessKit can flatten unlabeled layouts. In that case the opener is
+        // the nearest button directly above this specific message body.
+        if let bodyBox = frame(body) {
+            let candidates = descendants(of: application).compactMap { action -> (AXUIElement, CGFloat)? in
+                guard action.named(labels, prefix: true), isAction(action), let box = frame(action),
+                      box.maxX >= bodyBox.minX, box.minX <= bodyBox.maxX else { return nil }
+                let distance = bodyBox.minY - box.midY
+                return (-5...48).contains(distance) ? (action, abs(distance)) : nil
+            }.sorted { $0.1 < $1.1 }
+            if let first = candidates.first, candidates.count == 1 || first.1 < candidates[1].1 {
+                return first.0
+            }
+        }
+        throw E2EFailure("The sent message has no unambiguous accessible thread action.")
+    }
+
+    private func descendants(of item: AXUIElement) -> [AXUIElement] {
+        var result: [AXUIElement] = []
+        var pending = [item]
+        while let visited = pending.popLast(), result.count < 2500 {
+            result.append(visited)
+            pending.append(contentsOf: visited.children)
+        }
+        return result
+    }
+
+    private func frame(_ item: AXUIElement) -> CGRect? {
+        guard let position = item.attribute(kAXPositionAttribute) as CFTypeRef?,
+              let dimensions = item.attribute(kAXSizeAttribute) as CFTypeRef?,
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(dimensions as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
+    func pointerClick(_ item: AXUIElement) throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let box = frame(item) else {
+            throw E2EFailure("The foreground fixture control has no clickable screen bounds.")
+        }
+        let location = CGPoint(x: box.midX, y: box.midY)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: .left) else {
+                throw E2EFailure("Could not create a pointer event.")
+            }
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    func isFocused(_ item: AXUIElement) -> Bool {
+        if (item.attribute(kAXFocusedAttribute) as Bool?) == true { return true }
+        guard let focused = application.attribute(kAXFocusedUIElementAttribute) as CFTypeRef?,
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(item, focused)
     }
 
     func click(_ item: AXUIElement) throws {
@@ -91,16 +148,8 @@ struct PostroomWindow {
     }
 
     func fill(_ item: AXUIElement, _ text: String, secret: Bool = false) async throws {
-        // Only keyboard events are sent to the fixture PID. Never use the shared pasteboard.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-            throw E2EFailure("Bring Postroom to the foreground in the disposable macOS test session.")
-        }
-        guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
-            throw E2EFailure("The target field cannot receive accessibility focus.")
-        }
-        _ = try await until("focus in the target input", seconds: 3) {
-            (item.attribute(kAXFocusedAttribute) as Bool?) == true ? true : nil
-        }
+        if !secret, (item.attribute(kAXValueAttribute) as String?) == text { return }
+        try await focus(item)
         try key(0, flags: .maskCommand)
         try key(0, text: text)
         _ = try await until("the value in the target input", seconds: 3) {
@@ -109,7 +158,20 @@ struct PostroomWindow {
         }
     }
 
-    private func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) throws {
+    func focus(_ item: AXUIElement) async throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw E2EFailure("Bring Postroom to the foreground in the disposable macOS test session.")
+        }
+        guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw E2EFailure("The target field cannot receive accessibility focus.")
+        }
+        _ = try await until("focus in the target input", seconds: 3) {
+            isFocused(item) ? true : nil
+        }
+    }
+
+    // Events go to the fixture PID and never use the shared pasteboard.
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             throw E2EFailure("Postroom lost focus while entering input.")
         }
@@ -274,16 +336,18 @@ struct MacOSE2E {
         configuration.activates = true
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
-        configuration.environment = environment.filter { !$0.key.hasPrefix("MM_TEST_") }
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-        defer { running.terminate() }
+        defer {
+            if environment["MM_TEST_KEEP_WINDOW"] != "1" { running.terminate() }
+        }
         let ui = PostroomWindow(pid: running.processIdentifier)
 
         let serverNames = ["Server address", "Server URL", "server", "server-address", "Mattermost server"]
         let usernameNames = ["Username", "Email or username", "Username or email", "Login", "login-name", "username"]
         let passwordNames = ["Password", "password", "password-input"]
-        let searchNames = ["Find a channel", "Search channels", "Filter channels", "Search conversations", "channel-search"]
+        let searchNames = ["Channel search", "Find a channel", "Search channels", "Filter channels", "Search conversations", "channel-search"]
         let composerNames = ["Message", "Write a message", "Message draft", "channel-composer", "composer"]
+        let replyNames = ["Reply message", "Write a reply", "Reply", "Reply draft", "thread-composer", "reply-composer"]
         try await ui.fill(ui.input(serverNames), base.absoluteString)
         try await ui.fill(ui.input(usernameNames), try required("MM_TEST_USER_A"))
         try await ui.fill(ui.input(passwordNames), try required("MM_TEST_PASSWORD_A"), secret: true)
@@ -292,26 +356,52 @@ struct MacOSE2E {
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
 
+        _ = try await ui.action([scenario.alternate], prefix: true)
         try await ui.fill(search, scenario.search)
-        guard ui.find({ $0.named([scenario.alternate], prefix: true) && ui.isAction($0) }) == nil else {
-            throw E2EFailure("The alternate channel remained in the filtered result.")
+        _ = try await until("the unrelated channel to leave the filtered results") {
+            ui.find({ $0.named([scenario.alternate], prefix: true) && ui.isAction($0) }) == nil ? true : nil
         }
         try ui.click(await ui.action([scenario.channel], prefix: true))
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
         }
-        try await ui.fill(ui.input(composerNames), scenario.sent)
-        try ui.click(await ui.action(["Send message", "Send"]))
+        let composer = try await ui.input(composerNames)
+        try await ui.fill(composer, scenario.sent)
+        try ui.key(36) // Plain Return inserts a line break.
+        _ = try await until("a line break without posting", seconds: 4) {
+            (composer.attribute(kAXValueAttribute) as String?) == scenario.sent + "\n" ? true : nil
+        }
+        guard !(try await peer.posts(in: scenario.channelID)).contains(where: {
+            $0.message.trimmingCharacters(in: .whitespacesAndNewlines) == scenario.sent
+        }) else {
+            throw E2EFailure("Plain Return sent the channel draft.")
+        }
+        try await ui.fill(composer, scenario.sent)
+        try ui.pointerClick(await ui.action(["Send message", "Send"]))
         let root = try await until("the peer to read the UI-created post") {
             try await peer.posts(in: scenario.channelID).first { $0.message == scenario.sent }
         }
 
-        try await ui.openThread(for: scenario.sent)
-        _ = try await ui.input(["Write a reply", "Reply", "Reply draft", "thread-composer", "reply-composer"])
+        let opener = try await ui.threadAction(for: scenario.sent, id: root.id)
+        try ui.click(opener)
+        _ = try await ui.input(replyNames)
         let replyStarted = ContinuousClock.now
         try await peer.reply(to: root.id, in: scenario.channelID, text: scenario.reply)
         _ = try await ui.wait("the peer reply in the open thread") { $0.displays(scenario.reply) }
         let peerToVisibleMs = milliseconds(since: replyStarted)
+        try ui.pointerClick(await ui.action(["Close thread"]))
+        let afterClick = try await ui.threadAction(for: scenario.sent, id: root.id)
+        _ = try await until("focus on the original thread opener after clicking Close") {
+            ui.isFocused(afterClick) ? true : nil
+        }
+        try ui.key(36) // Return reopens the thread on the focused button.
+        try await ui.focus(ui.input(replyNames))
+        _ = try await ui.wait("the original thread reply after Return") { $0.displays(scenario.reply) }
+        try ui.key(53) // Escape dismisses the thread from its editor.
+        let afterEscape = try await ui.threadAction(for: scenario.sent, id: root.id)
+        _ = try await until("focus on the original thread opener after Escape") {
+            ui.isFocused(afterEscape) ? true : nil
+        }
 
         try await ui.fill(ui.input(composerNames), scenario.draft)
         try await ui.fill(ui.input(searchNames), "")
@@ -329,7 +419,11 @@ struct MacOSE2E {
             throw E2EFailure("The unsent draft reached the server.")
         }
 
-        try await ui.openThread(for: scenario.sent)
+        let finalPosts = try await peer.posts(in: scenario.channelID)
+        guard finalPosts.filter({ $0.message == scenario.sent }).count == 1 else {
+            throw E2EFailure("The explicit Send produced more than one channel post.")
+        }
+        try ui.click(await ui.threadAction(for: scenario.sent, id: root.id))
         _ = try await ui.wait("the visible synthetic conversation for the screenshot") { $0.displays(scenario.reply) }
         try ui.screenshot(URL(fileURLWithPath: args[3]))
         try await Task.sleep(for: .seconds(2))
@@ -347,7 +441,7 @@ struct MacOSE2E {
             "warmChannelReturnToDraftMs": returnToDraftMs,
             "rssKiBSamples": rss,
             "surface": "packaged Postroom.app",
-            "verified": ["password sign-in", "channel search", "channel send", "peer reply in thread", "unsent draft restoration"],
+            "verified": ["password sign-in", "channel search", "channel send", "peer reply in thread", "Return in editor", "explicit pointer Send", "thread-close focus with pointer and Escape", "Return reopens the focused thread", "unsent draft restoration"],
         ]
         let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
         try ui.click(await ui.action(["Sign out", "Log out"]))
