@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MattermostSwift
 import SwiftUI
 import UserNotifications
@@ -24,6 +25,8 @@ final class Workspace: ObservableObject {
     @Published var channelID: String?
     @Published var messages: [Message] = []
     @Published var threadID: String?
+    @Published var followsOpenThread: Bool?
+    let threadInboxChanged = PassthroughSubject<Void, Never>()
     @Published var thread: [Message] = []
     @Published var names: [String: String] = [:]
     @Published var unread: [String: Int] = [:]
@@ -336,11 +339,13 @@ final class Workspace: ObservableObject {
 
     func openThread(_ id: String) async {
         let current = generation
+        followsOpenThread = nil
         threadID = id
         thread = messages.filter { $0.threadID == id }
         do {
-            let result = try await client.thread(postID: id)
+            let result = try await client.thread(postID: id, collapsedThreads: true)
             guard generation == current, threadID == id else { return }
+            followsOpenThread = result.posts[id]?.isFollowing ?? false
             thread = Message.merge(thread, result.posts.values.map(Message.init))
             await resolve(thread.map(\.user))
         } catch { handle(error) }

@@ -34,6 +34,7 @@ struct WorkspaceView: View {
                     ForEach(workspace.teams) { team in Text(team.title).tag(team.id) }
                 }.labelsHidden().accessibilityLabel("Team").padding()
                 Divider()
+                ThreadInboxButton(workspace: workspace)
                 SavedMessagesButton(workspace: workspace)
                 Picker("Conversations", selection: $unreadOnly) {
                     Text("All").tag(false)
@@ -115,20 +116,8 @@ struct WorkspaceView: View {
                         Composer(workspace: workspace, channel: room.id, root: nil).id(room.id)
                     }.frame(minWidth: 280, maxWidth: .infinity)
                     if let root = workspace.threadID {
-                        VStack(spacing: 0) {
-                            HStack {
-                                Text("Thread").font(.headline)
-                                Spacer()
-                                Button { workspace.closeThread() } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Close thread").keyboardShortcut(.cancelAction)
-                            }.padding()
-                            Divider()
-                            Timeline(channel: root, rows: workspace.thread.filter { !$0.deleted },
-                                     names: workspace.names, currentUser: workspace.account.userID,
-                                     highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
-                                     previews: workspace.previews, formatter: workspace.formatter, savedIDs: workspace.savedPostIDs)
-                            Composer(workspace: workspace, channel: room.id, root: root).id(root)
-                        }.frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
+                        ThreadConversationPane(workspace: workspace, channel: room.id, root: root, action: act)
+                            .id(root).frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
                     }
                 }
                 .navigationTitle(workspace.title(room))

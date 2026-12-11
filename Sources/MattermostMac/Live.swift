@@ -114,6 +114,8 @@ extension Workspace {
                 if view.userID == account.userID, let id = view.channelID { unread[id] = 0 }
             case .channelCreated, .channelUpdated, .channelDeleted, .cacheInvalidated:
                 await reloadDirectory()
+            case .threadUpdated, .threadFollowChanged, .threadReadChanged:
+                threadInboxChanged.send()
             default: break
             }
         } catch { handle(error) }
