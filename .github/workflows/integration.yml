@@ -1,0 +1,32 @@
+name: Live Mattermost
+on:
+  push:
+    branches: [main, feature/native-client]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: live-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integration:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare Docker
+        uses: douglascamata/setup-docker-macos-action@d5ccc6aae0ce23e7700154f5e63cc53e6433ac48
+      - name: Start isolated Mattermost
+        run: python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
+      - name: Verify the test workspace
+        run: |
+          source "$RUNNER_TEMP/fixture.env"
+          curl --fail --silent --show-error "$MM_TEST_URL/api/v4/system/ping"
+      - name: Remove test workspace
+        if: always()
+        run: |
+          if test -e "$RUNNER_TEMP/fixture.env"; then
+            python3 integration/fixture.py down ci "$RUNNER_TEMP/fixture.env"
+          fi
