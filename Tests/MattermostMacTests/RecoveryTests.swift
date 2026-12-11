@@ -24,10 +24,11 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
         switch url.path {
         case "/api/v4/channels/room/posts":
             let numbers: [Int]
-            if params.contains(where: { $0.name == "since" }) { numbers = Array((0..<1000).reversed()) }
+            if params.contains(where: { $0.name == "since" }) { numbers = url.host == "anchored.invalid" ? [] : Array((0..<1000).reversed()) }
             else {
-                let max = params.first(where: { $0.name == "before" }).flatMap(\.value).flatMap(Int.init) ?? 1005
-                numbers = Array((Swift.max(0, max - 200)..<max).reversed())
+                let max = params.first(where: { $0.name == "before" }).flatMap(\.value).flatMap(Int.init) ?? (url.host == "anchored.invalid" ? 500 : 1005)
+                let size = params.first(where: { $0.name == "per_page" }).flatMap(\.value).flatMap(Int.init) ?? 60
+                numbers = Array((Swift.max(0, max - size)..<max).reversed())
             }
             payload = ["order": numbers.map(String.init),
                        "posts": Dictionary(uniqueKeysWithValues: numbers.map { (String($0), Self.post($0)) })]
@@ -52,8 +53,8 @@ private final class RecoveryProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 struct RecoveryTests {
-    private func localWorkspace() throws -> (Workspace, URL) {
-        let server = try Account.normalize("https://fixture.invalid")
+    private func localWorkspace(host: String = "fixture.invalid") throws -> (Workspace, URL) {
+        let server = try Account.normalize("https://" + host)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryProtocol.self]
         let session = URLSession(configuration: config)
@@ -76,6 +77,24 @@ struct RecoveryTests {
         #expect(workspace.messages.filter { !$0.deleted }.count == 1005)
         #expect(workspace.messages.first == stale.tombstone())
         #expect(workspace.messages.last?.id == "1004")
+    }
+
+    @Test func pagingConnectsSavedReadingPositionToRecentHistory() async throws {
+        let (workspace, root) = try localWorkspace(host: "anchored.invalid")
+        defer { workspace.stop(); try? FileManager.default.removeItem(at: root) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let rows = try (0..<240).map { number in
+            let data = try JSONSerialization.data(withJSONObject: RecoveryProtocol.post(number))
+            return Message(try decoder.decode(MattermostPost.self, from: data))
+        }
+        try workspace.store.save(rows, key: "messages.room")
+        await workspace.select("room")
+        #expect(workspace.messages.count == 300)
+        #expect(workspace.hasIntervening)
+        for _ in 0..<10 where workspace.hasEarlier { await workspace.earlier() }
+        #expect(!workspace.hasEarlier)
+        #expect(workspace.messages.map(\.id) == (0..<500).map(String.init))
     }
 
     @Test func authoritativeUnauthorizedResponsePreservesDrafts() async throws {

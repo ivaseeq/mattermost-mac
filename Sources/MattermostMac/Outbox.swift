@@ -108,19 +108,14 @@ extension Workspace {
         defer { pending.remove(key) }
         var creatingID: String?
         do {
-            let item: OutgoingPost
             if let existing = outbox[key] {
                 if try await reconcile(existing) { return }
-                guard drafts[key] ?? "" == existing.body, files == existing.files else {
-                    throw ClientError("An earlier send is unconfirmed. Restore its text and attachments to retry it, or discard that send.")
-                }
-                item = existing
-            } else {
-                let recent = try await client.posts(channelID: channel, perPage: 1)
-                item = OutgoingPost(id: UUID().uuidString.lowercased(), channel: channel, root: root,
-                                    body: body, files: files, previousPost: recent.order.first)
-                try record(item, key: key)
+                throw ClientError("Delivery is still unconfirmed. Check again later, or discard the attempt to send a new copy.")
             }
+            let recent = try await client.posts(channelID: channel, perPage: 1)
+            let item = OutgoingPost(id: UUID().uuidString.lowercased(), channel: channel, root: root,
+                                    body: body, files: files, previousPost: recent.order.first)
+            try record(item, key: key)
             guard active else { throw CancellationError() }
             creatingID = item.id
             let result = try await postSender.create(item)

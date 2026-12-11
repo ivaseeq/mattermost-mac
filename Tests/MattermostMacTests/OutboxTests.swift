@@ -28,7 +28,7 @@ private final class OutboxHistory: URLProtocol, @unchecked Sendable {
                 return (id, ["id": id, "create_at": number + 1, "update_at": number + 1,
                              "edit_at": 0, "delete_at": 0, "user_id": "linden", "channel_id": "design",
                              "root_id": "", "message": number == 1 ? "edited on server" : "another message",
-                             "type": "", "props": number == 1 ? [OutgoingPost.property: "persisted-uuid"] : [:]])
+                             "type": "", "props": number == 1 && url.host == "pages.invalid" ? [OutgoingPost.property: "persisted-uuid"] : [:]])
             }
             payload = ["order": numbers.map(String.init), "posts": Dictionary(uniqueKeysWithValues: posts)]
         }
@@ -66,6 +66,20 @@ struct OutboxTests {
         #expect(model.error != nil)
         #expect(model.outbox[attempt.key] == attempt)
         #expect(model.store.load([String: OutgoingPost].self, key: "outbox")?[attempt.key] == attempt)
+        #expect(model.drafts[attempt.key] == attempt.body)
+    }
+
+    @Test func missingDeliveryMarkerNeverResubmitsTheDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let model = try workspace("missing", root: root)
+        defer { model.stop(); try? FileManager.default.removeItem(at: root) }
+        model.setDraft(attempt.body, key: attempt.key)
+        try model.record(attempt, key: attempt.key)
+        await model.send(channel: attempt.channel, root: nil)
+        #expect(model.outbox[attempt.key] == attempt)
+        #expect(model.error?.contains("unconfirmed") == true)
+        model.discardUnconfirmed(key: attempt.key)
+        #expect(model.outbox[attempt.key] == nil)
         #expect(model.drafts[attempt.key] == attempt.body)
     }
 

@@ -28,6 +28,13 @@ final class Workspace: ObservableObject {
     @Published var error: String?
     @Published var note: String?
     @Published var loading = false
+    // The verified prefix boundary follows server pages even when disk or search
+    // has contributed older rows. Paging from messages.first would skip the interval.
+    @Published private(set) var historyBoundary: Message?
+    var hasIntervening: Bool {
+        guard let oldest = messages.first, let historyBoundary else { return false }
+        return oldest.created < historyBoundary.created
+    }
     @Published var hasEarlier = true
     @Published var fetchingEarlier = false
     @Published var drafts: [String: String] = [:]
@@ -255,6 +262,7 @@ final class Workspace: ObservableObject {
         if changed { closeThread(); highlightedID = nil; atBottom = false }
         messages = cached(id)
         save(id, "channel")
+        historyBoundary = nil
         hasEarlier = true
         fetchingEarlier = false
         loading = true
@@ -266,7 +274,8 @@ final class Workspace: ObservableObject {
             guard active, generation == token, !Task.isCancelled else { return }
             apply(fresh.posts.values.map(Message.init), to: id)
             if store.load(Int64.self, key: "cursor." + id) == nil, let latest = fresh.posts.values.map(\.cacheTimestamp).max() { save(latest, "cursor." + id) }
-            hasEarlier = fresh.order.count >= 60 || messages.count > fresh.order.count
+            historyBoundary = fresh.orderedPosts.last.map(Message.init)
+            hasEarlier = fresh.order.count >= 60
             await resolve(fresh.posts.values.map(\.userId))
         } catch { if generation == token { handle(error) } }
     }
@@ -286,7 +295,7 @@ final class Workspace: ObservableObject {
     }
 
     func earlier() async {
-        guard let id = channelID, let first = messages.first, hasEarlier, !fetchingEarlier else { return }
+        guard let id = channelID, let first = historyBoundary, hasEarlier, !fetchingEarlier else { return }
         let current = generation
         fetchingEarlier = true
         defer { if current == generation { fetchingEarlier = false } }
@@ -294,7 +303,8 @@ final class Workspace: ObservableObject {
             let page = try await client.posts(channelID: id, perPage: 60, before: first.id)
             guard current == generation else { return }
             apply(page.posts.values.map(Message.init), to: id)
-            hasEarlier = page.order.count >= 60 && messages.first?.id != first.id
+            historyBoundary = page.orderedPosts.last.map(Message.init)
+            hasEarlier = page.order.count >= 60 && historyBoundary?.id != first.id
             await resolve(page.posts.values.map(\.userId))
         } catch { handle(error) }
     }

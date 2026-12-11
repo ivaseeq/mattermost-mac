@@ -1,19 +1,49 @@
 # Mattermost Mac
 
-An independent macOS client for Mattermost, built with SwiftUI and AppKit.
-The application targets macOS 15 and later. This project is developed independently of Mattermost, Inc.
+A native macOS client for Mattermost. Read a channel, open a thread alongside it, and keep your place when you return. Conversations use an AppKit message list and text editor inside a SwiftUI window.
 
-## Development
+## Installation
 
-Build the executable with `swift build` and run its tests with `swift test`.
-Build a release app bundle and its SHA-256 checksum with `scripts/package-app`.
-The package pins MattermostSwift to version 0.1.0. The app and SDK use the MIT license.
+The [releases page](https://github.com/ivaseeq/mattermost-mac/releases) hosts the Apple Silicon build for macOS 15 or later. Download the ZIP, extract **Mattermost Mac.app** and move it to Applications. Alpha archives are ad hoc signed. A Developer ID signature and Apple notarization are still release milestones. You can also build from source with full Xcode.
 
-## Integration tests
+Enter your server's HTTPS address, including its installation path if applicable. Sign in with a username and password, MFA, an access token, or browser OAuth. Browser sign-in uses a public OAuth client with PKCE and the following callback.
 
-The fixture runs Mattermost Team Edition and PostgreSQL in an isolated Docker Compose
-project. It binds a random loopback port and creates two synthetic users in one team.
-Run these commands from the repository root with Docker Compose and Python 3 available.
+```text
+http://127.0.0.1:47673/oauth/callback
+```
+
+With dynamic client registration enabled, the application obtains a client ID. Otherwise enter a public client ID registered on your server for the same callback. The browser handles the identity provider. The client stores its session in the macOS login Keychain.
+
+## Using the client
+
+| Action | How |
+| --- | --- |
+| Switch conversation | Press **⌘K**, type a channel or person, and press Return. |
+| Find a message | Press **⌘F** and search the active team. Select a result to open it in context. |
+| Write or reply | Press **⌘L** to focus the composer. Return sends. Shift-Return inserts a new line. |
+| Open a thread | Use the reply button on the message. Escape closes the thread. |
+| Share a file | Drop a file on the editor, paste a copied file, or use the paperclip. |
+| Adjust text size | Open Settings with **⌘,**. |
+| Use workspace plugins or calls | Choose **Open Conversation in Browser** from the account menu. |
+
+The sidebar includes channels, private conversations, group messages and unread counts. The message menu supports reactions, edits, deletion and copying a permalink. Enable notifications in the account menu for mentions and direct messages while the app is running. Clicking a notification opens its conversation.
+
+Recent history and drafts are stored in the user's Application Support directory, scoped to the server and account. Explicit sign-out erases that account's cache. An expired session brings back the sign-in screen and preserves drafts. When a send has an uncertain outcome, the client records its identifier and checks server history for the original post. A new copy requires explicitly discarding the unconfirmed attempt.
+
+## Build and verification
+
+Use full Xcode 26 or newer with its default Swift toolchain. The release target is macOS 15. The package pins the [MattermostSwift SDK](https://github.com/randomsnowflake/MattermostSwift/tree/0.1.0).
+
+```sh
+swift test
+scripts/package-app
+```
+
+The packaging script writes a ZIP and SHA-256 checksum under `dist/`. The archiver includes the licenses and verifies the bundle signature. To use a Developer ID signing identity, set `SIGN_IDENTITY` before running the script.
+
+### Real-server tests
+
+The fixture runs Mattermost Team Edition 11.11.5 and PostgreSQL 16 in an isolated Docker Compose project. It binds a random loopback port and creates two synthetic users in one team. Use Docker Compose and Python 3 to run the suite.
 
 ```sh
 mkdir -p tmp
@@ -21,10 +51,26 @@ python3 integration/fixture.py up local tmp/fixture.env
 (
     . tmp/fixture.env
     swift test
+    scripts/test-ui
 )
 python3 integration/fixture.py down local tmp/fixture.env
 ```
 
-Use a unique project suffix and environment file for each parallel run. The environment
-file contains disposable test credentials. Teardown removes the fixture containers and
-their volumes.
+Use a fresh macOS test account for XCUITest. It launches the application, signs into the local server, sends a message from the editor, receives a second user's reply and checks draft restoration after relaunch. Other integration tests cover threads, files, reactions, search, OAuth and delivery recovery. Unit tests cover cache isolation, deep links, paginated history and invalid sessions. Generated fixture credentials stay in the private environment file. Teardown removes the containers, database volume and file.
+
+### Reproduce the window benchmark
+
+```sh
+mkdir -p tmp
+python3 integration/fixture.py up profile tmp/profile.env
+(
+    . tmp/profile.env
+    python3 integration/seed-profile.py profile
+    swift run -c release -Xswiftc -DMMAC_BENCHMARK MattermostMac
+)
+python3 integration/fixture.py down profile tmp/profile.env
+```
+
+The benchmark opens the native window and exercises a workspace with 100 generated channels and 50,000 posts. It reports 36 warm channel switches, 240 display-link intervals during scrolling, process CPU over a 12-second idle sample, and physical memory footprint before and after another pass through the working set. Display-link intervals measure scheduling on the UI thread. Run on a fixed, awake display for comparable results.
+
+[CI runs](https://github.com/ivaseeq/mattermost-mac/actions) publish the Apple Silicon bundle and run release checks. This project is independent of Mattermost, Inc. Source and bundled SDK licensing are documented in the MIT [license](LICENSE) and the application bundle.

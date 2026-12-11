@@ -71,7 +71,7 @@ struct WorkspaceView: View {
                 HSplitView {
                     VStack(spacing: 0) {
                         if workspace.hasEarlier && !workspace.messages.isEmpty {
-                            Button(workspace.fetchingEarlier ? "Loading…" : "Load Earlier Messages") {
+                            Button(workspace.fetchingEarlier ? "Loading…" : workspace.hasIntervening ? "Load Messages Between Saved History and Latest" : "Load Earlier Messages") {
                                 Task { await workspace.earlier() }
                             }.buttonStyle(.link).font(.caption).padding(5).disabled(workspace.fetchingEarlier)
                         }

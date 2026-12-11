@@ -6,6 +6,7 @@ struct Composer: View {
     let channel: String
     let root: String?
     @State private var focus = 0
+    @State private var confirmingDiscard = false
     var key: String { root ?? channel }
     var text: Binding<String> {
         Binding(get: { workspace.drafts[key] ?? "" }, set: { workspace.setDraft($0, key: key) })
@@ -16,8 +17,8 @@ struct Composer: View {
             if workspace.outbox[key] != nil, !workspace.pending.contains(key) {
                 HStack {
                     Text("Previous send unconfirmed").foregroundStyle(.secondary)
-                    Button("Check and Retry") { send() }
-                    Button("Discard Send") { workspace.discardUnconfirmed(key: key) }
+                    Button("Check Delivery") { send() }
+                    Button("Discard Attempt…") { confirmingDiscard = true }
                 }.font(.caption)
             }
             ForEach(workspace.attachments[key] ?? []) { item in
@@ -42,11 +43,14 @@ struct Composer: View {
                     }
                 }.frame(height: 57)
                 Button(action: send) { Image(systemName: "paperplane.fill") }
-                    .buttonStyle(.borderedProminent).accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").accessibilityLabel("Send message").accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").help("Send message (Return)")
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").accessibilityLabel("Send message").help("Send message (Return)")
                     .disabled(workspace.pending.contains(key) || (text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         && (workspace.attachments[key] ?? []).isEmpty))
             }
         }
+        .confirmationDialog("Discard the unconfirmed send?", isPresented: $confirmingDiscard) {
+            Button("Discard Attempt", role: .destructive) { workspace.discardUnconfirmed(key: key) }
+        } message: { Text("A copy may already exist on the server. Your draft will be kept.") }
         .padding(10)
         .background(.background, in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).stroke(.quaternary) }
