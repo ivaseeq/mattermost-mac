@@ -27,7 +27,7 @@ pub struct OpenOriginal {
     pub thread: Vec<Post>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 struct SavedPreference<'a> {
     user_id: &'a str,
     category: &'a str,
@@ -76,7 +76,7 @@ impl Client {
 
     pub async fn saved_post_ids(&self) -> Result<HashSet<String>> {
         let response: Vec<SavedEntry> = match self
-            .get(&["users", "me", "preferences", "category", FLAGGED_POST])
+            .get(&["users", "me", "preferences", FLAGGED_POST])
             .await
         {
             Ok(entries) => entries,
@@ -138,7 +138,7 @@ impl Client {
                 self.thread(anchor_id).await
             }
         };
-        let (channel, thread, before, after) = tokio::try_join!(
+        let (channel, mut thread, before, after) = tokio::try_join!(
             metadata,
             replies,
             self.surrounding_posts(channel_id, "before", anchor_id),
@@ -147,7 +147,8 @@ impl Client {
         // The channel list shows joined rooms. Verify membership after fetching
         // context, including for public posts still readable after leaving a room.
         self.require_membership(channel_id).await?;
-        let anchor = if thread.is_empty() && post.root_id.is_empty() {
+        thread.retain(|row| row.channel_id == *channel_id);
+        let anchor = if post.root_id.is_empty() {
             post.clone()
         } else {
             if !thread
@@ -165,7 +166,8 @@ impl Client {
         let mut timeline = Vec::with_capacity(before.len() + after.len() + 1);
         let mut ids = HashSet::new();
         for row in std::iter::once(anchor).chain(before).chain(after) {
-            if row.channel_id == *channel_id && ids.insert(row.id.clone()) {
+            if row.channel_id == *channel_id && row.root_id.is_empty() && ids.insert(row.id.clone())
+            {
                 timeline.push(row);
             }
         }
@@ -201,7 +203,11 @@ impl Client {
     async fn surrounding_posts(&self, channel: &str, side: &str, id: &str) -> Result<Vec<Post>> {
         let response = checked(
             self.request(Method::GET, &["channels", channel, "posts"])?
-                .query(&[(side, id), ("per_page", CONTEXT_SIZE)])
+                .query(&[
+                    (side, id),
+                    ("per_page", CONTEXT_SIZE),
+                    ("collapsedThreads", "true"),
+                ])
                 .send()
                 .await,
         )?;

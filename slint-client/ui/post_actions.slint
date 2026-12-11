@@ -22,6 +22,7 @@ export global PostActions {
     callback show-search();
     callback show-saved();
     callback close();
+    callback membership-changed();
     callback submit-search(string);
     callback load-more();
     callback open-result(string);
@@ -51,6 +52,9 @@ export component PostActionsPane inherits Rectangle {
             Button {
                 text: "Close";
                 accessible-label: "Close message panel";
+                init => {
+                    if PostActions.saved-mode { self.focus(); }
+                }
                 clicked => { PostActions.close(); }
             }
         }
@@ -137,7 +141,7 @@ export component PostActionsPane inherits Rectangle {
         }
         if PostActions.has-more : Button {
             text: "Load more";
-            enabled: !PostActions.busy;
+            enabled: !PostActions.busy && !PostActions.saving;
             clicked => { PostActions.load-more(); }
         }
     }
