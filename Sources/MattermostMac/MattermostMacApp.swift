@@ -28,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 }
 
+#if !MMAC_BENCHMARK
 @main
+#endif
 struct MattermostMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var session = Session()

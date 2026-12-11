@@ -23,3 +23,13 @@ jobs:
           name: MattermostMac-arm64
           path: dist/MattermostMac-*
           if-no-files-found: error
+      - name: Build window benchmark
+        run: |
+          swift build -c release -Xswiftc -DMMAC_BENCHMARK
+          cp "$(swift build -c release --show-bin-path)/MattermostMac" tmp-benchmark
+          zip -q -j dist/WindowBenchmark.zip tmp-benchmark
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WindowBenchmark-arm64
+          path: dist/WindowBenchmark.zip
+          if-no-files-found: error
