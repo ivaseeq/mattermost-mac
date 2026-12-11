@@ -582,14 +582,23 @@ peer account; the peer's API download and the file saved via the actual
 GTK dialog matched the source byte for byte. Clicking Save dialog Cancel
 returned code 1; afterwards reopening and saving to a new name worked.
 
-One observed rough edge: Escape closed the GTK Open dialog with response
+On the initial package, Escape closed the GTK Open dialog with response
 code 2. GTK 1.14.1
 [maps window dismissal to 2](https://github.com/flatpak/xdg-desktop-portal-gtk/blob/1.14.1/src/filechooser.c#L204-L230),
 which the [portal protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html#org-freedesktop-portal-request-response)
 distinguishes from explicit cancellation. Postroom did not attach anything,
-but displayed its current misleading “chooser is unavailable” message.
-A future message should say the chooser closed without a selection; it
-must not infer user cancellation or suppress other backend failures.
+but initially displayed a misleading “chooser is unavailable” message.
+The adapter now treats this as a distinct non-success outcome, not Cancel
+or proof of a broken portal. A neutral, temporary message says that
+the chooser closed without a selection. It leaves independent errors and
+connection state untouched. Only a success response with one validated
+local path can dispatch an attachment transfer. The corrected Linux archive
+(SHA-256 `016d3a8b3bf03fe80efcad7a14299438acad7bc429272c63839ef6d54e9411ba`)
+passed 59 workspace tests plus the isolated D-Bus contract. A packaged GTK
+replay in the same disposable setup observed code 2 on Escape and code 1
+on Cancel, with the view unobstructed and able to reopen the picker.
+The neutral overlay was present immediately after Escape, gone by six
+seconds, and absent after Cancel. The peer saw no uploaded attachment.
 
 This exercises a real GTK chooser, not a normal desktop installation or
 assistive technology run. The isolated non-Flatpak session had no FUSE

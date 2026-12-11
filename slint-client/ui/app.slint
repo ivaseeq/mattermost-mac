@@ -84,10 +84,17 @@ export component Postroom inherits Window {
     in property <string> channel-name;
     in property <string> status-text;
     in property <string> error-text;
+    in-out property <string> file-chooser-feedback;
+    Timer {
+        interval: 5s;
+        running: root.file-chooser-feedback != "";
+        triggered => { root.file-chooser-feedback = ""; }
+    }
     in property <string> selected-team;
     in property <string> selected-room;
     in property <string> thread-root;
     changed selected-team => {
+        root.file-chooser-feedback = "";
         ThreadInbox.close();
         ThreadInbox.context(root.selected-team, root.thread-root);
     }
@@ -159,6 +166,7 @@ export component Postroom inherits Window {
     out property <float> thread-reading-offset: thread-list.reading-offset;
 
     changed signed-in => {
+        root.file-chooser-feedback = "";
         if !root.signed-in && MediaPreview.file != "" { MediaPreview.close(false); }
         if root.signed-in {
             sign-in.clear-secret();
@@ -170,12 +178,14 @@ export component Postroom inherits Window {
     }
 
     changed selected-room => {
+        root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         root.opened-post = { };
         root.thread-opener = "";
     }
 
     changed thread-root => {
+        root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         ThreadInbox.context(root.selected-team, root.thread-root);
         if root.thread-root == "" && root.thread-opener != "" {
@@ -674,6 +684,27 @@ export component Postroom inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+            if root.file-chooser-feedback != "" : Rectangle {
+                z: 2;
+                width: min(parent.width - 30px, 365px);
+                height: chooser-feedback.preferred-height + 18px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 112px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paper.line;
+                background: Paper.surface;
+                chooser-feedback := Text {
+                    x: 10px;
+                    y: 9px;
+                    width: parent.width - 20px;
+                    color: Paper.ink;
+                    text: root.file-chooser-feedback;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
                 }
             }
 

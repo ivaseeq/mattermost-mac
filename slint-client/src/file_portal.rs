@@ -96,14 +96,26 @@ fn save_name(suggested: &str) -> String {
     }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum DialogOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Closed,
+}
+
+const CLOSED_NOTICE: &str = "The file chooser closed without selecting a file.";
+
 fn selected_path(
     code: u32,
     details: HashMap<String, OwnedValue>,
-) -> Result<Option<PathBuf>, DialogError> {
+) -> Result<DialogOutcome, DialogError> {
     match code {
-        1 => return Ok(None),
+        1 => return Ok(DialogOutcome::Cancelled),
+        // Code 2 doesn't identify who or what ended the interaction. Some
+        // backends use it for Escape, and others can use it for a failure.
+        2 => return Ok(DialogOutcome::Closed),
         0 => {}
-        _ => return Err(DialogError::Unavailable),
+        _ => return Err(DialogError::InvalidResponse),
     }
     let data = details
         .into_iter()
@@ -120,13 +132,13 @@ fn selected_path(
     {
         return Err(DialogError::InvalidResponse);
     }
-    Ok(Some(
+    Ok(DialogOutcome::Selected(
         url.to_file_path()
             .map_err(|_| DialogError::InvalidResponse)?,
     ))
 }
 
-async fn choose(parent: String, action: Action) -> Result<Option<PathBuf>, DialogError> {
+async fn choose(parent: String, action: Action) -> Result<DialogOutcome, DialogError> {
     let connection = tokio::time::timeout(Duration::from_secs(5), zbus::Connection::session())
         .await
         .map_err(|_| DialogError::Timeout)?
@@ -275,6 +287,7 @@ impl Dialogs {
                 destination,
             )
         };
+        ui.set_file_chooser_feedback("".into());
         *self.visibility.lock().unwrap() = None;
         let work = self.clone();
         let task_action = action.clone();
@@ -297,13 +310,20 @@ impl Dialogs {
             }
             let epoch = context.epoch;
             let command = match (action, result) {
-                (Action::Attach(_), Ok(Some(path))) => {
+                (Action::Attach(_), Ok(DialogOutcome::Selected(path))) => {
                     Command::PickAttachment(epoch, destination, path)
                 }
-                (Action::Save { id, .. }, Ok(Some(path))) => {
+                (Action::Save { id, .. }, Ok(DialogOutcome::Selected(path))) => {
                     Command::Download(epoch, destination, id, path)
                 }
-                (_, Ok(None)) => return,
+                (_, Ok(DialogOutcome::Cancelled)) => return,
+                (_, Ok(DialogOutcome::Closed)) => {
+                    drop(ui);
+                    if let Some(window) = work.window.upgrade() {
+                        window.set_file_chooser_feedback(CLOSED_NOTICE.into());
+                    }
+                    return;
+                }
                 (_, Err(error)) => Command::Notice(epoch, error.to_string()),
             };
             let _ = work.commands.send(command);
@@ -366,12 +386,19 @@ mod tests {
         let one = |uri: &str| uri_details(vec![uri.to_owned()]);
         assert_eq!(
             selected_path(0, one("file:///tmp/R%C3%A9sum%C3%A9%20draft.txt")).unwrap(),
-            Some(PathBuf::from("/tmp/Résumé draft.txt"))
+            DialogOutcome::Selected(PathBuf::from("/tmp/Résumé draft.txt"))
         );
-        assert_eq!(selected_path(1, HashMap::new()).unwrap(), None);
         assert_eq!(
-            selected_path(2, HashMap::new()),
-            Err(DialogError::Unavailable)
+            selected_path(1, HashMap::new()),
+            Ok(DialogOutcome::Cancelled)
+        );
+        assert_eq!(
+            selected_path(2, one("file:///tmp/must-not-be-used")),
+            Ok(DialogOutcome::Closed)
+        );
+        assert_eq!(
+            selected_path(3, HashMap::new()),
+            Err(DialogError::InvalidResponse)
         );
         for uri in [
             "https://example.invalid/not-a-local-file",
@@ -470,6 +497,7 @@ mod tests {
                     uri_details(vec!["file:///tmp/opened%20file.txt".into()]),
                 ),
                 ("Save attachment", Some("cancel.txt")) => (1_u32, HashMap::new()),
+                ("Save attachment", Some("closed.txt")) => (2_u32, HashMap::new()),
                 ("Save attachment", _) => (
                     0_u32,
                     uri_details(vec!["file:///tmp/selected%20save.txt".into()]),
@@ -541,7 +569,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap(),
-            Some(PathBuf::from("/tmp/opened file.txt"))
+            DialogOutcome::Selected(PathBuf::from("/tmp/opened file.txt"))
         );
         assert_eq!(
             tokio::time::timeout(
@@ -557,7 +585,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap(),
-            Some(PathBuf::from("/tmp/selected save.txt"))
+            DialogOutcome::Selected(PathBuf::from("/tmp/selected save.txt"))
         );
         assert_eq!(
             tokio::time::timeout(
@@ -573,7 +601,26 @@ mod tests {
             .await
             .unwrap()
             .unwrap(),
-            None
+            DialogOutcome::Cancelled
+        );
+        assert_eq!(
+            choose(
+                "x11:abc".into(),
+                Action::Save {
+                    id: "fixture".into(),
+                    name: "closed.txt".into()
+                },
+            )
+            .await
+            .unwrap(),
+            DialogOutcome::Closed
+        );
+        // A reachable D-Bus bus without the desktop service is still an
+        // unavailable portal, not an interaction that ended without a file.
+        _service.release_name(DESTINATION).await.unwrap();
+        assert_eq!(
+            choose("x11:abc".into(), Action::Attach(false)).await,
+            Err(DialogError::Unavailable)
         );
         let calls = &*fixture.calls.lock().unwrap();
         assert_eq!(
@@ -581,7 +628,8 @@ mod tests {
             &[
                 ("open".into(), "x11:abc".into(), None),
                 ("save".into(), "x11:abc".into(), Some("résumé.txt".into())),
-                ("save".into(), "x11:abc".into(), Some("cancel.txt".into()))
+                ("save".into(), "x11:abc".into(), Some("cancel.txt".into())),
+                ("save".into(), "x11:abc".into(), Some("closed.txt".into()))
             ]
         );
     }

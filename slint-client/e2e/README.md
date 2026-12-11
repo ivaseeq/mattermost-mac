@@ -450,9 +450,10 @@ fixture origin. Never reuse an actual account or desktop session.
    basename and click **Save**. Use `cmp` to verify the saved file is equal
    to the peer's download and the source. Do not save over the source.
 4. Check Escape separately. On Debian's GTK 1.14.1 it dismisses the dialog
-   with code 2, not explicit Cancel, and must not add an attachment. See
-   the [known feedback issue](../docs/runtime-verification.md#linux-x11-attachment-dialogs).
-   Shut down only the private session and disposable fixture.
+   with code 2, not explicit Cancel. Expect a neutral message that the
+   chooser closed without selecting a file, no attachment, and normal
+   reopen. The message disappears after five seconds. Shut down only
+   the private session and disposable fixture.
 
 The archive smoke and mock portal test belong in CI. This packaged GUI
 scenario is separate: it depends on an actual desktop portal backend and

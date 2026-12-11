@@ -297,6 +297,33 @@ mod tests {
     }
 
     #[test]
+    fn neutral_feedback_expires_and_is_cleared_on_navigation() {
+        use i_slint_backend_testing::{init_no_event_loop, mock_elapsed_time};
+        use std::time::Duration;
+
+        const NOTICE: &str = "The file chooser closed without selecting a file.";
+        init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        ui.set_selected_room("room-one".into());
+        mock_elapsed_time(Duration::from_millis(32));
+        ui.set_error_text("Unrelated failure".into());
+        ui.set_file_chooser_feedback(NOTICE.into());
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(ui.get_file_chooser_feedback(), NOTICE);
+        assert_eq!(ui.get_error_text(), "Unrelated failure");
+        mock_elapsed_time(Duration::from_secs(6));
+        assert_eq!(ui.get_file_chooser_feedback(), "");
+
+        ui.set_file_chooser_feedback(NOTICE.into());
+        mock_elapsed_time(Duration::from_millis(32));
+        ui.set_selected_room("room-two".into());
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(ui.get_file_chooser_feedback(), "");
+    }
+
+    #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 to identify rendered controls by accessible label"]
     fn delayed_preview_cannot_shift_visible_post_and_focus_returns_to_opener() {
         assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
