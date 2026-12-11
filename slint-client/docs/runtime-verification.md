@@ -15,6 +15,18 @@ One run measured 668 ms between sign-in and a usable channel search, 822 ms betw
 - A file-only post and a reply with an attachment were sent using ordinary accounts. The receiving member downloaded the bytes. The native Mac file chooser requires its own UI interaction check. [Files](../crates/mm-client/tests/files.rs)
 - The reactions check exercised adding and removing the acting user's reaction while preserving the other user's entry. [Reactions](../crates/mm-client/tests/reactions.rs)
 
+## Reading position and compact window
+
+A separate 58-row test ran the compiled Slint components with the software renderer. It scrolled away from the latest post, verified that the channel stopped qualifying for a read receipt, prepended five rows and recovered the original visible post. Switching rooms and returning restored the same identity and offset. On a narrow window the test clicked Reply, escaped from the reply editor and used Return to reopen the same thread. These are component interaction tests with synthetic state.
+
+The macOS E2E also captured the revised layout in the packaged application built from `f6fe982`. This image contains only the isolated fixture conversation.
+
+![Postroom on macOS connected to the two-account Mattermost fixture](images/macos-fixture.png)
+
+## Linux workspace
+
+At `6b82ac6` the offline locked release build completed on Linux x86-64. The workspace suite recorded 29 passed, 0 failed and 5 skipped tests that require additional services or a configured fixture. The portable archive passed verification in a separate offline container.
+
 ## Remaining evidence
 
 The packaged interaction above covers specific daily tasks. Browser sign-in on a configured enterprise IdP, full plugin UI, live two-party media, screen sharing, foreground notification policy, organizations with multiple signed-in workspaces and participant preference comparisons each require separate end-to-end evidence. Use the [design study](slint-design.md) for matched usability tasks and the [coverage study](coverage.md) for scenario boundaries.
