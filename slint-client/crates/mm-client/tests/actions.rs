@@ -543,3 +543,199 @@ async fn followed_thread_is_personal_across_two_channels_and_preserves_reply_con
         b_following
     );
 }
+
+#[tokio::test]
+#[ignore = "requires disposable two-account Mattermost fixture"]
+async fn direct_notification_consent_mute_and_activation_are_scoped() {
+    use mm_client::{DirectPostEvent, LiveEvent, NotificationInbox};
+    use std::time::Duration;
+    use tokio::sync::mpsc::Receiver;
+    use uuid::Uuid;
+
+    async fn next_direct(events: &mut Receiver<LiveEvent>) -> DirectPostEvent {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let LiveEvent::DirectPost(event) = events.recv().await.unwrap() {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("live direct post")
+    }
+
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("Missing {name}"));
+    let base = Url::parse(&var("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    let (ta, tb) = (var("MM_TEST_TOKEN_A"), var("MM_TEST_TOKEN_B"));
+    let a = Client::resume(base.as_str(), &ta).await.unwrap();
+    let b = Client::resume(base.as_str(), &tb).await.unwrap();
+    assert_ne!(a.me().id, b.me().id);
+    let http = reqwest::Client::builder()
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .unwrap();
+    let dm: Value = fixture_request(
+        &http,
+        &base,
+        &ta,
+        Method::POST,
+        "channels/direct",
+        Some(json!([a.me().id, b.me().id])),
+    )
+    .await;
+    let room = dm["id"].as_str().unwrap();
+    let member = format!("channels/{room}/members/{}", b.me().id);
+    let original: Value = fixture_request(&http, &base, &tb, Method::GET, &member, None).await;
+    let settings = format!("{member}/notify_props");
+    let update = |desktop, mark_unread| {
+        fixture_request::<Value>(
+            &http,
+            &base,
+            &tb,
+            Method::PUT,
+            &settings,
+            Some(json!({"desktop": desktop, "mark_unread": mark_unread})),
+        )
+    };
+    let status_path = format!("users/{}/status", b.me().id);
+    let original_status: Value =
+        fixture_request(&http, &base, &tb, Method::GET, &status_path, None).await;
+    let update_status = |status| {
+        fixture_request::<Value>(
+            &http,
+            &base,
+            &tb,
+            Method::PUT,
+            &status_path,
+            Some(json!({"user_id": b.me().id, "status": status})),
+        )
+    };
+    let mut posts = Vec::new();
+    let check = std::panic::AssertUnwindSafe(async {
+        update("default", "all").await;
+        let mut events = b.subscribe();
+        loop {
+            if tokio::time::timeout(Duration::from_secs(15), events.recv())
+                .await
+                .unwrap()
+                == Some(LiveEvent::Connected)
+            {
+                break;
+            }
+        }
+        let test_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let send = |actor: Client, kind: &str| {
+            let text = format!("Notification fixture {test_time} {kind}");
+            async move {
+                actor
+                    .send(room, None, &text, &Uuid::new_v4().simple().to_string())
+                    .await
+                    .unwrap()
+            }
+        };
+        let mut inbox = NotificationInbox::new(&b);
+        posts.push((false, send(a.clone(), "before consent").await.id));
+        let before = next_direct(&mut events).await;
+        assert!(inbox.prepare(&b, &before, None).await.unwrap().is_none());
+        inbox.set_enabled(true);
+        assert!(inbox.prepare(&b, &before, None).await.unwrap().is_none());
+        posts.push((true, send(b.clone(), "own").await.id));
+        let own = next_direct(&mut events).await;
+        assert!(inbox.prepare(&b, &own, None).await.unwrap().is_none());
+        posts.push((false, send(a.clone(), "focused").await.id));
+        let focused = next_direct(&mut events).await;
+        assert!(
+            inbox
+                .prepare(&b, &focused, Some(room))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(inbox.prepare(&b, &focused, None).await.unwrap().is_none());
+        update("default", "mention").await;
+        posts.push((false, send(a.clone(), "muted").await.id));
+        let muted = next_direct(&mut events).await;
+        assert!(inbox.prepare(&b, &muted, None).await.unwrap().is_none());
+        update("none", "all").await;
+        posts.push((false, send(a.clone(), "channel desktop disabled").await.id));
+        let desktop_none = next_direct(&mut events).await;
+        assert!(
+            inbox
+                .prepare(&b, &desktop_none, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        update("default", "all").await;
+        update_status("dnd").await;
+        posts.push((false, send(a.clone(), "DND").await.id));
+        let dnd = next_direct(&mut events).await;
+        assert!(inbox.prepare(&b, &dnd, None).await.unwrap().is_none());
+        update_status("online").await;
+        let delivered = send(a.clone(), "allowed").await;
+        posts.push((false, delivered.id.clone()));
+        let event = next_direct(&mut events).await;
+        assert_eq!(event.room(), room);
+        let opaque = inbox
+            .prepare(&b, &event, None)
+            .await
+            .unwrap()
+            .expect("notification");
+        assert!(inbox.prepare(&b, &event, None).await.unwrap().is_none());
+        assert!(inbox.open(&a, opaque).await.unwrap().is_none());
+        assert!(inbox.open(&b, Uuid::new_v4()).await.unwrap().is_none());
+        assert!(
+            NotificationInbox::new(&b)
+                .open(&b, opaque)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let target = inbox.open(&b, opaque).await.unwrap().unwrap();
+        assert_eq!(target.post.id, delivered.id);
+        assert_eq!(target.post.channel_id, room);
+        assert!(inbox.open(&b, opaque).await.unwrap().is_none());
+        posts.push((false, send(a.clone(), "withdraw consent").await.id));
+        let later = next_direct(&mut events).await;
+        let pending = inbox.prepare(&b, &later, None).await.unwrap().unwrap();
+        inbox.set_enabled(false);
+        inbox.set_enabled(true);
+        assert!(inbox.open(&b, pending).await.unwrap().is_none());
+    })
+    .catch_unwind()
+    .await;
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &tb,
+        Method::PUT,
+        &settings,
+        Some(original["notify_props"].clone()),
+    )
+    .await;
+    update_status(original_status["status"].as_str().unwrap()).await;
+    for (from_b, post) in posts {
+        let token = if from_b { &tb } else { &ta };
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            token,
+            Method::DELETE,
+            &format!("posts/{post}"),
+            None,
+        )
+        .await;
+    }
+    if let Err(failure) = check {
+        std::panic::resume_unwind(failure);
+    }
+}

@@ -5,12 +5,14 @@ mod address;
 mod files;
 mod live;
 mod mfa;
+mod notifications;
 mod reactions;
 mod threads;
 
 pub use actions::{ActionPage, OpenOriginal};
 pub use files::{FileError, FileInfo, MAX_POST_FILES};
 pub use live::LiveEvent;
+pub use notifications::{DirectPostEvent, NotificationInbox};
 pub use reactions::ReactionCount;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode, redirect};

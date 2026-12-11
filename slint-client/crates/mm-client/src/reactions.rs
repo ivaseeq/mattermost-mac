@@ -198,7 +198,7 @@ fn valid_emoji(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_+".contains(&byte))
 }
 
-fn validate_post_id(post: &str) -> Result<()> {
+pub(crate) fn validate_post_id(post: &str) -> Result<()> {
     if post.len() == 26
         && post
             .bytes()

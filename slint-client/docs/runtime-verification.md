@@ -84,3 +84,32 @@ channel and joined-room checks determine the actual context. The window
 anchors the exact target using the same path as search and mentions.
 This is the navigation baseline, not macOS protocol registration or
 notification delivery.
+
+### Native notification eligibility and activation foundation
+
+Verified against the [Mattermost channel-notification settings guide](https://docs.mattermost.com/end-user-guide/preferences/manage-your-channel-specific-notifications),
+its [v12.0.1 posted-event and eligibility source](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/notification.go),
+and [Apple's contextual permission guidance](https://developer.apple.com/documentation/UserNotifications/asking-permission-to-use-notifications).
+The Mattermost client's broader channel/mention/thread modes are not yet parity
+targets here. The first conservative scope is new top-level direct/group
+messages, with opt-in off by default, no personal content in native alert copy,
+and suppression for own posts, the focused room, mute/disabled desktop settings,
+Do Not Disturb, malformed or stale events and short-window replays. Current
+permission/preference responses are required; API errors do not issue a route.
+The OS-facing identifier is random, one-shot and expires after 15 minutes;
+it maps in memory to the exact authorized post. It isn't usable from another
+account or a new login, and navigation uses the same server-checked loader as
+pasted links. No preview, workspace name, author or message ID is passed to the OS.
+
+This is a tested foundation, not a desktop notification feature yet.
+The production app does not request macOS permissions, post items or install a
+delegate. Test allow, deny, disabled state and click in a separately signed
+scratch bundle with a dedicated notification identity (or disposable macOS
+user) rather than changing preferences for the user's real app bundle. The
+next integration is a nonblocking UserNotifications bridge (alert only),
+session-scoped opt-in, and cleanup of that session's delivered identifiers
+on sign-out/disable. Recheck focus and login epoch immediately before posting.
+On click, convert only its opaque ID using the in-memory table and present
+the same controller context as Open link. Cold launch should fail closed
+with a neutral message, not persist account/post metadata. No APNs or
+background daemon is needed while the app is running.

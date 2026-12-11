@@ -9,7 +9,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
-use crate::{Client, address};
+use crate::{Client, DirectPostEvent, address};
 
 /// Invalidate the corresponding view and refresh it through the authenticated REST API.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,6 +19,7 @@ pub enum LiveEvent {
     RoomsChanged,
     ChannelChanged(String),
     ThreadChanged(String),
+    DirectPost(DirectPostEvent),
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -167,6 +168,13 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
                 if let Some(root) = nonempty(&post["root_id"]).or_else(|| nonempty(&post["id"])) {
                     events.push(LiveEvent::ThreadChanged(root.to_owned()));
                 }
+            }
+            if envelope["event"] == "posted"
+                && let Some(post) = post.as_ref().and_then(|post| {
+                    DirectPostEvent::from_post(post, nonempty(&data["channel_type"])?, channel)
+                })
+            {
+                events.push(LiveEvent::DirectPost(post));
             }
             if events.is_empty() {
                 events.push(LiveEvent::RoomsChanged);

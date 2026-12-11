@@ -703,8 +703,9 @@ impl Controller {
                 }
                 true
             }
-            #[allow(unreachable_patterns)]
-            Some(_) => false,
+            // Native presentation and the user's explicit permission/UI
+            // aren't wired to the account-scoped notification core yet.
+            Some(LiveEvent::DirectPost(_)) => false,
         }
     }
 
