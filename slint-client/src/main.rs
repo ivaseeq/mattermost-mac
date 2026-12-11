@@ -35,9 +35,58 @@ struct UiState {
     edit: u64,
     pending: HashMap<Destination, Draft>,
     positions: HashMap<String, f32>,
+    anchors: HashMap<String, StoredAnchor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StoredAnchor {
+    post: String,
+    offset: f32,
 }
 
 impl UiState {
+    fn reading_posts(&self, address: &str) -> Option<&[PostLine]> {
+        if let Some(root) = address.strip_prefix("thread:") {
+            return (self.view.selection.root.as_deref() == Some(root))
+                .then_some(&self.view.replies);
+        }
+        (self.view.selection.room.as_deref() == Some(address)).then_some(&self.view.posts)
+    }
+
+    fn remember_anchor(&mut self, address: String, anchor: ReadingAnchor) {
+        let Some(posts) = self.reading_posts(&address) else {
+            return;
+        };
+        if anchor.post_id.is_empty() {
+            self.anchors.remove(&address);
+        } else if anchor.relative_y.is_finite()
+            && posts.iter().any(|post| post.id == anchor.post_id.as_str())
+        {
+            self.anchors.insert(
+                address,
+                StoredAnchor {
+                    post: anchor.post_id.into(),
+                    offset: anchor.relative_y,
+                },
+            );
+        }
+    }
+
+    fn recall_anchor(&self, address: &str) -> ReadingAnchor {
+        let Some(anchor) = self.anchors.get(address) else {
+            return ReadingAnchor::default();
+        };
+        let row = self
+            .reading_posts(address)
+            .and_then(|posts| posts.iter().position(|post| post.id == anchor.post))
+            .and_then(|index| i32::try_from(index).ok());
+        ReadingAnchor {
+            post_id: anchor.post.as_str().into(),
+            row: row.unwrap_or(-1),
+            relative_y: anchor.offset,
+        }
+    }
+
     fn edit(&mut self, text: String, reply: bool) -> Option<(u64, Destination, Draft)> {
         let key = self.view.selection.destination(reply)?;
         self.edit += 1;
@@ -324,6 +373,19 @@ fn wire_callbacks(
                 .unwrap_or_default()
         }
     });
+    ui.on_remember_reading_anchor({
+        let state = state.clone();
+        move |address, anchor| {
+            state
+                .lock()
+                .unwrap()
+                .remember_anchor(address.into(), anchor)
+        }
+    });
+    ui.on_recall_reading_anchor({
+        let state = state.clone();
+        move |address| state.lock().unwrap().recall_anchor(address.as_str())
+    });
     wire_files(ui, state, commands, visibility);
 }
 
@@ -490,6 +552,7 @@ fn render(
     if new_epoch {
         current.pending.clear();
         current.positions.clear();
+        current.anchors.clear();
     }
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
@@ -651,5 +714,61 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
         update_rows(model, &old[start..], new, post_row);
     } else {
         update_rows(model, old, new, post_row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(id: &str) -> PostLine {
+        PostLine {
+            id: id.into(),
+            author: String::new(),
+            body: String::new(),
+            time: String::new(),
+            initials: String::new(),
+            replies: 0,
+            mine: false,
+            files: vec![],
+            reactions: vec![],
+        }
+    }
+
+    #[test]
+    fn reading_anchor_follows_post_identity_after_prepend_and_isolates_thread_and_room() {
+        let mut state = UiState::default();
+        state.view.selection.room(Some("room".into()));
+        state.view.selection.thread(Some("root".into()));
+        state.view.posts = vec![post("root")];
+        state.view.replies = vec![post("reply")];
+        state.remember_anchor(
+            "room".into(),
+            ReadingAnchor {
+                post_id: "root".into(),
+                row: 0,
+                relative_y: 12.0,
+            },
+        );
+        state.remember_anchor(
+            "thread:root".into(),
+            ReadingAnchor {
+                post_id: "reply".into(),
+                row: 0,
+                relative_y: 6.0,
+            },
+        );
+
+        state.view.posts.insert(0, post("older"));
+        let root = state.recall_anchor("room");
+        assert_eq!((root.row, root.relative_y), (1, 12.0));
+        let reply = state.recall_anchor("thread:root");
+        assert_eq!((reply.row, reply.relative_y), (0, 6.0));
+
+        state.view.posts.retain(|post| post.id != "root");
+        assert_eq!(state.recall_anchor("room").row, -1);
+        state.remember_anchor("thread:root".into(), ReadingAnchor::default());
+        assert!(state.recall_anchor("thread:root").post_id.is_empty());
+        assert_eq!(state.recall_anchor("room").post_id.as_str(), "root");
     }
 }
