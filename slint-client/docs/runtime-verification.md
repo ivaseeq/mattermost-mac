@@ -139,3 +139,23 @@ This is limited to the surviving view's latest page and open thread. It is not
 a guarantee of complete multi-channel event replay while offline, delivery of
 offline notifications, or retaining the exact position of a post deleted on
 the server.
+
+### Clean installation, failed upgrade and rollback
+
+Tested on the Apple Silicon Mac and mise 2026.12.6 using locally built
+test-only labels 0.3.901 (source `1c98c9c`) and 0.3.902 (source `0ca876d`).
+Both ZIPs passed SHA-256 checks, archive integrity, strict signature
+verification, architecture and bundle checks. The isolated file-backed mise
+install rejected an altered 0.3.902 archive and left the exact 0.3.901
+selection and executable digest unchanged. It installed the authentic
+candidate in a separate version directory and successfully reselected 0.3.901.
+[Workflow and reproduction](../e2e/README.md#mise-install-update-and-rollback).
+
+The signed, differently identified test copies from those installed paths
+launched at 0.3.901, 0.3.902 and 0.3.901 on rollback. The app persisted the
+same synthetic unsent draft in a temporary home across all phases and the
+peer never received it. The two test builds used a separately named test
+Keychain item, removed between launches so neither build requested access
+to the previous executable's secret. OS Keychain resume across versions,
+actual hosted GitHub asset selection, Developer ID/notarization, and updating
+a production install were not tested.

@@ -453,21 +453,43 @@ struct MacOSE2E {
         let app = URL(fileURLWithPath: args[1])
         let appBundle = Bundle(url: app)
         let notificationPermission = environment["MM_TEST_NOTIFICATION_PERMISSION"]
+        let installPhase = environment["MM_TEST_INSTALL_PHASE"]
+        let installService = environment["MM_TEST_INSTALL_SERVICE"] ?? ""
+        let installHome = environment["MM_TEST_INSTALL_HOME"] ?? ""
         let productionID = "io.github.ivaseeq.postroom"
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
         let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1")
-        guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest,
+        let isInstallTest = ["seed", "upgrade", "rollback"].contains(installPhase ?? "")
+            && bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]install-smoke-[a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-install[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && URL(fileURLWithPath: installHome).standardizedFileURL.path.hasPrefix("/tmp/postroom-install.")
+            && FileManager.default.fileExists(atPath: installHome)
+        guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest || isInstallTest,
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
               NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
             throw E2EFailure("Use a packaged Postroom.app in a fresh synthetic macOS profile with no other Postroom open.")
         }
-        try requireNoSavedPostroomSession()
+        if isInstallTest {
+            guard let executable = appBundle?.executableURL,
+                  let binary = try? Data(contentsOf: executable, options: .mappedIfSafe),
+                  binary.range(of: Data(installService.utf8)) != nil,
+                  binary.range(of: Data("io.github.ivaseeq.postroom.session.v1".utf8)) == nil else {
+                throw E2EFailure("Test package is not compiled for the isolated synthetic credential namespace.")
+            }
+        }
+        try requireNoSavedPostroomSession(service: isInstallTest ? installService : nil)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
+        if isInstallTest {
+            // The temporary HOME covers Postroom's draft/outbox profile. A
+            // test-only service is compiled into the two scratch packages,
+            // not selected by data from the user or environment at runtime.
+            configuration.environment = ["HOME": installHome]
+        }
         let previousApp = NSWorkspace.shared.frontmostApplication
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         defer {
@@ -492,6 +514,39 @@ struct MacOSE2E {
         try ui.click(await ui.action(["Sign in", "Log in"]))
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
+        if isInstallTest {
+            let version = appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            let expected = try required("MM_TEST_INSTALL_VERSION")
+            guard version == expected else { throw E2EFailure("The installed fixture bundle has the wrong version.") }
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            let composer = try await ui.input(composerNames)
+            if installPhase == "seed" {
+                guard (composer.attribute(kAXValueAttribute) as String?) ?? "" == "" else {
+                    throw E2EFailure("Fresh profile unexpectedly had a draft.")
+                }
+                try await ui.fill(composer, scenario.draft)
+            } else {
+                _ = try await until("exact saved draft after \(installPhase ?? "")", seconds: 12) {
+                    (composer.attribute(kAXValueAttribute) as String?) == scenario.draft ? true : nil
+                }
+            }
+            let profile = URL(fileURLWithPath: installHome)
+            _ = try await until("draft write under the disposable HOME", seconds: 10) {
+                profileContainsDraft(profile, draft: scenario.draft) ? true : nil
+            }
+            let before = try await peer.posts(in: scenario.channelID)
+            guard before.allSatisfy({ $0.message != scenario.draft }) else {
+                throw E2EFailure("A synthetic upgrade unexpectedly posted the draft.")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            if installPhase == "rollback" {
+                try await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+            }
+            print("Launched \(version); phase \(installPhase ?? "unknown"): exact local draft verified and never sent.")
+            return
+        }
+
 
         let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
         let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
@@ -881,7 +936,7 @@ struct MacOSE2E {
     }
 
     @MainActor
-    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String]) async throws {
+    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String], credentialService: String? = nil) async throws {
         // Sampling can let another window take focus. Restore only this disposable
         // instance before querying its accessibility window and opening its menu.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != running.processIdentifier {
@@ -895,14 +950,28 @@ struct MacOSE2E {
         }
         try ui.click(await ui.action(["Sign out", "Log out"]))
         _ = try await ui.input(serverNames)
-        try requireNoSavedPostroomSession()
+        try requireNoSavedPostroomSession(service: credentialService)
     }
 
-    static func requireNoSavedPostroomSession() throws {
+    private static func profileContainsDraft(_ profile: URL, draft: String) -> Bool {
+        guard let entries = FileManager.default.enumerator(at: profile, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            return false
+        }
+        for case let file as URL in entries {
+            if file.pathComponents.contains("drafts-v1"),
+               (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+               let record = try? String(contentsOf: file, encoding: .utf8), record.contains(draft) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func requireNoSavedPostroomSession(service: String? = nil) throws {
         // Query presence only. Never read or display the credential value.
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "io.github.ivaseeq.postroom.session.v1",
+            kSecAttrService as String: service ?? "io.github.ivaseeq.postroom.session.v1",
             kSecAttrAccount as String: "last-session",
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]

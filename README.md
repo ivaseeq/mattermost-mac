@@ -21,6 +21,15 @@ cargo run --locked --release
 
 The [Slint design study](slint-client/docs/slint-design.md) connects source-level findings from real applications to native interaction and regression tests. The [official Web and Desktop inventory](slint-client/docs/reference-inventory.md) covers the user-facing baseline, desktop integration and server-specific capabilities. The [workflow coverage matrix](slint-client/docs/coverage.md) tracks what a person can do on a Mattermost server and what each workflow needs to pass in the native client. It includes permissions, enterprise sign-in, files, search, calls and plugin behavior. The [desktop-client research](docs/desktop-client-review.md) records earlier findings and their original benchmarks.
 
+## Verify macOS installation and updates
+
+The preview packages are ad hoc signed, not notarized. With two local Apple
+Silicon ZIPs and their SHA-256 files, run the [isolated install smoke check](slint-client/e2e/README.md#mise-install-update-and-rollback).
+It uses mise's local-file backend, verifies the extracted apps and tests both
+a rejected update and rollback, without touching your installation or mise
+configuration. The earlier Swift project's mise configuration does not install
+Postroom.
+
 ## Earlier macOS releases
 
 The 0.1 series contains the Swift/AppKit client. Its [installation, keyboard shortcuts and test instructions](SWIFT-CLIENT.md) apply to those releases. The two applications use different bundle identifiers.

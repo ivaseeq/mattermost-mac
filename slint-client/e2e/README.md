@@ -163,3 +163,48 @@ individual actions and that the compact Inbox restores keyboard focus after
 Escape and after closing Mentions, Threads or Saved. It also checks that
 Search remains direct and Workspace can still refresh. This does not assume an
 arbitrarily long name fits without truncation at the minimum window size.
+
+## mise install, update and rollback
+
+The [mise local-file backend](https://mise.jdx.dev/dev-tools/backends/http.html#local-files)
+verifies the pinned SHA-256 before extracting. Test two already-built Apple
+Silicon archives with distinct versions and their shipped checksum files:
+
+```sh
+slint-client/scripts/install-smoke-macos "$BASELINE_ZIP" "$CANDIDATE_ZIP" "$scratch/selection"
+```
+
+Pass a new scratch directory. The script creates private mise caches, data,
+state and config there, with no inherited settings. It verifies both inputs,
+installs the baseline, appends bytes only to a scratch copy of the candidate
+and verifies mise rejects it while leaving the current version and binary
+untouched. It then stages and switches to the verified candidate and reselects
+the original version. The paths in `selection/metadata/*.app` are absolute
+paths to the two verified bundles in that scratch installation.
+
+To exercise the **GUI profile** too, use a disposable Mattermost server and
+a unique scratch root created by `mktemp -d /tmp/postroom-install.XXXXXX`.
+Build the two packages from separate scratch source snapshots with distinct
+versions (update the app package's own version in both its manifest and lock
+entry). In both snapshots, replace only the test build's Keychain service
+literal in `crates/local-state/src/session.rs` with
+`io.github.ivaseeq.postroom.test.<scratch-root-basename>`. Do not make this
+change in shipping source. Run the command above. Make copies of the two
+installed bundles and give both copies the same dedicated bundle ID, of
+the form `io.github.ivaseeq.postroom.install-smoke-<alphanumeric>`; re-sign
+each copy and verify the signature. The original installed bytes are never
+edited.
+
+Compile the Swift driver as above, seed a fresh fixture and run three phases
+in this order: `seed` with the baseline copy, `upgrade` with the candidate
+copy, and `rollback` with the baseline copy again. For each phase, set
+`MM_TEST_INSTALL_PHASE`, `MM_TEST_INSTALL_VERSION` to its exact numeric
+`CFBundleShortVersionString`, `MM_TEST_INSTALL_SERVICE` to the test-only
+service name and `MM_TEST_INSTALL_HOME` to the same empty-at-start scratch
+home created under the root. The driver refuses to launch a build that lacks the
+compiled test service or still contains the production service, checks the
+same draft is present under that HOME, and verifies the peer never received it.
+Between phases remove **only** the synthetic `last-session` item for that
+test service after the launched fixture process has exited; the next phase
+signs in with the synthetic account again. This tests on-disk draft
+compatibility, not cross-build Keychain resume or migration of prior Swift-app data.
