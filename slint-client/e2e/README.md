@@ -53,3 +53,31 @@ python3 integration/fixture.py down postroom-e2e "$scratch/fixture.env"
 ```
 
 Keep the JSON receipt and synthetic screenshot in scratch space. Remove the private fixture credentials and close the port forward.
+
+## Matched idle-memory comparison
+
+Use a newly seeded scenario for all runs. Do not run the send/reply scenario on
+that channel; both clients should show the same unchanged synthetic history.
+Launch one of the two test apps at a time, alternate clients, and repeat:
+
+1. For Postroom, set `MM_TEST_FOOTPRINT_ONLY=1`, `MM_TEST_FOOTPRINT_SCRIPT`
+   and `MM_TEST_FOOTPRINT_CSV`, then invoke the same driver above. It opens the
+   scenario channel without sending messages, waits 10 seconds in the
+   foreground, samples its process tree, prints the window size, and signs out.
+   The screenshot argument is unused in this mode.
+2. Verify the official Desktop app signature with
+   `codesign --verify --strict --deep "$DESKTOP_APP"` and its provenance with
+   `spctl --assess --type execute --verbose "$DESKTOP_APP"`. If another copy
+   is open, do not close it or reuse its profile. In the dedicated test
+   profile, launch the reference with
+   `open -n -a "$DESKTOP_APP" --args --data-dir "$scratch/desktop-profile"`.
+   Configure only the disposable loopback server. Sign in with the same
+   synthetic account, open the same channel, close thread/dialogue panels and
+   match the Postroom window size. Wait 10 seconds, then sample the reference
+   app's main PID with `swift scripts/sample-app-footprint.swift PID`.
+   Use a separate empty data directory for each launch and remove those
+   disposable profiles afterward.
+3. Keep individual measurements and process counts. Compare only runs that
+   show the same channel and window size. Foreground, idle process-tree
+   physical footprint is not RSS, CPU, input latency, or a guarantee on other
+   workloads.

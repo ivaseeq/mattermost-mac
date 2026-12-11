@@ -10,6 +10,21 @@ One run measured 668 ms between sign-in and a usable channel search, 822 ms betw
 
 The later Apple Silicon preview archive `Postroom-0.3.0-alpha.1-macos-arm64.zip` (SHA-256 `18f15b859db7cc969fe34ea2d1d9c62e8641d9119de5ddd11a8d5029987c052f`) passed the same native workflow, including sign-out and post-sign-out Keychain verification, against an isolated custom 12.0.1 fixture seeded with a fresh channel pair. The macOS input source was Russian. The driver populated text through Accessibility, then used real Return, Escape and pointer events. It confirms one exact post, a visible peer reply, focus restoration, and a restored unsent draft. This run observed 568 ms to channel search, 747 ms to the peer reply, and 10 ms from channel selection to the restored draft. Five single-process RSS samples were 135,312 KiB each; this is not a process-tree physical-footprint measurement.
 
+## Matched idle physical footprint on macOS
+
+On an Apple M5 MacBook Air (16 GiB, macOS 27.0.1 build 26A434), both Apple Silicon builds displayed the same freshly seeded channel in a 1180 × 822 pt window, foreground, thread closed and no draft. The same two-account custom Mattermost 12.0.1 loopback fixture supplied four timeline entries (two system entries, two ordinary text posts, no replies or attachments). No benchmark run sends posts. The [same sampler](../../scripts/sample-app-footprint.swift) finds current descendants on each reading and sums physical footprint, not RSS. We alternated two launches of each app and allowed a 10-second settle before taking three samples at five-second intervals.
+
+| Build | Launch | Processes sampled | Physical footprint (MiB) |
+|---|---:|---:|---|
+| Postroom 0.3.0-alpha.1 | 1 | 1 | 179.77, 179.78, 179.78 |
+| Official Mattermost Desktop 6.4.1 | 1 | 10 | 630.98, 631.34, 628.31 |
+| Postroom 0.3.0-alpha.1 | 2 | 1 | 179.72, 179.72, 179.74 |
+| Official Mattermost Desktop 6.4.1 | 2 | 10 | 627.01, 627.19, 628.14 |
+
+The medians of the recorded samples were 179.76 MiB and 628.23 MiB respectively, about 71% less process-tree physical footprint for Postroom in this scenario. Two launches on one Mac and a short, text-only channel do not establish differences on long histories, attachments, CPU, input latency, or channel-switch latency. Samples within a launch are not independent. Official Desktop used separate synthetic data directories, with a sign-in prompt pilot in the first directory before the first measured run. Postroom signed out and verified credential removal after each run; OS and other warm caches were not purged.
+
+Postroom archive SHA-256: `18f15b859db7cc969fe34ea2d1d9c62e8641d9119de5ddd11a8d5029987c052f`. Official Desktop archive SHA-256: `afd9e366aa667061f4bf93322d6fc0efdbd9f48cb7b5400612458ae5db46326b`; the binary passed strict signature verification and Gatekeeper reported notarized Developer ID (Mattermost, Inc.). [Repeat the comparison](../e2e/README.md#matched-idle-memory-comparison).
+
 ## Backend workflows on the custom server
 
 - Two accounts exchanged a channel post and thread reply. The backend verified its WebSocket invalidations, creation markers and collapsed-thread semantics. [Live integration tests](../crates/mm-client/tests/live.rs)

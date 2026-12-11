@@ -204,6 +204,13 @@ struct PostroomWindow {
         }
     }
 
+    func windowSize() throws -> CGSize {
+        guard let window = find({ $0.role == "AXWindow" }), let box = frame(window) else {
+            throw E2EFailure("The fixture window has no accessible size.")
+        }
+        return box.size
+    }
+
     func screenshot(_ url: URL) throws {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         guard let window = (rows as? [[String: Any]])?.first(where: {
@@ -368,9 +375,14 @@ struct MacOSE2E {
         configuration.activates = true
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
+        let previousApp = NSWorkspace.shared.frontmostApplication
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         defer {
-            if environment["MM_TEST_KEEP_WINDOW"] != "1" { running.terminate() }
+            if environment["MM_TEST_KEEP_WINDOW"] != "1" {
+                let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
+                running.terminate()
+                if ownedForeground { previousApp?.activate() }
+            }
         }
         let ui = PostroomWindow(pid: running.processIdentifier)
 
@@ -388,14 +400,30 @@ struct MacOSE2E {
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
 
-        _ = try await ui.roomAction(scenario.alternate)
+        let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
+        if !footprintOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
-        _ = try await until("the unrelated channel to leave the filtered results") {
-            ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
+        if !footprintOnly {
+            _ = try await until("the unrelated channel to leave the filtered results") {
+                ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
+            }
         }
         try ui.click(await ui.roomAction(scenario.channel))
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+        }
+        if footprintOnly {
+            let report = try required("MM_TEST_FOOTPRINT_CSV")
+            let script = try required("MM_TEST_FOOTPRINT_SCRIPT")
+            let geometry = try ui.windowSize()
+            try await Task.sleep(for: .seconds(10))
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier else {
+                throw E2EFailure("Postroom is not foreground after the benchmark settle.")
+            }
+            try ui.sampleFootprint(script: script, report: report)
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("window: \(geometry.width) × \(geometry.height) pt")
+            return
         }
         let composer = try await ui.input(composerNames)
         try await ui.fill(composer, scenario.sent)
@@ -488,6 +516,12 @@ struct MacOSE2E {
             "verified": ["password sign-in", "channel search", "channel send", "peer reply in thread", "Return in editor", "explicit pointer Send", "thread-close focus with pointer and Escape", "Return reopens the focused thread", "unsent draft restoration"],
         ]
         let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+        try await signOut(ui: ui, running: running, serverNames: serverNames)
+        print(String(decoding: json, as: UTF8.self))
+    }
+
+    @MainActor
+    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String]) async throws {
         // Sampling can let another window take focus. Restore only this disposable
         // instance before querying its accessibility window and opening its menu.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != running.processIdentifier {
@@ -502,7 +536,6 @@ struct MacOSE2E {
         try ui.click(await ui.action(["Sign out", "Log out"]))
         _ = try await ui.input(serverNames)
         try requireNoSavedPostroomSession()
-        print(String(decoding: json, as: UTF8.self))
     }
 
     static func requireNoSavedPostroomSession() throws {
