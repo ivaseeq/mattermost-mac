@@ -293,6 +293,7 @@ export component MessageList inherits Rectangle {
     private property <int> measure-epoch;
     private property <bool> correcting;
     private property <int> message-count: root.messages.length;
+    private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
     private property <int> focus-epoch;
     private property <string> focus-id;
     private property <int> focus-index;
@@ -301,7 +302,7 @@ export component MessageList inherits Rectangle {
         root.focus-id = id;
         root.focus-index = index;
         root.focus-epoch += 1;
-        focus-timer.restart();
+        focus-timer.start();
     }
 
     changed address => {
@@ -314,10 +315,11 @@ export component MessageList inherits Rectangle {
     }
     changed message-count => { root.schedule-restore(); }
     changed messages => { root.schedule-restore(); }
+    changed viewport-end => { if root.follow-latest { root.schedule-restore(); } }
 
     function schedule-restore() {
         if root.message-count > 0 && !capture-timer.running {
-            restore-timer.restart();
+            restore-timer.start();
         }
     }
 
@@ -347,6 +349,7 @@ export component MessageList inherits Rectangle {
             self.running = false;
             if root.follow-latest {
                 list.ensure-row-visible(root.message-count - 1, ScrollBehavior.instant);
+                list.content-y = root.viewport-end;
             } else {
                 let remembered = root.recall-anchor(root.address);
                 if remembered.post-id == root.anchor.post-id && remembered.post-id != "" {
@@ -359,7 +362,7 @@ export component MessageList inherits Rectangle {
                     root.measure-epoch += 1;
                 } else {
                     root.correcting = false;
-                    list.content-y = max(list.visible-height - list.content-height, -(root.saved-offset - 1) * 1px);
+                    list.content-y = clamp(-(root.saved-offset - 1) * 1px, root.viewport-end, 0px);
                 }
             }
         }
@@ -409,7 +412,7 @@ export component MessageList inherits Rectangle {
                 } else {
                     root.capture = { };
                     root.capture-is-complete = false;
-                    capture-timer.restart();
+                    if capture-timer.running { capture-timer.restart(); } else { capture-timer.start(); }
                     root.measure-epoch += 1;
                 }
             }
