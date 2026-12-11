@@ -4,6 +4,20 @@ import Testing
 @testable import MattermostMac
 
 struct ClientTests {
+    @Test func channelAddressSupportsInternationalTitlesAndAnExplicitOverride() {
+        var draft = ChannelDraft(title: "Équipe de café")
+        #expect(draft.name == "equipe-de-cafe" && draft.validation == nil)
+        draft.address = "support_europe"
+        #expect(draft.name == "support_europe" && draft.validation == nil)
+        draft.address = "support/europe"
+        #expect(draft.validation != nil)
+        draft.address = ""
+        draft.title = "🌎"
+        #expect(draft.validation != nil)
+        draft.address = "earth"
+        #expect(draft.validation == nil)
+    }
+
     @Test func normalizedServerAndAccountIsolation() throws {
         let canonical = try Account.normalize("HTTPS://Chat.Example:443/work/api/v4/")
         #expect(canonical.absoluteString == "https://chat.example/work")
