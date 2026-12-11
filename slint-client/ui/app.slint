@@ -102,6 +102,7 @@ export component Postroom inherits Window {
     callback attach-file(bool);
     callback remove-file(string, bool);
     callback discard-send(bool);
+    callback open-web-workspace();
 
     private property <bool> compact: root.width < 850px;
     private property <bool> sidebar-open;
@@ -264,8 +265,8 @@ export component Postroom inherits Window {
                                     clicked => { workspace-menu.show(); }
                                 }
                                 workspace-menu := PopupWindow {
-                                    width: 182px;
-                                    height: root.account-label == "" ? 53px : 81px;
+                                    width: 220px;
+                                    height: root.account-label == "" ? 94px : 122px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -297,9 +298,16 @@ export component Postroom inherits Window {
                                                     overflow: elide;
                                                 }
                                                 ActionButton {
+                                                    text: "Open Mattermost in browser";
+                                                    init => { self.take-focus(); }
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        root.open-web-workspace();
+                                                    }
+                                                }
+                                                ActionButton {
                                                     text: "Sign out";
                                                     enabled: !root.busy;
-                                                    init => { self.take-focus(); }
                                                     clicked => {
                                                         workspace-menu.close();
                                                         root.sign-out();

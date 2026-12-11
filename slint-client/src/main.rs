@@ -102,6 +102,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = commands.send(Command::OpenOriginal(epoch, intent, id));
             }
         });
+    ui.on_open_web_workspace({
+        let client_slot = slot.clone();
+        let state = state.clone();
+        let weak = ui.as_weak();
+        move || {
+            let Some((client, epoch)) = client_slot.lock().unwrap().clone() else {
+                return;
+            };
+            let target = {
+                let state = state.lock().unwrap();
+                let view = &state.view;
+                if !view.signed_in || view.epoch != epoch {
+                    return;
+                }
+                let post = view
+                    .selection
+                    .root
+                    .as_deref()
+                    .or_else(|| view.posts.last().map(|p| p.id.as_str()));
+                match post {
+                    Some(id) => client.post_permalink(id),
+                    None => Ok(client.server().to_owned()),
+                }
+            };
+            if let Some(ui) = weak.upgrade() {
+                match target {
+                    Ok(url) => ui.global::<PostLinks>().invoke_open(url.into()),
+                    Err(_) => {
+                        ui.set_error_text("Could not open this conversation in the browser.".into())
+                    }
+                }
+            }
+        }
+    });
     let reactions = reactions::wire_reactions(&ui, runtime.handle().clone(), current_client);
     ADDONS.with(|addons| addons.replace(Some(Addons { actions, reactions })));
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
