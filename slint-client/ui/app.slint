@@ -116,6 +116,9 @@ export component Postroom inherits Window {
     callback open-web-workspace();
 
     private property <bool> compact: root.width < 850px;
+    // At intermediate widths the sidebar remains visible, leaving less
+    // room for the conversation title than a narrower overlay layout.
+    private property <bool> condensed-toolbar: root.width < 1040px;
     private property <bool> sidebar-open;
     private property <bool> docked-thread: root.width >= 1110px;
     private property <PostRow> opened-post;
@@ -157,6 +160,18 @@ export component Postroom inherits Window {
         if root.thread-root == "" && root.thread-opener != "" {
             timeline.focus-post(root.thread-opener, root.thread-opener-index);
             root.thread-opener = "";
+        }
+    }
+
+    function open-inbox-page(page: string) {
+        if page == "threads" {
+            PostActions.close();
+            ThreadInbox.show(root.selected-team);
+        } else {
+            root.action-focus = page;
+            ThreadInbox.close();
+            if page == "mentions" { PostActions.show-mentions(); }
+            else { PostActions.show-saved(); }
         }
     }
 
@@ -264,37 +279,101 @@ export component Postroom inherits Window {
                                     PostActions.show-search();
                                 }
                             }
-                            mentions-button := ActionButton {
-                                text: root.compact ? "@" : "Mentions";
-                                a11y-label: "Recent mentions";
-                                clicked => {
-                                    root.action-focus = "mentions";
-                                    ThreadInbox.close();
-                                    PostActions.show-mentions();
+                            HorizontalLayout {
+                                spacing: 0px;
+                                HorizontalLayout {
+                                    spacing: root.condensed-toolbar ? 0px : 8px;
+                                    mentions-button := ActionButton {
+                                        text: "Mentions";
+                                        a11y-label: "Recent mentions";
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar;
+                                        clicked => { root.open-inbox-page("mentions"); }
+                                    }
+                                    threads-button := ActionButton {
+                                        text: "Threads";
+                                        a11y-label: "Followed threads";
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar && root.selected-team != "";
+                                        clicked => { root.open-inbox-page("threads"); }
+                                    }
+                                    saved-button := ActionButton {
+                                        text: "Saved";
+                                        a11y-label: "Saved messages";
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar;
+                                        clicked => { root.open-inbox-page("saved"); }
+                                    }
+                                    ActionButton {
+                                        text: "Refresh";
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar && !root.busy;
+                                        clicked => { root.refresh(); }
+                                    }
                                 }
-                            }
-                            threads-button := ActionButton {
-                                text: "Threads";
-                                a11y-label: "Followed threads";
-                                enabled: root.selected-team != "";
-                                clicked => {
-                                    PostActions.close();
-                                    ThreadInbox.show(root.selected-team);
+                                inbox-menu-host := Rectangle {
+                                    visible: root.condensed-toolbar;
+                                    width: root.condensed-toolbar ? 64px : 0px;
+                                    height: 34px;
+                                    inbox-button := ActionButton {
+                                        width: parent.width;
+                                        text: "Inbox";
+                                        enabled: root.condensed-toolbar;
+                                        clicked => { inbox-menu.show(); }
+                                    }
+                                    inbox-menu := PopupWindow {
+                                        width: 174px;
+                                        height: 132px;
+                                        x: parent.width - self.width;
+                                        y: parent.height + 5px;
+                                        close-policy: close-on-click-outside;
+                                        Rectangle {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            background: Paper.surface;
+                                            border-width: 1px;
+                                            border-color: Paper.line;
+                                            border-radius: 8px;
+                                            FocusScope {
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Escape {
+                                                        inbox-menu.close();
+                                                        inbox-button.take-focus();
+                                                        return accept;
+                                                    }
+                                                    reject
+                                                }
+                                                VerticalLayout {
+                                                    padding: 8px;
+                                                    spacing: 7px;
+                                                    ActionButton {
+                                                        text: "Recent mentions";
+                                                        init => { self.take-focus(); }
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("mentions");
+                                                        }
+                                                    }
+                                                    ActionButton {
+                                                        text: "Followed threads";
+                                                        enabled: root.selected-team != "";
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("threads");
+                                                        }
+                                                    }
+                                                    ActionButton {
+                                                        text: "Saved messages";
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("saved");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            saved-button := ActionButton {
-                                text: "Saved";
-                                a11y-label: "Saved messages";
-                                clicked => {
-                                    root.action-focus = "saved";
-                                    ThreadInbox.close();
-                                    PostActions.show-saved();
-                                }
-                            }
-                            ActionButton {
-                                text: "Refresh";
-                                enabled: !root.busy;
-                                clicked => { root.refresh(); }
                             }
                             Rectangle {
                                 width: 92px;
@@ -307,7 +386,7 @@ export component Postroom inherits Window {
                                 }
                                 workspace-menu := PopupWindow {
                                     width: 220px;
-                                    height: (root.account-label == "" ? 94px : 122px) + (root.supports-notifications ? 56px : 0px);
+                                    height: (root.account-label == "" ? 94px : 122px) + (root.supports-notifications ? 56px : 0px) + (root.condensed-toolbar ? 41px : 0px);
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -344,6 +423,15 @@ export component Postroom inherits Window {
                                                     clicked => {
                                                         workspace-menu.close();
                                                         root.open-web-workspace();
+                                                    }
+                                                }
+                                                if root.condensed-toolbar : ActionButton {
+                                                    text: "Refresh conversations";
+                                                    enabled: !root.busy;
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        workspace-menu-button.take-focus();
+                                                        root.refresh();
                                                     }
                                                 }
                                                 if root.supports-notifications : ActionButton {
@@ -605,12 +693,16 @@ export component Postroom inherits Window {
 
     property <bool> thread-inbox-visible: ThreadInbox.visible;
     changed thread-inbox-visible => {
-        if !root.thread-inbox-visible { threads-button.take-focus(); }
+        if !root.thread-inbox-visible {
+            if root.condensed-toolbar { inbox-button.take-focus(); }
+            else { threads-button.take-focus(); }
+        }
     }
     property <bool> action-visible: PostActions.visible;
     changed action-visible => {
         if !root.action-visible {
             if root.action-focus == "search" { search-button.take-focus(); }
+            else if root.condensed-toolbar { inbox-button.take-focus(); }
             else if root.action-focus == "saved" { saved-button.take-focus(); }
             else if root.action-focus == "mentions" { mentions-button.take-focus(); }
         }

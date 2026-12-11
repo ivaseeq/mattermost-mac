@@ -236,6 +236,31 @@ struct PostroomWindow {
         return box.size
     }
 
+    func resize(width: Double, height: Double) async throws {
+        guard let window = find({ $0.role == "AXWindow" }) else { throw E2EFailure("No fixture window to resize.") }
+        var size = CGSize(width: width, height: height)
+        guard let value = AXValueCreate(.cgSize, &size),
+              AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success else {
+            throw E2EFailure("The fixture window rejected an accessibility resize.")
+        }
+        _ = try await until("window width \(width)") {
+            abs((try windowSize()).width - width) < 3 ? true : nil
+        }
+        // The window frame changes before the renderer commits its new AX tree.
+        try await Task.sleep(for: .milliseconds(350))
+    }
+
+    func widthOfHeading(_ heading: String) async throws -> Double {
+        guard let window = find({ $0.role == "AXWindow" }), let windowFrame = frame(window) else {
+            throw E2EFailure("No fixture window frame for its heading.")
+        }
+        let title = try await wait("exact channel heading") {
+            guard $0.role == "AXStaticText", $0.displays(heading), let box = frame($0) else { return false }
+            return box.minY - windowFrame.minY < 100
+        }
+        return Double(frame(title)?.width ?? 0)
+    }
+
     func screenshot(_ url: URL) throws {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         guard let window = (rows as? [[String: Any]])?.first(where: {
@@ -432,7 +457,7 @@ struct MacOSE2E {
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
-        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect)
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1")
         guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest,
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
               NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
@@ -547,7 +572,8 @@ struct MacOSE2E {
             return
         }
 
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly { _ = try await ui.roomAction(scenario.alternate) }
+        let layoutOnly = environment["MM_TEST_LAYOUT_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
         if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {
@@ -557,6 +583,58 @@ struct MacOSE2E {
         try ui.click(await ui.roomAction(scenario.channel))
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+        }
+        if layoutOnly {
+            do {
+                let capture = URL(fileURLWithPath: args[3]).deletingPathExtension()
+                let compare = environment["MM_TEST_ASSERT_COMPACT"] == "1"
+                for width in [1180.0, 920.0, 670.0] {
+                    try await ui.resize(width: width, height: 780)
+                    let textWidth = try await ui.widthOfHeading(scenario.channel)
+                    print("window \(Int(width)) pt: channel heading \(Int(textWidth)) pt")
+                    try ui.screenshot(capture.appendingPathExtension("\(Int(width)).png"))
+                    if compare && width == 1180 {
+                        for label in ["Search messages", "Recent mentions", "Followed threads", "Saved messages", "Refresh"] {
+                            _ = try await ui.action([label])
+                        }
+                    }
+                    if compare && width < 1000 {
+                        guard textWidth >= (width == 670 ? 270 : 340) else {
+                            throw E2EFailure("Compact actions squeezed the channel heading below the layout budget.")
+                        }
+                        let inbox = try await ui.action(["Inbox"])
+                        try await ui.focus(inbox)
+                        try ui.key(36)
+                        let mentions = try await ui.action(["Recent mentions"])
+                        _ = try await until("Inbox keyboard focus enters the first action") { ui.isFocused(mentions) ? true : nil }
+                        try ui.key(53)
+                        _ = try await until("Escape restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Close message panel"]))
+                        _ = try await until("Closing Mentions restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Saved messages"]))
+                        try ui.click(await ui.action(["Close message panel"]))
+                        _ = try await until("Closing Saved restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Followed threads"]))
+                        try ui.click(await ui.action(["Close followed threads"]))
+                        _ = try await until("Closing Threads restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        _ = try await ui.action(["Search messages"])
+                        try ui.click(await ui.action(["Workspace menu"]))
+                        try ui.click(await ui.action(["Refresh conversations"]))
+                        _ = try await until("Manual refresh closes Workspace menu") {
+                            ui.find({ $0.named(["Refresh conversations"]) && ui.isAction($0) }) == nil ? true : nil
+                        }
+                    }
+                }
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
+            return
         }
         if footprintOnly {
             let report = try required("MM_TEST_FOOTPRINT_CSV")

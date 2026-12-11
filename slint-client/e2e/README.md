@@ -151,3 +151,15 @@ the draft was never sent. Stop the dedicated gate after the run.
 ```sh
 python3 slint-client/e2e/loopback_gate.py "$FIXTURE_LOOPBACK_PORT" "$scratch/relay-port" "$scratch/offline"
 ```
+
+## Responsive conversation header
+
+Seed the same scenario with `MM_TEST_LAYOUT_ONLY=1` and use that flag for both
+package runs. The driver resizes only its disposable app window to 1180, 920
+and 670 points, prints the measured space allocated to the channel heading,
+and captures a separate screenshot at each width. On the changed build add
+`MM_TEST_ASSERT_COMPACT=1` to verify the wide toolbar still exposes its
+individual actions and that the compact Inbox restores keyboard focus after
+Escape and after closing Mentions, Threads or Saved. It also checks that
+Search remains direct and Workspace can still refresh. This does not assume an
+arbitrarily long name fits without truncation at the minimum window size.

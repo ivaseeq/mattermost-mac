@@ -8,10 +8,12 @@ export component ActionButton inherits Rectangle {
     in property <bool> on-dark;
     in property <bool> selected;
     in property <bool> quiet;
+    in property <bool> collapsed;
     callback clicked();
 
     height: 34px;
-    min-width: caption.preferred-width + 24px;
+    visible: !root.collapsed;
+    min-width: root.collapsed ? 0px : caption.preferred-width + 24px;
     preferred-width: root.min-width;
     border-radius: 7px;
     border-width: keys.has-focus ? 2px : 1px;
@@ -28,11 +30,11 @@ export component ActionButton inherits Rectangle {
     public function take-focus() { keys.focus(); }
 
     keys := FocusScope {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.collapsed;
         accessible-role: button;
         accessible-label: root.a11y-label;
-        accessible-enabled: root.enabled;
-        accessible-action-default => { if root.enabled { root.clicked(); } }
+        accessible-enabled: root.enabled && !root.collapsed;
+        accessible-action-default => { if root.enabled && !root.collapsed { root.clicked(); } }
         key-pressed(event) => {
             if root.enabled && (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.clicked();
@@ -55,7 +57,7 @@ export component ActionButton inherits Rectangle {
     }
 
     pointer := TouchArea {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.collapsed;
         mouse-cursor: MouseCursor.pointer;
         clicked => { keys.focus(); root.clicked(); }
     }

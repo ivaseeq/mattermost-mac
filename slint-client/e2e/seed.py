@@ -63,6 +63,8 @@ def main():
     suffix = uuid4().hex[:6]
     channel = f"Coastal Launch {suffix}"
     alternate = f"Design Notes {suffix}"
+    if os.environ.get("MM_TEST_LAYOUT_ONLY") == "1":
+        channel = f"Coastal Launch · Release Readiness and Preview Review {suffix}"
     channel_id = create_room(f"coastal-launch-{suffix}", channel)
     alternate_id = create_room(f"design-notes-{suffix}", alternate)
     first = post(channel_id, account, "The launch checklist is in this channel. Can you take the smoke tests?")
@@ -78,7 +80,7 @@ def main():
         "serverVersion": headers.get("X-Version-Id"),
         "channel": channel,
         "channelID": channel_id,
-        "search": f"Coastal Launch {suffix}",
+        "search": channel,
         "alternate": alternate,
         "alternateID": alternate_id,
         "sent": f"The launch checklist is ready for review. ({suffix})",

@@ -23,3 +23,28 @@ The public PR descriptions for the two Drafts rows were unavailable during this 
 ## Native review checklist
 
 Record the commit, package or development build, macOS accessibility settings and window size. Use screenshots to check sidebar selection, reading hierarchy, the thread boundary, text wrapping and clipping at the minimum supported size. Drive Tab, Shift-Tab, Escape and IME separately. A screenshot records visible styling, while a keyboard trace or live test records focus and behavior. Include the target AX label, visible focus indicator and server result for any action that changes state.
+
+### Let the conversation title win at compact widths
+
+The sidebar makes the middle width band tighter than its window size suggests.
+The prior Postroom toolbar forced the title into a sliver while keeping six
+nearby controls visible; the long fixture conversation appeared as
+“Coastal Lau…” at 920 pt and “Coastal L…” at 670 pt.
+
+Apple's [toolbar guidance](https://developer.apple.com/design/human-interface-guidelines/toolbars)
+prioritizes orientation and frequently used commands ahead of crowding;
+its automatic overflow recommendation applies to standard native toolbars.
+[Slack's simplified desktop layout](https://slack.com/help/articles/41214514885907-Use-simplified-layout-mode-in-Slack)
+demonstrates keeping search available while grouping lower-level navigation.
+Postroom keeps its Slint-rendered toolbar and typography. Below 1040 pt,
+**Inbox** groups Mentions, Followed threads and Saved, Search stays directly
+visible, and Refresh lives under Workspace. Above that width those actions
+remain one click away. Closing the grouped destinations restores focus to
+Inbox, while closing Search restores focus to Search.
+
+Matched measurements in the signed Apple Silicon before/after packages
+(same synthetic channel and 780 pt window height): heading allocation was
+437 → 437 pt at 1180 pt, 177 → 406 pt at 920 pt, and 123 → 312 pt at 670 pt.
+Reviewed all six screenshots. The compact fixture title still uses an ellipsis
+when necessary, but retains the useful leading subject. The keyboard and
+individual-action checks are part of the packaged layout driver.
