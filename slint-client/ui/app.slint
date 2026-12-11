@@ -111,6 +111,10 @@ export component Postroom inherits Window {
         : root.opened-post.id == root.thread-root ? root.opened-post : { };
     private property <string> thread-opener;
     private property <string> action-focus;
+    out property <bool> channel-readable: root.signed-in && !PostActions.visible
+        && !(root.compact && root.sidebar-open)
+        && (root.thread-root == "" || root.docked-thread)
+        && timeline.at-latest;
     out property <float> channel-reading-offset: timeline.reading-offset;
     out property <float> thread-reading-offset: thread-list.reading-offset;
 

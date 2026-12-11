@@ -402,9 +402,8 @@ fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer
     timer
 }
 
-// Fail closed until the layout exports its combined overlay and timeline state.
-fn channel_surface_visible(_: &Postroom) -> bool {
-    false
+fn channel_surface_visible(ui: &Postroom) -> bool {
+    ui.get_channel_readable()
 }
 
 #[cfg(target_os = "macos")]
@@ -590,7 +589,7 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
         return;
     };
     if switched {
-        rows.set_vec(new.iter().map(post_row).collect());
+        rows.set_vec(new.iter().map(post_row).collect::<Vec<_>>());
         return;
     }
     // A rolling server page can lose its oldest row while appending a new

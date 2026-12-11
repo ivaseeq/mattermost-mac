@@ -177,6 +177,7 @@ export component MessageList inherits Rectangle {
     callback save-position(string, float);
     callback restore-position(string) -> float;
 
+    out property <bool> at-latest: list.content-height + list.content-y - list.visible-height <= 24px;
     private property <bool> follow-latest: true;
     private property <float> saved-offset;
     private property <int> message-count: root.messages.length;
