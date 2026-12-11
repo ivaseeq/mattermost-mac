@@ -4,6 +4,8 @@ Postroom is a Rust desktop client for Mattermost with an original Slint interfac
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
+Read the [packaged app verification](slint-client/docs/runtime-verification.md) for the two-account macOS scenario and the exact build tested.
+
 ## Development
 
 The Postroom workspace lives in [slint-client](slint-client). It uses Slint 1.19.1 with the winit desktop backend. Build on a Mac with the Xcode Command Line Tools and Rust 1.95 or newer.
