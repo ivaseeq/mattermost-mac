@@ -107,9 +107,9 @@ private final class BenchmarkDelegate: NSObject, NSApplicationDelegate {
         guard let table = historyTable(), let scroll = table.enclosingScrollView else { return false }
         let index = table.rows(in: scroll.contentView.bounds).location
         guard index < table.numberOfRows,
-              let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSHostingView<MessageRow>
+              let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MessageTableCell
         else { return false }
-        return cell.rootView.message.channel == channel
+        return cell.host.rootView.message.channel == channel
     }
 
     private func p95(_ values: [Double]) -> Double {

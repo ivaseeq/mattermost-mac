@@ -8,17 +8,24 @@ enum MessageAction {
 struct MessageRow: View {
     let message: Message
     let author: String
+    let width: CGFloat
     let own: Bool
     let previews: AttachmentPreviews?
     let formatter: MessageFormatter?
     let action: (MessageAction) -> Void
+    private var authorColor: Color {
+        let palette: [Color] = [.teal, .indigo, .purple, .orange, .cyan, .pink]
+        let index = author.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
+        return palette[index]
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Text(String(author.prefix(1)).uppercased())
                 .font(.system(size: 14, weight: .semibold))
                 .frame(width: 32, height: 32)
-                .background(.tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
-                .foregroundStyle(.tint).accessibilityHidden(true)
+                .background(authorColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(authorColor).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
                     Text(author).fontWeight(.semibold)
@@ -59,8 +66,31 @@ struct MessageRow: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 7)
+        .frame(width: max(1, width), alignment: .leading)
         .accessibilityElement(children: .contain)
     }
+}
+
+/// Edge constraints let NSTableView derive row height from the wrapped message at the current column width.
+@MainActor
+final class MessageTableCell: NSTableCellView {
+    let host: NSHostingView<MessageRow>
+
+    init(_ row: MessageRow) {
+        host = NSHostingView(rootView: row)
+        super.init(frame: .zero)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 @MainActor
@@ -127,6 +157,8 @@ struct Timeline: NSViewRepresentable {
         weak var table: NSTableView?
         weak var scroll: NSScrollView?
         private var installed = false
+        private var lastWidth: CGFloat = 0
+        private var resizeQueued = false
         private var lastBottom: Bool?
         private var pendingLayout = 0
         private var scrollUpdateQueued = false
@@ -135,28 +167,54 @@ struct Timeline: NSViewRepresentable {
         func attach(_ table: NSTableView, _ scroll: NSScrollView) {
             self.table = table
             self.scroll = scroll
+            scroll.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(resized),
+                name: NSView.frameDidChangeNotification, object: scroll.contentView)
             scroll.contentView.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                 name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         }
+        @objc private func resized() {
+            guard !resizeQueued else { return }
+            resizeQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                resizeQueued = false
+                guard let table, let width = table.tableColumns.first?.width, abs(width - lastWidth) > 0.5 else { return }
+                lastWidth = width
+                let anchor = currentAnchor()
+                let bottom = isAtBottom
+                pendingLayout += 1
+                table.reloadData()
+                table.layoutSubtreeIfNeeded()
+                if bottom, !input.rows.isEmpty { table.scrollRowToVisible(input.rows.count - 1) }
+                else if let anchor, let scroll, let row = input.rows.firstIndex(where: { $0.id == anchor.messageID }) {
+                    scroll.contentView.scroll(to: .init(x: 0, y: max(0, table.rect(ofRow: row).minY + anchor.offset)))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                pendingLayout -= 1
+                scrolled()
+            }
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { input.rows.count }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard input.rows.indices.contains(row) else { return nil }
             let message = input.rows[row]
             let author = input.names[message.user] ?? String(message.user.prefix(8))
-            let view = MessageRow(message: message, author: author, own: input.currentUser == message.user,
+            let view = MessageRow(message: message, author: author, width: tableColumn?.width ?? tableView.bounds.width, own: input.currentUser == message.user,
                                   previews: input.previews, formatter: input.formatter) { [weak self] in
                 self?.input.action(message, $0)
             }
             let identifier = NSUserInterfaceItemIdentifier("message")
-            if let host = tableView.makeView(withIdentifier: identifier, owner: self) as? NSHostingView<MessageRow> {
-                host.rootView = view
-                return host
+            if let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? MessageTableCell {
+                cell.host.rootView = view
+                return cell
             }
-            let host = NSHostingView(rootView: view)
-            host.identifier = identifier
-            return host
+            let cell = MessageTableCell(view)
+            cell.identifier = identifier
+            return cell
         }
 
         private var isAtBottom: Bool {

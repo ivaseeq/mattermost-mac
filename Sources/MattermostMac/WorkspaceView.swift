@@ -97,7 +97,7 @@ struct WorkspaceView: View {
                         }
                         Divider()
                         Composer(workspace: workspace, channel: room.id, root: nil).id(room.id)
-                    }.frame(minWidth: 280)
+                    }.frame(minWidth: 280, maxWidth: .infinity)
                     if let root = workspace.threadID {
                         VStack(spacing: 0) {
                             HStack {
@@ -112,7 +112,7 @@ struct WorkspaceView: View {
                                      highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
                                      previews: workspace.previews, formatter: workspace.formatter)
                             Composer(workspace: workspace, channel: room.id, root: root).id(root)
-                        }.frame(minWidth: 230, idealWidth: 330)
+                        }.frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
                     }
                 }
                 .navigationTitle(workspace.title(room))
