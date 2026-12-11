@@ -73,6 +73,10 @@ struct MattermostMacApp: App {
                     .keyboardShortcut("l")
             }
         }
+        Settings {
+            AppearanceSettings()
+        }
+
     }
 }
 
@@ -121,5 +125,15 @@ struct LoginView: View {
         }
         .textFieldStyle(.roundedBorder).controlSize(.large).frame(width: 380).padding(36)
         .onChange(of: method) { secret = ""; login = ""; mfa = "" }
+    }
+}
+
+struct AppearanceSettings: View {
+    @AppStorage("messageTextSize") private var textSize = 14.0
+    var body: some View {
+        Form {
+            Stepper("Message text size: " + String(Int(textSize)) + " pt", value: $textSize, in: 11...24)
+            Text("Conversation preview").font(.system(size: textSize))
+        }.formStyle(.grouped).frame(width: 350).padding(10)
     }
 }

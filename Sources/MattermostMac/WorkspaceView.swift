@@ -44,6 +44,14 @@ struct WorkspaceView: View {
                 Menu {
                     Button("New Direct Message…") { panel = .people }
                     Button("Open Mattermost Link…") { panel = .link }
+                    if let team = workspace.teams.first(where: { $0.id == workspace.teamID }), let room = workspace.room {
+                        Button("Open Conversation in Browser") {
+                            let path = room.direct
+                                ? workspace.messages.last.map { team.name + "/pl/" + $0.id } ?? team.name
+                                : team.name + "/channels/" + room.name
+                            NSWorkspace.shared.open(workspace.account.server.appending(path: path))
+                        }
+                    }
                     Button("Enable Notifications") { Task { await workspace.enableNotifications() } }
                     Button("Refresh Workspace") { Task { await workspace.reloadDirectory() } }
                     Divider()

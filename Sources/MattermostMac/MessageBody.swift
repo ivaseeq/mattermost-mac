@@ -67,6 +67,7 @@ actor MessageFormatter {
 }
 
 struct MessageBody: View {
+    @AppStorage("messageTextSize") private var textSize = 14.0
     let bodyText: String
     let formatter: MessageFormatter?
     @State private var rendered: (source: String, blocks: [FormattedBlock])?
@@ -76,7 +77,7 @@ struct MessageBody: View {
             if let rendered, rendered.source == bodyText {
                 ForEach(Array(rendered.blocks.enumerated()), id: \.offset) { _, block in
                     if block.code {
-                        Text(block.text).font(.system(.body, design: .monospaced))
+                        Text(block.text).font(.system(size: textSize - 1, design: .monospaced))
                             .textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
                     } else {
@@ -87,6 +88,7 @@ struct MessageBody: View {
                 Text(verbatim: bodyText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .font(.system(size: textSize))
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: bodyText) {
             guard bodyText.contains(where: { "*_`~[]<>".contains($0) }) || bodyText.contains("://"),

@@ -8,6 +8,7 @@ struct WorkspacePanel: View {
     @State private var query = ""
     @State private var results: [Message] = []
     @State private var people: [MattermostUser] = []
+    @State private var recipients: [MattermostUser] = []
     @State private var reactions: [MattermostReaction] = []
     @State private var busy = false
     @State private var error: String?
@@ -29,6 +30,13 @@ struct WorkspacePanel: View {
                 }
                 if busy { ProgressView().controlSize(.small) }
                 if searched && !busy && results.isEmpty && people.isEmpty { Text("No results").foregroundStyle(.secondary) }
+                if case .people = panel, !recipients.isEmpty {
+                    HStack {
+                        Text(recipients.map { "@" + $0.username }.joined(separator: ", ")).lineLimit(2)
+                        Spacer()
+                        Button("Open Conversation") { openConversation(recipients) }.disabled(busy)
+                    }
+                }
                 List {
                     ForEach(results) { post in
                         Button {
@@ -42,7 +50,13 @@ struct WorkspacePanel: View {
                         }.buttonStyle(.plain)
                     }
                     ForEach(people) { user in
-                        Button("@\(user.username)") { openDM(user) }.buttonStyle(.plain)
+                        Button {
+                            if recipients.contains(where: { $0.id == user.id }) {
+                                recipients.removeAll { $0.id == user.id }
+                            } else { recipients.append(user) }
+                        } label: {
+                            Label("@" + user.username, systemImage: recipients.contains { $0.id == user.id } ? "checkmark.circle.fill" : "circle")
+                        }.buttonStyle(.plain)
                     }
                 }.frame(height: 280)
             case .switcher:
@@ -52,12 +66,31 @@ struct WorkspacePanel: View {
                 TextField("Filter channels and direct messages", text: $query).focused($focused)
                     .onSubmit {
                         if let room = matches.first { dismiss(); Task { await workspace.select(room.id) } }
+                        else if let person = people.first { openConversation([person]) }
                     }
-                List(matches) { room in
-                    Button { dismiss(); Task { await workspace.select(room.id) } } label: {
-                        Label(workspace.title(room), systemImage: room.icon)
-                    }.buttonStyle(.plain)
+                List {
+                    ForEach(matches) { room in
+                        Button { dismiss(); Task { await workspace.select(room.id) } } label: {
+                            Label(workspace.title(room), systemImage: room.icon)
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(people) { user in
+                        Button { openConversation([user]) } label: {
+                            Label("@" + user.username, systemImage: "person")
+                        }.buttonStyle(.plain)
+                    }
                 }.frame(height: 280)
+                .task(id: query) {
+                    people = []
+                    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard term.count >= 2 else { return }
+                    do {
+                        try await Task.sleep(for: .milliseconds(200))
+                        let found = try await workspace.client.searchUsers(term: term)
+                        try Task.checkCancellation()
+                        people = Array(found.prefix(12))
+                    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                }
             case .link:
                 TextField("Channel URL or post permalink", text: $query).focused($focused)
                 Button("Open") {
@@ -154,11 +187,20 @@ struct WorkspacePanel: View {
         }
     }
 
-    func openDM(_ user: MattermostUser) {
+    func openConversation(_ selected: [MattermostUser]) {
+        guard let first = selected.first else { return }
         perform {
-            let room = Room(try await workspace.client.createDirectChannel(userID: workspace.account.userID, otherUserID: user.id))
+            let others = selected.filter { $0.id != workspace.account.userID }
+            let channel: MattermostChannel
+            if others.count < 2 {
+                channel = try await workspace.client.createDirectChannel(userID: workspace.account.userID,
+                    otherUserID: others.first?.id ?? first.id)
+            } else {
+                channel = try await workspace.client.createGroupChannel(userIDs: others.map(\.id) + [workspace.account.userID])
+            }
+            let room = Room(channel)
             if !workspace.rooms.contains(where: { $0.id == room.id }) { workspace.rooms.append(room) }
-            workspace.names[user.id] = user.username
+            for user in selected { workspace.names[user.id] = user.username }
             workspace.save(workspace.rooms, "rooms")
             await workspace.select(room.id)
         }
