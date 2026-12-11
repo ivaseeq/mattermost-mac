@@ -2,7 +2,29 @@ name: macOS
 on:
   push:
     branches: [main]
+    paths:
+      - "Package.swift"
+      - "Package.resolved"
+      - "Sources/**"
+      - "Tests/**"
+      - "UITests/**"
+      - "Packaging/**"
+      - "scripts/**"
+      - "integration/**"
+      - "project.yml"
+      - ".github/workflows/macos.yml"
   pull_request:
+    paths:
+      - "Package.swift"
+      - "Package.resolved"
+      - "Sources/**"
+      - "Tests/**"
+      - "UITests/**"
+      - "Packaging/**"
+      - "scripts/**"
+      - "integration/**"
+      - "project.yml"
+      - ".github/workflows/macos.yml"
 permissions:
   contents: read
 concurrency:
