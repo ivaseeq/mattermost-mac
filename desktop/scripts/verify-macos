@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    printf 'Usage: %s path/to/MattermostWorkspace-VERSION-macos-arm64.zip\n' "$0" >&2
+    exit 1
+fi
+archive_dir=$(cd "$(dirname "$1")" && pwd)
+archive=$(basename "$1")
+config="$(dirname "$0")/../src-tauri/tauri.conf.json"
+product_name=$(plutil -extract productName raw -o - "$config")
+identifier=$(plutil -extract identifier raw -o - "$config")
+if [[ -z "$identifier" || $(tr '[:upper:]' '[:lower:]' <<< "$identifier") == io.github.ivaseeq.mattermost-mac ]]; then
+    printf '%s\n' 'The Tauri app must use its own macOS bundle identifier.' >&2
+    exit 1
+fi
+
+cd "$archive_dir"
+awk -v filename="$archive" '
+    NR == 1 && NF == 2 && $2 == filename && length($1) == 64 && $1 !~ /[^a-f0-9]/ { valid = 1 }
+    END { exit !(NR == 1 && valid) }
+' "$archive.sha256"
+shasum -a 256 -c "$archive.sha256"
+unzip -tq "$archive"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/mattermost-tauri.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+ditto -x -k "$archive" "$scratch"
+
+app="$scratch/$product_name.app"
+plist="$app/Contents/Info.plist"
+plutil -lint "$plist"
+test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = APPL
+test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = "$identifier"
+test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = "$product_name"
+version=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
+test -n "$(plutil -extract CFBundleVersion raw -o - "$plist")"
+test "$archive" = "MattermostWorkspace-$version-macos-arm64.zip"
+binary_name=$(plutil -extract CFBundleExecutable raw -o - "$plist")
+expected_binary=$(plutil -extract mainBinaryName raw -o - "$config")
+test "$binary_name" = "$expected_binary"
+minimum_os=$(plutil -extract bundle.macOS.minimumSystemVersion raw -o - "$config")
+test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = "$minimum_os"
+executable="$app/Contents/MacOS/$binary_name"
+test -x "$executable"
+test "$(lipo -archs "$executable")" = arm64
+
+codesign --verify --deep --strict --verbose=2 "$app"
+signature=$(codesign -dvv "$app" 2>&1)
+grep -Fx "Identifier=$identifier" <<< "$signature"
+grep -Fx 'Signature=adhoc' <<< "$signature"
+printf 'Verified %s %s (arm64)\n' "$identifier" "$version"

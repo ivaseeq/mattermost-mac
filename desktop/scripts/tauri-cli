@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+exec npm exec --yes --package=@tauri-apps/cli@2.13.0 -- tauri "$@"

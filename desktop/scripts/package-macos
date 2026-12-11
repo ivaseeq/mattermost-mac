@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+desktop_dir=$(cd "$(dirname "$0")/.." && pwd)
+config="$desktop_dir/src-tauri/tauri.conf.json"
+dist="$desktop_dir/dist"
+target=aarch64-apple-darwin
+
+if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    printf '%s\n' 'Build the Apple Silicon archive on an arm64 Mac.' >&2
+    exit 1
+fi
+
+cd "$desktop_dir"
+product_name=$(plutil -extract productName raw -o - "$config")
+mkdir -p "${CARGO_TARGET_DIR:-$dist/target}" "$dist"
+export CARGO_TARGET_DIR
+CARGO_TARGET_DIR=$(cd "${CARGO_TARGET_DIR:-$dist/target}" && pwd)
+
+(
+    # The preview build uses ad hoc signing with no notarization credentials.
+    unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+    unset APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+    export APPLE_SIGNING_IDENTITY=-
+    "$desktop_dir/scripts/tauri-cli" build --ci --bundles app --target "$target" -- --locked
+)
+
+app="$CARGO_TARGET_DIR/$target/release/bundle/macos/$product_name.app"
+version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
+archive="MattermostWorkspace-$version-macos-arm64.zip"
+
+staging=$(mktemp -d "$dist/.stage.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ditto -c -k --keepParent "$app" "$staging/$archive"
+(
+    cd "$staging"
+    shasum -a 256 "$archive" > "$archive.sha256"
+)
+"$desktop_dir/scripts/verify-macos" "$staging/$archive"
+mv -f "$staging/$archive" "$staging/$archive.sha256" "$dist/"
+printf '%s\n' "$dist/$archive"
