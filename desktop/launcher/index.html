@@ -18,6 +18,13 @@
       <input id="server-address" name="address" type="text" inputmode="url"
         autocapitalize="none" autocomplete="url" spellcheck="false" autofocus
         placeholder="https://chat.example.com" required aria-describedby="status">
+      <details>
+        <summary id="sso-summary">Company single sign-on</summary>
+        <label for="identity-providers">Trusted sign-in providers</label>
+        <textarea id="identity-providers" rows="2" spellcheck="false" autocapitalize="none"
+          placeholder="https://login.example.com" aria-describedby="sso-hint"></textarea>
+        <p id="sso-hint">If your server redirects to a separate sign-in provider, enter its HTTPS origin here. Use one per line.</p>
+      </details>
       <p id="status" role="status" aria-live="polite"></p>
       <button type="submit">Open workspace</button>
     </form>

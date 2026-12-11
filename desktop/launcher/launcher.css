@@ -37,3 +37,8 @@ button:disabled { opacity: .72; cursor: progress; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 #status { color: var(--error); font-size: .9rem; line-height: 1.4; margin: .6rem 0; }
 #status:empty { margin: 1rem 0 0; }
+details { margin: .85rem 0; }
+summary { cursor: pointer; width: fit-content; color: var(--muted); font-size: .9rem; }
+details[open] label { margin-top: .8rem; }
+textarea { display: block; box-sizing: border-box; width: 100%; resize: vertical; padding: .55rem .8rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: .5rem; font: inherit; }
+#sso-hint { color: var(--muted); font-size: .86rem; line-height: 1.4; margin: .4rem 0; }
