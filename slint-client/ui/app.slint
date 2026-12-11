@@ -3,13 +3,13 @@ import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
 import { Composer, InlineNotice, MessageItem, MessageList, WaitingState } from "conversation.slint";
-import { RoomRow, TeamRow, PostRow } from "models.slint";
+import { RoomRow, TeamRow, PostRow, ReadingAnchor } from "models.slint";
 import { PostActions, PostActionsPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow } from "media.slint";
 import { PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, PostActions, Reactions, FileRow, PostLinks }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, PostLinks }
 
 component SendRecovery inherits VerticalLayout {
     in property <bool> active;
@@ -98,6 +98,8 @@ export component Postroom inherits Window {
     callback sign-out();
     callback save-reading-position(string, float);
     callback restore-reading-position(string) -> float;
+    callback remember-reading-anchor(string, ReadingAnchor);
+    callback recall-reading-anchor(string) -> ReadingAnchor;
     callback download-file(string);
     callback attach-file(bool);
     callback remove-file(string, bool);
@@ -111,6 +113,7 @@ export component Postroom inherits Window {
     private property <PostRow> parent-post: root.thread-parent.id == root.thread-root ? root.thread-parent
         : root.opened-post.id == root.thread-root ? root.opened-post : { };
     private property <string> thread-opener;
+    private property <int> thread-opener-index;
     private property <string> action-focus;
     out property <bool> channel-readable: root.signed-in && !PostActions.visible
         && !(root.compact && root.sidebar-open)
@@ -136,7 +139,7 @@ export component Postroom inherits Window {
 
     changed thread-root => {
         if root.thread-root == "" && root.thread-opener != "" {
-            timeline.focus-post(root.thread-opener);
+            timeline.focus-post(root.thread-opener, root.thread-opener-index);
             root.thread-opener = "";
         }
     }
@@ -355,13 +358,16 @@ export component Postroom inherits Window {
                                 address: root.selected-room;
                                 messages: root.posts;
                                 threading: true;
-                                open-thread(row) => {
+                                open-thread(row, index) => {
                                     root.opened-post = row;
                                     root.thread-opener = row.id;
+                                    root.thread-opener-index = index;
                                     root.open-thread(row.id);
                                 }
                                 save-position(room, offset) => { root.save-reading-position(room, offset); }
                                 restore-position(room) => { root.restore-reading-position(room) }
+                                remember-anchor(room, anchor) => { root.remember-reading-anchor(room, anchor); }
+                                recall-anchor(room) => { root.recall-reading-anchor(room) }
                                 download-file(id) => { root.download-file(id); }
                             }
                             SendRecovery {
@@ -448,6 +454,8 @@ export component Postroom inherits Window {
                                 messages: root.replies;
                                 save-position(id, offset) => { root.save-reading-position(id, offset); }
                                 restore-position(id) => { root.restore-reading-position(id) }
+                                remember-anchor(id, anchor) => { root.remember-reading-anchor(id, anchor); }
+                                recall-anchor(id) => { root.recall-reading-anchor(id) }
                                 download-file(id) => { root.download-file(id); }
                             }
                             SendRecovery {

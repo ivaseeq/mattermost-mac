@@ -1,7 +1,7 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
-import { PostRow } from "models.slint";
+import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
 import { PostLinks } from "rich_body.slint";
 import { PostReactions, Reactions, ReactionState } from "reactions.slint";
@@ -77,9 +77,35 @@ export component MessageItem inherits Rectangle {
     callback download-file(string);
 
     in property <int> focus-request;
+    in property <int> measure-request;
+    in property <length> viewport-top;
+    callback focused();
+    callback measured(length, length);
     private property <[ReactionState]> reaction-states: Reactions.state-for(root.message.id, Reactions.revision);
     private property <ReactionState> reactions: root.reaction-states.length > 0 ? root.reaction-states[0] : { };
-    changed focus-request => { if root.focus-request > 0 && root.threading { thread-action.take-focus(); } }
+    accessible-role: groupbox;
+    accessible-id: "post-" + root.message.id;
+    accessible-label: root.message.author + " " + root.message.time;
+    changed focus-request => { root.restore-focus(); }
+    changed measure-request => { root.measure(); }
+    init => {
+        root.restore-focus();
+        root.measure();
+    }
+
+    function restore-focus() {
+        if root.focus-request > 0 && root.threading {
+            thread-action.take-focus();
+            root.focused();
+        }
+    }
+
+    function measure() {
+        if root.measure-request > 0 {
+            root.measured(root.absolute-position.y - root.viewport-top, root.height);
+        }
+    }
+
     height: max(55px, post-content.preferred-height + 12px);
 
     content := Rectangle {
@@ -114,8 +140,8 @@ export component MessageItem inherits Rectangle {
             HorizontalLayout {
                 height: 26px;
                 spacing: 7px;
-                Text {
-                    min-width: 0px;
+                author-caption := Text {
+                    width: min(self.preferred-width, max(48px, parent.width - (root.threading ? 172px : 108px)));
                     text: root.message.author;
                     color: Paper.ink;
                     font-size: 14px;
@@ -123,14 +149,15 @@ export component MessageItem inherits Rectangle {
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                Text {
+                time-caption := Text {
+                    width: max(39px, self.preferred-width);
                     text: root.message.time;
                     color: Paper.muted;
                     font-size: 11px;
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                Rectangle { horizontal-stretch: 2; }
+                Rectangle { horizontal-stretch: 1; }
                 thread-action := ActionButton {
                     visible: root.threading;
                     enabled: root.threading;
@@ -255,33 +282,68 @@ export component MessageList inherits Rectangle {
     in property <bool> threading;
     in property <bool> allow-save: true;
 
-    callback open-thread(PostRow);
+    callback open-thread(PostRow, int);
     callback download-file(string);
     callback save-position(string, float);
     callback restore-position(string) -> float;
+    callback remember-anchor(string, ReadingAnchor);
+    callback recall-anchor(string) -> ReadingAnchor;
 
     out property <bool> at-latest: list.content-height + list.content-y - list.visible-height <= 24px;
+    out property <float> reading-offset: -list.content-y / 1px;
+
     private property <bool> follow-latest: true;
     private property <float> saved-offset;
+    private property <ReadingAnchor> anchor;
+    private property <ReadingAnchor> capture;
+    private property <bool> capture-is-complete;
+    private property <int> measure-epoch;
+    private property <bool> correcting;
     private property <int> message-count: root.messages.length;
     private property <int> focus-epoch;
     private property <string> focus-id;
-    public function focus-post(id: string) {
+    private property <int> focus-index;
+
+    public function focus-post(id: string, index: int) {
         root.focus-id = id;
+        root.focus-index = index;
         root.focus-epoch += 1;
+        focus-timer.restart();
     }
-    out property <float> reading-offset: -list.content-y / 1px;
 
     changed address => {
+        capture-timer.running = false;
+        root.correcting = false;
         root.saved-offset = root.address == "" ? 0 : root.restore-position(root.address);
-        root.follow-latest = root.saved-offset <= 0;
-        root.restore-offset();
+        root.anchor = root.address == "" ? { } : root.recall-anchor(root.address);
+        root.follow-latest = root.saved-offset <= 0 && root.anchor.post-id == "";
+        root.schedule-restore();
     }
-    changed message-count => { root.restore-offset(); }
+    changed message-count => { root.schedule-restore(); }
+    changed messages => { root.schedule-restore(); }
 
-    function restore-offset() {
-        if root.message-count > 0 {
-            restore-timer.running = true;
+    function schedule-restore() {
+        if root.message-count > 0 && !capture-timer.running {
+            restore-timer.restart();
+        }
+    }
+
+    function consider-row(id: string, index: int, relative-top: length, row-height: length) {
+        let relative-y = relative-top / 1px;
+        if root.correcting && id == root.anchor.post-id && index == root.anchor.row {
+            root.correcting = false;
+            let target-y = list.content-y + (root.anchor.relative-y - relative-y) * 1px;
+            list.content-y = clamp(target-y, min(0px, list.visible-height - list.content-height), 0px);
+            return;
+        }
+        if !capture-timer.running || relative-top >= list.visible-height || relative-top + row-height <= 0px {
+            return;
+        }
+        let complete = relative-top >= 0px && relative-top + row-height <= list.visible-height;
+        if root.capture.post-id == "" || (complete && !root.capture-is-complete)
+            || (complete == root.capture-is-complete && relative-y < root.capture.relative-y) {
+            root.capture = { post-id: id, relative-y: relative-y, row: index };
+            root.capture-is-complete = complete;
         }
     }
 
@@ -293,7 +355,45 @@ export component MessageList inherits Rectangle {
             if root.follow-latest {
                 list.ensure-row-visible(root.message-count - 1, ScrollBehavior.instant);
             } else {
-                list.content-y = max(list.visible-height - list.content-height, -(root.saved-offset - 1) * 1px);
+                let remembered = root.recall-anchor(root.address);
+                if remembered.post-id == root.anchor.post-id && remembered.post-id != "" {
+                    root.anchor = remembered;
+                }
+                let index = root.anchor.row;
+                if root.anchor.post-id != "" && root.messages[index].id == root.anchor.post-id {
+                    root.correcting = true;
+                    list.ensure-row-visible(index, ScrollBehavior.instant);
+                    root.measure-epoch += 1;
+                } else {
+                    root.correcting = false;
+                    list.content-y = max(list.visible-height - list.content-height, -(root.saved-offset - 1) * 1px);
+                }
+            }
+        }
+    }
+
+    capture-timer := Timer {
+        interval: 23ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.address != "" && root.capture.post-id != "" {
+                root.anchor = root.capture;
+                root.remember-anchor(root.address, root.anchor);
+            }
+        }
+    }
+
+    focus-timer := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.message-count > 0 {
+                let index = clamp(root.focus-index, 0, root.message-count - 1);
+                root.focus-id = root.messages[index].id;
+                list.ensure-row-visible(index, ScrollBehavior.instant);
+                root.focus-epoch += 1;
             }
         }
     }
@@ -303,18 +403,36 @@ export component MessageList inherits Rectangle {
         height: parent.height;
         horizontal-scrollbar-policy: always-off;
         scrolled => {
-            root.follow-latest = self.content-height + self.content-y - self.visible-height <= 24px;
+            restore-timer.running = false;
+            root.correcting = false;
+            root.follow-latest = root.at-latest;
             root.saved-offset = root.follow-latest ? 0 : 1 - self.content-y / 1px;
-            if root.address != "" { root.save-position(root.address, root.saved-offset); }
+            if root.address != "" {
+                root.save-position(root.address, root.saved-offset);
+                if root.follow-latest {
+                    capture-timer.running = false;
+                    root.anchor = { };
+                    root.remember-anchor(root.address, root.anchor);
+                } else {
+                    root.capture = { };
+                    root.capture-is-complete = false;
+                    capture-timer.restart();
+                    root.measure-epoch += 1;
+                }
+            }
         }
 
-        for post in root.messages : MessageItem {
+        for post[index] in root.messages : MessageItem {
             width: list.visible-width;
             message: post;
             threading: root.threading;
             allow-save: root.allow-save;
             focus-request: post.id == root.focus-id ? root.focus-epoch : 0;
-            open-thread(row) => { root.open-thread(row); }
+            measure-request: root.measure-epoch;
+            viewport-top: list.absolute-position.y;
+            focused => { focus-timer.running = false; }
+            measured(relative-top, row-height) => { root.consider-row(post.id, index, relative-top, row-height); }
+            open-thread(row) => { root.open-thread(row, index); }
             download-file(id) => { root.download-file(id); }
         }
     }
