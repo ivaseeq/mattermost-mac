@@ -36,11 +36,11 @@ final class Workspace: ObservableObject {
     var room: Room? { rooms.first { $0.id == channelID } }
     var visibleRooms: [Room] { rooms.filter { $0.team == teamID || $0.direct } }
 
-    init(account: Account, client: MattermostClient, transport: URLSession) {
+    init(account: Account, client: MattermostClient, transport: URLSession, storageRoot: URL? = nil) {
         self.account = account
         self.client = client
         self.transport = transport
-        store = LocalStore(account: account)
+        store = LocalStore(account: account, root: storageRoot)
         teams = store.load([Team].self, key: "teams") ?? []
         rooms = store.load([Room].self, key: "rooms") ?? []
         names = store.load([String: String].self, key: "names") ?? [:]
