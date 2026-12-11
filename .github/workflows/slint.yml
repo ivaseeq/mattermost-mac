@@ -1,0 +1,63 @@
+name: Postroom desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ['slint-client/**', '.github/workflows/slint.yml', 'LICENSE']
+  pull_request:
+    paths: ['slint-client/**', '.github/workflows/slint.yml', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postroom-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            name: macOS arm64 app bundle
+            artifact: Postroom-macos-arm64
+            files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
+          - os: windows-2025
+            name: Windows x64 portable archive
+            artifact: Postroom-windows-x64
+            files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build the release binary
+        working-directory: slint-client
+        run: cargo build --release --locked --bin postroom
+      - name: Package and verify macOS
+        if: runner.os == 'macOS'
+        run: slint-client/scripts/package-macos slint-client/target/release/postroom
+      - name: Package and verify Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error

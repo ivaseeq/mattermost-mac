@@ -1,0 +1,243 @@
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::{self, Instant};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+};
+
+use crate::{Client, address};
+
+/// Invalidate the corresponding view and refresh it through the authenticated REST API.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LiveEvent {
+    Connected,
+    Disconnected,
+    RoomsChanged,
+    ChannelChanged(String),
+    ThreadChanged(String),
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+impl Client {
+    /// Open a reconnecting event feed from a Tokio runtime. Dropping the receiver closes the feed.
+    pub fn subscribe(&self) -> mpsc::Receiver<LiveEvent> {
+        let (sender, receiver) = mpsc::channel(64);
+        let client = self.clone();
+        tokio::spawn(async move { client.run_feed(sender).await });
+        receiver
+    }
+
+    async fn run_feed(&self, sender: mpsc::Sender<LiveEvent>) {
+        let mut delay = Duration::from_secs(1);
+        loop {
+            let started = Instant::now();
+            tokio::select! {
+                _ = sender.closed() => return,
+                _ = self.stream_once(&sender) => {},
+            }
+            if sender.send(LiveEvent::Disconnected).await.is_err() {
+                return;
+            }
+            if started.elapsed() >= Duration::from_secs(30) {
+                delay = Duration::from_secs(1);
+            }
+            tokio::select! {
+                _ = sender.closed() => return,
+                _ = time::sleep(delay) => delay = (delay * 2).min(Duration::from_secs(30)),
+            }
+        }
+    }
+
+    async fn stream_once(&self, sender: &mpsc::Sender<LiveEvent>) -> Option<()> {
+        let (mut socket, early) = time::timeout(HANDSHAKE_TIMEOUT, self.connect_websocket())
+            .await
+            .ok()??;
+        sender.send(LiveEvent::Connected).await.ok()?;
+        for event in early {
+            sender.send(event).await.ok()?;
+        }
+
+        let mut heartbeat = time::interval(Duration::from_secs(35));
+        let mut last_frame = Instant::now();
+        loop {
+            tokio::select! {
+                incoming = socket.next() => {
+                    let incoming = incoming?.ok()?;
+                    last_frame = Instant::now();
+                    match incoming {
+                        Message::Text(text) => {
+                            if let Ok(envelope) = serde_json::from_str::<Value>(&text) {
+                                for event in invalidations(&envelope) {
+                                    sender.send(event).await.ok()?;
+                                }
+                            }
+                        }
+                        Message::Close(_) => return None,
+                        Message::Ping(_) => socket.flush().await.ok()?,
+                        _ => {}
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if last_frame.elapsed() > Duration::from_secs(90) { return None; }
+                    socket.send(Message::Ping(Vec::new().into())).await.ok()?;
+                }
+            }
+        }
+    }
+
+    async fn connect_websocket(&self) -> Option<(Socket, Vec<LiveEvent>)> {
+        let mut url = address::endpoint(&self.server, &["websocket"]).ok()?;
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).ok()?;
+        let mut request = url.as_str().into_client_request().ok()?;
+        request
+            .headers_mut()
+            .insert(reqwest::header::AUTHORIZATION, self.authorization.clone());
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(1024 * 1024))
+            .max_frame_size(Some(1024 * 1024));
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async_with_config(request, Some(config), true)
+                .await
+                .ok()?;
+        socket
+            .send(Message::Text(
+                json!({
+                    "seq": 1, "action": "authentication_challenge", "data": {"token": self.token()}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .ok()?;
+
+        let mut early = Vec::new();
+        while let Some(frame) = socket.next().await {
+            match frame.ok()? {
+                Message::Text(text) => {
+                    let Ok(envelope) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if envelope["seq_reply"] == 1 {
+                        return (envelope["status"] == "OK").then_some((socket, early));
+                    }
+                    if envelope["event"] == "hello" {
+                        return Some((socket, early));
+                    }
+                    early.extend(invalidations(&envelope));
+                    if early.len() > 64 {
+                        return None;
+                    }
+                }
+                Message::Ping(_) => socket.flush().await.ok()?,
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
+}
+
+fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
+    let data = &envelope["data"];
+    let broadcast = &envelope["broadcast"];
+    let channel = nonempty(&broadcast["channel_id"]).or_else(|| nonempty(&data["channel_id"]));
+    match nonempty(&envelope["event"]) {
+        Some("posted" | "post_edited" | "post_deleted") => {
+            let post = data["post"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let mut events = Vec::with_capacity(2);
+            if let Some(id) =
+                channel.or_else(|| post.as_ref().and_then(|post| nonempty(&post["channel_id"])))
+            {
+                events.push(LiveEvent::ChannelChanged(id.to_owned()));
+            }
+            if let Some(post) = &post {
+                if let Some(root) = nonempty(&post["root_id"]).or_else(|| nonempty(&post["id"])) {
+                    events.push(LiveEvent::ThreadChanged(root.to_owned()));
+                }
+            }
+            if events.is_empty() {
+                events.push(LiveEvent::RoomsChanged);
+            }
+            events
+        }
+        Some("reaction_added" | "reaction_removed") => {
+            let mut events = Vec::with_capacity(2);
+            if let Some(id) = channel {
+                events.push(LiveEvent::ChannelChanged(id.to_owned()));
+            }
+            if let Some(root) = nonempty(&data["root_id"]).or_else(|| nonempty(&data["thread_id"]))
+            {
+                events.push(LiveEvent::ThreadChanged(root.to_owned()));
+            }
+            if events.is_empty() {
+                events.push(LiveEvent::RoomsChanged);
+            }
+            events
+        }
+        Some("thread_updated" | "thread_read_changed" | "thread_follow_changed") => {
+            nonempty(&data["thread_id"])
+                .or_else(|| nonempty(&data["root_id"]))
+                .map(|id| vec![LiveEvent::ThreadChanged(id.to_owned())])
+                .unwrap_or_default()
+        }
+        Some(
+            "channel_created"
+            | "channel_updated"
+            | "channel_deleted"
+            | "user_added"
+            | "user_removed"
+            | "added_to_team"
+            | "leave_team"
+            | "channel_viewed"
+            | "multiple_channels_viewed"
+            | "post_unread"
+            | "channel_member_updated"
+            | "direct_added"
+            | "group_added",
+        ) => vec![LiveEvent::RoomsChanged],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posted_reply_invalidates_both_channel_and_thread() {
+        let event = json!({
+            "event":"posted",
+            "broadcast":{"channel_id":""},
+            "data":{"post":r#"{"id":"reply","root_id":"root","channel_id":"room"}"#}
+        });
+        assert_eq!(
+            invalidations(&event),
+            [
+                LiveEvent::ChannelChanged("room".into()),
+                LiveEvent::ThreadChanged("root".into()),
+            ]
+        );
+        assert_eq!(
+            invalidations(&json!({"event":"user_removed"})),
+            [LiveEvent::RoomsChanged]
+        );
+        assert_eq!(
+            invalidations(&json!({"event":"multiple_channels_viewed"})),
+            [LiveEvent::RoomsChanged]
+        );
+        assert!(invalidations(&json!({"event":"typing"})).is_empty());
+    }
+}

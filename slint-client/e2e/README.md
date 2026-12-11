@@ -1,0 +1,51 @@
+# Postroom macOS end-to-end check
+
+Run this scenario in a dedicated macOS test profile and a disposable Mattermost server. It drives the packaged **Postroom.app** through the native Accessibility tree and targeted keyboard events. The synthetic peer uses the real server API to read the app's message and reply in its thread. The final screenshot contains fixture data only.
+
+## Prepare the server and the test profile
+
+Use the existing container fixture on the test host. Supply the approved custom server image pinned by digest and use a unique Compose project per run.
+
+```sh
+scratch=tmp/postroom-e2e-YYYY-MM-DD-local
+mkdir -p "$scratch"
+umask 077
+MM_TEST_SERVER_IMAGE="$CUSTOM_MATTERMOST_IMAGE" \
+  python3 integration/fixture.py up postroom-e2e "$scratch/fixture.env"
+```
+
+If the fixture runs remotely, forward its published port to a local loopback port and substitute that address for `MM_TEST_URL` in the private macOS copy of the environment file. Retain the tunnel until both the driver and the peer have finished. Record the custom image digest, `mattermost version` and the exact package source commit alongside the receipts.
+
+Start with a fresh test profile and no existing Postroom session. The driver checks for an existing Postroom credential by item metadata before opening the app and after signing out. The fixture's generated account and unique loopback address scope the test drafts. Use an interactive desktop with the display awake. Grant Accessibility and Screen Recording permissions to the terminal or driver in that profile. Avoid running other UI automation in the same desktop session. A dedicated profile prevents a retained Postroom session or a Keychain prompt from affecting a real account.
+
+## Run the packaged client
+
+Verify the archive against its companion SHA-256 file before extracting it. Run the bundle from scratch space.
+
+```sh
+. "$scratch/fixture.env"
+python3 slint-client/e2e/seed.py > "$scratch/scenario.json"
+swiftc -parse-as-library slint-client/e2e/macos.swift -o "$scratch/postroom-e2e"
+"$scratch/postroom-e2e" "$APP_BUNDLE" "$scratch/scenario.json" \
+  "$scratch/workspace.png" > "$scratch/window.json"
+```
+
+A passing run exercises the following steps.
+
+1. Use the server, username and password fields in the Postroom window to sign in.
+2. Search for the seeded Coastal Launch channel by name. Select it in the filtered result and verify the existing conversation.
+3. Type a message and press plain Return to add a line break. Confirm that the peer sees no post until the pointer clicks Send and that the click creates exactly one post. Open the post’s thread, send a peer reply through the fixture API and wait for it to appear. Click Close thread and verify focus returns to its opener. Press Return on that opener, verify the same thread is visible, then press Escape in the reply editor and verify focus returns again.
+4. Type a channel draft. Visit Design Notes and return to Coastal Launch. Verify the same draft in the editor and confirm through the peer that it was never sent.
+5. Reopen the thread, capture the actual window and sample RSS. Sign out of the synthetic account before closing.
+
+The driver reports one launch's timings from Accessibility observations. Login ends when channel search is available. The reply interval includes the peer's HTTP request and its observation in the thread. The draft interval starts at the return click. RSS comes from five samples of the Postroom process after the screenshot and a two-second wait. It is the process's resident set in KiB as reported by macOS `ps`. Record the OS version, architecture, build mode and fixture route for comparisons.
+
+If Accessibility is unavailable, use this sequence as a manual acceptance check. Open the same fixture as the synthetic peer in a separate browser profile for the message and reply steps. Record manual results without reporting driver timings. An Accessibility failure in the product remains an acceptance finding.
+
+Set `MM_TEST_KEEP_WINDOW=1` to leave a failed fixture window available for inspection. Sign out only if the app is still connected to the disposable fixture. Quit the test copy and tear down its Compose project on the fixture host.
+
+```sh
+python3 integration/fixture.py down postroom-e2e "$scratch/fixture.env"
+```
+
+Keep the JSON receipt and synthetic screenshot in scratch space. Remove the private fixture credentials and close the port forward.

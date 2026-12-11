@@ -1,0 +1,1687 @@
+use crate::draft_io::DraftWriter;
+use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
+use chrono::{DateTime, Local};
+use local_state::{
+    ConfirmedSend, LocalState, PendingSend, forget_session, load_session, save_session,
+};
+use mm_client::{
+    Client, Error, FileError, FileInfo, LiveEvent, MAX_POST_FILES, OpenOriginal, Post,
+    ReactionCount, Room, Team,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    future::pending,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::mpsc,
+    task::{AbortHandle, JoinSet},
+    time::{Instant, MissedTickBehavior, interval},
+};
+use uuid::Uuid;
+
+const ONLINE_REFRESH: Duration = Duration::from_secs(30);
+const OFFLINE_REFRESH: Duration = Duration::from_secs(5);
+const DIRECTORY_REFRESH: Duration = Duration::from_secs(30);
+const READ_DWELL: Duration = Duration::from_millis(350);
+const VISIBILITY_FRESHNESS: Duration = Duration::from_millis(500);
+
+pub(crate) type ClientSlot = Arc<Mutex<Option<(Client, u64)>>>;
+pub(crate) type Navigation = Arc<AtomicU64>;
+pub(crate) type Visibility = Arc<Mutex<Option<VisibleRoom>>>;
+
+#[derive(Clone)]
+pub(crate) struct VisibleRoom {
+    pub epoch: u64,
+    pub selection: Selection,
+    pub latest_post: String,
+    pub since: Instant,
+    pub sampled: Instant,
+}
+
+impl VisibleRoom {
+    fn ready(&self, epoch: u64, selection: &Selection, latest_post: &str, now: Instant) -> bool {
+        self.epoch == epoch
+            && &self.selection == selection
+            && self.latest_post == latest_post
+            && now.saturating_duration_since(self.since) >= READ_DWELL
+            && now.saturating_duration_since(self.sampled) <= VISIBILITY_FRESHNESS
+    }
+}
+
+pub(crate) enum Command {
+    Resume,
+    Login {
+        server: String,
+        login: String,
+        secret: String,
+    },
+    SelectTeam(u64, u64, String),
+    SelectRoom(u64, u64, String),
+    OpenThread(u64, u64, String, String),
+    CloseThread(u64, u64, String),
+    OpenOriginal(u64, u64, String),
+    PickAttachment(u64, Destination, PathBuf),
+    RemoveAttachment(u64, Destination, String),
+    Download(u64, Destination, String, PathBuf),
+    Discard(u64, Destination),
+    Notice(u64, String),
+    Edit(u64, Destination, Draft),
+    Send(u64, Destination, Draft),
+    Refresh(u64),
+    SignOut(u64),
+    Shutdown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RoomLine {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub unread: i32,
+    pub direct: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PostLine {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+    pub time: String,
+    pub initials: String,
+    pub replies: i32,
+    pub mine: bool,
+    pub files: Vec<FileInfo>,
+    pub reactions: Vec<ReactionCount>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Snapshot {
+    pub epoch: u64,
+    pub intent: u64,
+    pub signed_in: bool,
+    pub busy: bool,
+    pub account: String,
+    pub server: String,
+    pub team: String,
+    pub channel: String,
+    pub status: String,
+    pub error: String,
+    pub selection: Selection,
+    pub teams: Vec<(String, String)>,
+    pub rooms: Vec<RoomLine>,
+    pub posts: Vec<PostLine>,
+    pub replies: Vec<PostLine>,
+    pub draft: Draft,
+    pub reply_draft: Draft,
+    pub thread_parent: Option<PostLine>,
+    pub draft_files: Vec<FileInfo>,
+    pub reply_files: Vec<FileInfo>,
+    pub draft_uploading: bool,
+    pub reply_uploading: bool,
+    pub channel_send_unconfirmed: bool,
+    pub thread_send_unconfirmed: bool,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+struct Directory {
+    teams: Vec<Team>,
+    selected: String,
+    rooms: Vec<Room>,
+}
+
+enum Job {
+    Auth(u64, Result<Client>, bool),
+    Directory(u64, u64, Result<Directory>),
+    View(
+        u64,
+        u64,
+        Selection,
+        Result<Vec<Post>>,
+        Option<Result<Vec<Post>>>,
+    ),
+    Read(u64, Selection, Result<()>),
+    Original(u64, u64, Result<Box<(Directory, OpenOriginal)>>),
+    Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
+    Download(u64, u64, Selection, std::result::Result<(), FileError>),
+    Delivery(u64, Destination, String, Result<Option<Post>>, bool),
+}
+
+struct Controller {
+    client: Option<Client>,
+    store: Option<LocalState>,
+    writer: Option<DraftWriter>,
+    storage_failed: bool,
+    retired: Option<LocalState>,
+    clear_saved_session: bool,
+    io_errors: mpsc::UnboundedSender<u64>,
+    workspace: Workspace,
+    epoch: u64,
+    jobs: JoinSet<Job>,
+    live: Option<mpsc::Receiver<LiveEvent>>,
+    connected: bool,
+    active_context: Option<String>,
+    open_job: Option<AbortHandle>,
+    slot: ClientSlot,
+    navigation: Navigation,
+    intent: u64,
+    visibility: Visibility,
+    attachments: HashMap<Destination, Vec<FileInfo>>,
+    uploads: HashSet<Destination>,
+    view_ready: Option<Selection>,
+    receipt_job: Option<AbortHandle>,
+    root_post: Option<Post>,
+    auth_busy: bool,
+    directory_id: u64,
+    directory_job: Option<AbortHandle>,
+    view_job: Option<AbortHandle>,
+    next_directory: Instant,
+    next_view: Instant,
+    view_dirty: bool,
+    directory_dirty: bool,
+    mark_read: Option<(String, String)>,
+    denied: HashMap<String, String>,
+    status: String,
+    error: String,
+    read_error: String,
+    storage_error: String,
+    delivery_errors: HashMap<Destination, String>,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            client: None,
+            store: None,
+            writer: None,
+            storage_failed: false,
+            retired: None,
+            clear_saved_session: false,
+            io_errors: mpsc::unbounded_channel().0,
+            workspace: Workspace::default(),
+            epoch: 0,
+            jobs: JoinSet::new(),
+            live: None,
+            connected: false,
+            active_context: None,
+            open_job: None,
+            slot: ClientSlot::default(),
+            navigation: Navigation::default(),
+            intent: 0,
+            visibility: Visibility::default(),
+            attachments: HashMap::new(),
+            uploads: HashSet::new(),
+            view_ready: None,
+            receipt_job: None,
+            root_post: None,
+            auth_busy: false,
+            directory_id: 0,
+            directory_job: None,
+            view_job: None,
+            next_directory: Instant::now(),
+            next_view: Instant::now(),
+            view_dirty: false,
+            directory_dirty: false,
+            mark_read: None,
+            denied: HashMap::new(),
+            status: String::new(),
+            error: String::new(),
+            read_error: String::new(),
+            storage_error: String::new(),
+            delivery_errors: HashMap::new(),
+        }
+    }
+}
+
+pub(crate) async fn run(
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut publish: impl FnMut(Snapshot) + Send,
+    slot: ClientSlot,
+    navigation: Navigation,
+    visibility: Visibility,
+) {
+    let (io_errors, mut failed_saves) = mpsc::unbounded_channel();
+    let mut controller = Controller {
+        io_errors,
+        slot,
+        navigation,
+        visibility,
+        ..Controller::default()
+    };
+    let mut last = None;
+    let mut timer = interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        let changed = tokio::select! {
+            command = commands.recv() => match command {
+                None | Some(Command::Shutdown) => break,
+                Some(command) => { controller.command(command); true }
+            },
+            job = controller.jobs.join_next(), if !controller.jobs.is_empty() => {
+                if let Some(Ok(job)) = job { controller.complete(job); }
+                true
+            },
+            event = async {
+                match controller.live.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => pending().await,
+                }
+            } => controller.live_event(event),
+            error = failed_saves.recv() => {
+                if error == Some(controller.epoch) {
+                    controller.storage_error = "Couldn’t save a draft to disk. The text is still in the editor.".into();
+                    true
+                } else { false }
+            },
+            _ = timer.tick() => { controller.tick(); false }
+        };
+        if changed {
+            let view = controller.snapshot();
+            if last.as_ref() != Some(&view) {
+                publish(view.clone());
+                last = Some(view);
+            }
+        }
+    }
+}
+
+impl Controller {
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Resume => match load_session() {
+                Ok(Some((server, token))) => {
+                    let epoch = self.begin_auth("Restoring session…");
+                    self.jobs.spawn(async move {
+                        Job::Auth(epoch, Client::resume(&server, &token).await, false)
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.error = "Couldn’t read the saved session. You can sign in again.".into()
+                }
+            },
+            Command::Login {
+                server,
+                login,
+                secret,
+            } if self.client.is_none() => {
+                if !self.finish_sign_out() {
+                    return;
+                }
+                let epoch = self.begin_auth("Signing in…");
+                self.jobs.spawn(async move {
+                    Job::Auth(epoch, Client::login(&server, &login, &secret).await, true)
+                });
+            }
+            Command::SelectTeam(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
+                self.select_team(id)
+            }
+            Command::SelectRoom(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
+                self.select_room(id)
+            }
+            Command::OpenThread(epoch, intent, room, root)
+                if self.accept_navigation(epoch, intent) =>
+            {
+                self.open_thread(&room, root)
+            }
+            Command::CloseThread(epoch, intent, root) if self.accept_navigation(epoch, intent) => {
+                if self.workspace.selection.root.as_deref() == Some(&root) {
+                    self.workspace.select_thread(None);
+                    self.restart_view();
+                }
+            }
+            Command::OpenOriginal(epoch, intent, id) if self.current(epoch) => {
+                self.open_original(intent, id)
+            }
+            Command::PickAttachment(epoch, key, path) if self.current(epoch) => {
+                self.upload(key, path)
+            }
+            Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
+                if let Some(files) = self.attachments.get_mut(&key) {
+                    files.retain(|file| file.id != id);
+                }
+            }
+            Command::Download(epoch, key, id, path) if self.current(epoch) => {
+                self.download(key, id, path)
+            }
+            Command::Discard(epoch, key) if self.current(epoch) => self.discard(key),
+            Command::Notice(epoch, error) if self.current(epoch) => self.error = error,
+            Command::Edit(epoch, key, draft) if self.current(epoch) => self.edit(&key, draft),
+            Command::Send(epoch, key, draft) if self.current(epoch) => self.send(key, draft),
+            Command::Refresh(epoch) if self.current(epoch) => {
+                self.error.clear();
+                self.directory_dirty = true;
+                self.view_dirty = true;
+                self.tick();
+                self.reconcile();
+            }
+            Command::SignOut(epoch) if epoch == self.epoch => {
+                self.retired = self.store.take();
+                self.clear_saved_session = true;
+                self.reset();
+                self.finish_sign_out();
+            }
+            _ => {}
+        }
+    }
+
+    fn current(&self, epoch: u64) -> bool {
+        self.epoch == epoch && self.client.is_some()
+    }
+
+    fn accept_navigation(&mut self, epoch: u64, intent: u64) -> bool {
+        if !self.current(epoch) || self.navigation.load(Ordering::Acquire) != intent {
+            return false;
+        }
+        if let Some(job) = self.open_job.take() {
+            job.abort();
+        }
+        self.intent = intent;
+        true
+    }
+
+    fn begin_auth(&mut self, status: &str) -> u64 {
+        self.reset();
+        self.auth_busy = true;
+        self.status = status.into();
+        self.epoch
+    }
+
+    fn reset(&mut self) {
+        self.epoch += 1;
+        self.intent = self.navigation.load(Ordering::Acquire);
+        self.jobs.abort_all();
+        self.live = None;
+        self.client = None;
+        self.store = None;
+        self.writer = None;
+        self.storage_failed = false;
+        self.auth_busy = false;
+        self.connected = false;
+        self.active_context = None;
+        self.open_job = None;
+        self.receipt_job = None;
+        self.view_ready = None;
+        self.attachments.clear();
+        self.uploads.clear();
+        self.root_post = None;
+        *self.slot.lock().unwrap() = None;
+        *self.visibility.lock().unwrap() = None;
+        self.directory_job = None;
+        self.view_job = None;
+        self.directory_dirty = false;
+        self.view_dirty = false;
+        self.mark_read = None;
+        self.denied.clear();
+        self.workspace = Workspace::default();
+        self.status.clear();
+        self.error.clear();
+        self.read_error.clear();
+        self.storage_error.clear();
+        self.delivery_errors.clear();
+    }
+
+    fn finish_sign_out(&mut self) -> bool {
+        let retained = self
+            .retired
+            .as_mut()
+            .is_some_and(|store| store.erase_account().is_err());
+        if !retained {
+            self.retired = None;
+        }
+        if self.clear_saved_session && forget_session().is_ok() {
+            self.clear_saved_session = false;
+        }
+        if retained || self.clear_saved_session {
+            self.error = "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential.".into();
+            return false;
+        }
+        true
+    }
+
+    fn expired(&mut self) {
+        self.reset();
+        self.error = "Your session expired. Sign in again to continue your saved drafts.".into();
+        if forget_session().is_err() {
+            self.error
+                .push_str(" The saved sign-in could not be removed.");
+        }
+    }
+
+    fn complete(&mut self, job: Job) {
+        match job {
+            Job::Auth(epoch, result, remember) if self.epoch == epoch => {
+                self.auth_busy = false;
+                match result {
+                    Ok(client) => {
+                        if remember
+                            && save_session(client.server(), &client.me().id, client.token())
+                                .is_err()
+                        {
+                            self.storage_error =
+                                "Signed in for this session. The sign-in could not be saved."
+                                    .into();
+                        }
+                        match LocalState::open(client.server(), &client.me().id) {
+                            Ok(store) => {
+                                self.store = Some(store);
+                                let epoch = self.epoch;
+                                let errors = self.io_errors.clone();
+                                let writer = LocalState::open(client.server(), &client.me().id)
+                                    .ok()
+                                    .and_then(|store| {
+                                        DraftWriter::start(store, move || {
+                                            let _ = errors.send(epoch);
+                                        })
+                                        .ok()
+                                    });
+                                if writer.is_none() {
+                                    self.storage_error = "Couldn’t start draft storage. Sending is paused for this session.".into();
+                                    self.storage_failed = true;
+                                }
+                                self.writer = writer;
+                            }
+                            Err(_) => {
+                                self.storage_error =
+                                    "Drafts can’t be saved on this device for this session.".into()
+                            }
+                        }
+                        self.live = Some(client.subscribe());
+                        *self.slot.lock().unwrap() = Some((client.clone(), self.epoch));
+                        self.client = Some(client);
+                        self.restore_attempts();
+                        self.reconcile();
+                        self.status = "Connecting…".into();
+                        self.refresh_directory();
+                    }
+                    Err(error) => {
+                        self.status.clear();
+                        if !remember && status(error) == Some(401) {
+                            self.expired();
+                        } else {
+                            self.error = error.to_string();
+                        }
+                    }
+                }
+            }
+            Job::Directory(epoch, id, result) if self.current(epoch) && self.directory_id == id => {
+                self.directory_job = None;
+                match result {
+                    Ok(directory) => self.install_directory(directory),
+                    Err(error) if status(error) == Some(401) => self.expired(),
+                    Err(error) => {
+                        self.read_error = error.to_string();
+                        self.connection_error();
+                    }
+                }
+            }
+            Job::View(epoch, intent, selection, posts, replies)
+                if self.current(epoch) && self.workspace.selection.matches(&selection) =>
+            {
+                self.view_job = None;
+                if navigation_is_current(&self.navigation, intent) {
+                    self.install_view(selection, posts, replies);
+                } else {
+                    self.view_dirty = true;
+                }
+            }
+            Job::Read(epoch, selection, result)
+                if self.current(epoch) && self.workspace.selection.matches(&selection) =>
+            {
+                self.receipt_job = None;
+                match result {
+                    Ok(()) => self.directory_dirty = true,
+                    Err(error) if status(error) == Some(401) => self.expired(),
+                    Err(_) => self.mark_read = None,
+                }
+            }
+            Job::Original(epoch, intent, result)
+                if self.current(epoch) && self.navigation.load(Ordering::Acquire) == intent =>
+            {
+                self.open_job = None;
+                match result {
+                    Ok(result) => {
+                        self.intent = intent;
+                        self.install_original(*result);
+                    }
+                    Err(error) if status(error) == Some(401) => self.expired(),
+                    Err(error) => {
+                        self.intent = intent;
+                        self.error = error.to_string();
+                    }
+                }
+            }
+            Job::Upload(epoch, key, result) if self.current(epoch) => {
+                self.uploads.remove(&key);
+                match result {
+                    Ok(file)
+                        if !self.denied.contains_key(&key.room)
+                            && self.workspace.known_rooms.contains(&key.room) =>
+                    {
+                        self.attachments.entry(key).or_default().push(file);
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.is_unauthorized() => self.expired(),
+                    Err(error)
+                        if self
+                            .workspace
+                            .selection
+                            .destination(key.root.is_some())
+                            .as_ref()
+                            == Some(&key) =>
+                    {
+                        self.error = error.to_string()
+                    }
+                    Err(_) => {}
+                }
+            }
+            Job::Download(epoch, intent, selection, result) if self.current(epoch) => {
+                match result {
+                    Ok(()) => {}
+                    Err(error) if error.is_unauthorized() => self.expired(),
+                    Err(error)
+                        if self.workspace.selection.matches(&selection)
+                            && self.navigation.load(Ordering::Acquire) == intent =>
+                    {
+                        self.error = error.to_string()
+                    }
+                    Err(_) => {}
+                }
+            }
+            Job::Delivery(epoch, key, id, result, recovery) if self.current(epoch) => {
+                self.complete_delivery(key, id, result, recovery);
+            }
+            _ => {}
+        }
+    }
+
+    fn live_event(&mut self, event: Option<LiveEvent>) -> bool {
+        match event {
+            Some(LiveEvent::Connected) => {
+                self.connected = true;
+                self.status = "Connected".into();
+                self.directory_dirty = true;
+                self.view_dirty = true;
+                self.reconcile();
+                true
+            }
+            Some(LiveEvent::Disconnected) | None => {
+                if event.is_none() {
+                    self.live = None;
+                }
+                self.connection_error();
+                self.view_dirty = true;
+                true
+            }
+            Some(LiveEvent::RoomsChanged) => {
+                self.directory_dirty = true;
+                false
+            }
+            Some(LiveEvent::ChannelChanged(ref id)) => {
+                self.directory_dirty = true;
+                if self.workspace.selection.room.as_ref() == Some(id) {
+                    self.view_dirty = true;
+                }
+                false
+            }
+            Some(LiveEvent::ThreadChanged(ref id)) => {
+                if self.workspace.selection.root.as_ref() == Some(id) {
+                    self.view_dirty = true;
+                }
+                false
+            }
+            #[allow(unreachable_patterns)]
+            Some(_) => false,
+        }
+    }
+
+    fn connection_error(&mut self) {
+        self.connected = false;
+        self.status = "Reconnecting…".into();
+    }
+
+    fn tick(&mut self) {
+        if self.client.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        self.maybe_mark_read(now);
+        if self.directory_job.is_none() && (self.directory_dirty || now >= self.next_directory) {
+            self.refresh_directory();
+        }
+        if self.view_job.is_none()
+            && navigation_is_current(&self.navigation, self.intent)
+            && (self.view_dirty || now >= self.next_view)
+        {
+            self.refresh_view();
+        }
+    }
+
+    fn select_team(&mut self, id: String) {
+        if self.workspace.selection.team == id
+            || !self.workspace.teams.iter().any(|team| team.id == id)
+        {
+            return;
+        }
+        self.active_context = None;
+        self.workspace.selection.team = id;
+        self.workspace.rooms.clear();
+        self.workspace.select_room(None);
+        self.error.clear();
+        self.read_error.clear();
+        if let Some(job) = self.directory_job.take() {
+            job.abort();
+        }
+        self.restart_view();
+        self.refresh_directory();
+    }
+
+    fn refresh_directory(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.directory_id += 1;
+        self.directory_dirty = false;
+        self.next_directory = Instant::now() + DIRECTORY_REFRESH;
+        let epoch = self.epoch;
+        let id = self.directory_id;
+        let chosen = self.workspace.selection.team.clone();
+        self.directory_job = Some(self.jobs.spawn(async move {
+            let result = async {
+                let teams = client.teams().await?;
+                let selected = teams
+                    .iter()
+                    .find(|team| team.id == chosen)
+                    .or_else(|| teams.first())
+                    .map(|team| team.id.clone())
+                    .unwrap_or_default();
+                let rooms = if selected.is_empty() {
+                    Vec::new()
+                } else {
+                    client.rooms(&selected).await?
+                };
+                Ok(Directory {
+                    teams,
+                    selected,
+                    rooms,
+                })
+            }
+            .await;
+            Job::Directory(epoch, id, result)
+        }));
+    }
+
+    fn install_directory(&mut self, directory: Directory) {
+        self.workspace.teams = directory.teams;
+        let team = directory.selected;
+        if self.workspace.selection.team != team {
+            self.active_context = None;
+            self.workspace.selection.team = team.clone();
+            self.workspace.select_room(None);
+        }
+        self.denied.retain(|room, denied_team| {
+            denied_team != &team
+                || directory
+                    .rooms
+                    .iter()
+                    .any(|candidate| &candidate.id == room)
+        });
+        let rooms: Vec<_> = directory
+            .rooms
+            .into_iter()
+            .filter(|room| !self.denied.contains_key(&room.id))
+            .collect();
+        for room in &self.workspace.rooms {
+            if !rooms.iter().any(|joined| joined.id == room.id) {
+                self.workspace.known_rooms.remove(&room.id);
+            }
+        }
+        if self.workspace.install_rooms(rooms) || self.workspace.selection.room.is_none() {
+            self.active_context = None;
+            self.restart_view();
+        }
+        self.read_error.clear();
+        if !self.connected {
+            self.status = "Online · checking for updates".into();
+        }
+    }
+
+    fn select_room(&mut self, id: String) {
+        if (self.workspace.selection.room.as_ref() == Some(&id) && self.active_context.is_none())
+            || !self.workspace.rooms.iter().any(|room| room.id == id)
+        {
+            return;
+        }
+        self.error.clear();
+        self.read_error.clear();
+        self.active_context = None;
+        self.workspace.select_room(Some(id));
+        self.restart_view();
+    }
+
+    fn open_thread(&mut self, room: &str, id: String) {
+        if self.workspace.selection.room.as_deref() != Some(room) {
+            return;
+        }
+        let Some(post) = self.workspace.posts.iter().find(|post| post.id == id) else {
+            return;
+        };
+        let root = if post.root_id.is_empty() {
+            id
+        } else {
+            post.root_id.clone()
+        };
+        if self.workspace.selection.root.as_ref() != Some(&root) {
+            self.error.clear();
+            self.workspace.select_thread(Some(root));
+            self.restart_view();
+        }
+    }
+
+    fn restart_view(&mut self) {
+        if let Some(job) = self.view_job.take() {
+            job.abort();
+        }
+        if let Some(job) = self.receipt_job.take() {
+            job.abort();
+        }
+        self.view_ready = None;
+        self.root_post = None;
+        self.ensure_editors();
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
+        self.refresh_view();
+    }
+
+    fn refresh_view(&mut self) {
+        self.view_dirty = false;
+        self.next_view = Instant::now()
+            + if self.connected {
+                ONLINE_REFRESH
+            } else {
+                OFFLINE_REFRESH
+            };
+        let (Some(client), Some(room)) =
+            (self.client.clone(), self.workspace.selection.room.clone())
+        else {
+            return;
+        };
+        let selection = self.workspace.selection.clone();
+        let context = self.active_context.clone();
+        let intent = self.intent;
+        let epoch = self.epoch;
+        self.view_job = Some(self.jobs.spawn(async move {
+            let (posts, replies) = tokio::join!(
+                async {
+                    match context {
+                        Some(id) => {
+                            let original = client.open_original(&id).await?;
+                            if original.post.channel_id != room {
+                                return Err(Error::InvalidResponse);
+                            }
+                            Ok(original.timeline)
+                        }
+                        None => client.posts(&room).await,
+                    }
+                },
+                async {
+                    match &selection.root {
+                        Some(root) => Some(client.thread(root).await),
+                        None => None,
+                    }
+                }
+            );
+            Job::View(epoch, intent, selection, posts, replies)
+        }));
+    }
+
+    fn install_view(
+        &mut self,
+        selection: Selection,
+        posts: Result<Vec<Post>>,
+        replies: Option<Result<Vec<Post>>>,
+    ) {
+        let Some(room) = selection.room.as_deref() else {
+            return;
+        };
+        let posts = match posts {
+            Ok(posts) => posts,
+            Err(error) => {
+                match status(error) {
+                    Some(401) => self.expired(),
+                    Some(403 | 404) => {
+                        self.denied.insert(room.into(), selection.team);
+                        self.active_context = None;
+                        self.attachments.retain(|key, _| key.room != room);
+                        self.workspace.known_rooms.remove(room);
+                        self.workspace
+                            .rooms
+                            .retain(|candidate| candidate.id != room);
+                        self.workspace.select_room(
+                            self.workspace.rooms.first().map(|entry| entry.id.clone()),
+                        );
+                        self.read_error = "This conversation is no longer available.".into();
+                        self.restart_view();
+                        self.directory_dirty = true;
+                    }
+                    _ => {
+                        self.read_error = error.to_string();
+                        self.connection_error();
+                    }
+                }
+                return;
+            }
+        };
+
+        self.view_ready = Some(selection.clone());
+        self.workspace.posts = posts
+            .into_iter()
+            .filter(|post| post.channel_id == room)
+            .collect();
+        self.read_error.clear();
+        if !self.connected {
+            self.status = "Online · checking for updates".into();
+        }
+        match replies {
+            Some(Ok(replies)) => {
+                self.root_post = replies
+                    .iter()
+                    .find(|post| {
+                        post.channel_id == room && selection.root.as_ref() == Some(&post.id)
+                    })
+                    .cloned();
+                self.workspace.replies = replies
+                    .into_iter()
+                    .filter(|post| {
+                        post.channel_id == room && selection.root.as_ref() == Some(&post.root_id)
+                    })
+                    .collect();
+            }
+            Some(Err(error)) => match status(error) {
+                Some(401) => {
+                    self.expired();
+                    return;
+                }
+                Some(403 | 404) => {
+                    self.workspace.select_thread(None);
+                    self.root_post = None;
+                    self.read_error = "This thread is no longer available.".into();
+                }
+                _ => self.read_error = error.to_string(),
+            },
+            None => {}
+        }
+    }
+
+    fn maybe_mark_read(&mut self, now: Instant) {
+        let selection = &self.workspace.selection;
+        let Some(room) = selection.room.clone() else {
+            return;
+        };
+        if self.active_context.is_some()
+            || !navigation_is_current(&self.navigation, self.intent)
+            || self.receipt_job.is_some()
+            || self.view_ready.as_ref() != Some(selection)
+        {
+            return;
+        }
+        let Some(latest) = self.workspace.posts.last().map(|post| post.id.clone()) else {
+            return;
+        };
+        let mark = (room.clone(), latest.clone());
+        if self.mark_read.as_ref() == Some(&mark) || !self.is_readable(selection, &latest, now) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let selection = selection.clone();
+        let epoch = self.epoch;
+        let visibility = self.visibility.clone();
+        let navigation = self.navigation.clone();
+        let intent = self.intent;
+        self.mark_read = Some(mark);
+        self.receipt_job = Some(self.jobs.spawn(async move {
+            let ready = intent == navigation.load(Ordering::Acquire)
+                && visibility
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|view| view.ready(epoch, &selection, &latest, Instant::now()));
+            let result = if ready {
+                client.mark_read(&room).await
+            } else {
+                Err(Error::InvalidInput(
+                    "The conversation is no longer visible.",
+                ))
+            };
+            Job::Read(epoch, selection, result)
+        }));
+    }
+
+    fn is_readable(&self, selection: &Selection, latest: &str, now: Instant) -> bool {
+        self.visibility
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|view| view.ready(self.epoch, selection, latest, now))
+    }
+
+    fn open_original(&mut self, intent: u64, id: String) {
+        if self.navigation.load(Ordering::Acquire) != intent {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if let Some(job) = self.open_job.take() {
+            job.abort();
+        }
+        let epoch = self.epoch;
+        let current_team = self.workspace.selection.team.clone();
+        self.open_job = Some(self.jobs.spawn(async move {
+            let result = async {
+                let original = client.open_original(&id).await?;
+                let teams = client.teams().await?;
+                let team = if original.team_id.is_empty() {
+                    current_team
+                } else {
+                    original.team_id.clone()
+                };
+                let selected = teams
+                    .iter()
+                    .find(|candidate| candidate.id == team)
+                    .or_else(|| teams.first())
+                    .map(|candidate| candidate.id.clone())
+                    .ok_or(Error::InvalidInput(
+                        "Join a workspace team to open this conversation.",
+                    ))?;
+                let rooms = client.rooms(&selected).await?;
+                if !rooms.iter().any(|room| room.id == original.post.channel_id) {
+                    return Err(Error::InvalidInput(
+                        "This conversation is no longer available.",
+                    ));
+                }
+                Ok(Box::new((
+                    Directory {
+                        teams,
+                        selected,
+                        rooms,
+                    },
+                    original,
+                )))
+            }
+            .await;
+            Job::Original(epoch, intent, result)
+        }));
+    }
+
+    fn install_original(&mut self, (directory, original): (Directory, OpenOriginal)) {
+        if let Some(job) = self.directory_job.take() {
+            job.abort();
+        }
+        if let Some(job) = self.view_job.take() {
+            job.abort();
+        }
+        if let Some(job) = self.receipt_job.take() {
+            job.abort();
+        }
+        self.directory_id += 1;
+        self.view_ready = None;
+        self.root_post = None;
+        self.workspace.selection.team = directory.selected;
+        self.workspace.teams = directory.teams;
+        self.workspace.install_rooms(directory.rooms);
+        let room = original.post.channel_id;
+        self.denied.remove(&room);
+        self.workspace.select_room(Some(room.clone()));
+        self.workspace.posts = original
+            .timeline
+            .into_iter()
+            .filter(|post| post.channel_id == room)
+            .collect();
+        if !original.post.root_id.is_empty() {
+            let root = original.post.root_id;
+            self.workspace.select_thread(Some(root.clone()));
+            self.root_post = original
+                .thread
+                .iter()
+                .find(|post| post.channel_id == room && post.id == root)
+                .cloned();
+            self.workspace.replies = original
+                .thread
+                .into_iter()
+                .filter(|post| post.channel_id == room && post.root_id == root)
+                .collect();
+        }
+        self.active_context = Some(original.post.id);
+        self.next_view = Instant::now() + ONLINE_REFRESH;
+        self.next_directory = Instant::now() + DIRECTORY_REFRESH;
+        self.error.clear();
+        self.read_error.clear();
+        self.ensure_editors();
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
+    }
+
+    fn ensure_editors(&mut self) {
+        for reply in [false, true] {
+            if let Some(key) = self.workspace.selection.destination(reply) {
+                self.ensure_draft(&key);
+            }
+        }
+    }
+
+    fn ensure_draft(&mut self, key: &Destination) {
+        if self.workspace.drafts.entries.contains_key(key) {
+            return;
+        }
+        let text = match self
+            .store
+            .as_ref()
+            .map(|store| store.try_draft(&key.room, key.root.as_deref()))
+        {
+            Some(Ok(text)) => text,
+            Some(Err(_)) => {
+                self.storage_error = "Couldn’t read this draft from disk.".into();
+                return;
+            }
+            None => String::new(),
+        };
+        self.workspace
+            .drafts
+            .entries
+            .insert(key.clone(), Draft { text, edit: 0 });
+    }
+
+    fn edit(&mut self, key: &Destination, draft: Draft) {
+        if !self.workspace.known_rooms.contains(&key.room) || self.denied.contains_key(&key.room) {
+            return;
+        }
+        self.ensure_draft(key);
+        if !self.workspace.drafts.entries.contains_key(key) {
+            return;
+        }
+        if self.workspace.drafts.edit(key, draft) {
+            self.persist_draft(key);
+        }
+    }
+
+    fn persist_draft(&mut self, key: &Destination) {
+        let Some(draft) = self.workspace.drafts.entries.get(key) else {
+            return;
+        };
+        if let Some(writer) = &self.writer
+            && !writer.edit(key.clone(), draft.text.clone())
+        {
+            self.storage_error =
+                "Couldn’t save this draft to disk. The text is still in the editor.".into();
+            self.storage_failed = true;
+        }
+    }
+
+    fn fence_drafts(&mut self) -> bool {
+        if self.storage_failed || !self.writer.as_ref().is_some_and(DraftWriter::fence) {
+            self.error = "Draft storage is unavailable. Your message stays in the editor.".into();
+            false
+        } else {
+            true
+        }
+    }
+
+    fn restore_attempts(&mut self) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        match store.pending_sends() {
+            Ok(sends) => {
+                for send in sends {
+                    let key = Destination {
+                        room: send.channel_id,
+                        root: send.root_id,
+                    };
+                    self.attachments.insert(
+                        key.clone(),
+                        send.file_ids
+                            .into_iter()
+                            .map(|id| FileInfo {
+                                id,
+                                name: String::new(),
+                                size: None,
+                                mime_type: None,
+                            })
+                            .collect(),
+                    );
+                    self.workspace.drafts.attempts.insert(
+                        key,
+                        Attempt {
+                            id: send.pending_id,
+                            draft: Draft {
+                                text: send.body,
+                                edit: 0,
+                            },
+                            checking: false,
+                        },
+                    );
+                }
+            }
+            Err(_) => {
+                self.storage_error =
+                    "Couldn’t read pending sends. New messages require working draft storage."
+                        .into();
+                self.storage_failed = true;
+            }
+        }
+    }
+
+    fn send(&mut self, key: Destination, draft: Draft) {
+        if self
+            .workspace
+            .selection
+            .destination(key.root.is_some())
+            .as_ref()
+            != Some(&key)
+            || self.uploads.contains(&key)
+        {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.edit(&key, draft);
+        if self.workspace.drafts.attempts.contains_key(&key) {
+            self.recover(key);
+            return;
+        }
+        let Some(draft) = self.workspace.drafts.entries.get(&key).cloned() else {
+            return;
+        };
+        let file_ids: Vec<String> = self
+            .attachments
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|file| file.id.clone())
+            .collect();
+        if draft.text.trim().is_empty() && file_ids.is_empty() {
+            return;
+        }
+        self.error.clear();
+        self.delivery_errors.remove(&key);
+        if !self.fence_drafts() {
+            return;
+        }
+        let Some(store) = self.store.as_mut() else {
+            self.error = "Can’t send until this account’s draft storage is available.".into();
+            return;
+        };
+        let id = Uuid::new_v4().simple().to_string();
+        let record = PendingSend {
+            pending_id: id.clone(),
+            channel_id: key.room.clone(),
+            root_id: key.root.clone(),
+            body: draft.text.clone(),
+            file_ids: file_ids.clone(),
+        };
+        if store
+            .set_draft(&key.room, key.root.as_deref(), &draft.text)
+            .is_err()
+            || store.record_send(&record).is_err()
+        {
+            self.error =
+                "Couldn’t save the send attempt. The message was kept in the editor.".into();
+            return;
+        }
+        self.workspace.drafts.attempts.insert(
+            key.clone(),
+            Attempt {
+                id: id.clone(),
+                draft: draft.clone(),
+                checking: true,
+            },
+        );
+        let epoch = self.epoch;
+        self.jobs.spawn(async move {
+            let result = client
+                .send_with_files(&key.room, key.root.as_deref(), &draft.text, &id, &file_ids)
+                .await
+                .map(Some);
+            Job::Delivery(epoch, key, id, result, false)
+        });
+    }
+
+    fn complete_delivery(
+        &mut self,
+        key: Destination,
+        id: String,
+        result: Result<Option<Post>>,
+        recovery: bool,
+    ) {
+        if !self
+            .workspace
+            .drafts
+            .attempts
+            .get(&key)
+            .is_some_and(|attempt| attempt.id == id)
+        {
+            return;
+        }
+        match result {
+            Ok(Some(post))
+                if post.channel_id == key.room
+                    && key.root.as_deref().unwrap_or_default() == post.root_id
+                    && post.pending_id == id =>
+            {
+                if !self.fence_drafts() {
+                    if let Some(attempt) = self.workspace.drafts.attempts.get_mut(&key) {
+                        attempt.checking = false;
+                    }
+                    return;
+                }
+                let (Some(client), Some(store)) = (&self.client, self.store.as_mut()) else {
+                    return;
+                };
+                let proof = ConfirmedSend {
+                    server: client.server(),
+                    user_id: &post.user_id,
+                    channel_id: &post.channel_id,
+                    root_id: (!post.root_id.is_empty()).then_some(post.root_id.as_str()),
+                    pending_id: &post.pending_id,
+                };
+                match store.confirm_send(proof) {
+                    Ok(Some(completed)) => {
+                        if completed.draft_cleared {
+                            let cleared = self.workspace.drafts.acknowledge(&key, &id);
+                            if !cleared {
+                                // A newer editor revision can exist even when the disk write failed.
+                                self.persist_draft(&key);
+                            }
+                        } else {
+                            self.workspace.drafts.attempts.remove(&key);
+                        }
+                        if let Some(files) = self.attachments.get_mut(&key) {
+                            files.retain(|file| !completed.file_ids.contains(&file.id));
+                        }
+                        if self.workspace.selection.room.as_ref() == Some(&key.room) {
+                            self.view_dirty = true;
+                        }
+                        self.delivery_errors.remove(&key);
+                        return;
+                    }
+                    _ => {
+                        self.delivery_errors.insert(
+                            key.clone(),
+                            "The post may be delivered. Couldn’t confirm the saved attempt.".into(),
+                        );
+                    }
+                }
+            }
+            Err(error) if status(error) == Some(401) => {
+                self.expired();
+                return;
+            }
+            Err(error)
+                if !recovery
+                    && !error.may_have_sent()
+                    && !matches!(status(error), Some(403 | 404)) =>
+            {
+                if self.remove_attempt(&key, &id) {
+                    self.delivery_errors.insert(key, error.to_string());
+                    return;
+                }
+            }
+            _ => {}
+        }
+        if let Some(attempt) = self.workspace.drafts.attempts.get_mut(&key) {
+            attempt.checking = false;
+        }
+    }
+
+    fn discard(&mut self, key: Destination) {
+        if self
+            .workspace
+            .selection
+            .destination(key.root.is_some())
+            .as_ref()
+            != Some(&key)
+        {
+            return;
+        }
+        let Some(id) = self
+            .workspace
+            .drafts
+            .attempts
+            .get(&key)
+            .filter(|pending| !pending.checking)
+            .map(|pending| pending.id.clone())
+        else {
+            return;
+        };
+        if self.remove_attempt(&key, &id) {
+            self.delivery_errors.remove(&key);
+        }
+    }
+
+    fn remove_attempt(&mut self, key: &Destination, id: &str) -> bool {
+        let removed = self.store.as_mut().is_some_and(|store| {
+            matches!(
+                store.discard_send(&key.room, key.root.as_deref(), id),
+                Ok(true)
+            )
+        });
+        if removed {
+            self.workspace.drafts.attempts.remove(key);
+        } else {
+            self.error =
+                "Couldn’t remove the saved send attempt. The draft is still available.".into();
+        }
+        removed
+    }
+
+    fn upload(&mut self, key: Destination, path: PathBuf) {
+        if self
+            .workspace
+            .selection
+            .destination(key.root.is_some())
+            .as_ref()
+            != Some(&key)
+            || self
+                .attachments
+                .get(&key)
+                .is_some_and(|files| files.len() >= MAX_POST_FILES)
+            || self
+                .workspace
+                .drafts
+                .attempts
+                .get(&key)
+                .is_some_and(|attempt| attempt.checking)
+            || !self.uploads.insert(key.clone())
+        {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        self.jobs.spawn(async move {
+            let result = client.upload_file(&key.room, &path).await;
+            Job::Upload(epoch, key, result)
+        });
+    }
+
+    fn download(&mut self, key: Destination, id: String, path: PathBuf) {
+        if self
+            .workspace
+            .selection
+            .destination(key.root.is_some())
+            .as_ref()
+            != Some(&key)
+            || self.denied.contains_key(&key.room)
+        {
+            return;
+        }
+        let visible = self
+            .workspace
+            .posts
+            .iter()
+            .chain(&self.workspace.replies)
+            .chain(&self.root_post)
+            .any(|post| post.channel_id == key.room && post.files.iter().any(|file| file.id == id));
+        if !visible {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        let selection = self.workspace.selection.clone();
+        let intent = self.intent;
+        self.jobs.spawn(async move {
+            Job::Download(
+                epoch,
+                intent,
+                selection,
+                client.download_file(&id, &path).await,
+            )
+        });
+    }
+
+    fn reconcile(&mut self) {
+        let keys: Vec<_> = self
+            .workspace
+            .drafts
+            .attempts
+            .iter()
+            .filter(|(_, attempt)| !attempt.checking)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.recover(key);
+        }
+    }
+
+    fn recover(&mut self, key: Destination) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Some(attempt) = self
+            .workspace
+            .drafts
+            .attempts
+            .get_mut(&key)
+            .filter(|attempt| !attempt.checking)
+        else {
+            return;
+        };
+        attempt.checking = true;
+        let id = attempt.id.clone();
+        let epoch = self.epoch;
+        self.jobs.spawn(async move {
+            let result = client.recover_send(&key.room, &id).await;
+            Job::Delivery(epoch, key, id, result, true)
+        });
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let view = &self.workspace;
+        let selection = &view.selection;
+        let account = self.client.as_ref().map(|client| &client.me().username);
+        let user_id = self
+            .client
+            .as_ref()
+            .map(|client| client.me().id.as_str())
+            .unwrap_or_default();
+        let draft = |reply| {
+            selection
+                .destination(reply)
+                .and_then(|key| view.drafts.entries.get(&key).cloned())
+                .unwrap_or_default()
+        };
+        let pending = |reply| {
+            selection
+                .destination(reply)
+                .and_then(|key| view.drafts.attempts.get(&key))
+                .is_some_and(|attempt| !attempt.checking)
+        };
+        let files = |reply| {
+            selection
+                .destination(reply)
+                .and_then(|key| self.attachments.get(&key).cloned())
+                .unwrap_or_default()
+        };
+        let uploading = |reply| {
+            selection
+                .destination(reply)
+                .is_some_and(|key| self.uploads.contains(&key))
+        };
+        let delivery = if pending(false) || pending(true) {
+            "Delivery unconfirmed. Refresh or use Send to check the previous attempt."
+        } else {
+            ""
+        };
+        let messages: Vec<&str> = [false, true]
+            .into_iter()
+            .filter_map(|reply| selection.destination(reply))
+            .filter_map(|key| self.delivery_errors.get(&key).map(String::as_str))
+            .chain([
+                &*self.error,
+                delivery,
+                &*self.read_error,
+                &*self.storage_error,
+            ])
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        let error = messages.join("\n");
+        Snapshot {
+            epoch: self.epoch,
+            intent: self.intent,
+            signed_in: account.is_some(),
+            busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
+            account: account.cloned().unwrap_or_default(),
+            server: self
+                .client
+                .as_ref()
+                .map(|client| client.server().to_owned())
+                .unwrap_or_default(),
+            team: view
+                .teams
+                .iter()
+                .find(|team| team.id == selection.team)
+                .map(|team| team.name.clone())
+                .unwrap_or_default(),
+            channel: view
+                .rooms
+                .iter()
+                .find(|room| Some(&room.id) == selection.room.as_ref())
+                .map(|room| room.name.clone())
+                .unwrap_or_default(),
+            status: self.status.clone(),
+            error,
+            selection: selection.clone(),
+            teams: view
+                .teams
+                .iter()
+                .map(|team| (team.id.clone(), team.name.clone()))
+                .collect(),
+            rooms: view
+                .rooms
+                .iter()
+                .map(|room| RoomLine {
+                    id: room.id.clone(),
+                    name: room.name.clone(),
+                    detail: room.detail.clone(),
+                    unread: room.unread.min(i32::MAX as u32) as i32,
+                    direct: room.direct,
+                })
+                .collect(),
+            posts: view
+                .posts
+                .iter()
+                .map(|post| post_line(post, user_id))
+                .collect(),
+            replies: view
+                .replies
+                .iter()
+                .map(|post| post_line(post, user_id))
+                .collect(),
+            draft: draft(false),
+            reply_draft: draft(true),
+            thread_parent: self.root_post.as_ref().map(|post| post_line(post, user_id)),
+            draft_files: files(false),
+            reply_files: files(true),
+            draft_uploading: uploading(false),
+            reply_uploading: uploading(true),
+            channel_send_unconfirmed: pending(false),
+            thread_send_unconfirmed: pending(true),
+        }
+    }
+}
+
+fn post_line(post: &Post, user_id: &str) -> PostLine {
+    let initials = post
+        .author
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect();
+    let time = DateTime::from_timestamp_millis(post.created_at)
+        .map(|stamp| {
+            stamp
+                .with_timezone(&Local)
+                .format("%b %-d, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    PostLine {
+        id: post.id.clone(),
+        author: post.author.clone(),
+        body: post.body.clone(),
+        time,
+        initials,
+        replies: post.reply_count.min(i32::MAX as u32) as i32,
+        mine: post.user_id == user_id,
+        files: post.files.clone(),
+        reactions: post.reactions.clone(),
+    }
+}
+
+fn status(error: Error) -> Option<u16> {
+    match error {
+        Error::Http(status) => Some(status.as_u16()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_requires_recent_continuous_visibility_of_the_exact_rendered_route() {
+        let mut selection = Selection::default();
+        selection.room(Some("channel".into()));
+        let now = Instant::now();
+        let mut visible = VisibleRoom {
+            epoch: 7,
+            selection: selection.clone(),
+            latest_post: "newest-rendered".into(),
+            since: now - READ_DWELL,
+            sampled: now,
+        };
+        assert!(visible.ready(7, &selection, "newest-rendered", now));
+        assert!(!visible.ready(8, &selection, "newest-rendered", now));
+        assert!(!visible.ready(7, &selection, "received-but-not-rendered", now));
+        selection.thread(Some("thread".into()));
+        assert!(!visible.ready(7, &selection, "newest-rendered", now));
+        assert!(!visible.ready(
+            7,
+            &visible.selection,
+            "newest-rendered",
+            now + VISIBILITY_FRESHNESS + Duration::from_millis(1)
+        ));
+        visible.since = now;
+        assert!(!visible.ready(7, &visible.selection, "newest-rendered", now));
+    }
+
+    #[test]
+    fn a_newer_navigation_intent_fences_old_completions_before_the_actor_applies_it() {
+        let navigation = Navigation::default();
+        let old = navigation.fetch_add(1, Ordering::AcqRel) + 1;
+        let latest = navigation.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(!navigation_is_current(&navigation, old));
+        assert!(navigation_is_current(&navigation, latest));
+    }
+}
+
+fn navigation_is_current(navigation: &Navigation, intent: u64) -> bool {
+    navigation.load(Ordering::Acquire) == intent
+}

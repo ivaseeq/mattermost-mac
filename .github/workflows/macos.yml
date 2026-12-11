@@ -2,7 +2,15 @@ name: macOS
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'slint-client/**'
+      - '**/*.md'
+      - '.github/workflows/slint.yml'
   pull_request:
+    paths-ignore:
+      - 'slint-client/**'
+      - '**/*.md'
+      - '.github/workflows/slint.yml'
 permissions:
   contents: read
 concurrency:

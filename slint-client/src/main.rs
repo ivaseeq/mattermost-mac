@@ -1,0 +1,655 @@
+mod controller;
+mod draft_io;
+mod media;
+mod post_actions;
+mod reactions;
+mod rich_body;
+mod workspace;
+
+use controller::{ClientSlot, Command, Navigation, PostLine, Snapshot, Visibility, VisibleRoom};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{sync::mpsc, time::Instant};
+use workspace::{Destination, Draft};
+
+slint::include_modules!();
+
+thread_local! {
+    static ADDONS: RefCell<Option<Addons>> = const { RefCell::new(None) };
+}
+
+struct Addons {
+    actions: Rc<post_actions::Actions>,
+    reactions: Rc<reactions::Reactions>,
+}
+
+#[derive(Default)]
+struct UiState {
+    view: Snapshot,
+    edit: u64,
+    pending: HashMap<Destination, Draft>,
+    positions: HashMap<String, f32>,
+}
+
+impl UiState {
+    fn edit(&mut self, text: String, reply: bool) -> Option<(u64, Destination, Draft)> {
+        let key = self.view.selection.destination(reply)?;
+        self.edit += 1;
+        let draft = Draft {
+            text,
+            edit: self.edit,
+        };
+        self.pending.insert(key.clone(), draft.clone());
+        Some((self.view.epoch, key, draft))
+    }
+
+    fn draft_text(&mut self, view: &Snapshot, reply: bool) -> String {
+        let Some(key) = view.selection.destination(reply) else {
+            return String::new();
+        };
+        let saved = if reply {
+            &view.reply_draft
+        } else {
+            &view.draft
+        };
+        if let Some(pending) = self.pending.get(&key) {
+            if pending.edit > saved.edit {
+                return pending.text.clone();
+            }
+            self.pending.remove(&key);
+        }
+        saved.text.clone()
+    }
+}
+
+type Ui = Arc<Mutex<UiState>>;
+type Sender = mpsc::UnboundedSender<Command>;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let ui = Postroom::new()?;
+    rich_body::wire(&ui);
+    ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+
+    let state = Ui::default();
+    let slot = ClientSlot::default();
+    let visibility = Visibility::default();
+    let navigation = Navigation::default();
+    let (commands, receiver) = mpsc::unbounded_channel();
+    let current_client = {
+        let slot = slot.clone();
+        move || slot.lock().unwrap().clone()
+    };
+    let actions =
+        post_actions::wire_actions(&ui, runtime.handle().clone(), current_client.clone(), {
+            let state = state.clone();
+            let commands = commands.clone();
+            let navigation = navigation.clone();
+            move |id| {
+                let epoch = state.lock().unwrap().view.epoch;
+                let intent = next_navigation(&navigation);
+                let _ = commands.send(Command::OpenOriginal(epoch, intent, id));
+            }
+        });
+    ui.on_open_web_workspace({
+        let client_slot = slot.clone();
+        let state = state.clone();
+        let weak = ui.as_weak();
+        move || {
+            let Some((client, epoch)) = client_slot.lock().unwrap().clone() else {
+                return;
+            };
+            let target = {
+                let state = state.lock().unwrap();
+                let view = &state.view;
+                if !view.signed_in || view.epoch != epoch {
+                    return;
+                }
+                let post = view
+                    .selection
+                    .root
+                    .as_deref()
+                    .or_else(|| view.posts.last().map(|p| p.id.as_str()));
+                match post {
+                    Some(id) => client.post_permalink(id),
+                    None => Ok(client.server().to_owned()),
+                }
+            };
+            if let Some(ui) = weak.upgrade() {
+                match target {
+                    Ok(url) => ui.global::<PostLinks>().invoke_open(url.into()),
+                    Err(_) => {
+                        ui.set_error_text("Could not open this conversation in the browser.".into())
+                    }
+                }
+            }
+        }
+    });
+    let reactions = reactions::wire_reactions(&ui, runtime.handle().clone(), current_client);
+    ADDONS.with(|addons| addons.replace(Some(Addons { actions, reactions })));
+    wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    let reader = track_visibility(&ui, &state, &visibility);
+
+    let ui_weak = ui.as_weak();
+    let worker = runtime.spawn(controller::run(
+        receiver,
+        {
+            let state = state.clone();
+            let navigation = navigation.clone();
+            let visibility = visibility.clone();
+            move |view| {
+                let state = state.clone();
+                let navigation = navigation.clone();
+                let visibility = visibility.clone();
+                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                    render(&ui, &state, &navigation, &visibility, view);
+                });
+            }
+        },
+        slot,
+        navigation,
+        visibility,
+    ));
+    let _ = commands.send(Command::Resume);
+    let result = ui.run();
+    reader.stop();
+    let _ = commands.send(Command::Shutdown);
+    runtime.block_on(worker)?;
+    ADDONS.with(|addons| addons.take());
+    result?;
+    Ok(())
+}
+
+fn next_navigation(navigation: &Navigation) -> u64 {
+    navigation.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+fn wire_callbacks(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &Sender,
+    navigation: &Navigation,
+    visibility: &Visibility,
+) {
+    ui.on_login({
+        let commands = commands.clone();
+        move |server, login, secret| {
+            let _ = commands.send(Command::Login {
+                server: server.into(),
+                login: login.into(),
+                secret: secret.into(),
+            });
+        }
+    });
+    ui.on_select_team({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |id| {
+            let epoch = state.lock().unwrap().view.epoch;
+            let _ = commands.send(Command::SelectTeam(
+                epoch,
+                next_navigation(&navigation),
+                id.into(),
+            ));
+        }
+    });
+    ui.on_select_room({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |id| {
+            let epoch = state.lock().unwrap().view.epoch;
+            let _ = commands.send(Command::SelectRoom(
+                epoch,
+                next_navigation(&navigation),
+                id.into(),
+            ));
+        }
+    });
+    ui.on_open_thread({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |id| {
+            let state = state.lock().unwrap();
+            if let Some(room) = state.view.selection.room.clone() {
+                let _ = commands.send(Command::OpenThread(
+                    state.view.epoch,
+                    next_navigation(&navigation),
+                    room,
+                    id.into(),
+                ));
+            }
+        }
+    });
+    ui.on_close_thread({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move || {
+            let state = state.lock().unwrap();
+            if let Some(root) = state.view.selection.root.clone() {
+                let _ = commands.send(Command::CloseThread(
+                    state.view.epoch,
+                    next_navigation(&navigation),
+                    root,
+                ));
+            }
+        }
+    });
+    ui.on_change_draft({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |text, reply| {
+            if let Some((epoch, key, draft)) = state.lock().unwrap().edit(text.into(), reply) {
+                let _ = commands.send(Command::Edit(epoch, key, draft));
+            }
+        }
+    });
+    for reply in [false, true] {
+        let (state, commands) = (state.clone(), commands.clone());
+        let send = move |text: slint::SharedString| {
+            let mut state = state.lock().unwrap();
+            let Some(key) = state.view.selection.destination(reply) else {
+                return;
+            };
+            // Submit uses the latest edit revision without making an unchanged
+            // editor look like a new edit during delivery recovery.
+            let saved = if reply {
+                &state.view.reply_draft
+            } else {
+                &state.view.draft
+            };
+            let draft = state.pending.get(&key).unwrap_or(saved);
+            let mut draft = draft.clone();
+            if draft.text != text.as_str() {
+                state.edit += 1;
+                draft = Draft {
+                    text: text.into(),
+                    edit: state.edit,
+                };
+                state.pending.insert(key.clone(), draft.clone());
+            }
+            let _ = commands.send(Command::Send(state.view.epoch, key, draft));
+        };
+        if reply {
+            ui.on_send_reply(send);
+        } else {
+            ui.on_send_post(send);
+        }
+    }
+    ui.on_discard_send({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |reply| {
+            let state = state.lock().unwrap();
+            if let Some(key) = state.view.selection.destination(reply) {
+                let _ = commands.send(Command::Discard(state.view.epoch, key));
+            }
+        }
+    });
+    ui.on_refresh({
+        let (state, commands) = (state.clone(), commands.clone());
+        move || {
+            let _ = commands.send(Command::Refresh(state.lock().unwrap().view.epoch));
+        }
+    });
+    ui.on_sign_out({
+        let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
+        move || {
+            *visibility.lock().unwrap() = None;
+            let _ = commands.send(Command::SignOut(state.lock().unwrap().view.epoch));
+        }
+    });
+    ui.on_save_reading_position({
+        let state = state.clone();
+        move |id, offset| {
+            let mut state = state.lock().unwrap();
+            if state.view.signed_in && !id.is_empty() {
+                state.positions.insert(id.into(), offset.max(0.0));
+            }
+        }
+    });
+    ui.on_restore_reading_position({
+        let state = state.clone();
+        move |id| {
+            state
+                .lock()
+                .unwrap()
+                .positions
+                .get(id.as_str())
+                .copied()
+                .unwrap_or_default()
+        }
+    });
+    wire_files(ui, state, commands, visibility);
+}
+
+fn wire_files(ui: &Postroom, state: &Ui, commands: &Sender, visibility: &Visibility) {
+    ui.on_attach_file({
+        let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
+        move |reply| {
+            let (epoch, selection) = {
+                let state = state.lock().unwrap();
+                (state.view.epoch, state.view.selection.clone())
+            };
+            let Some(key) = selection.destination(reply) else {
+                return;
+            };
+            *visibility.lock().unwrap() = None;
+            let selected = media::pick_file();
+            let state = state.lock().unwrap();
+            if state.view.epoch != epoch || state.view.selection != selection {
+                return;
+            }
+            match selected {
+                Ok(Some(path)) => {
+                    let _ = commands.send(Command::PickAttachment(epoch, key, path));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = commands.send(Command::Notice(epoch, error.to_string()));
+                }
+            }
+        }
+    });
+    ui.on_remove_file({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |id, reply| {
+            let state = state.lock().unwrap();
+            if let Some(key) = state.view.selection.destination(reply) {
+                let _ = commands.send(Command::RemoveAttachment(state.view.epoch, key, id.into()));
+            }
+        }
+    });
+    ui.on_download_file({
+        let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
+        move |id| {
+            let (epoch, selection, name) = {
+                let state = state.lock().unwrap();
+                let view = &state.view;
+                let visible = view
+                    .posts
+                    .iter()
+                    .chain(view.replies.iter())
+                    .chain(&view.thread_parent);
+                let file = visible
+                    .flat_map(|post| &post.files)
+                    .find(|file| file.id == id.as_str());
+                let Some(file) = file else { return };
+                (view.epoch, view.selection.clone(), file.name.clone())
+            };
+            let Some(key) = selection.destination(false) else {
+                return;
+            };
+            *visibility.lock().unwrap() = None;
+            let selected = media::save_file(&name);
+            let state = state.lock().unwrap();
+            if state.view.epoch != epoch || state.view.selection != selection {
+                return;
+            }
+            match selected {
+                Ok(Some(path)) => {
+                    let _ = commands.send(Command::Download(epoch, key, id.into(), path));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = commands.send(Command::Notice(epoch, error.to_string()));
+                }
+            }
+        }
+    });
+}
+
+fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer {
+    let timer = Timer::default();
+    let weak = ui.as_weak();
+    let (state, visibility) = (state.clone(), visibility.clone());
+    timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
+        let mut visible = visibility.lock().unwrap();
+        let state = state.lock().unwrap();
+        let eligible = weak
+            .upgrade()
+            .is_some_and(|ui| channel_surface_visible(&ui) && native_unobscured());
+        if !eligible || !state.view.signed_in || state.view.selection.room.is_none() {
+            *visible = None;
+            return;
+        }
+        let Some(latest) = state.view.posts.last().map(|post| &post.id) else {
+            *visible = None;
+            return;
+        };
+        let now = Instant::now();
+        let selection = &state.view.selection;
+        match visible.as_mut() {
+            Some(sample)
+                if sample.epoch == state.view.epoch
+                    && &sample.selection == selection
+                    && &sample.latest_post == latest =>
+            {
+                sample.sampled = now
+            }
+            _ => {
+                *visible = Some(VisibleRoom {
+                    epoch: state.view.epoch,
+                    selection: selection.clone(),
+                    latest_post: latest.clone(),
+                    since: now,
+                    sampled: now,
+                })
+            }
+        }
+    });
+    timer
+}
+
+fn channel_surface_visible(ui: &Postroom) -> bool {
+    ui.get_channel_readable()
+}
+
+#[cfg(target_os = "macos")]
+fn native_unobscured() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWindowOcclusionState};
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(main);
+    app.isActive()
+        && app.keyWindow().is_some_and(|window| {
+            window.isVisible()
+                && !window.isMiniaturized()
+                && window.attachedSheet().is_none()
+                && window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible)
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn native_unobscured() -> bool {
+    true
+}
+
+fn render(
+    ui: &Postroom,
+    state: &Ui,
+    navigation: &Navigation,
+    visibility: &Visibility,
+    view: Snapshot,
+) {
+    let mut current = state.lock().unwrap();
+    let new_epoch = current.view.epoch != view.epoch;
+    if view.epoch < current.view.epoch
+        || (!new_epoch && view.intent != navigation.load(Ordering::Acquire))
+    {
+        return;
+    }
+    if new_epoch {
+        current.pending.clear();
+        current.positions.clear();
+    }
+    let compose = current.draft_text(&view, false);
+    let reply = current.draft_text(&view, true);
+    let old = std::mem::replace(&mut current.view, view.clone());
+    drop(current);
+    if new_epoch || old.selection != view.selection {
+        *visibility.lock().unwrap() = None;
+    }
+    if new_epoch {
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.actions.reset();
+                addons.reactions.reset();
+            }
+        });
+    }
+
+    ui.set_signed_in(view.signed_in);
+    ui.set_busy(view.busy);
+    ui.set_account_label(view.account.as_str().into());
+    if !view.server.is_empty() && view.server != old.server {
+        ui.set_server_address(view.server.as_str().into());
+    }
+    ui.set_team_label(view.team.as_str().into());
+    ui.set_channel_name(view.channel.as_str().into());
+    ui.set_status_text(view.status.as_str().into());
+    ui.set_error_text(view.error.as_str().into());
+    ui.set_selected_team(view.selection.team.as_str().into());
+    ui.set_selected_room(view.selection.room.as_deref().unwrap_or_default().into());
+    ui.set_thread_root(view.selection.root.as_deref().unwrap_or_default().into());
+    if ui.get_draft().as_str() != compose {
+        ui.set_draft(compose.into());
+    }
+    if ui.get_reply_draft().as_str() != reply {
+        ui.set_reply_draft(reply.into());
+    }
+    if view.draft_files != old.draft_files {
+        ui.set_draft_files(media::rows(&view.draft_files));
+    }
+    if view.reply_files != old.reply_files {
+        ui.set_reply_files(media::rows(&view.reply_files));
+    }
+    ui.set_draft_uploading(view.draft_uploading);
+    ui.set_reply_uploading(view.reply_uploading);
+    ui.set_channel_send_unconfirmed(view.channel_send_unconfirmed);
+    ui.set_thread_send_unconfirmed(view.thread_send_unconfirmed);
+    if view.thread_parent != old.thread_parent {
+        ui.set_thread_parent(
+            view.thread_parent
+                .as_ref()
+                .map(post_row)
+                .unwrap_or_default(),
+        );
+    }
+    update_rows(ui.get_teams(), &old.teams, &view.teams, |team| TeamRow {
+        id: team.0.as_str().into(),
+        name: team.1.as_str().into(),
+    });
+    update_rows(ui.get_rooms(), &old.rooms, &view.rooms, |room| RoomRow {
+        id: room.id.as_str().into(),
+        name: room.name.as_str().into(),
+        detail: room.detail.as_str().into(),
+        unread: room.unread,
+        direct: room.direct,
+    });
+    update_posts(
+        ui.get_posts(),
+        &old.posts,
+        &view.posts,
+        new_epoch || view.selection.room != old.selection.room,
+    );
+    update_posts(
+        ui.get_replies(),
+        &old.replies,
+        &view.replies,
+        new_epoch
+            || view.selection.room != old.selection.room
+            || view.selection.root != old.selection.root,
+    );
+    if view.posts != old.posts
+        || view.replies != old.replies
+        || view.thread_parent != old.thread_parent
+        || new_epoch
+    {
+        let reactions = view
+            .posts
+            .iter()
+            .chain(&view.replies)
+            .chain(&view.thread_parent)
+            .map(|post| (post.id.clone(), post.reactions.clone()));
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.reactions.show_posts(reactions);
+            }
+        });
+    }
+}
+
+fn post_row(post: &PostLine) -> PostRow {
+    PostRow {
+        id: post.id.as_str().into(),
+        author: post.author.as_str().into(),
+        body: post.body.as_str().into(),
+        formatted: rich_body::format(&post.body),
+        files: media::rows(&post.files),
+        time: post.time.as_str().into(),
+        initials: post.initials.as_str().into(),
+        replies: post.replies,
+        mine: post.mine,
+    }
+}
+
+fn update_rows<I: PartialEq, T: Clone + 'static>(
+    model: ModelRc<T>,
+    old: &[I],
+    new: &[I],
+    row: impl Fn(&I) -> T,
+) {
+    if old == new {
+        return;
+    }
+    let Some(model) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return;
+    };
+    for (index, (before, after)) in old.iter().zip(new).enumerate() {
+        if before != after {
+            model.set_row_data(index, row(after));
+        }
+    }
+    for index in (new.len()..old.len()).rev() {
+        model.remove(index);
+    }
+    for added in new.iter().skip(old.len()) {
+        model.push(row(added));
+    }
+}
+
+fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], switched: bool) {
+    let Some(rows) = model.as_any().downcast_ref::<VecModel<PostRow>>() else {
+        return;
+    };
+    if switched {
+        rows.set_vec(new.iter().map(post_row).collect::<Vec<_>>());
+        return;
+    }
+    // A rolling server page can lose its oldest row while appending a new
+    // one. Keep the surviving rows and deliver individual model notifications.
+    if let Some(first) = new.first()
+        && let Some(start) = old.iter().position(|row| row.id == first.id)
+        && start > 0
+        && old[start..]
+            .iter()
+            .zip(new)
+            .all(|(left, right)| left.id == right.id)
+    {
+        for _ in 0..start {
+            rows.remove(0);
+        }
+        update_rows(model, &old[start..], new, post_row);
+    } else {
+        update_rows(model, old, new, post_row);
+    }
+}

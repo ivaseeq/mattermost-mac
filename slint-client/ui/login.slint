@@ -1,0 +1,187 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export component SignInScreen inherits Rectangle {
+    in property <bool> busy;
+    in property <string> error-text;
+    in-out property <string> server-address;
+    private property <bool> wide: root.width >= 880px;
+    private property <bool> use-token;
+    callback login(string, string, string);
+
+    background: Paper.canvas;
+
+    public function take-focus() { server.take-focus(); }
+    public function clear-secret() { secret.value = ""; }
+
+    function submit() {
+        if !root.busy && server.value != "" && secret.value != "" && (root.use-token || username.value != "") {
+            root.login(server.value, root.use-token ? "" : username.value, secret.value);
+        }
+    }
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        if root.wide : Rectangle {
+            width: max(346px, root.width * 0.42);
+            background: Paper.forest;
+
+            VerticalLayout {
+                x: 26px;
+                width: parent.width - 52px;
+                y: 44px;
+                height: parent.height - 88px;
+                alignment: center;
+                spacing: 9px;
+
+                Image {
+                    source: @image-url("assets/postroom-mark.svg");
+                    height: 47px;
+                    image-fit: contain;
+                }
+                Text {
+                    text: "Postroom";
+                    color: Paper.light;
+                    font-family: Paper.display-face;
+                    font-size: 52px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Mattermost for desktop";
+                    color: Paper.light-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                Image {
+                    source: @image-url("assets/letterpress.svg");
+                    height: min(254px, root.height * 0.35);
+                    image-fit: contain;
+                }
+            }
+        }
+
+        ScrollView {
+            horizontal-stretch: 1;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, form.preferred-height + 48px);
+
+            form := VerticalLayout {
+                width: min(384px, parent.width - 52px);
+                x: (parent.width - self.width) / 2;
+                y: max(24px, (parent.height - self.preferred-height) / 2);
+                height: self.preferred-height;
+                spacing: 17px;
+
+                if !root.wide : HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Image {
+                        source: @image-url("assets/postroom-mark.svg");
+                        width: 34px;
+                        height: 34px;
+                    }
+                    Text {
+                        text: "Postroom";
+                        font-family: Paper.display-face;
+                        font-size: 25px;
+                        color: Paper.ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Connect to your workspace";
+                        wrap: word-wrap;
+                        font-family: Paper.display-face;
+                        font-size: 31px;
+                        color: Paper.ink;
+                    }
+                    Text {
+                        text: "Sign in with your Mattermost account.";
+                        color: Paper.muted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    ActionButton {
+                        text: "Password";
+                        selected: !root.use-token;
+                        enabled: !root.busy;
+                        clicked => {
+                            if root.use-token {
+                                root.use-token = false;
+                                secret.value = "";
+                                username.take-focus();
+                            }
+                        }
+                    }
+                    ActionButton {
+                        text: "Access token";
+                        selected: root.use-token;
+                        enabled: !root.busy;
+                        clicked => {
+                            if !root.use-token {
+                                root.use-token = true;
+                                secret.value = "";
+                                secret.take-focus();
+                            }
+                        }
+                    }
+                }
+
+                server := Field {
+                    label: "Server address";
+                    hint: "https://mattermost.example.com";
+                    value <=> root.server-address;
+                    enabled: !root.busy;
+                    accepted => {
+                        if root.use-token { secret.take-focus(); }
+                        else { username.take-focus(); }
+                    }
+                }
+
+                username := Field {
+                    visible: !root.use-token;
+                    label: "Username or email";
+                    enabled: !root.busy && !root.use-token;
+                    accepted => { secret.take-focus(); }
+                }
+
+                secret := Field {
+                    label: root.use-token ? "Personal access token" : "Password";
+                    enabled: !root.busy;
+                    secret: true;
+                    accepted => { root.submit(); }
+                }
+
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    color: Paper.ember;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                ActionButton {
+                    text: root.busy ? "Connecting…" : "Sign in";
+                    a11y-label: "Sign in";
+                    height: 43px;
+                    emphasized: true;
+                    enabled: !root.busy && server.value != "" && secret.value != "" &&
+                        (root.use-token || username.value != "");
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,197 @@
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export struct ReactionChip {
+    emoji: string,
+    symbol: string,
+    count: int,
+    mine: bool,
+}
+
+export struct ReactionState {
+    chips: [ReactionChip],
+    pending: bool,
+    notice: string,
+}
+
+export global Reactions {
+    in property <int> revision;
+    pure callback state-for(string, int) -> [ReactionState];
+    callback toggle(string, string);
+    callback message-link(string) -> string;
+}
+
+component ReactionChoice inherits ActionButton {
+    in property <ReactionChip> reaction;
+    text: root.reaction.symbol + " " + root.reaction.count;
+    a11y-label: (root.reaction.mine ? "Remove " : "Add ") + root.reaction.emoji
+        + ", " + root.reaction.count + (root.reaction.count == 1 ? " reaction" : " reactions");
+    selected: root.reaction.mine;
+    height: 26px;
+}
+
+export component PostReactions inherits VerticalLayout {
+    in property <string> post-id;
+    private property <[ReactionState]> states: Reactions.state-for(root.post-id, Reactions.revision);
+    private property <ReactionState> state: root.states.length > 0 ? root.states[0] : { };
+    private property <bool> expanded;
+    private property <string> copy-notice;
+    private property <string> custom-name;
+    private property <[{ emoji: string, symbol: string, label: string }]> common: [
+        { emoji: "heart", symbol: "❤️", label: "heart" },
+        { emoji: "tada", symbol: "🎉", label: "celebration" },
+        { emoji: "eyes", symbol: "👀", label: "eyes" },
+        { emoji: "white_check_mark", symbol: "✅", label: "check mark" },
+    ];
+
+    spacing: 4px;
+
+    changed post-id => {
+        root.expanded = false;
+        root.copy-notice = "";
+        root.custom-name = "";
+    }
+
+    function close-picker() {
+        root.expanded = false;
+        picker.take-focus();
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        picker := ActionButton {
+            text: root.expanded ? "Hide reactions" : "React";
+            a11y-label: root.expanded ? "Hide reactions" : "Add or remove reactions";
+            selected: root.expanded;
+            enabled: root.states.length > 0;
+            height: 26px;
+            clicked => {
+                if root.expanded {
+                    root.close-picker();
+                } else {
+                    root.expanded = true;
+                }
+            }
+        }
+        ActionButton {
+            text: "Copy link";
+            a11y-label: "Copy message link";
+            enabled: root.states.length > 0;
+            quiet: true;
+            height: 26px;
+            clicked => {
+                clipboard.text = Reactions.message-link(root.post-id);
+                if clipboard.text != "" {
+                    clipboard.select-all();
+                    clipboard.copy();
+                    clipboard.text = "";
+                    root.copy-notice = "Message link copied";
+                } else {
+                    root.copy-notice = "The message link is unavailable";
+                }
+                copy-timer.restart();
+            }
+        }
+        if !root.expanded && root.state.chips.length > 1 : Text {
+            text: "+" + (root.state.chips.length - 1);
+            accessible-label: "\{root.state.chips.length - 1} more emoji";
+            color: Paper.muted;
+            font-size: 11px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.expanded && root.state.chips.length > 0 : HorizontalLayout {
+        alignment: start;
+        ReactionChoice {
+            reaction: root.state.chips[0];
+            text: (self.reaction.symbol.character-count > 18 ? "Custom emoji" : self.reaction.symbol)
+                + " " + self.reaction.count;
+            clicked => { Reactions.toggle(root.post-id, self.reaction.emoji); }
+        }
+    }
+
+    if root.expanded : FocusScope {
+        min-height: contents.min-height;
+        preferred-height: contents.preferred-height;
+        init => { first-choice.take-focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close-picker();
+                return accept;
+            }
+            reject
+        }
+        contents := VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                first-choice := ActionButton {
+                    text: "👍";
+                    a11y-label: "Toggle thumbs up reaction";
+                    height: 26px;
+                    clicked => { Reactions.toggle(root.post-id, "+1"); }
+                }
+                for option in root.common : ActionButton {
+                    text: option.symbol;
+                    a11y-label: "Toggle " + option.label + " reaction";
+                    height: 26px;
+                    clicked => { Reactions.toggle(root.post-id, option.emoji); }
+                }
+            }
+
+            for item in root.state.chips : HorizontalLayout {
+                alignment: start;
+                ReactionChoice {
+                    reaction: item;
+                    text: (item.symbol.character-count > 18 ? "Custom emoji" : item.symbol) + " " + item.count;
+                    clicked => { Reactions.toggle(root.post-id, item.emoji); }
+                }
+            }
+
+            Field {
+                label: "Emoji name";
+                hint: ":emoji_name:";
+                value <=> root.custom-name;
+                accepted => { if root.custom-name != "" { Reactions.toggle(root.post-id, root.custom-name); } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    text: "Toggle named reaction";
+                    enabled: root.custom-name != "";
+                    height: 26px;
+                    clicked => { Reactions.toggle(root.post-id, root.custom-name); }
+                }
+            }
+        }
+    }
+
+    if root.state.pending || root.copy-notice != "" || root.state.notice != "" : Text {
+        text: root.state.pending ? "Updating reaction…"
+            : root.state.notice != "" ? root.state.notice : root.copy-notice;
+        color: Paper.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+
+    clipboard := TextInput {
+        visible: false;
+        height: 0px;
+        width: 0px;
+        read-only: true;
+    }
+
+    copy-timer := Timer {
+        interval: 3s;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.copy-notice = "";
+        }
+    }
+}

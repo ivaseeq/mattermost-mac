@@ -1,0 +1,262 @@
+// Run against a disposable loopback Mattermost instance with two test accounts.
+use futures_util::FutureExt;
+use mm_client::{Client, Error};
+use reqwest::{Method, StatusCode, redirect};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
+
+async fn fixture_request<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    token: &str,
+    method: Method,
+    path: &str,
+    payload: Option<Value>,
+) -> T {
+    let mut request = http
+        .request(method, base.join(&format!("api/v4/{path}")).unwrap())
+        .bearer_auth(token);
+    if let Some(payload) = payload {
+        request = request.json(&payload);
+    }
+    let response = request.send().await.expect("fixture request");
+    assert!(
+        response.status().is_success(),
+        "fixture status {}",
+        response.status()
+    );
+    response.json().await.expect("fixture JSON")
+}
+
+#[tokio::test]
+#[ignore = "requires synthetic Mattermost credentials"]
+async fn search_saved_and_open_original_respect_membership() {
+    let environment = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("Missing {key}"));
+    let base = Url::parse(&environment("MM_TEST_URL")).expect("fixture URL");
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    let token_a = environment("MM_TEST_TOKEN_A");
+    let token_b = environment("MM_TEST_TOKEN_B");
+    let team = environment("MM_TEST_TEAM");
+    let a = Client::resume(base.as_str(), &token_a).await.unwrap();
+    let b = Client::resume(base.as_str(), &token_b).await.unwrap();
+    assert_ne!(a.me().id, b.me().id);
+
+    let http = reqwest::Client::builder()
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .unwrap();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let create = |visibility, suffix| {
+        fixture_request::<Value>(
+            &http,
+            &base,
+            &token_a,
+            Method::POST,
+            "channels",
+            Some(json!({
+                "name": format!("postroom-actions-{suffix}-{nonce}"),
+                "display_name": format!("Postroom actions {suffix}"),
+                "team_id": team,
+                "type": visibility,
+            })),
+        )
+    };
+    let private = create("P", "private").await;
+    let public = create("O", "public").await;
+    let private_id = private["id"].as_str().unwrap();
+    let public_id = public["id"].as_str().unwrap();
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &token_a,
+        Method::POST,
+        &format!("channels/{public_id}/members"),
+        Some(json!({"user_id": b.me().id})),
+    )
+    .await;
+
+    let mut owned_posts = Vec::new();
+    let check = std::panic::AssertUnwindSafe(async {
+        let public_term = format!("actionpublic{nonce}");
+        let private_term = format!("actionprivate{nonce}");
+        let earlier = b
+            .send(
+                public_id,
+                None,
+                "Earlier context",
+                &format!("earlier-{nonce}"),
+            )
+            .await
+            .unwrap();
+        let root = b
+            .send(public_id, None, &public_term, &format!("root-{nonce}"))
+            .await
+            .unwrap();
+        let reply = b
+            .send(
+                public_id,
+                Some(&root.id),
+                &public_term,
+                &format!("reply-{nonce}"),
+            )
+            .await
+            .unwrap();
+        let later = b
+            .send(public_id, None, "Later context", &format!("later-{nonce}"))
+            .await
+            .unwrap();
+        let private_post = a
+            .send(private_id, None, &private_term, &format!("private-{nonce}"))
+            .await
+            .unwrap();
+
+        owned_posts.extend([reply.id.clone(), private_post.id.clone()]);
+        let hits = a.search_posts(&public_term, 0).await.unwrap();
+        assert!(hits.posts.iter().any(|post| post.id == root.id));
+        assert!(hits.posts.iter().any(|post| post.id == reply.id));
+        assert!(
+            a.search_posts(&private_term, 0)
+                .await
+                .unwrap()
+                .posts
+                .iter()
+                .any(|post| post.id == private_post.id)
+        );
+        assert!(
+            b.search_posts(&private_term, 0)
+                .await
+                .unwrap()
+                .posts
+                .is_empty()
+        );
+        assert!(matches!(
+            b.open_original(&private_post.id).await,
+            Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+        ));
+
+        a.set_post_saved(&reply.id, true).await.unwrap();
+        a.set_post_saved(&private_post.id, true).await.unwrap();
+        let flags_a = a.saved_post_ids().await.unwrap();
+        let flags_b = b.saved_post_ids().await.unwrap();
+        assert!(flags_a.contains(&reply.id) && flags_a.contains(&private_post.id));
+        assert!(!flags_b.contains(&reply.id) && !flags_b.contains(&private_post.id));
+        assert!(
+            a.saved_posts(0)
+                .await
+                .unwrap()
+                .posts
+                .iter()
+                .any(|post| post.id == private_post.id)
+        );
+
+        let context = a.open_original(&reply.id).await.unwrap();
+        assert_eq!(context.post.id, reply.id);
+        assert_eq!(context.post.root_id, root.id);
+        assert_eq!(context.team_id, team);
+        assert!(context.timeline.iter().any(|post| post.id == root.id));
+        assert!(context.timeline.iter().any(|post| post.id == earlier.id));
+        assert!(context.timeline.iter().any(|post| post.id == later.id));
+        assert!(
+            context
+                .timeline
+                .windows(2)
+                .all(|pair| pair[0].created_at <= pair[1].created_at)
+        );
+
+        assert!(
+            context
+                .timeline
+                .iter()
+                .all(|post| post.channel_id == public_id && post.root_id.is_empty())
+        );
+        assert!(context.thread.iter().any(|post| post.id == reply.id));
+        assert!(context.thread.iter().any(|post| post.id == root.id));
+
+        let context = a.open_original(&private_post.id).await.unwrap();
+        assert_eq!(context.post.channel_id, private_id);
+        assert!(context.thread.is_empty());
+
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            &token_a,
+            Method::POST,
+            &format!("channels/{private_id}/members"),
+            Some(json!({"user_id": b.me().id})),
+        )
+        .await;
+        b.set_post_saved(&private_post.id, true).await.unwrap();
+        assert!(
+            b.saved_posts(0)
+                .await
+                .unwrap()
+                .posts
+                .iter()
+                .any(|post| post.id == private_post.id)
+        );
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            &token_a,
+            Method::DELETE,
+            &format!("channels/{private_id}/members/{}", b.me().id),
+            None,
+        )
+        .await;
+        assert!(
+            !b.saved_posts(0)
+                .await
+                .unwrap()
+                .posts
+                .iter()
+                .any(|post| post.id == private_post.id)
+        );
+        assert!(b.open_original(&private_post.id).await.is_err());
+        assert!(
+            b.search_posts(&private_term, 0)
+                .await
+                .unwrap()
+                .posts
+                .is_empty()
+        );
+
+        b.set_post_saved(&private_post.id, false).await.unwrap();
+
+        for post in [reply, private_post] {
+            a.set_post_saved(&post.id, false).await.unwrap();
+            assert!(!a.saved_post_ids().await.unwrap().contains(&post.id));
+        }
+    })
+    .catch_unwind()
+    .await;
+    if check.is_err() {
+        for id in owned_posts {
+            let _ = a.set_post_saved(&id, false).await;
+            let _ = b.set_post_saved(&id, false).await;
+        }
+    }
+    for channel in [private_id, public_id] {
+        let _: Value = fixture_request(
+            &http,
+            &base,
+            &token_a,
+            Method::DELETE,
+            &format!("channels/{channel}"),
+            None,
+        )
+        .await;
+    }
+    if let Err(failure) = check {
+        std::panic::resume_unwind(failure);
+    }
+}

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 || $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    printf 'On x86-64 Linux, run: %s /path/to/release/postroom\n' "$0" >&2
+    exit 1
+fi
+
+client_dir=$(cd "$(dirname "$0")/.." && pwd)
+binary=$1
+dist="$client_dir/dist"
+test -x "$binary"
+binary_type=$(file -b "$binary")
+[[ "$binary_type" == 'ELF 64-bit'* && "$binary_type" == *x86-64* ]]
+
+package_id=$(cargo pkgid --locked --manifest-path "$client_dir/Cargo.toml" --package postroom)
+version=${package_id##*#}
+version=${version##*@}
+archive="Postroom-$version-linux-amd64.tar.gz"
+mkdir -p "$dist"
+staging=$(mktemp -d "$dist/.stage.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+mkdir "$staging/Postroom" "$staging/check"
+install -m 755 "$binary" "$staging/Postroom/postroom"
+slint_license=LicenseRef-Slint-Royalty-free-2.0.md
+cp "$client_dir/../LICENSE" "$client_dir/licenses/$slint_license" "$staging/Postroom/"
+
+cd "$staging"
+tar -czf "$archive" Postroom
+sha256sum "$archive" > "$archive.sha256"
+sha256sum --check "$archive.sha256"
+tar -xzf "$archive" -C check
+test -x check/Postroom/postroom
+cmp Postroom/postroom check/Postroom/postroom
+cmp Postroom/LICENSE check/Postroom/LICENSE
+cmp "Postroom/$slint_license" "check/Postroom/$slint_license"
+linked_libraries=$(ldd check/Postroom/postroom)
+if grep -Fq 'not found' <<< "$linked_libraries"; then
+    printf 'Unresolved dynamic dependencies:\n%s\n' "$linked_libraries" >&2
+    exit 1
+fi
+mv -f "$archive" "$archive.sha256" "$dist/"
+printf '%s\n' "$dist/$archive"
