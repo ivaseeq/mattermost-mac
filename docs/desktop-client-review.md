@@ -29,12 +29,29 @@ References for the feature inventory include the [Mattermost sidebar guide](http
 | Telegram Desktop users reported duplicate and stale chats in an unread folder. | The issue closed for inactivity. An upstream fix could not be established from the record. | Derive unread rows from the current room list. Keep an open read room in a separate section only while absent from the filtered set. [Issue 26561](https://github.com/telegramdesktop/tdesktop/issues/26561) |
 | Telegram's migrated chat view lost the reading position and could miscount unread items. | The new list saved message identity, date and pixel offset. The counter consulted a bounded message snapshot when the older history structure was empty. | Restore an anchor by message ID and offset. Keep unread badges tied to membership data from the server. Exercise a long conversation with new arrivals while scrolled up. [Telegram Desktop patch](https://github.com/telegramdesktop/tdesktop/commit/f33088d07bee44cc79b4d8c7b832a71b2407d2da) |
 | Telegram’s saved-message sublists showed the user's own notes as unread. Jumping to the end advanced a few items at a time. | Telegram removed unread tracking for those sublists. | A private saved-items index should never add entries to a conversation's unread counter. Shared pins already read from their own endpoint. [Issue 30658](https://github.com/telegramdesktop/tdesktop/issues/30658) · [Fix](https://github.com/telegramdesktop/tdesktop/commit/9b277c728ff1ccef6055656ccc7d4b249cf9a253) |
+| Loading an older image above the viewport made the article or message being read jump. | Mattermost adjusted the scroll offset by the height change of an already measured row above the viewport. It guarded against compensating twice during a prepend. | AppKit rows also resize when previews arrive. Our timeline restores identity and offset on explicit row updates. Test a delayed thumbnail above the viewport before claiming continuous scroll stability. [Merged fix MM-69399](https://github.com/mattermost/mattermost/pull/40230) |
+| Find Channels did not suggest a match until a Korean user committed the composing character in Firefox. | Mattermost removed browser-specific composition gating and added a Chromium regression test. | Drive an input method through query, candidate selection and Return. Keep candidate confirmation distinct from sending a message or opening the highlighted chat. [Merged fix](https://github.com/mattermost/mattermost/pull/35937) |
 
 ## What we observed on macOS
 
 The first alpha required typing an emoji name to add a new reaction. On the updated build, selecting the message’s reaction button and then 👍 added it with two button presses and no typing. A second account had already reacted with 👍. An independent server read confirmed both reactions and then confirmed that toggling again removed only the acting user’s reaction.
 
 In the unpacked application, an incoming post in a second room appeared under Unread. Selecting that room cleared its badge and left exactly one copy under Current conversation. A pin created by the other account appeared in the native pinned-messages sheet. The native field-editor test additionally verified that pressing Down and Return opens the second result, and that editing the query before Return opens the new match. These checks used an isolated two-account server and automated interaction on a Mac. Task times and preferences of regular workspace users have yet to be measured.
+
+We also ran the signed upstream Mattermost Desktop 6.4.1 in a fresh profile, signed into the same test account, and opened the same Town Square conversation. Its workspace exposed Back, Forward, Recent mentions, Saved messages, Threads, channel options and favorites. Recent mentions and followed threads are especially important gaps for someone who needs to catch up after meetings. Personal saved items serve a different audience from a shared pin.
+
+### Memory in the same conversation
+
+On a MacBook Air M5 with 16 GB and macOS 27.0.1, each client displayed Town Square in the foreground. After ten seconds, we sampled the main process and its descendants three times at five-second intervals. Each value is the sum of macOS `proc_pid_rusage(RUSAGE_INFO_V2).ri_phys_footprint` for those processes.
+
+| Client | Processes | Samples in MiB |
+| --- | ---: | --- |
+| Mattermost Mac, native application code at `49be9fe` | 1 | 62.58, 62.56, 62.58 |
+| Official Mattermost Desktop 6.4.1 | 11 | 583.22, 668.45, 575.70 |
+
+The two packaged clients used the same synthetic account and server on this Mac. We changed the native test copy’s bundle ID to isolate its session. Desktop had its own data directory. The official client was relaunched with its normal renderer for measurement. These are short foreground samples. They do not measure a working day, energy usage, or the cost of calls and plugins.
+
+In the separate native window benchmark at release commit `0beb347`, a fixture with 100 channels and 50,000 generated posts gave a warm switch p95 of 67.6 ms across 36 switches, a 16.7 ms p95 display-link interval, 0.071% CPU over 12 idle seconds, and 64.7 to 66.5 MiB across the repeated working set. A prior pass with the same application source at `49be9fe` gave 111.4 ms switch p95. These timings are sensitive to workstation load. The official client was only included in the memory comparison. [Benchmark method](../README.md#reproduce-the-window-benchmark)
 
 ## Scenario acceptance
 
@@ -46,3 +63,5 @@ In the unpacked application, an incoming post in a second room appeared under Un
 | A message is useful to the channel | Pin it, read the pinned list as the second user, unpin it. | Both clients observe the shared change, and opening a pin navigates to its post. |
 
 Before calling this a daily-driver release, run these tasks with regular workspace users on their own Macs. Record assistance needed, wrong destinations, lost context, recoveries and task completion. Independently verify enterprise sign-in, clean signed installation and upgrade, notifications through an actual system banner, and a workday of memory and energy use.
+
+For a comparative usability session, give the same test account and equivalent seeded conversations to each participant. Alternate which app is used first. Ask them to (1) find a colleague and open the second matching conversation, (2) acknowledge one sentence and reply in its thread, (3) return to an unfinished message after reading a mention, and (4) find a pinned decision from the previous day. Give the goal without naming a button or shortcut. Per task record completion without help, elapsed time, wrong destinations, lost draft or reading position, and the participant's own explanation of what they expected. Keep the raw observations separate from the automated checks above.

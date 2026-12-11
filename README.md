@@ -8,6 +8,15 @@ A native macOS client for Mattermost. Read a channel, open a thread alongside it
 
 The [releases page](https://github.com/ivaseeq/mattermost-mac/releases) hosts the Apple Silicon build for macOS 15 or later. Download the ZIP, extract **Mattermost Mac.app** and move it to Applications. Alpha archives are ad hoc signed. A Developer ID signature and Apple notarization are still release milestones. You can also build from source with full Xcode.
 
+To install the pinned release with mise, run the following from the repository on an Apple Silicon Mac. The project configuration specifies the archive and its SHA-256 checksum. You can open the installed bundle directly or add it to Applications in Finder.
+
+```sh
+cd Packaging
+mise trust ./mise.toml
+mise install github:ivaseeq/mattermost-mac
+open "$(mise where github:ivaseeq/mattermost-mac)/Mattermost Mac.app"
+```
+
 Enter your server's HTTPS address, including its installation path if applicable. Sign in with a username and password, MFA, an access token, or browser OAuth. Browser sign-in uses a public OAuth client with PKCE and the following callback.
 
 ```text
