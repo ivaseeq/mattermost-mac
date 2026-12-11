@@ -1,0 +1,289 @@
+use super::{Client, Error, Post, RawPost, Result, address, body, checked, validate_pending};
+use reqwest::{Method, StatusCode, header};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::fmt;
+use std::path::Path;
+use std::time::Duration;
+use tempfile::NamedTempFile;
+use tokio::fs::{self, File};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
+
+pub const MAX_POST_FILES: usize = 5;
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct FileInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub size: Option<u64>,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PostMetadata {
+    files: Option<Vec<FileInfo>>,
+}
+
+pub(super) fn post_files(
+    ids: Option<Vec<String>>,
+    metadata: Option<PostMetadata>,
+) -> Vec<FileInfo> {
+    let embedded = metadata
+        .and_then(|metadata| metadata.files)
+        .unwrap_or_default();
+    let ids = ids
+        .filter(|ids| !ids.is_empty())
+        .unwrap_or_else(|| embedded.iter().map(|file| file.id.clone()).collect());
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|id| valid_file_id(id) && seen.insert(id.clone()))
+        .take(MAX_POST_FILES)
+        .map(|id| {
+            embedded
+                .iter()
+                .find(|file| file.id == id)
+                .cloned()
+                .unwrap_or(FileInfo {
+                    id,
+                    name: String::new(),
+                    size: None,
+                    mime_type: None,
+                })
+        })
+        .collect()
+}
+
+fn valid_file_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileError {
+    Api(Error),
+    Read,
+    Save,
+}
+
+impl FileError {
+    pub fn is_unauthorized(self) -> bool {
+        matches!(self, Self::Api(error) if error.is_unauthorized())
+    }
+}
+
+impl From<Error> for FileError {
+    fn from(error: Error) -> Self {
+        Self::Api(error)
+    }
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(Error::Http(StatusCode::PAYLOAD_TOO_LARGE)) => {
+                output.write_str("This file exceeds the server’s upload limit.")
+            }
+            Self::Api(error) => error.fmt(output),
+            Self::Read => output.write_str("Couldn’t read the selected file."),
+            Self::Save => {
+                output.write_str("Couldn’t save the attachment to the selected location.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
+
+impl Client {
+    pub async fn file_info(&self, id: &str) -> Result<FileInfo> {
+        if !valid_file_id(id) {
+            return Err(Error::InvalidInput("Invalid attachment identifier."));
+        }
+        let info: FileInfo = self.get(&["files", id, "info"]).await?;
+        if info.id != id {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(info)
+    }
+
+    pub async fn upload_file(
+        &self,
+        channel: &str,
+        path: &Path,
+    ) -> std::result::Result<FileInfo, FileError> {
+        address::endpoint(&self.server, &[channel])?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(FileError::Read)?;
+        let read_error = |_: std::io::Error| FileError::Read;
+        if !fs::metadata(path).await.map_err(read_error)?.is_file() {
+            return Err(FileError::Read);
+        }
+        let file = File::open(path).await.map_err(read_error)?;
+        let metadata = file.metadata().await.map_err(read_error)?;
+        if !metadata.is_file() {
+            return Err(FileError::Read);
+        }
+        let size = metadata.len();
+
+        #[derive(Deserialize)]
+        struct Upload {
+            file_infos: Vec<FileInfo>,
+        }
+
+        let upload: Upload = body(checked(
+            self.request(Method::POST, &["files"])?
+                .timeout(TRANSFER_TIMEOUT)
+                .query(&[("channel_id", channel), ("filename", name)])
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, size)
+                .body(reqwest::Body::wrap_stream(ReaderStream::new(
+                    file.take(size),
+                )))
+                .send()
+                .await,
+        )?)
+        .await?;
+        let [mut info] =
+            <[FileInfo; 1]>::try_from(upload.file_infos).map_err(|_| Error::InvalidResponse)?;
+        if !valid_file_id(&info.id) {
+            return Err(Error::InvalidResponse.into());
+        }
+        if info.name.is_empty() {
+            info.name = name.to_owned();
+        }
+        Ok(info)
+    }
+
+    /// Stream into a sibling temporary file before replacing the user-chosen destination.
+    pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
+        if !valid_file_id(id) {
+            return Err(Error::InvalidInput("Invalid attachment identifier.").into());
+        }
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or(FileError::Save)?;
+        let save_error = |_: std::io::Error| FileError::Save;
+        let overwrite = match fs::symlink_metadata(path).await {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => return Err(FileError::Save),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err(FileError::Save),
+        };
+
+        let mut response = checked(
+            self.request(Method::GET, &["files", id])?
+                .timeout(TRANSFER_TIMEOUT)
+                .send()
+                .await,
+        )?;
+        if response.status() != StatusCode::OK {
+            return Err(Error::InvalidResponse.into());
+        }
+        let parent = parent.to_owned();
+        let temporary = tokio::task::spawn_blocking(move || NamedTempFile::new_in(parent))
+            .await
+            .map_err(|_| FileError::Save)?
+            .map_err(save_error)?;
+        let (file, temporary_path) = temporary.into_parts();
+        let mut file = File::from_std(file);
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+            file.write_all(&chunk).await.map_err(save_error)?;
+        }
+        file.flush().await.map_err(save_error)?;
+        file.sync_all().await.map_err(save_error)?;
+        drop(file);
+
+        let destination = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if overwrite {
+                temporary_path.persist(destination)
+            } else {
+                temporary_path.persist_noclobber(destination)
+            }
+        })
+        .await
+        .map_err(|_| FileError::Save)?
+        .map_err(|_| FileError::Save)
+    }
+
+    pub async fn send_with_files(
+        &self,
+        channel: &str,
+        root: Option<&str>,
+        body_text: &str,
+        pending_id: &str,
+        file_ids: &[String],
+    ) -> Result<Post> {
+        address::endpoint(&self.server, &[channel])?;
+        if let Some(root) = root {
+            address::endpoint(&self.server, &[root])?;
+        }
+        if body_text.trim().is_empty() && file_ids.is_empty() {
+            return Err(Error::InvalidInput("Enter a message before sending."));
+        }
+        if file_ids.len() > MAX_POST_FILES {
+            return Err(Error::InvalidInput(
+                "Attach at most five files per message.",
+            ));
+        }
+        let mut seen = HashSet::new();
+        if file_ids
+            .iter()
+            .any(|id| !valid_file_id(id) || !seen.insert(id))
+        {
+            return Err(Error::InvalidInput("Invalid attachment identifier."));
+        }
+        validate_pending(pending_id)?;
+        let mut payload = serde_json::json!({
+            "channel_id": channel, "root_id": root.unwrap_or(""), "message": body_text,
+            "pending_post_id": pending_id, "props": {"postroom_pending_id": pending_id}
+        });
+        if !file_ids.is_empty() {
+            payload["file_ids"] = serde_json::json!(file_ids);
+        }
+        let raw: RawPost = body(checked(
+            self.request(Method::POST, &["posts"])?
+                .json(&payload)
+                .send()
+                .await,
+        )?)
+        .await?;
+        self.post_from_raw(raw).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_attachments_in_post_order_and_keeps_missing_metadata_downloadable() {
+        let metadata: PostMetadata = serde_json::from_value(serde_json::json!({
+            "files": [
+                {"id": "other", "name": "unrelated.txt"},
+                {"id": "first", "name": "report.pdf", "mime_type": "application/pdf", "size": 5432}
+            ]
+        }))
+        .unwrap();
+        let files = post_files(
+            Some(
+                ["second", "first", "first", "../invalid"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+            Some(metadata),
+        );
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].id, "second");
+        assert!(files[0].name.is_empty());
+        assert_eq!(files[1].name, "report.pdf");
+        assert_eq!(files[1].size, Some(5432));
+        let metadata: PostMetadata = serde_json::from_str(r#"{"files":null}"#).unwrap();
+        assert!(post_files(None, Some(metadata)).is_empty());
+    }
+}

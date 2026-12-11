@@ -1,0 +1,49 @@
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export struct FileRow {
+    id: string,
+    name: string,
+    detail: string,
+}
+
+export component AttachFileButton inherits ActionButton {
+    callback activated();
+    text: "Attach file";
+    clicked => { root.activated(); }
+}
+
+export component FileList inherits VerticalLayout {
+    in property <[FileRow]> files;
+    in property <bool> removable;
+    callback activate(string);
+
+    spacing: 4px;
+
+    for file in root.files : HorizontalLayout {
+        spacing: 8px;
+        alignment: stretch;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            Text {
+                text: file.name;
+                color: Paper.ink;
+                font-size: 13px;
+                overflow: elide;
+            }
+            if file.detail != "" : Text {
+                text: file.detail;
+                color: Paper.muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        ActionButton {
+            text: root.removable ? "Remove" : "Save file";
+            a11y-label: (root.removable ? "Remove attachment " : "Save attachment ") + file.name;
+            clicked => { root.activate(file.id); }
+        }
+    }
+}
