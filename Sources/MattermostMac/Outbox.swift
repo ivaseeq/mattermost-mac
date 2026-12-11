@@ -106,6 +106,7 @@ extension Workspace {
                 || !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pending.insert(key)
         defer { pending.remove(key) }
+        var creatingID: String?
         do {
             let item: OutgoingPost
             if let existing = outbox[key] {
@@ -121,12 +122,13 @@ extension Workspace {
                 try record(item, key: key)
             }
             guard active else { throw CancellationError() }
+            creatingID = item.id
             let result = try await postSender.create(item)
             try acknowledged(item, post: result)
         } catch {
             guard active, !Task.isCancelled else { return }
             // A client error rejects the mutation. Transport errors and 5xx leave its outcome unknown.
-            if case let MattermostError.httpStatus(code, _) = error, (400..<500).contains(code), code != 408 && code != 409 {
+            if let creatingID, outbox[key]?.id == creatingID, case let MattermostError.httpStatus(code, _) = error, (400..<500).contains(code), code != 408 && code != 409 {
                 do { try record(nil, key: key) } catch { self.error = error.localizedDescription; return }
             }
             handle(error)

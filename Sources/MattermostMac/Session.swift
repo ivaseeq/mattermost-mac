@@ -46,10 +46,11 @@ final class Session: ObservableObject {
             let client = try MattermostClient(serverURL: server, token: token, urlSession: transport)
             let me = try await client.currentUser()
             let account = Account(server: server, userID: me.id, username: me.username)
+            try Task.checkCancellation()
             try Credentials.save(token, for: account)
             UserDefaults.standard.set(try JSONEncoder().encode(account), forKey: accountKey)
             try open(account: account, token: token, transport: transport)
-        } catch { self.error = error.localizedDescription }
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 
     private func open(account: Account, token: String, transport: URLSession) throws {

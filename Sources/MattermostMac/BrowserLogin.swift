@@ -1,10 +1,10 @@
 import AppKit
-import AuthenticationServices
+import Network
 import CryptoKit
 import Foundation
 
 struct OAuthRequest {
-    static let callback = "mattermostmac://oauth/callback"
+    static let callback = "http://127.0.0.1:47673/oauth/callback"
     let server: URL
     let clientID: String
     let verifier: String
@@ -54,8 +54,8 @@ struct OAuthRequest {
 
     func code(from callback: URL) throws -> String {
         guard let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-              parts.scheme == "mattermostmac", parts.host == "oauth", parts.path == "/callback",
-              parts.port == nil, parts.user == nil, parts.password == nil,
+              parts.scheme == "http", parts.host == "127.0.0.1", parts.path == "/oauth/callback",
+              parts.port == 47673, parts.user == nil, parts.password == nil, parts.fragment == nil,
               let items = parts.queryItems, items.filter({ $0.name == "state" }).map(\.value) == [state],
               items.filter({ $0.name == "code" }).count == 1,
               let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
@@ -84,15 +84,12 @@ struct OAuthRequest {
 }
 
 @MainActor
-final class BrowserLogin: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow()
-    }
+final class BrowserLogin {
+    private var receiver: OAuthReceiver?
+    func cancel() { receiver?.cancel() }
 
     func token(server: URL, clientID: String, transport: URLSession) async throws -> String {
-        let key = "MattermostMac.oauthClient." + server.absoluteString
+        let key = "MattermostMac.loopbackOAuthClient." + server.absoluteString
         let registered: String
         if !clientID.isEmpty { registered = clientID }
         else if let cached = UserDefaults.standard.string(forKey: key) { registered = cached }
@@ -101,18 +98,12 @@ final class BrowserLogin: NSObject, ASWebAuthenticationPresentationContextProvid
             UserDefaults.standard.set(registered, forKey: key)
         }
         let request = OAuthRequest(server: server, clientID: registered)
-        let callback: URL = try await withCheckedThrowingContinuation { continuation in
-            session = ASWebAuthenticationSession(url: request.authorizationURL,
-                callback: .customScheme("mattermostmac")) { url, error in
-                    if let url { continuation.resume(returning: url) }
-                    else { continuation.resume(throwing: error ?? ClientError("Browser sign-in was canceled.")) }
-                }
-            session?.presentationContextProvider = self
-            if session?.start() != true {
-                continuation.resume(throwing: ClientError("Could not open the sign-in browser."))
-            }
+        let receiver = OAuthReceiver()
+        self.receiver = receiver
+        defer { self.receiver = nil }
+        let code = try await receiver.receive(request) {
+            guard NSWorkspace.shared.open(request.authorizationURL) else { throw ClientError("Could not open the sign-in browser.") }
         }
-        defer { session = nil }
-        return try await request.exchange(request.code(from: callback), session: transport)
+        return try await request.exchange(code, session: transport)
     }
 }

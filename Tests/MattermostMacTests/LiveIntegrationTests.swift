@@ -96,4 +96,70 @@ struct LiveIntegrationTests {
         _ = try await b.deletePost(id: direct.id)
         _ = try await a.deletePost(id: sent.id)
     }
+
+    @Test func restartReconcilesCommittedSendWithoutDuplicatingText() async throws {
+        let server = try Account.normalize(required("MM_TEST_URL"))
+        try #require(["localhost", "127.0.0.1", "[::1]"].contains(server.host?.lowercased() ?? ""))
+        let channel = try required("MM_TEST_CHANNEL")
+        let token = try required("MM_TEST_TOKEN_A")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = ServerTransport.session()
+        defer { transport.invalidateAndCancel() }
+        let client = try MattermostClient(serverURL: server, token: token, urlSession: transport)
+        let me = try await client.currentUser()
+        let account = Account(server: server, userID: me.id, username: me.username)
+        let item = OutgoingPost(id: UUID().uuidString.lowercased(), channel: channel, root: nil,
+                                body: "crash-recovery-" + UUID().uuidString, files: [],
+                                previousPost: try await client.posts(channelID: channel, perPage: 1).order.first)
+        let initial = Workspace(account: account, client: client, transport: transport, token: token, storageRoot: root)
+        initial.setDraft(item.body, key: channel)
+        try initial.record(item, key: channel)
+        let sent = try await initial.postSender.create(item)
+        // Simulate process death after the server committed but before the local acknowledgement.
+        initial.stop()
+        let nextTransport = ServerTransport.session()
+        let nextClient = try MattermostClient(serverURL: server, token: token, urlSession: nextTransport)
+        let restored = Workspace(account: account, client: nextClient, transport: nextTransport, token: token, storageRoot: root)
+        defer { restored.stop() }
+        try #require(restored.outbox[channel] == item)
+        await restored.send(channel: channel, root: nil)
+        #expect(restored.outbox[channel] == nil)
+        #expect(restored.drafts[channel] == nil)
+        let posts = try await nextClient.posts(channelID: channel, perPage: 100).orderedPosts
+        #expect(posts.filter { $0.message == item.body }.map(\.id) == [sent.id])
+        _ = try await nextClient.deletePost(id: sent.id)
+    }
+
+    @Test func losingMembershipPurgesCachedPrivateHistory() async throws {
+        let server = try Account.normalize(required("MM_TEST_URL"))
+        try #require(["localhost", "127.0.0.1", "[::1]"].contains(server.host?.lowercased() ?? ""))
+        let transport = ServerTransport.session()
+        let peerTransport = ServerTransport.session()
+        defer { transport.invalidateAndCancel(); peerTransport.invalidateAndCancel() }
+        let owner = try MattermostClient(serverURL: server, token: required("MM_TEST_TOKEN_A"), urlSession: transport)
+        let token = try required("MM_TEST_TOKEN_B")
+        let peer = try MattermostClient(serverURL: server, token: token, urlSession: peerTransport)
+        let team = try #require(try await owner.channel(id: required("MM_TEST_CHANNEL")).teamId)
+        let id = String(UUID().uuidString.lowercased().prefix(12))
+        let room = try await owner.createChannel(teamID: team, name: "private-" + id, displayName: "Private " + id, type: "P")
+        let me = try await peer.currentUser()
+        _ = try await owner.addChannelMember(channelID: room.id, userID: me.id)
+        let message = try await owner.sendPost(channelID: room.id, message: "private synthetic message")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = Account(server: server, userID: me.id, username: me.username)
+        let workspace = Workspace(account: account, client: peer, transport: peerTransport, token: token, storageRoot: root)
+        defer { workspace.stop() }
+        await workspace.reloadDirectory()
+        await workspace.select(room.id)
+        try #require(workspace.cached(room.id).contains { $0.id == message.id })
+        _ = try await owner.removeChannelMember(channelID: room.id, userID: me.id)
+        await workspace.reloadDirectory()
+        #expect(workspace.channelID == nil)
+        #expect(workspace.messages.isEmpty)
+        #expect(workspace.cached(room.id).isEmpty)
+        #expect(workspace.store.load(String.self, key: "channel") == nil)
+        _ = try await owner.deleteChannel(id: room.id)
+    }
 }

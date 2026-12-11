@@ -83,6 +83,7 @@ struct LoginView: View {
     @State private var login = ""
     @State private var secret = ""
     @State private var mfa = ""
+    @State private var attempt: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -103,20 +104,22 @@ struct LoginView: View {
                 TextField("MFA code (if required)", text: $mfa)
             case .token: SecureField("Personal access token", text: $secret)
             case .browser:
-                TextField("Existing dynamic client ID (optional)", text: $login)
-                Text("Your server must allow OAuth dynamic client registration for \(OAuthRequest.callback).")
+                TextField("Public OAuth client ID (optional)", text: $login)
+                Text("Register a public OAuth client with the callback \(OAuthRequest.callback), or leave the ID empty to use dynamic registration.")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
                 Button(method == .browser ? "Continue in Browser" : "Sign In") {
-                    Task { await session.signIn(server: address, method: method, login: login, secret: secret, mfa: mfa) }
+                    attempt = Task { await session.signIn(server: address, method: method, login: login, secret: secret, mfa: mfa) }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(address.isEmpty || (method == .password && login.isEmpty) || (method != .browser && secret.isEmpty))
-                if session.busy { ProgressView().controlSize(.small) }
+                    .disabled(session.busy || address.isEmpty || (method == .password && login.isEmpty) || (method != .browser && secret.isEmpty))
+                if session.busy {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { attempt?.cancel() }
+                }
             }
         }
         .textFieldStyle(.roundedBorder).controlSize(.large).frame(width: 380).padding(36)
-        .disabled(session.busy)
         .onChange(of: method) { secret = ""; login = ""; mfa = "" }
     }
 }
