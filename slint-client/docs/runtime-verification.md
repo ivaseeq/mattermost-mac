@@ -386,7 +386,7 @@ component checks. The OS credential-store test was not run.
 | Send and draft | Fresh offline tests include a controlled accepted POST with lost response, restart, read-only checks and the preserved newer draft. Debug-enabled Slint component events exercise Check delivery and separate discard confirmation. | Not a latest macOS input/assistive-technology run. |
 | Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
 | Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
-| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | An actual desktop session with Wayland/GPU, system credential store and interaction tests remains unverified. The Linux X11 portal file chooser now has a D-Bus contract proof; a real desktop portal chooser is not yet verified. |
+| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | The packaged X11 chooser passed select and save against a real GTK desktop portal in a later isolated test (below). Wayland, GPU/hardware, native keyring, assistive technology and a normal user desktop session remain unverified. |
 | Windows | The package gate passed in Linux PowerShell against a synthetic x64 PE; see the Windows evidence below. Hosted Windows CI is configured but not observed. | Build and launch Postroom itself on Windows, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
 
 The Postroom package workflow now runs Rust formatting and the debug-enabled
@@ -570,8 +570,29 @@ Cancel. The new package passed extraction and an isolated Xvfb startup
 check. The macOS workspace also passed its 55 ordinary tests. CI runs the
 D-Bus contract before packaging; hosted CI is unobserved.
 
-These are not results from operating an actual user desktop chooser. Native
-Wayland parent export, real desktop portal UI and keyboard/AT follow-up,
-Flatpak document-portal write behavior, and Windows file dialogs are not
-verified or supported by this adapter. Linux portal failures report an
-unavailable chooser instead of silently assuming the user cancelled.
+A separate Debian 12 amd64 runtime exercised the actual packaged executable
+from `1d7edd7` (archive SHA-256
+`4b54ed1db5bea1077c2469b4e40f198d0593577ebe39b9c7a9e5b3e8eabbe732`)
+under Xvfb and Openbox. It used stock Debian XDG Desktop Portal 1.16.0-2
+and GTK backend 1.14.1-1, a private D-Bus session and the separate stock
+Mattermost test fixture. Both dialogs were modal and had the Postroom
+window's XID as their transient parent. Selecting and sending a 26-byte
+fixture file produced exactly one attachment visible from the synthetic
+peer account; the peer's API download and the file saved via the actual
+GTK dialog matched the source byte for byte. Clicking Save dialog Cancel
+returned code 1; afterwards reopening and saving to a new name worked.
+
+One observed rough edge: Escape closed the GTK Open dialog with response
+code 2. GTK 1.14.1
+[maps window dismissal to 2](https://github.com/flatpak/xdg-desktop-portal-gtk/blob/1.14.1/src/filechooser.c#L204-L230),
+which the [portal protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html#org-freedesktop-portal-request-response)
+distinguishes from explicit cancellation. Postroom did not attach anything,
+but displayed its current misleading “chooser is unavailable” message.
+A future message should say the chooser closed without a selection; it
+must not infer user cancellation or suppress other backend failures.
+
+This exercises a real GTK chooser, not a normal desktop installation or
+assistive technology run. The isolated non-Flatpak session had no FUSE
+document mount or system keyring. Wayland, Flatpak write grants, Windows
+dialogs and native AT are unverified. See the
+[reproduction steps](../e2e/README.md#linux-x11-packaged-gtk-chooser).

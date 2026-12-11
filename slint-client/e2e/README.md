@@ -418,3 +418,42 @@ local paths or Cancel through the actual D-Bus interface. It emits the
 response before its method reply to cover the subscription race. It is not a
 native chooser UX test. Native Linux file dialogs require an X11 window and
 a functioning XDG Desktop Portal FileChooser backend in the user session.
+
+### Linux X11 packaged GTK chooser
+
+Run separately from the stub test, inside a disposable Debian 12 amd64
+session with the trusted Linux archive and a fresh Mattermost fixture.
+Install `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `dbus-x11`,
+`xvfb`, `x11-utils`, `openbox`, `xdotool` and the Linux smoke test's
+runtime libraries in that guest only. Start Xvfb at 1280×900×24 and Openbox,
+then launch the extracted Postroom inside `dbus-run-session` with Xvfb's
+`DISPLAY`, a fresh HOME and XDG directories, `XDG_CURRENT_DESKTOP=GNOME`,
+`XDG_SESSION_TYPE=x11`, `GDK_BACKEND=x11` and
+`SLINT_BACKEND=winit-software`. Before starting the app, use
+`dbus-update-activation-environment` to pass DISPLAY, HOME and the XDG
+session variables to the real portal. A container can share its disposable
+Mattermost server's network namespace so `http://127.0.0.1:8065` is the
+fixture origin. Never reuse an actual account or desktop session.
+
+1. Sign into the throwaway account and open **Off-Topic**. Create a harmless
+   file in the test HOME. Open **Attach file**. Using `xprop`, confirm
+   `WM_TRANSIENT_FOR` is Postroom's XID and `_NET_WM_STATE` contains
+   `_NET_WM_STATE_MODAL`.
+2. Use Ctrl+L and enter the fixture file's absolute path; click **Select** if
+   the typed path is still awaiting confirmation. Verify the attachment chip
+   and send the post. From the distinct peer account, verify exactly one
+   file ID in that channel and compare `GET /api/v4/files/{id}` to the
+   original bytes.
+3. Click **Save file** and **Cancel**, then reopen. In the private D-Bus
+   session, the cancellation must be a `Response` code 1 and no save should
+   occur. Choose the HOME location in the GTK sidebar, type a different
+   basename and click **Save**. Use `cmp` to verify the saved file is equal
+   to the peer's download and the source. Do not save over the source.
+4. Check Escape separately. On Debian's GTK 1.14.1 it dismisses the dialog
+   with code 2, not explicit Cancel, and must not add an attachment. See
+   the [known feedback issue](../docs/runtime-verification.md#linux-x11-attachment-dialogs).
+   Shut down only the private session and disposable fixture.
+
+The archive smoke and mock portal test belong in CI. This packaged GUI
+scenario is separate: it depends on an actual desktop portal backend and
+a synthetic Mattermost server.
