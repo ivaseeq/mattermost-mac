@@ -227,3 +227,27 @@ For the access-token control, run `MM_TEST_TOKEN_ONLY=1` against the direct
 loopback fixture (no MFA relay). The driver confirms the organization-policy
 notice, uses the synthetic account's token, opens the seeded conversation,
 then signs out.
+
+## Long mixed-height conversations
+
+Set `MM_TEST_LONG_ONLY=1` while seeding and running the macOS driver. It adds
+120 synthetic top-level posts to each of two joined channels, alternating two
+test authors and cycling through short lines, wrapped paragraphs, long rich
+text, and inline formatting. No day-to-day data, media, or corporate login is
+needed. Use separate freshly seeded scenarios for each measured run.
+
+The driver times from the Accessibility click on the target room to the
+first matching visible timeline marker. The first dense room entry and eight
+subsequent alternating switches are printed separately from scroll results.
+The probe polls every 15 ms, so it measures the end-to-end user path (network
++ API + rendering + measurement overhead), not raw API time. A native
+scrollbar drag moves away from the live end, then the driver switches rooms and compares the
+vertical position of a surviving visible post. A real peer append rolls the
+60-row page; the marker must stay within 12 pt and the new post must be visible
+when the driver scrolls back to the live end.
+
+To record the known pagination boundary, add
+`MM_TEST_OBSERVE_HISTORY_LIMIT=1`. The driver verifies the server has rows
+001–121, then checks how many the current latest-page API request returns.
+This is separate from the visual scroll-anchor check. It is not a requirement
+to preserve the cap when adding pagination.

@@ -229,6 +229,43 @@ struct PostroomWindow {
         }
     }
 
+    func timelineMarkers(_ tag: String, topInset: Double = 115, bottomInset: Double = 125) -> [(String, Double)] {
+        guard let window = find({ $0.role == "AXWindow" }), let outer = frame(window) else { return [] }
+        return descendants(of: window).compactMap { item -> (String, Double)? in
+            let value: String = item.attribute(kAXValueAttribute) ?? item.attribute(kAXTitleAttribute) ?? ""
+            guard value.range(of: "^PERF " + tag + " [0-9]{3}$", options: .regularExpression) != nil,
+                  let box = frame(item), box.minY >= outer.minY + topInset, box.maxY <= outer.maxY - bottomInset else { return nil }
+            return (value, Double(box.minY - outer.minY))
+        }.sorted { $0.1 < $1.1 }
+    }
+
+    func dragTimeline(_ from: Double, _ to: Double) async throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let list = find({ item in item.role == "AXList" && (frame(item)?.width ?? 0) > 400 }),
+              let outer = frame(list) else {
+            throw E2EFailure("Could not address the foreground fixture timeline.")
+        }
+        let top = outer.minY + 4
+        let height = outer.height - 8
+        func post(_ kind: CGEventType, _ fraction: Double) throws {
+            let point = CGPoint(x: outer.maxX - 7, y: top + fraction * height)
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: kind,
+                                      mouseCursorPosition: point, mouseButton: .left) else {
+                throw E2EFailure("The fixture scrollbar did not accept pointer input.")
+            }
+            event.post(tap: .cghidEventTap)
+        }
+        try post(.mouseMoved, from)
+        try await Task.sleep(for: .milliseconds(170))
+        try post(.leftMouseDown, from)
+        for step in 1...18 {
+            try post(.leftMouseDragged, from + (to - from) * Double(step) / 18)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try post(.leftMouseUp, to)
+        try await Task.sleep(for: .milliseconds(250))
+    }
+
     func windowSize() throws -> CGSize {
         guard let window = find({ $0.role == "AXWindow" }), let box = frame(window) else {
             throw E2EFailure("The fixture window has no accessible size.")
@@ -311,11 +348,11 @@ struct PostroomWindow {
 }
 
 @MainActor
-func until<Value>(_ description: String, seconds: Int = 20, _ check: () async throws -> Value?) async throws -> Value {
+func until<Value>(_ description: String, seconds: Int = 20, pollMs: Int = 100, _ check: () async throws -> Value?) async throws -> Value {
     let deadline = ContinuousClock.now + .seconds(seconds)
     repeat {
         if let match = try await check() { return match }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(pollMs))
     } while ContinuousClock.now < deadline
     throw E2EFailure("Timed out waiting for \(description).")
 }
@@ -349,13 +386,17 @@ struct Peer {
     struct Unread: Decodable { let msg_count: Int }
     struct ThreadUnread: Decodable { let unread_replies: Int }
 
-    func posts(in channel: String) async throws -> [Post] {
-        let data = try await request("channels/\(channel)/posts?per_page=40")
+    func posts(in channel: String, perPage: Int = 40) async throws -> [Post] {
+        let data = try await request("channels/\(channel)/posts?per_page=\(perPage)")
         return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
     }
 
     func reply(to root: String, in channel: String, text: String) async throws {
         _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
+    }
+
+    func send(in channel: String, text: String) async throws {
+        _ = try await request("posts", ["channel_id": channel, "message": text])
     }
 
     func delete(_ id: String) async throws {
@@ -434,6 +475,7 @@ struct MacOSE2E {
         guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
             throw E2EFailure("Expected an unmodified fixture scenario.")
         }
+        let perf = environment["MM_TEST_LONG_ONLY"] == "1"
         let mfa = environment["MM_TEST_MFA_ONLY"] == "1"
         let tokenOnly = environment["MM_TEST_TOKEN_ONLY"] == "1"
         let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
@@ -462,7 +504,7 @@ struct MacOSE2E {
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
-        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly)
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly || perf || environment["MM_TEST_CORE_ONLY"] == "1")
         let isInstallTest = ["seed", "upgrade", "rollback"].contains(installPhase ?? "")
             && bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]install-smoke-[a-zA-Z0-9]+$", options: .regularExpression) != nil
             && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-install[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
@@ -589,6 +631,93 @@ struct MacOSE2E {
             return
         }
 
+
+        if perf {
+            let previousPointer = CGEvent(source: nil)?.location
+            defer { if let previousPointer { CGWarpMouseCursorPosition(previousPointer) } }
+            do {
+                func switchTo(_ room: String, tag: String) async throws -> Int64 {
+                    try await ui.fill(search, room)
+                    let row = try await ui.roomAction(room)
+                    let sample = ContinuousClock.now
+                    try ui.click(row)
+                    _ = try await until("visible timeline of " + tag, pollMs: 15) {
+                        ui.timelineMarkers(tag).isEmpty ? nil : true
+                    }
+                    return milliseconds(since: sample)
+                }
+                let first = try await switchTo(scenario.channel, tag: "COAST")
+                var switches = [first]
+                for _ in 0..<4 {
+                    switches.append(try await switchTo(scenario.alternate, tag: "DESIGN"))
+                    switches.append(try await switchTo(scenario.channel, tag: "COAST"))
+                }
+                FileHandle.standardOutput.write(Data("Switch to visible timeline ms \(switches)\n".utf8))
+                try await Task.sleep(for: .milliseconds(350))
+                let bottom = ui.timelineMarkers("COAST").first?.0
+                var before = [(String, Double)]()
+                for _ in 0..<3 {
+                    try await ui.dragTimeline(0.87, 0.56)
+                    let markers = ui.timelineMarkers("COAST")
+                    if let first = markers.first, first.0 != bottom {
+                        before = markers
+                        break
+                    }
+                }
+                guard !before.isEmpty else { throw E2EFailure("The scrollbar did not reveal older posts.") }
+                try await Task.sleep(for: .milliseconds(200))
+                _ = try await switchTo(scenario.alternate, tag: "DESIGN")
+                _ = try await switchTo(scenario.channel, tag: "COAST")
+                try await Task.sleep(for: .milliseconds(430))
+                let back = ui.timelineMarkers("COAST")
+                FileHandle.standardOutput.write(Data("Reading markers before and after switch: \(before.map(\.0)) → \(back.map(\.0))\n".utf8))
+                guard let same = before.first,
+                      let restored = back.first(where: { $0.0 == same.0 }) else {
+                    throw E2EFailure("No previously visible post survived the switch back.")
+                }
+                let drift = abs(restored.1 - same.1)
+                FileHandle.standardOutput.write(Data("Switch-back anchor drift \(Int(drift)) pt\n".utf8))
+                let live = "PERF COAST 121"
+                try await peer.send(in: scenario.channelID, text: live)
+                try await Task.sleep(for: .milliseconds(1600))
+                let after = ui.timelineMarkers("COAST")
+                guard let surviving = after.first(where: { $0.0 == same.0 }) else {
+                    throw E2EFailure("New post unexpectedly displaced the reading marker.")
+                }
+                let liveDrift = abs(surviving.1 - restored.1)
+                FileHandle.standardOutput.write(Data("Rolling-page live anchor drift \(Int(liveDrift)) pt\n".utf8))
+                guard drift <= 12, liveDrift <= 12 else {
+                    throw E2EFailure("Reading anchor moved more than 12 points.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                for _ in 0..<4 {
+                    if ui.find({ $0.displays(live) }) != nil { break }
+                    try await ui.dragTimeline(0.05, 0.98)
+                }
+                _ = try await until("live post received in the UI at the tail", seconds: 8) {
+                    ui.find({ $0.displays(live) }) != nil ? true : nil
+                }
+                if environment["MM_TEST_OBSERVE_HISTORY_LIMIT"] == "1" {
+                    let stored = try await peer.posts(in: scenario.channelID, perPage: 130)
+                    let peerCount = stored.filter { $0.message.hasPrefix("PERF COAST ") }.count
+                    guard peerCount == 121, stored.contains(where: { $0.message.hasPrefix("PERF COAST 001") }) else {
+                        throw E2EFailure("The server fixture is missing its deterministic history.")
+                    }
+                    let latestPage = try await peer.posts(in: scenario.channelID, perPage: 60)
+                    guard latestPage.count == 60,
+                          latestPage.allSatisfy({ !$0.message.hasPrefix("PERF COAST 001") }) else {
+                        throw E2EFailure("The pinned API did not enforce the observed latest-page boundary.")
+                    }
+                    FileHandle.standardOutput.write(Data("Confirmed latest-page API: 60 of 121 seeded messages; scroll pagination is separate.\n".utf8))
+                }
+
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
+            return
+        }
 
         if mfa {
             try await ui.fill(search, scenario.search)
