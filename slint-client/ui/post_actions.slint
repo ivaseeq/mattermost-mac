@@ -11,6 +11,7 @@ export struct ActionRow {
 export global PostActions {
     in-out property <bool> visible;
     in-out property <bool> saved-mode;
+    in-out property <bool> mentions-mode;
     in-out property <bool> busy;
     in-out property <bool> saving;
     in-out property <bool> has-more;
@@ -21,6 +22,7 @@ export global PostActions {
     in-out property <[ActionRow]> rows;
     callback show-search();
     callback show-saved();
+    callback show-mentions();
     callback close();
     callback membership-changed();
     callback submit-search(string);
@@ -43,7 +45,7 @@ export component PostActionsPane inherits Rectangle {
             alignment: space-between;
             spacing: 8px;
             Text {
-                text: PostActions.saved-mode ? "Saved messages" : "Search messages";
+                text: PostActions.saved-mode ? "Saved messages" : PostActions.mentions-mode ? "Recent mentions" : "Search messages";
                 color: #24342b;
                 font-weight: 700;
                 font-size: 18px;
@@ -53,12 +55,12 @@ export component PostActionsPane inherits Rectangle {
                 text: "Close";
                 accessible-label: "Close message panel";
                 init => {
-                    if PostActions.saved-mode { self.focus(); }
+                    if PostActions.saved-mode || PostActions.mentions-mode { self.focus(); }
                 }
                 clicked => { PostActions.close(); }
             }
         }
-        if !PostActions.saved-mode : HorizontalBox {
+        if !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
             spacing: 8px;
             LineEdit {
@@ -86,11 +88,11 @@ export component PostActionsPane inherits Rectangle {
             color: #405049;
         }
         if PostActions.busy : Text {
-            text: PostActions.saved-mode ? "Loading saved messages…" : "Searching…";
+            text: PostActions.saved-mode ? "Loading saved messages…" : PostActions.mentions-mode ? "Looking up mentions…" : "Searching…";
             color: #405049;
         }
         if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0 && PostActions.error-text == "" : Text {
-            text: PostActions.saved-mode ? "No saved messages." : "No matching messages.";
+            text: PostActions.saved-mode ? "No saved messages." : PostActions.mentions-mode ? "No matching mentions." : "No matching messages.";
             color: #405049;
         }
         ListView {

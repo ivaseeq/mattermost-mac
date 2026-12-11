@@ -245,6 +245,14 @@ export component Postroom inherits Window {
                                     PostActions.show-search();
                                 }
                             }
+                            mentions-button := ActionButton {
+                                text: root.compact ? "@" : "Mentions";
+                                a11y-label: "Recent mentions";
+                                clicked => {
+                                    root.action-focus = "mentions";
+                                    PostActions.show-mentions();
+                                }
+                            }
                             saved-button := ActionButton {
                                 text: "Saved";
                                 a11y-label: "Saved messages";
@@ -536,6 +544,7 @@ export component Postroom inherits Window {
         if !root.action-visible {
             if root.action-focus == "search" { search-button.take-focus(); }
             else if root.action-focus == "saved" { saved-button.take-focus(); }
+            else if root.action-focus == "mentions" { mentions-button.take-focus(); }
         }
     }
 }

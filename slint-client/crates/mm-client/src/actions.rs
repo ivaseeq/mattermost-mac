@@ -11,6 +11,50 @@ const PAGE_SIZE: usize = 40;
 const CONTEXT_SIZE: &str = "30";
 const FLAGGED_POST: &str = "flagged_post";
 
+#[derive(Deserialize)]
+struct MentionProfile {
+    id: String,
+    username: String,
+    #[serde(default)]
+    first_name: String,
+    #[serde(default)]
+    notify_props: std::collections::HashMap<String, String>,
+}
+
+impl MentionProfile {
+    fn search_terms(&self) -> String {
+        let direct = format!("@{}", self.username);
+        let mut seen = HashSet::new();
+        self.notify_props
+            .get("mention_keys")
+            .into_iter()
+            .flat_map(|keys| keys.split(','))
+            .chain(
+                self.notify_props
+                    .get("first_name")
+                    .filter(|value| *value == "true")
+                    .map(|_| self.first_name.as_str()),
+            )
+            .chain(std::iter::once(direct.as_str()))
+            .map(str::trim)
+            // Quote literal keys; omit malformed keys rather than translating
+            // them into Mattermost search syntax. Exclude broadcast mentions.
+            .filter(|key| {
+                !key.is_empty()
+                    && !key.contains(['"', '\\'])
+                    && !key.chars().any(char::is_control)
+                    && !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "@all" | "@here" | "@channel"
+                    )
+                    && seen.insert(key.to_lowercase())
+            })
+            .map(|key| format!("\"{key}\""))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 #[derive(Debug)]
 pub struct ActionPage {
     pub posts: Vec<Post>,
@@ -49,13 +93,29 @@ impl Client {
         if terms.is_empty() {
             return Err(Error::InvalidInput("Enter a message search."));
         }
+        self.search_post_page(terms, page, false).await
+    }
+
+    pub async fn recent_mentions(&self, page: u32) -> Result<ActionPage> {
+        let profile: MentionProfile = self.get(&["users", "me"]).await?;
+        if profile.id != self.me().id || profile.username != self.me().username {
+            return Err(Error::InvalidResponse);
+        }
+        let terms = profile.search_terms();
+        if terms.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        self.search_post_page(&terms, page, true).await
+    }
+
+    async fn search_post_page(&self, terms: &str, page: u32, any: bool) -> Result<ActionPage> {
         let response = checked(
             self.request(Method::POST, &["posts", "search"])?
                 .json(&serde_json::json!({
                     "terms": terms,
                     "page": page,
                     "per_page": PAGE_SIZE,
-                    "is_or_search": false,
+                    "is_or_search": any,
                     "include_deleted_channels": false,
                 }))
                 .send()
@@ -230,5 +290,34 @@ impl Client {
             .map(|post| post.to_post(&profiles))
             .collect();
         Ok(ActionPage { posts, has_more })
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn quotes_configured_keys_and_excludes_broadcast_without_losing_direct_name() {
+        let profile: MentionProfile = serde_json::from_value(serde_json::json!({
+            "id": "example", "username": "a-b.c", "first_name": "Ana",
+            "notify_props": {
+                "first_name": "true",
+                "mention_keys": "@ALL, @here, @channel, Production Alert, production alert, \"last, @a-b.c"
+            }
+        })).unwrap();
+        assert_eq!(
+            profile.search_terms(),
+            r#""Production Alert" "@a-b.c" "Ana""#
+        );
+    }
+
+    #[test]
+    fn an_empty_profile_preferences_map_keeps_the_direct_key() {
+        let profile: MentionProfile = serde_json::from_value(serde_json::json!({
+            "id": "example", "username": "a-b.c"
+        }))
+        .unwrap();
+        assert_eq!(profile.search_terms(), r#""@a-b.c""#);
     }
 }

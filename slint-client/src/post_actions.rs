@@ -13,6 +13,7 @@ use crate::{ActionRow, PostActions, Postroom};
 enum Query {
     Search(String),
     Saved,
+    Mentions,
 }
 
 #[derive(Default)]
@@ -56,9 +57,11 @@ pub fn wire_actions(
     let global = window.global::<PostActions>();
     global.set_rows(ModelRc::from(actions.model.clone()));
     let handler = actions.clone();
-    global.on_show_search(move || handler.show(false));
+    global.on_show_search(move || handler.show(None));
     let handler = actions.clone();
-    global.on_show_saved(move || handler.show(true));
+    global.on_show_saved(move || handler.show(Some(Query::Saved)));
+    let handler = actions.clone();
+    global.on_show_mentions(move || handler.show(Some(Query::Mentions)));
     let handler = actions.clone();
     global.on_close(move || handler.close());
     let handler = actions.clone();
@@ -169,17 +172,18 @@ impl Actions {
         }
     }
 
-    fn show(self: &Rc<Self>, saved: bool) {
+    fn show(self: &Rc<Self>, query: Option<Query>) {
         let Some(_) = self.session() else { return };
         self.close();
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let global = window.global::<PostActions>();
-        global.set_saved_mode(saved);
+        global.set_saved_mode(matches!(query, Some(Query::Saved)));
+        global.set_mentions_mode(matches!(query, Some(Query::Mentions)));
         global.set_visible(true);
-        if saved {
-            self.fetch(Query::Saved, 0);
+        if let Some(query) = query {
+            self.fetch(query, 0);
         }
     }
 
@@ -188,7 +192,7 @@ impl Actions {
             return;
         };
         let global = window.global::<PostActions>();
-        if global.get_saved_mode() || !global.get_visible() {
+        if global.get_saved_mode() || global.get_mentions_mode() || !global.get_visible() {
             return;
         }
         {
@@ -244,6 +248,11 @@ impl Actions {
                     (page, saved.ok())
                 }
                 Query::Saved => (client.saved_posts(page).await, None),
+                Query::Mentions => {
+                    let (page, saved) =
+                        tokio::join!(client.recent_mentions(page), client.saved_post_ids());
+                    (page, saved.ok())
+                }
             }
         });
         self.state.borrow_mut().read = Some(task.abort_handle());

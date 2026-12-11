@@ -109,6 +109,28 @@ struct PostroomWindow {
         throw E2EFailure("The sent message has no unambiguous accessible thread action.")
     }
 
+    func openOriginalAction(for message: String) async throws -> AXUIElement {
+        let body = try await wait("the synthetic mention result") { $0.displays(message) }
+        var cursor: AXUIElement? = body
+        for _ in 0..<6 {
+            guard let row = cursor else { break }
+            let hits = descendants(of: row).filter { $0.named(["Open original"]) && self.isAction($0) }
+            if hits.count == 1, let action = hits.first { return action }
+            if hits.count > 1 { break }
+            cursor = row.attribute(kAXParentAttribute)
+        }
+        if let bodyBox = frame(body) {
+            let below = descendants(of: application).compactMap { action -> (AXUIElement, CGFloat)? in
+                guard action.named(["Open original"]), isAction(action), let box = frame(action),
+                      box.maxX >= bodyBox.minX, box.minX <= bodyBox.maxX,
+                      (0...75).contains(box.midY - bodyBox.midY) else { return nil }
+                return (action, box.midY - bodyBox.midY)
+            }.sorted { $0.1 < $1.1 }
+            if let first = below.first, below.count == 1 || first.1 < below[1].1 { return first.0 }
+        }
+        throw E2EFailure("The mention result has no unambiguous Open original action.")
+    }
+
     private func descendants(of item: AXUIElement) -> [AXUIElement] {
         var result: [AXUIElement] = []
         var pending = [item]
@@ -401,9 +423,10 @@ struct MacOSE2E {
         let loginToSearchMs = milliseconds(since: loginStarted)
 
         let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
-        if !footprintOnly { _ = try await ui.roomAction(scenario.alternate) }
+        let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
-        if !footprintOnly {
+        if !footprintOnly && !mentionsOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {
                 ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
             }
@@ -423,6 +446,21 @@ struct MacOSE2E {
             try ui.sampleFootprint(script: script, report: report)
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("window: \(geometry.width) × \(geometry.height) pt")
+            return
+        }
+        if mentionsOnly {
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic mention root is missing.") }
+            let mention = "@\(try required("MM_TEST_USER_A")) \(scenario.reply)"
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: mention)
+            try ui.click(await ui.action(["Recent mentions"]))
+            try ui.click(await ui.openOriginalAction(for: mention))
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("the exact mention in its native thread") { $0.displays(mention) }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Native mention result opened the exact reply from the other channel; signed out.")
             return
         }
         let composer = try await ui.input(composerNames)

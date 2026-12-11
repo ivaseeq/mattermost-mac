@@ -260,3 +260,66 @@ async fn search_saved_and_open_original_respect_membership() {
         std::panic::resume_unwind(failure);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires two ordinary accounts on the disposable loopback fixture"]
+async fn recent_mentions_find_reply_and_open_original_without_broadcast_matches() {
+    let env = |name: &str| std::env::var(name).unwrap();
+    let base = Url::parse(&env("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    let a = Client::resume(base.as_str(), &env("MM_TEST_TOKEN_A"))
+        .await
+        .unwrap();
+    let b = Client::resume(base.as_str(), &env("MM_TEST_TOKEN_B"))
+        .await
+        .unwrap();
+    assert_ne!(a.me().id, b.me().id);
+    let channel = env("MM_TEST_CHANNEL");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = b
+        .send(
+            &channel,
+            None,
+            &format!("Synthetic root {nonce}"),
+            &format!("mention-root-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let reply = b
+        .send(
+            &channel,
+            Some(&root.id),
+            &format!("@{} synthetic reply {nonce}", a.me().username),
+            &format!("mention-reply-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let broadcast = b
+        .send(
+            &channel,
+            None,
+            &format!("@channel synthetic broadcast {nonce}"),
+            &format!("mention-broadcast-{nonce}"),
+        )
+        .await
+        .unwrap();
+
+    let page = a.recent_mentions(0).await.unwrap();
+    assert!(page.posts.iter().any(|post| post.id == reply.id));
+    assert!(
+        !page
+            .posts
+            .iter()
+            .any(|post| post.id == root.id || post.id == broadcast.id)
+    );
+    let original = a.open_original(&reply.id).await.unwrap();
+    assert_eq!(original.post.id, reply.id);
+    assert_eq!(original.post.root_id, root.id);
+    assert!(original.thread.iter().any(|post| post.id == reply.id));
+}

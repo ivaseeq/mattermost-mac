@@ -32,6 +32,12 @@ Postroom archive SHA-256: `18f15b859db7cc969fe34ea2d1d9c62e8641d9119de5ddd11a8d5
 - A file-only post and a reply with an attachment were sent using ordinary accounts. The receiving member downloaded the bytes. The native Mac file chooser requires its own UI interaction check. [Files](../crates/mm-client/tests/files.rs)
 - The reactions check exercised adding and removing the acting user's reaction while preserving the other user's entry. [Reactions](../crates/mm-client/tests/reactions.rs)
 
+## Recent mentions
+
+The native Mentions pane searches all teams using the signed-in user's direct username key and applicable notification keywords. It quotes literal terms, excludes the broadcast keys, and routes results through the existing membership-checked **Open original** flow. This follows the pinned [Mattermost 12.0.1 mention lookup](https://github.com/mattermost/mattermost/blob/987e57120dca630dadbcd2638064ab66a02bb81e/webapp/channels/src/actions/views/rhs.ts#L209-L235) and [mention key selection](https://github.com/mattermost/mattermost/blob/987e57120dca630dadbcd2638064ab66a02bb81e/webapp/channels/src/packages/mattermost-redux/src/selectors/entities/users.ts#L203-L236); results still depend on the server search backend and are not unread receipts or OS notifications.
+
+On the disposable 12.0.1 fixture, the backend test found a direct mention in a reply, skipped a neutral post and a broadcast-only post, and reopened the correct root and reply. The packaged Apple Silicon smoke clicked **Recent mentions**, then **Open original**; the reply from another channel appeared in the native thread, and sign-out cleared the test credential. Custom keys with punctuation, multiword keys, optional first-name keys and broadcast exclusion are covered at the query-construction level; enterprise index, group mentions, unread-only behavior and large result sets have not been verified.
+
 ## Reading position and compact window
 
 A separate 58-row test ran the compiled Slint components with the software renderer. It scrolled away from the latest post, verified that the channel stopped qualifying for a read receipt, prepended five rows and recovered the original visible post. Switching rooms and returning restored the same identity and offset. On a narrow window the test clicked Reply, escaped from the reply editor and used Return to reopen the same thread. These are component interaction tests with synthetic state.

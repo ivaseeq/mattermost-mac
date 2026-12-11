@@ -81,3 +81,12 @@ Launch one of the two test apps at a time, alternate clients, and repeat:
    show the same channel and window size. Foreground, idle process-tree
    physical footprint is not RSS, CPU, input latency, or a guarantee on other
    workloads.
+
+## Mentions in another conversation
+
+Seed a fresh scenario, then set `MM_TEST_MENTIONS_ONLY=1` and run the macOS driver.
+The synthetic peer mentions the signed-in account in a reply in the other
+channel. The driver opens **Recent mentions**, then **Open original** on the
+matching result. The exact reply must appear in the native thread before the
+driver captures the screenshot and verifies sign-out. The ordinary scenario
+fixture and cleanup requirements apply.
