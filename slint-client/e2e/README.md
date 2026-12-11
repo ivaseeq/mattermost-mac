@@ -349,3 +349,29 @@ expired receiver state and callback reuse. The authorization code succeeds
 once with S256, and its access token is verified against the expected
 synthetic user's `/users/me`. The expired receiver case does not simulate the
 server's authorization-code clock.
+
+## Linux x86-64 packaged startup
+
+On an isolated Debian 12 x86-64 builder with Rust 1.99.1, install `file`,
+`libfontconfig1-dev`, `libxkbcommon-dev`, and `libwayland-dev`, then run from
+the repository root:
+
+```sh
+(cd slint-client && cargo test --release --locked --workspace && cargo build --release --locked --offline --bin postroom)
+slint-client/scripts/package-linux slint-client/target/release/postroom
+```
+
+To test the emitted **trusted build artifact**, use a separate Debian 12
+runtime with the X11 libraries and fonts. The CI workflow lists the exact
+Debian packages. With `xvfb`, `xauth` and `x11-utils` installed:
+
+```sh
+slint-client/scripts/smoke-linux slint-client/dist/Postroom-*-linux-amd64.tar.gz
+```
+
+This checks the checksum, executable and its link dependencies, then starts
+the extracted package using a software renderer, temporary HOME/XDG
+directories and a disposable X server. Success means a visible X11 window
+under that fixture. This is not an installer, a Wayland or GPU test, or a
+test of login, keyrings, native attachment dialogs or real desktop sessions.
+Do not use it to execute archives from an untrusted source.

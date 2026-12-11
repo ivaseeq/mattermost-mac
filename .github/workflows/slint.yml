@@ -76,3 +76,42 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+
+  package-linux:
+    name: Linux x86-64 portable archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      # Compile against Debian 12 glibc, not the newer runner's libc.
+      image: rust:1.99.1-bookworm@sha256:4715c3ad743951a3cea90e8b432f2a17e0ef5f3f3c3abf75108879e783b396f0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Debian build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends file libfontconfig1-dev libxkbcommon-dev libwayland-dev
+      - name: Test and build the Linux executable
+        working-directory: slint-client
+        run: |
+          cargo test --release --locked --workspace
+          cargo build --release --locked --offline --bin postroom
+      - name: Package and verify Linux
+        run: slint-client/scripts/package-linux slint-client/target/release/postroom
+      - name: Verify extracted app starts on temporary X11
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get install -y --no-install-recommends xvfb x11-utils xauth fonts-dejavu-core libfontconfig1 libx11-6 libx11-xcb1 libxi6 libxcursor1 libxkbcommon-x11-0 libegl1 libgl1
+          slint-client/scripts/smoke-linux slint-client/dist/Postroom-*-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Postroom-linux-amd64
+          path: slint-client/dist/Postroom-*-linux-amd64.tar.gz*
+          if-no-files-found: error

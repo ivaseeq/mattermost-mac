@@ -8,7 +8,7 @@ The preview shows the actual Slint components rendered with synthetic conversati
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
-The strongest locally verified target is Apple Silicon macOS. The source includes Windows and Linux packaging, but a package build is not a desktop acceptance pass. See [current readiness and limits](slint-client/docs/runtime-verification.md#latest-integrated-readiness) and the separately dated macOS scenarios.
+The strongest locally verified target is Apple Silicon macOS. The Linux x86-64 archive also passes a clean Debian X11 startup check; this is narrower than full desktop acceptance. A current Windows runtime has not been verified. See [current readiness and limits](slint-client/docs/runtime-verification.md#latest-integrated-readiness) and the separately dated macOS scenarios.
 
 ## Development
 

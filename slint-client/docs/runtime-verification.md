@@ -386,7 +386,8 @@ component checks. The OS credential-store test was not run.
 | Send and draft | Fresh offline tests include a controlled accepted POST with lost response, restart, read-only checks and the preserved newer draft. Debug-enabled Slint component events exercise Check delivery and separate discard confirmation. | Not a latest macOS input/assistive-technology run. |
 | Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
 | Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
-| Windows and Linux | Windows package CI is configured, not freshly observed for this tree. Linux x86-64 package verification shown above belongs to an earlier revision. | Run the latest binaries on their own platforms with system credential stores. File chooser/Save dialogs in the current source are macOS-only, so a build alone would not provide attachment parity on either platform. |
+| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | An actual desktop session with Wayland/GPU, system credential store and interaction tests remains unverified. The native file chooser/Save dialogs are macOS-only. |
+| Windows | Windows package CI is configured, not freshly observed for this tree. | Build and launch on a Windows profile, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
 
 The Postroom package workflow now runs Rust formatting and the debug-enabled
 headless component checks on the macOS runner, after building the ordinary
@@ -459,3 +460,32 @@ No fixed-port fallback, auto-registration, shared scheme takeover, or
 Postroom authentication code was added. A production path needs a verified
 upstream redirect policy or a separately approved and verified callback
 design for the target deployment.
+
+
+### Current Linux x86-64 archive and X11 startup
+
+A clean export of `4fdb63b` was built with Rust 1.99.1
+(`x86_64-unknown-linux-gnu`) in a three-CPU, 5 GiB Debian 12 (Bookworm)
+Linux/amd64 container on an Apple Silicon host. The locked workspace suite
+passed 53 tests; 12 fixture/credential/debug tests were not selected.
+The separate locked/offline release build packaged a genuine x86-64 Linux
+ELF. Archive SHA-256, extracted arch/runtime links and distributed licenses
+passed the Linux packaging script. Tested libc was glibc 2.36; this does not
+establish compatibility with earlier distributions. Rust's
+[Tier 1 target baseline](https://doc.rust-lang.org/rustc/platform-support.html)
+is not this application's package compatibility promise.
+
+A separate Debian 12 slim Linux/amd64 runtime, with no network, read-only
+root, dropped capabilities and fresh temporary HOME/XDG directories, verified
+the hash and opened the extracted app in Xvfb. X11 reported the named
+`Postroom` window as `IsViewable`; a corrupted input was rejected before
+extraction. This follows the [Slint Winit documentation](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/)
+for X11 runtime libraries and explicitly uses the software renderer for the
+fixture. It does not test GPU, Wayland, bare-metal Linux, real authentication,
+keyring access, native attachment chooser/Save or system accessibility.
+
+The [package workflow](../../.github/workflows/slint.yml) now includes a
+Linux x86-64 job with the tested Debian builder, the locked suite,
+archive verification and [extracted X11 smoke](../e2e/README.md#linux-x86-64-packaged-startup)
+before upload. The workflow passed local actionlint; no hosted job or release
+has been triggered. Windows evidence is unchanged.
