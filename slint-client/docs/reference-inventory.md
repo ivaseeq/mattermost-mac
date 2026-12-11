@@ -75,3 +75,34 @@ These expectations come from the official Desktop app and its versioned tests. T
 2. Add purpose-built positive fixtures for enabled Calls, configured Playbooks, webhook delivery, identity providers, moderation/reviewers, ABAC and federation. Each conditional feature needs an enabled and denied or absent scenario with applicable role and license. Keep a separate fixture for version-dependent custom build flags. Use synthetic endpoint destinations and independent server receipts for side effects.
 3. For every case record the client artifact SHA and OS, server hash and image, installed vs active extension versions, effective config, role, starting state, user action, visible state, server observation and clean-up. Use IDs and redacted screenshots that contain only synthetic data. Preserve a failed attempt or inconsistent reference run alongside its successful reproduction.
 4. For performance and usability comparison use the same seeded workspaces, display, hardware and operation boundaries for official Desktop and the candidate. Include a workspace with at least 200 joined channels, deep history and an active thread. Record requests per open, exact time until first usable chat and accurate badges, warm switch percentiles, input lag under live updates, process-tree or attributed footprint, and idle/soak CPU. If attribution is incomplete, report the measured lower bound and excluded helpers. Characterize long-run performance separately from functional parity.
+
+
+## What should improve for a person using each workflow
+
+Each line is a design hypothesis for a matched comparison. Run the task in both clients with the same server configuration. Record the result, actions, time and any loss of context. A hypothesis remains open until the Postroom build has both the functional result and evidence for the proposed improvement.
+
+| Baseline group | Intended improvement | Observable comparison |
+| --- | --- | --- |
+| F01 Identity | Resume in the right workspace and surface an expired session once. | Count prompts and verify the destination and unsent text after signing in again. |
+| F02 Reading | Return directly to the line being read. | Compare the resumed message ID, vertical displacement and time to continue reading. |
+| F03 Sending | Show where a reply will go and what happened to it when disconnected. | Count wrong destinations and duplicate sends; check recoverability after restart. |
+| F04 Activity | Distinguish a channel mention from an unread followed thread. | Ask which item needs attention, then check the peer and server receipts after opening it. |
+| F05 Membership | Discover, join and organize a channel without losing the current conversation. | Compare search-to-join steps and verify favorites/order in a second client. |
+| F06 Message actions | Keep reply and reaction directly accessible; give less frequent actions a keyboard-accessible menu. | React, undo only your reaction, pin and edit by mouse and keyboard; count unnecessary focus changes. |
+| F07 Retrieval | Open the precise post or reply from search, mentions, saved items and followed threads. | Retrieve an old decision, inspect context and return to the same result and query. |
+| F08 Content and files | Preview what will be sent, retain attachments with the right draft and keep chat responsive while decoding. | Send a file-only reply, change channels during upload, download and compare bytes, then read a code block at larger text size. |
+| F09 Specialized sends | Make priority, acknowledgment, scheduled delivery and reminders distinguishable in the editor. | Schedule and reschedule a post; verify timing and visibility for author and recipient. |
+| F10 Preferences | Make appearance, language and attention settings easy to find from the current workspace. | Change text size and notification preferences using the keyboard, then relaunch and verify persistence. |
+| D01 Workspaces | Show each server's identity at selection and compose time, preserving its reading state. | Switch between identically named channels on two servers, send to the intended one and return. |
+| D02 Links | Resolve a link in its owning workspace and explain any required sign-in. | Cold-open a thread permalink, authenticate and check the selected reply. |
+| D03 Notifications | Take the user to the event and keep badges consistent with what they read. | Click an incoming DM or thread alert while another workspace is active; compare destination and badge changes. |
+| D04 Navigation | Close the closest overlay first and restore keyboard focus through nested views. | Open a thread and search, step back twice, and locate the original post without touching the pointer. |
+| D05 Files and settings | Give transfers visible progress, destination and recovery. | Cancel a download, retry it, locate the file in Finder and compare its bytes. |
+| D06 Installation | Surface a usable recovery action when install, identity or trust checks fail. | Install an artifact in a clean profile and recover from a failed connection using redacted diagnostics. |
+| E01 Capability discovery | Explain unavailable and role-limited functions in the workspace where they occur. | Switch between enabled and disabled fixtures with two roles; count failed attempts and misleading controls. |
+| E02 Custom UI | Keep plugin tasks reachable with an explicit destination and a predictable return. | Complete an action and a modal from a post, then return to its original thread and draft. |
+| E03 Calls and products | Preserve conversation context through join, leave or permission denial. | Use two participants on a Calls-enabled fixture; separately run one Playbooks task, test denial and count context switches. |
+| E04 Commands and bots | Indicate command destination and ephemeral results in context. | Execute a configured command, handle its dialog, and compare exactly what the invoking user and peer see. |
+| E05 Moderation | Surface privileged actions to the right role with a clear confirmation and outcome. | Approve or reject an item with a reviewer account, then repeat as an ordinary account and verify visibility. |
+| E06 Enterprise identity | Bring the person back to the requested content after SSO and clearly handle denied access. | Open a restricted permalink, complete an IdP round trip, and test allowed, denied and expired roles. |
+| E07 Federation and retention | Make delivery state, workspace boundaries and removed content understandable. | Follow a shared-channel post across two participating servers, expire or remove it, and verify both views and local cache behavior. |
