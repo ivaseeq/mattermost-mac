@@ -387,7 +387,7 @@ component checks. The OS credential-store test was not run.
 | Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
 | Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
 | Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | An actual desktop session with Wayland/GPU, system credential store and interaction tests remains unverified. The native file chooser/Save dialogs are macOS-only. |
-| Windows | Windows package CI is configured, not freshly observed for this tree. | Build and launch on a Windows profile, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
+| Windows | The package gate passed in Linux PowerShell against a synthetic x64 PE; see the Windows evidence below. Hosted Windows CI is configured but not observed. | Build and launch Postroom itself on Windows, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
 
 The Postroom package workflow now runs Rust formatting and the debug-enabled
 headless component checks on the macOS runner, after building the ordinary
@@ -489,3 +489,34 @@ Linux x86-64 job with the tested Debian builder, the locked suite,
 archive verification and [extracted X11 smoke](../e2e/README.md#linux-x86-64-packaged-startup)
 before upload. The workflow passed local actionlint; no hosted job or release
 has been triggered. Windows evidence is unchanged.
+
+### Windows x64 archive gate (PowerShell exercised, native runtime pending)
+
+The [Windows runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+lists `windows-2025` as x64. Its
+[image inventory](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)
+includes Visual Studio C++ components and Windows SDKs. Rust's
+[`x86_64-pc-windows-msvc` target](https://doc.rust-lang.org/stable/rustc/platform-support/windows-msvc.html)
+uses the MSVC toolchain; [Slint Winit](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit.md)
+supports Windows. These are prerequisites, not evidence that this revision
+built or ran on Windows.
+
+The strengthened verification ran in the existing isolated Linux/amd64
+PowerShell 7.4.6 container with networking disabled. It used actual Cargo
+1.99.1 metadata and a small, real x64 GUI [PE32+](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) control binary made with clang
+and the existing Rust LLD linker, **not a Windows build of Postroom**. The
+packager/verifier accepted the Cargo-versioned archive, found exactly the
+expected Postroom root and three payload files, recomputed SHA-256 and
+matched both licenses and the executable to their original bytes.
+`Expand-Archive` independently confirmed the root and files. The gate
+rejected wrong version, bad checksum, nested root, extra payload,
+substituted executable or license (even with a recomputed checksum), wrong PE
+machine and truncated PE. Scoped cleanup now also removes the hidden
+staging folder under Unix PowerShell; no staged files remained after the
+positive or rejected package runs.
+
+The existing Windows CI job now runs this validation as part of packaging
+before artifact upload. A hosted run and the exact native Windows x64
+build, launch, GUI/credential store and distribution trust checks remain
+unobserved. No Windows VM or compatibility layer was installed, no synthetic
+PE was executed, and the product executable was not changed.

@@ -375,3 +375,29 @@ directories and a disposable X server. Success means a visible X11 window
 under that fixture. This is not an installer, a Wayland or GPU test, or a
 test of login, keyrings, native attachment dialogs or real desktop sessions.
 Do not use it to execute archives from an untrusted source.
+
+## Windows x64 portable archive verification
+
+Use the `windows-2025` x64 runner (or a Windows x64 workstation with the MSVC
+C++ build tools and Windows SDK), Rust 1.99.1 and PowerShell 7. From the root:
+
+```powershell
+Push-Location slint-client
+cargo test --workspace --release --locked
+cargo build --release --locked --bin postroom
+Pop-Location
+./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
+```
+
+The packager calls the same independently invokable validator before moving
+the staged archive into `dist`. With access to the matching release binary
+and source licenses:
+
+```powershell
+./slint-client/scripts/verify-windows.ps1 `
+    -Archive slint-client/dist/Postroom-0.3.0-alpha.1-windows-x64.zip `
+    -Binary slint-client/target/release/postroom.exe -Version 0.3.0-alpha.1
+```
+
+This is a file-format and provenance check for the known build output, not
+Authenticode, SmartScreen, installation or GUI launch verification.
