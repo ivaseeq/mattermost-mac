@@ -115,7 +115,7 @@ struct NativeWindowTests {
         first.routingNotification = false
         let sheet = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 120),
                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.beginSheet(sheet)
+        window.beginSheet(sheet, completionHandler: nil)
         #expect(window.attachedSheet === sheet)
         #expect(!first.conversationIsVisible)
         window.endSheet(sheet)
