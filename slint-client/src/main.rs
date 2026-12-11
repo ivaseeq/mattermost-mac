@@ -383,16 +383,25 @@ fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer
             *visible = None;
             return;
         }
+        let Some(latest) = state.view.posts.last().map(|post| &post.id) else {
+            *visible = None;
+            return;
+        };
         let now = Instant::now();
         let selection = &state.view.selection;
         match visible.as_mut() {
-            Some(sample) if sample.epoch == state.view.epoch && &sample.selection == selection => {
+            Some(sample)
+                if sample.epoch == state.view.epoch
+                    && &sample.selection == selection
+                    && &sample.latest_post == latest =>
+            {
                 sample.sampled = now
             }
             _ => {
                 *visible = Some(VisibleRoom {
                     epoch: state.view.epoch,
                     selection: selection.clone(),
+                    latest_post: latest.clone(),
                     since: now,
                     sampled: now,
                 })

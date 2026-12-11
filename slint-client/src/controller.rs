@@ -39,16 +39,18 @@ pub(crate) type Visibility = Arc<Mutex<Option<VisibleRoom>>>;
 pub(crate) struct VisibleRoom {
     pub epoch: u64,
     pub selection: Selection,
+    pub latest_post: String,
     pub since: Instant,
     pub sampled: Instant,
 }
 
 impl VisibleRoom {
-    fn ready(&self, epoch: u64, selection: &Selection, now: Instant) -> bool {
+    fn ready(&self, epoch: u64, selection: &Selection, latest_post: &str, now: Instant) -> bool {
         self.epoch == epoch
             && &self.selection == selection
-            && now.duration_since(self.since) >= READ_DWELL
-            && now.duration_since(self.sampled) <= VISIBILITY_FRESHNESS
+            && self.latest_post == latest_post
+            && now.saturating_duration_since(self.since) >= READ_DWELL
+            && now.saturating_duration_since(self.sampled) <= VISIBILITY_FRESHNESS
     }
 }
 
@@ -137,11 +139,17 @@ struct Directory {
 enum Job {
     Auth(u64, Result<Client>, bool),
     Directory(u64, u64, Result<Directory>),
-    View(u64, Selection, Result<Vec<Post>>, Option<Result<Vec<Post>>>),
+    View(
+        u64,
+        u64,
+        Selection,
+        Result<Vec<Post>>,
+        Option<Result<Vec<Post>>>,
+    ),
     Read(u64, Selection, Result<()>),
     Original(u64, u64, Result<Box<(Directory, OpenOriginal)>>),
     Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
-    Download(u64, std::result::Result<(), FileError>),
+    Download(u64, u64, Selection, std::result::Result<(), FileError>),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
 }
 
@@ -183,6 +191,7 @@ struct Controller {
     error: String,
     read_error: String,
     storage_error: String,
+    delivery_errors: HashMap<Destination, String>,
 }
 
 impl Default for Controller {
@@ -225,6 +234,7 @@ impl Default for Controller {
             error: String::new(),
             read_error: String::new(),
             storage_error: String::new(),
+            delivery_errors: HashMap::new(),
         }
     }
 }
@@ -414,6 +424,7 @@ impl Controller {
         self.error.clear();
         self.read_error.clear();
         self.storage_error.clear();
+        self.delivery_errors.clear();
     }
 
     fn finish_sign_out(&mut self) -> bool {
@@ -510,11 +521,15 @@ impl Controller {
                     }
                 }
             }
-            Job::View(epoch, selection, posts, replies)
+            Job::View(epoch, intent, selection, posts, replies)
                 if self.current(epoch) && self.workspace.selection.matches(&selection) =>
             {
                 self.view_job = None;
-                self.install_view(selection, posts, replies);
+                if navigation_is_current(&self.navigation, intent) {
+                    self.install_view(selection, posts, replies);
+                } else {
+                    self.view_dirty = true;
+                }
             }
             Job::Read(epoch, selection, result)
                 if self.current(epoch) && self.workspace.selection.matches(&selection) =>
@@ -566,11 +581,19 @@ impl Controller {
                     Err(_) => {}
                 }
             }
-            Job::Download(epoch, result) if self.current(epoch) => match result {
-                Ok(()) => {}
-                Err(error) if error.is_unauthorized() => self.expired(),
-                Err(error) => self.error = error.to_string(),
-            },
+            Job::Download(epoch, intent, selection, result) if self.current(epoch) => {
+                match result {
+                    Ok(()) => {}
+                    Err(error) if error.is_unauthorized() => self.expired(),
+                    Err(error)
+                        if self.workspace.selection.matches(&selection)
+                            && self.navigation.load(Ordering::Acquire) == intent =>
+                    {
+                        self.error = error.to_string()
+                    }
+                    Err(_) => {}
+                }
+            }
             Job::Delivery(epoch, key, id, result, recovery) if self.current(epoch) => {
                 self.complete_delivery(key, id, result, recovery);
             }
@@ -632,7 +655,10 @@ impl Controller {
         if self.directory_job.is_none() && (self.directory_dirty || now >= self.next_directory) {
             self.refresh_directory();
         }
-        if self.view_job.is_none() && (self.view_dirty || now >= self.next_view) {
+        if self.view_job.is_none()
+            && navigation_is_current(&self.navigation, self.intent)
+            && (self.view_dirty || now >= self.next_view)
+        {
             self.refresh_view();
         }
     }
@@ -789,6 +815,7 @@ impl Controller {
         };
         let selection = self.workspace.selection.clone();
         let context = self.active_context.clone();
+        let intent = self.intent;
         let epoch = self.epoch;
         self.view_job = Some(self.jobs.spawn(async move {
             let (posts, replies) = tokio::join!(
@@ -811,7 +838,7 @@ impl Controller {
                     }
                 }
             );
-            Job::View(epoch, selection, posts, replies)
+            Job::View(epoch, intent, selection, posts, replies)
         }));
     }
 
@@ -899,6 +926,7 @@ impl Controller {
             return;
         };
         if self.active_context.is_some()
+            || !navigation_is_current(&self.navigation, self.intent)
             || self.receipt_job.is_some()
             || self.view_ready.as_ref() != Some(selection)
         {
@@ -907,8 +935,8 @@ impl Controller {
         let Some(latest) = self.workspace.posts.last().map(|post| post.id.clone()) else {
             return;
         };
-        let mark = (room.clone(), latest);
-        if self.mark_read.as_ref() == Some(&mark) || !self.is_readable(selection, now) {
+        let mark = (room.clone(), latest.clone());
+        if self.mark_read.as_ref() == Some(&mark) || !self.is_readable(selection, &latest, now) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -917,13 +945,16 @@ impl Controller {
         let selection = selection.clone();
         let epoch = self.epoch;
         let visibility = self.visibility.clone();
+        let navigation = self.navigation.clone();
+        let intent = self.intent;
         self.mark_read = Some(mark);
         self.receipt_job = Some(self.jobs.spawn(async move {
-            let ready = visibility
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|view| view.ready(epoch, &selection, Instant::now()));
+            let ready = intent == navigation.load(Ordering::Acquire)
+                && visibility
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|view| view.ready(epoch, &selection, &latest, Instant::now()));
             let result = if ready {
                 client.mark_read(&room).await
             } else {
@@ -935,12 +966,12 @@ impl Controller {
         }));
     }
 
-    fn is_readable(&self, selection: &Selection, now: Instant) -> bool {
+    fn is_readable(&self, selection: &Selection, latest: &str, now: Instant) -> bool {
         self.visibility
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|view| view.ready(self.epoch, selection, now))
+            .is_some_and(|view| view.ready(self.epoch, selection, latest, now))
     }
 
     fn open_original(&mut self, intent: u64, id: String) {
@@ -1184,6 +1215,7 @@ impl Controller {
             return;
         }
         self.error.clear();
+        self.delivery_errors.remove(&key);
         if !self.fence_drafts() {
             return;
         }
@@ -1281,12 +1313,14 @@ impl Controller {
                         if self.workspace.selection.room.as_ref() == Some(&key.room) {
                             self.view_dirty = true;
                         }
-                        self.error.clear();
+                        self.delivery_errors.remove(&key);
                         return;
                     }
                     _ => {
-                        self.error =
-                            "The post may be delivered. Couldn’t confirm the saved attempt.".into()
+                        self.delivery_errors.insert(
+                            key.clone(),
+                            "The post may be delivered. Couldn’t confirm the saved attempt.".into(),
+                        );
                     }
                 }
             }
@@ -1300,7 +1334,7 @@ impl Controller {
                     && !matches!(status(error), Some(403 | 404)) =>
             {
                 if self.remove_attempt(&key, &id) {
-                    self.error = error.to_string();
+                    self.delivery_errors.insert(key, error.to_string());
                     return;
                 }
             }
@@ -1332,7 +1366,7 @@ impl Controller {
             return;
         };
         if self.remove_attempt(&key, &id) {
-            self.error.clear();
+            self.delivery_errors.remove(&key);
         }
     }
 
@@ -1408,8 +1442,16 @@ impl Controller {
             return;
         };
         let epoch = self.epoch;
-        self.jobs
-            .spawn(async move { Job::Download(epoch, client.download_file(&id, &path).await) });
+        let selection = self.workspace.selection.clone();
+        let intent = self.intent;
+        self.jobs.spawn(async move {
+            Job::Download(
+                epoch,
+                intent,
+                selection,
+                client.download_file(&id, &path).await,
+            )
+        });
     }
 
     fn reconcile(&mut self) {
@@ -1485,16 +1527,19 @@ impl Controller {
         } else {
             ""
         };
-        let error = [
-            &*self.error,
-            delivery,
-            &*self.read_error,
-            &*self.storage_error,
-        ]
-        .into_iter()
-        .filter(|entry| !entry.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+        let messages: Vec<&str> = [false, true]
+            .into_iter()
+            .filter_map(|reply| selection.destination(reply))
+            .filter_map(|key| self.delivery_errors.get(&key).map(String::as_str))
+            .chain([
+                &*self.error,
+                delivery,
+                &*self.read_error,
+                &*self.storage_error,
+            ])
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        let error = messages.join("\n");
         Snapshot {
             epoch: self.epoch,
             intent: self.intent,
@@ -1594,4 +1639,49 @@ fn status(error: Error) -> Option<u16> {
         Error::Http(status) => Some(status.as_u16()),
         _ => None,
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_requires_recent_continuous_visibility_of_the_exact_rendered_route() {
+        let mut selection = Selection::default();
+        selection.room(Some("channel".into()));
+        let now = Instant::now();
+        let mut visible = VisibleRoom {
+            epoch: 7,
+            selection: selection.clone(),
+            latest_post: "newest-rendered".into(),
+            since: now - READ_DWELL,
+            sampled: now,
+        };
+        assert!(visible.ready(7, &selection, "newest-rendered", now));
+        assert!(!visible.ready(8, &selection, "newest-rendered", now));
+        assert!(!visible.ready(7, &selection, "received-but-not-rendered", now));
+        selection.thread(Some("thread".into()));
+        assert!(!visible.ready(7, &selection, "newest-rendered", now));
+        assert!(!visible.ready(
+            7,
+            &visible.selection,
+            "newest-rendered",
+            now + VISIBILITY_FRESHNESS + Duration::from_millis(1)
+        ));
+        visible.since = now;
+        assert!(!visible.ready(7, &visible.selection, "newest-rendered", now));
+    }
+
+    #[test]
+    fn a_newer_navigation_intent_fences_old_completions_before_the_actor_applies_it() {
+        let navigation = Navigation::default();
+        let old = navigation.fetch_add(1, Ordering::AcqRel) + 1;
+        let latest = navigation.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(!navigation_is_current(&navigation, old));
+        assert!(navigation_is_current(&navigation, latest));
+    }
+}
+
+fn navigation_is_current(navigation: &Navigation, intent: u64) -> bool {
+    navigation.load(Ordering::Acquire) == intent
 }
