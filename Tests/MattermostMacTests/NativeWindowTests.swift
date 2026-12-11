@@ -109,6 +109,16 @@ struct NativeWindowTests {
         await first.select(room)
         _ = try await wait("the WebSocket") { first.connection == "Connected" ? true : nil }
         let writer = try await editor()
+        #expect(first.readingWindow === window)
+        first.routingNotification = true
+        #expect(!first.conversationIsVisible)
+        first.routingNotification = false
+        let sheet = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 120),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        window.beginSheet(sheet)
+        #expect(window.attachedSheet === sheet)
+        #expect(!first.conversationIsVisible)
+        window.endSheet(sheet)
         let nonce = UUID().uuidString
         let outbound = "Window send " + nonce
         writer.insertText(outbound, replacementRange: NSRange(location: 0, length: 0))

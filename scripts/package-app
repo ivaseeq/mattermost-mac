@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${APP_VERSION:-0.1.0}
-build_number=${APP_BUILD:-1}
+build_number=${APP_BUILD:-2}
 configuration=${CONFIGURATION:-release}
 swift build -c "$configuration" --product MattermostMac
 bin_dir=$(swift build -c "$configuration" --show-bin-path)
