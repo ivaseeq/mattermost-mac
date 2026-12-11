@@ -6,19 +6,15 @@ struct ThreadInboxPage {
     private(set) var threads: [MattermostThreadResponse] = []
     private(set) var next: String?
 
+    func visibleThreads(excluding revoked: Set<String>) -> [MattermostThreadResponse] {
+        threads.filter { row in row.post.map { !revoked.contains($0.channelId) } ?? false }
+    }
+
     mutating func append(_ page: [MattermostThreadResponse]) {
         var ids = Set(threads.map(\.id))
         threads += page.filter { ids.insert($0.id).inserted }
         let cursor = page.last?.id
         next = page.count >= Self.size && next != cursor ? cursor : nil
-    }
-}
-
-extension Workspace {
-    func openFollowedThread(_ root: String) async -> Bool {
-        guard await openPost(root) else { return false }
-        await openThread(root)
-        return active && threadID == root && followsOpenThread != nil
     }
 }
 
@@ -48,7 +44,7 @@ private struct ThreadInbox: View {
     @State private var error: String?
     @State private var requestID = UUID()
     @State private var changed = false
-    @State private var opening = false
+    @State private var opening: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -57,14 +53,15 @@ private struct ThreadInbox: View {
                 Spacer()
                 Button(changed ? "Refresh • New activity" : "Refresh") { Task { await load(reset: true) } }
                     .disabled(busy)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { opening?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("Show threads", selection: $unread) {
                 Text("All").tag(false)
                 Text("Unread").tag(true)
             }.pickerStyle(.segmented)
             if let error { Text(error).foregroundStyle(.secondary).textSelection(.enabled) }
-            if page.threads.isEmpty {
+            let visible = page.visibleThreads(excluding: workspace.revoked)
+            if visible.isEmpty {
                 if busy {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if error == nil {
@@ -73,14 +70,15 @@ private struct ThreadInbox: View {
                         description: Text(unread ? "You’re caught up." : "Open a conversation thread and choose Follow."))
                 } else { Spacer() }
             } else {
-                List(page.threads) { row in
+                List(visible) { row in
                     Button {
-                        guard !opening else { return }
-                        opening = true
-                        Task {
-                            if await workspace.openFollowedThread(row.id) { dismiss() }
+                        guard opening == nil else { return }
+                        opening = Task {
+                            defer { opening = nil }
+                            let opened = await workspace.openPost(row.id, asThread: true)
+                            guard !Task.isCancelled else { return }
+                            if opened { dismiss() }
                             else { error = workspace.error ?? "Could not open this thread." }
-                            opening = false
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -101,18 +99,18 @@ private struct ThreadInbox: View {
                                 if row.unreadMentions > 0 { Text("\(row.unreadMentions) mentions") }
                             }.font(.caption).foregroundStyle(.secondary)
                         }.padding(.vertical, 4).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(opening)
+                    }.buttonStyle(.plain).disabled(opening != nil)
                 }
-                if page.next != nil {
-                    Button(busy ? "Loading…" : "Load More Threads") { Task { await load(reset: false) } }
-                        .disabled(busy)
-                }
+            }
+            if page.next != nil {
+                Button(busy ? "Loading…" : "Load More Threads") { Task { await load(reset: false) } }
+                    .disabled(busy)
             }
         }
         .frame(minWidth: 430, minHeight: 340).padding(20)
         .task(id: unread) { await load(reset: true) }
         .onReceive(workspace.threadInboxChanged) { changed = true }
-        .onDisappear { requestID = UUID() }
+        .onDisappear { opening?.cancel(); requestID = UUID() }
     }
 
     @MainActor
