@@ -120,3 +120,16 @@ rejects a link to another server, reports an unavailable message without
 switching channels, then presses Return on a valid link and verifies that the
 exact reply appears in the native thread. This does not test macOS system link
 registration or notifications.
+
+## macOS direct message permissions
+
+To test UserNotifications without altering the installed app, duplicate a
+verified scratch package. Change **only the copy** to a unique identifier
+of the form `io.github.ivaseeq.postroom.notification-test-<alphanumeric>`
+and a distinct display name, then ad-hoc re-sign and verify the copy. Seed
+the same loopback fixture and use `MM_TEST_NOTIFICATION_PERMISSION=allow`
+or `deny` with the driver; supply each expected decision interactively in
+the system prompt for that disposable identity. The driver verifies default-off,
+makes the explicit opt-in request and observes the UI result; on allow it
+checks local withdrawal, then signs out. The driver does not manipulate macOS
+settings or test the clicking of a delivered banner.

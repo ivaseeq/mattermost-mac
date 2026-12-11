@@ -406,7 +406,14 @@ struct MacOSE2E {
 
         let app = URL(fileURLWithPath: args[1])
         let appBundle = Bundle(url: app)
-        guard appBundle?.bundleIdentifier == "io.github.ivaseeq.postroom",
+        let notificationPermission = environment["MM_TEST_NOTIFICATION_PERMISSION"]
+        let productionID = "io.github.ivaseeq.postroom"
+        let bundleID = appBundle?.bundleIdentifier ?? ""
+        let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
+        let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && environment["MM_TEST_LINK_ONLY"] == "1"
+        guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest,
+              NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
               NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
             throw E2EFailure("Use a packaged Postroom.app in a fresh synthetic macOS profile with no other Postroom open.")
         }
@@ -445,6 +452,23 @@ struct MacOSE2E {
         let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"
         let threadsOnly = environment["MM_TEST_THREADS_ONLY"] == "1"
         let linkOnly = environment["MM_TEST_LINK_ONLY"] == "1"
+        if isDisposablePermissionTest {
+            try ui.click(await ui.action(["Workspace menu"]))
+            _ = try await ui.wait("no previews and off by default") { $0.displays("Off · No message previews") }
+            try ui.click(await ui.action(["Enable direct message alerts"]))
+            let expected = notificationPermission == "allow"
+                ? "On for this session · No previews" : "Not allowed in macOS Notifications"
+            FileHandle.standardOutput.write(Data("Awaiting the disposable application's macOS permission decision.\n".utf8))
+            _ = try await ui.wait("macOS notification permission reflected in Postroom", seconds: 60) { $0.displays(expected) }
+            if notificationPermission == "allow" {
+                try ui.click(await ui.action(["Disable direct message alerts"]))
+                _ = try await ui.wait("local alert withdrawal") { $0.displays("Off · No message previews") }
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Disposable macOS permission decision was reflected; signed out.")
+            return
+        }
+
         if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
         if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {

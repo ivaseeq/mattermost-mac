@@ -166,21 +166,24 @@ impl NotificationInbox {
     /// Consume a notification once and use the same authenticated route used
     /// by message links. No stored context, privileged shortcut or auto-join.
     pub async fn open(&mut self, client: &Client, opaque: Uuid) -> Result<Option<OpenOriginal>> {
-        if !self.enabled || !self.matches(client) {
-            return Ok(None);
-        }
-        let Some(at) = self
-            .activations
-            .iter()
-            .position(|entry| entry.opaque == opaque)
-        else {
+        let Some(post) = self.take(client, opaque) else {
             return Ok(None);
         };
-        let entry = self.activations.remove(at).expect("known index");
-        if entry.issued.elapsed() > ROUTE_LIFETIME {
-            return Ok(None);
+        client.open_original(&post).await.map(Some)
+    }
+
+    /// Consume an account-bound capability for the existing controller's
+    /// normal authenticated navigation, which rechecks room permissions.
+    pub fn take(&mut self, client: &Client, opaque: Uuid) -> Option<String> {
+        if !self.enabled || !self.matches(client) {
+            return None;
         }
-        client.open_original(&entry.post).await.map(Some)
+        let at = self
+            .activations
+            .iter()
+            .position(|entry| entry.opaque == opaque)?;
+        let entry = self.activations.remove(at)?;
+        (entry.issued.elapsed() <= ROUTE_LIFETIME).then_some(entry.post)
     }
 }
 

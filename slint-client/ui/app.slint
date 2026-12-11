@@ -101,6 +101,10 @@ export component Postroom inherits Window {
     callback change-draft(string, bool);
     callback refresh();
     callback sign-out();
+    in property <bool> supports-notifications;
+    in property <string> notification-status;
+    in property <string> notification-action;
+    callback toggle-notifications();
     callback save-reading-position(string, float);
     callback restore-reading-position(string) -> float;
     callback remember-reading-anchor(string, ReadingAnchor);
@@ -303,7 +307,7 @@ export component Postroom inherits Window {
                                 }
                                 workspace-menu := PopupWindow {
                                     width: 220px;
-                                    height: root.account-label == "" ? 94px : 122px;
+                                    height: (root.account-label == "" ? 94px : 122px) + (root.supports-notifications ? 56px : 0px);
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -341,6 +345,17 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                         root.open-web-workspace();
                                                     }
+                                                }
+                                                if root.supports-notifications : ActionButton {
+                                                    text: root.notification-action;
+                                                    enabled: root.notification-action != "Requesting permission…";
+                                                    clicked => { root.toggle-notifications(); }
+                                                }
+                                                if root.supports-notifications : Text {
+                                                    text: root.notification-status;
+                                                    color: Paper.muted;
+                                                    font-size: 11px;
+                                                    overflow: elide;
                                                 }
                                                 ActionButton {
                                                     text: "Sign out";

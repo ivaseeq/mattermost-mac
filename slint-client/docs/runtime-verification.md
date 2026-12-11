@@ -101,15 +101,22 @@ it maps in memory to the exact authorized post. It isn't usable from another
 account or a new login, and navigation uses the same server-checked loader as
 pasted links. No preview, workspace name, author or message ID is passed to the OS.
 
-This is a tested foundation, not a desktop notification feature yet.
-The production app does not request macOS permissions, post items or install a
-delegate. Test allow, deny, disabled state and click in a separately signed
-scratch bundle with a dedicated notification identity (or disposable macOS
-user) rather than changing preferences for the user's real app bundle. The
-next integration is a nonblocking UserNotifications bridge (alert only),
-session-scoped opt-in, and cleanup of that session's delivered identifiers
-on sign-out/disable. Recheck focus and login epoch immediately before posting.
-On click, convert only its opaque ID using the in-memory table and present
-the same controller context as Open link. Cold launch should fail closed
-with a neutral message, not persist account/post metadata. No APNs or
-background daemon is needed while the app is running.
+The macOS client connects this core to an alert-only UserNotifications delegate.
+Workspace → Enable direct message alerts requests permission only on an explicit
+click, and local consent resets on sign-out or restart. Before presenting, the
+main thread rechecks the current session and focused conversation. On sign-out
+or disable, pending/delivered alerts for this app bundle are cleared; a stale
+completion removes its own request again. The default notification action
+uses the in-memory key and existing controller route. A cold launch never
+uses old account/post metadata. The package does not include an APNs client,
+background daemon, sound, badge, or message preview.
+
+Verification: the signed Apple Silicon scratch bundle used a distinct
+notification identity and only the local fixture account. The app remained
+off by default; the native API returned a negative permission result, which
+the UI reported, then the driver signed out. The separate allow run awaited a
+permission decision; accessibility inspection of that disposable bundle was
+not approved, so the run timed out. The allowed, denied, focused, and
+late-delivery paths were exercised with an in-process mock; the production
+Mattermost account or macOS notification settings were not accessed or changed.
+Actual OS delivery/click still needs an isolated allow run.

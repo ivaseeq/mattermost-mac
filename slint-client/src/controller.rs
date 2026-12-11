@@ -204,6 +204,7 @@ struct Controller {
     epoch: u64,
     jobs: JoinSet<Job>,
     live: Option<mpsc::Receiver<LiveEvent>>,
+    notification_events: Option<mpsc::Sender<(u64, mm_client::DirectPostEvent)>>,
     connected: bool,
     thread_revision: u64,
     active_context: Option<String>,
@@ -249,6 +250,7 @@ impl Default for Controller {
             epoch: 0,
             jobs: JoinSet::new(),
             live: None,
+            notification_events: None,
             connected: false,
             thread_revision: 0,
             active_context: None,
@@ -288,6 +290,7 @@ pub(crate) async fn run(
     slot: ClientSlot,
     navigation: Navigation,
     visibility: Visibility,
+    notification_events: mpsc::Sender<(u64, mm_client::DirectPostEvent)>,
 ) {
     let (io_errors, mut failed_saves) = mpsc::unbounded_channel();
     let mut controller = Controller {
@@ -295,6 +298,7 @@ pub(crate) async fn run(
         slot,
         navigation,
         visibility,
+        notification_events: Some(notification_events),
         ..Controller::default()
     };
     let mut last = None;
@@ -703,9 +707,12 @@ impl Controller {
                 }
                 true
             }
-            // Native presentation and the user's explicit permission/UI
-            // aren't wired to the account-scoped notification core yet.
-            Some(LiveEvent::DirectPost(_)) => false,
+            Some(LiveEvent::DirectPost(event)) => {
+                if let Some(out) = &self.notification_events {
+                    let _ = out.try_send((self.epoch, event));
+                }
+                false
+            }
         }
     }
 

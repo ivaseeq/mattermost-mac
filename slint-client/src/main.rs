@@ -1,6 +1,7 @@
 mod controller;
 mod draft_io;
 mod media;
+mod notifications;
 mod post_actions;
 mod reactions;
 mod rich_body;
@@ -217,6 +218,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
     });
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    let (notification_events, notification_receiver) = mpsc::channel(32);
+    let alerts = notifications::wire(
+        &ui,
+        &state,
+        &slot,
+        &commands,
+        &navigation,
+        runtime.handle().clone(),
+        notification_receiver,
+    );
     let reader = track_visibility(&ui, &state, &visibility);
 
     let ui_weak = ui.as_weak();
@@ -238,10 +249,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slot,
         navigation,
         visibility,
+        notification_events,
     ));
     let _ = commands.send(Command::Resume);
     let result = ui.run();
     reader.stop();
+    alerts.shutdown();
     let _ = commands.send(Command::Shutdown);
     runtime.block_on(worker)?;
     ADDONS.with(|addons| addons.take());
