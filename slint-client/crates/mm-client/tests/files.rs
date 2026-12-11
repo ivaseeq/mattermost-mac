@@ -180,3 +180,99 @@ async fn interrupted_and_redirected_downloads_preserve_the_destination() {
     );
     mock.join().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires an explicitly disposable two-account Mattermost fixture"]
+async fn thumbnail_is_available_to_joined_peer_through_authenticated_derivative() {
+    let address = variable("MM_TEST_URL");
+    assert!(matches!(
+        Url::parse(&address).unwrap().host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    ));
+    let channel = variable("MM_TEST_CHANNEL");
+    let author = Client::resume(&address, &variable("MM_TEST_TOKEN_A"))
+        .await
+        .unwrap();
+    let reader = Client::resume(&address, &variable("MM_TEST_TOKEN_B"))
+        .await
+        .unwrap();
+    assert_ne!(author.me().id, reader.me().id);
+    let room = tempdir().unwrap();
+    let original = room.path().join("synthetic-preview.png");
+    image::RgbImage::from_pixel(480, 240, image::Rgb([75, 125, 160]))
+        .save(&original)
+        .unwrap();
+    let timestamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let upload = author.upload_file(&channel, &original).await.unwrap();
+    let post = author
+        .send_with_files(
+            &channel,
+            None,
+            "Synthetic preview",
+            &format!("thumbnail-{timestamp}"),
+            &[upload.id.clone()],
+        )
+        .await
+        .unwrap();
+    let posts = reader.posts(&channel).await.unwrap();
+    let attachment = &posts.iter().find(|row| row.id == post.id).unwrap().files[0];
+    assert_eq!(attachment.id, upload.id);
+    assert_eq!(attachment.mime_type.as_deref(), Some("image/png"));
+    let thumbnail = reader.image_thumbnail(&attachment.id).await.unwrap();
+    let image = image::load_from_memory(&thumbnail).unwrap();
+    assert!(image.width() < 480 && image.height() < 240);
+    let saved = room.path().join("saved.png");
+    reader.download_file(&attachment.id, &saved).await.unwrap();
+    assert_eq!(fs::read(saved).unwrap(), fs::read(original).unwrap());
+}
+
+#[tokio::test]
+async fn thumbnail_rejects_declared_and_streamed_oversize_and_redirected_origin() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+    timeout(Duration::from_secs(5), async {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let outside = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let canonical = format!("http://{}", server.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            let names = ["users/me", "files/large/thumbnail", "files/chunked/thumbnail", "files/otherSite/thumbnail"];
+            for name in names {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(&format!("GET /api/v4/{name} ")));
+                assert!(request.to_ascii_lowercase().contains("authorization: bearer fixture-token\r\n"));
+                let response = match name {
+                    "users/me" => {
+                        let body = r#"{"id":"fixture-actor","username":"fixture"}"#;
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    }
+                    "files/large/thumbnail" => "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2097153\r\n\r\n".into(),
+                    "files/chunked/thumbnail" => "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n200001\r\n".into(),
+                    _ => format!("HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://{}/bad\r\nContent-Length: 0\r\n\r\n", outside.local_addr().unwrap()),
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                if name == "files/chunked/thumbnail" {
+                    stream.write_all(&vec![0; 2 * 1024 * 1024 + 1]).await.unwrap();
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                }
+            }
+            assert!(timeout(Duration::from_millis(100), outside.accept()).await.is_err());
+        });
+        let client = Client::resume(&canonical, "fixture-token").await.unwrap();
+        assert_eq!(client.image_thumbnail("large").await, Err(Error::InvalidResponse));
+        assert_eq!(client.image_thumbnail("chunked").await, Err(Error::InvalidResponse));
+        assert_eq!(client.image_thumbnail("otherSite").await, Err(Error::Redirect));
+        fixture.await.unwrap();
+    }).await.unwrap();
+}

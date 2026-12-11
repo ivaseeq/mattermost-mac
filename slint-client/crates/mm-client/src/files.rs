@@ -158,6 +158,35 @@ impl Client {
         Ok(info)
     }
 
+    /// The authenticated server derivative, not an external URL or the original file.
+    pub async fn image_thumbnail(&self, id: &str) -> Result<Vec<u8>> {
+        const MAX_BYTES: usize = 2 * 1024 * 1024;
+        if !valid_file_id(id) {
+            return Err(Error::InvalidInput("Invalid attachment identifier."));
+        }
+        let mut response = checked(
+            self.request(Method::GET, &["files", id, "thumbnail"])?
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )?;
+        if response.status() != StatusCode::OK
+            || response
+                .content_length()
+                .is_some_and(|n| n > MAX_BYTES as u64)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+            if chunk.len() > MAX_BYTES - bytes.len() {
+                return Err(Error::InvalidResponse);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
     /// Stream into a sibling temporary file before replacing the user-chosen destination.
     pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
         if !valid_file_id(id) {

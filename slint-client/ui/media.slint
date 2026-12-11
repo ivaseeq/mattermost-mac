@@ -5,6 +5,71 @@ export struct FileRow {
     id: string,
     name: string,
     detail: string,
+    previewable: bool,
+}
+
+export global MediaPreview {
+    in-out property <string> file;
+    in-out property <string> name;
+    in-out property <string> state;
+    in-out property <image> pixels;
+    in-out property <string> return-focus;
+    callback open(string);
+    callback close(bool);
+}
+
+export component ImagePreview inherits Rectangle {
+    background: Paper.surface;
+    border-radius: 9px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: MediaPreview.name;
+                color: Paper.ink;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            ActionButton {
+                text: "Close";
+                a11y-label: "Close image preview";
+                init => { self.take-focus(); }
+                clicked => { MediaPreview.close(true); }
+            }
+        }
+        // Stable box independent of decoded image dimensions or failure.
+        Rectangle {
+            vertical-stretch: 1;
+            background: Paper.soft;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: MediaPreview.pixels;
+                visible: MediaPreview.state == "ready";
+                image-fit: contain;
+                accessible-role: image;
+                accessible-label: MediaPreview.name;
+            }
+            if MediaPreview.state != "ready" : Text {
+                width: parent.width - 16px;
+                x: 8px;
+                height: parent.height;
+                text: MediaPreview.state == "error"
+                    ? "Preview unavailable. Close it and use Save file to download the attachment."
+                    : "Loading image preview…";
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: Paper.muted;
+                accessible-live-region: polite;
+            }
+        }
+    }
 }
 
 export component AttachFileButton inherits ActionButton {
@@ -39,6 +104,15 @@ export component FileList inherits VerticalLayout {
                 font-size: 11px;
                 overflow: elide;
             }
+        }
+        if !root.removable && file.previewable : ActionButton {
+            property <bool> restoring: MediaPreview.return-focus == file.id;
+            changed restoring => {
+                if self.restoring { self.take-focus(); MediaPreview.return-focus = ""; }
+            }
+            text: "Preview";
+            a11y-label: "Preview image " + file.name;
+            clicked => { MediaPreview.open(file.id); }
         }
         ActionButton {
             text: root.removable ? "Remove" : "Save file";

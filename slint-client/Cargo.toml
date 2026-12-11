@@ -16,6 +16,7 @@ members = ["crates/mm-client", "crates/local-state"]
 resolver = "3"
 
 [dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 local-state = { path = "crates/local-state" }
 mm-client = { path = "crates/mm-client" }

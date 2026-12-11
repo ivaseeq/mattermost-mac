@@ -340,3 +340,32 @@ Headless Slint: normal test covers compose keyboard input and Control-Return;
 also locates the actual controls by accessibility label and exercises mouse
 Check on an empty draft, Cancel focus, and attempt-specific discard. No macOS
 window, VoiceOver, or production workspace was used.
+
+### On-demand raster previews
+
+Received attachments with PNG or JPEG MIME metadata have a native **Preview**
+action. The preview uses only the authenticated same-installation
+[`/api/v4/files/{id}/thumbnail` derivative](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/file.go),
+never the original bytes, a public link, or post-body web content. The original
+filename and Save action remain available. A missing or invalid thumbnail
+shows a fallback explanation; oversized bodies, unsupported formats (including
+SVG), and redirects are rejected. Responses are bounded at 2 MiB and decoded
+rasters at 1024×1024. Only one preview and one decoder run at a time, with no
+history cache or disk persistence. Closing or changing context cancels or
+fences completion and releases displayed pixels.
+
+[Mattermost's own delayed-image scroll regression](https://github.com/mattermost/mattermost/pull/37007)
+illustrates why late attachment dimensions should not reflow the timeline.
+The preview is an overlay with a fixed image box from loading through decoded
+or failed state: no placeholder is inserted into the timeline. In the headless
+Slint geometry test the same attachment Save control stayed at an identical
+position when an 800×200 image arrived after a controlled 450 ms delay. Mouse,
+Tab, Enter and Escape verified local focus and return. Reproduce via
+`SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delayed_preview_cannot_shift -- --ignored`.
+
+Two accounts on the disposable loopback Mattermost instance separately verified
+PNG upload, an authenticated peer receiving the smaller thumbnail, and byte-for-byte
+saving of the original. The transport test also verifies streamed and declared
+size limits and blocked redirects. JPEG and rejected raster sizes are decoder
+unit tests. A headless geometry pass is not live macOS/VoiceOver verification;
+simultaneous late decode and native timeline catch-up were not exercised together.

@@ -2952,6 +2952,7 @@ name = "mm-client"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "image",
  "reqwest",
  "serde",
  "serde_json",
@@ -3842,6 +3843,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "i-slint-backend-testing",
+ "image",
  "local-state",
  "mm-client",
  "objc2 0.6.5",

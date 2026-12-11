@@ -7,10 +7,10 @@ import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.
 import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
 import { PostActions, PostActionsPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
-import { FileRow } from "media.slint";
+import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
 
 component SendRecovery inherits VerticalLayout {
     in property <DeliveryState> delivery;
@@ -151,7 +151,7 @@ export component Postroom inherits Window {
     private property <string> thread-opener;
     private property <int> thread-opener-index;
     private property <string> action-focus;
-    out property <bool> channel-readable: root.signed-in && !PostActions.visible && !ThreadInbox.visible
+    out property <bool> channel-readable: root.signed-in && !PostActions.visible && !ThreadInbox.visible && MediaPreview.file == ""
         && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
@@ -159,6 +159,7 @@ export component Postroom inherits Window {
     out property <float> thread-reading-offset: thread-list.reading-offset;
 
     changed signed-in => {
+        if !root.signed-in && MediaPreview.file != "" { MediaPreview.close(false); }
         if root.signed-in {
             sign-in.clear-secret();
             search-button.take-focus();
@@ -169,11 +170,13 @@ export component Postroom inherits Window {
     }
 
     changed selected-room => {
+        if MediaPreview.file != "" { MediaPreview.close(false); }
         root.opened-post = { };
         root.thread-opener = "";
     }
 
     changed thread-root => {
+        if MediaPreview.file != "" { MediaPreview.close(false); }
         ThreadInbox.context(root.selected-team, root.thread-root);
         if root.thread-root == "" && root.thread-opener != "" {
             timeline.focus-post(root.thread-opener, root.thread-opener-index);
@@ -194,7 +197,9 @@ export component Postroom inherits Window {
     }
 
     function close-modal() {
-        if ThreadInbox.visible {
+        if MediaPreview.file != "" {
+            MediaPreview.close(true);
+        } else if ThreadInbox.visible {
             ThreadInbox.close();
         } else if PostActions.visible {
             PostActions.close();
@@ -214,8 +219,11 @@ export component Postroom inherits Window {
         height: root.height;
         init => { if !root.signed-in { sign-in.take-focus(); } }
         key-pressed(event) => {
+            if MediaPreview.file != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
+                return accept;
+            }
             if root.signed-in && event.text == Key.Escape &&
-                (ThreadInbox.visible || PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (MediaPreview.file != "" || ThreadInbox.visible || PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }
@@ -715,6 +723,20 @@ export component Postroom inherits Window {
                     x: parent.width - self.width;
                     width: min(440px, parent.width - 36px);
                     height: parent.height;
+                }
+            }
+
+            if MediaPreview.file != "" : Rectangle {
+                z: 6;
+                width: parent.width;
+                height: parent.height;
+                background: #152d2670;
+                TouchArea { clicked => { MediaPreview.close(true); } }
+                ImagePreview {
+                    width: min(parent.width - 36px, 780px);
+                    height: min(parent.height - 36px, 550px);
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                 }
             }
 

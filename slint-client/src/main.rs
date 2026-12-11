@@ -138,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slot = ClientSlot::default();
     let visibility = Visibility::default();
     let navigation = Navigation::default();
+    media::wire_preview(&ui, runtime.handle().clone(), state.clone(), slot.clone());
     let (commands, receiver) = mpsc::unbounded_channel();
     let current_client = {
         let slot = slot.clone();
@@ -638,6 +639,17 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, view.clone());
     drop(current);
+    let preview = ui.global::<MediaPreview>();
+    let preview_file = preview.get_file();
+    if !preview_file.is_empty()
+        && (new_epoch
+            || !view.signed_in
+            || old.selection != view.selection
+            || old.intent != view.intent
+            || media::visible_file(&view, preview_file.as_str()).is_none())
+    {
+        preview.invoke_close(false);
+    }
     if new_epoch || old.selection != view.selection {
         *visibility.lock().unwrap() = None;
     }
