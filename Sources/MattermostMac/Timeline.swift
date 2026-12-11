@@ -9,6 +9,8 @@ struct MessageRow: View {
     let message: Message
     let author: String
     let own: Bool
+    let previews: AttachmentPreviews?
+    let formatter: MessageFormatter?
     let action: (MessageAction) -> Void
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -40,12 +42,10 @@ struct MessageRow: View {
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Message actions")
                 }
                 if !message.body.isEmpty {
-                    MessageBody(bodyText: message.body)
+                    MessageBody(bodyText: message.body, formatter: formatter)
                 }
-                ForEach(Array(message.files.enumerated()), id: \.element) { index, file in
-                    Button { action(.download(file)) } label: {
-                        Label("Download attachment\(message.files.count > 1 ? " \(index + 1)" : "")", systemImage: "arrow.down.doc")
-                    }.buttonStyle(.link)
+                ForEach(message.files, id: \.self) { file in
+                    AttachmentButton(id: file, previews: previews) { action(.download(file)) }
                 }
                 if !message.reactions.isEmpty {
                     Button { action(.react) } label: {
@@ -80,6 +80,8 @@ struct Timeline: NSViewRepresentable {
     let highlighted: String?
     let action: (Message, MessageAction) -> Void
     let onBottom: (Bool) -> Void
+    var previews: AttachmentPreviews? = nil
+    var formatter: MessageFormatter? = nil
     var positions: ReadingPositions? = nil
     var jumpToLatest = 0
 
@@ -132,7 +134,8 @@ struct Timeline: NSViewRepresentable {
             guard input.rows.indices.contains(row) else { return nil }
             let message = input.rows[row]
             let author = input.names[message.user] ?? String(message.user.prefix(8))
-            let view = MessageRow(message: message, author: author, own: input.currentUser == message.user) { [weak self] in
+            let view = MessageRow(message: message, author: author, own: input.currentUser == message.user,
+                                  previews: input.previews, formatter: input.formatter) { [weak self] in
                 self?.input.action(message, $0)
             }
             let identifier = NSUserInterfaceItemIdentifier("message")

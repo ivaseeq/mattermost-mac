@@ -78,7 +78,7 @@ struct WorkspaceView: View {
                                      onBottom: { bottom in
                                          workspace.atBottom = bottom
                                          workspace.scheduleReceipt()
-                                     }, positions: positions, jumpToLatest: jumpToLatest)
+                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: positions, jumpToLatest: jumpToLatest)
                                 .overlay(alignment: .bottomTrailing) {
                                     if !workspace.atBottom {
                                         Button { jumpToLatest += 1 } label: {
@@ -102,7 +102,8 @@ struct WorkspaceView: View {
                             Divider()
                             Timeline(channel: root, rows: workspace.thread.filter { !$0.deleted },
                                      names: workspace.names, currentUser: workspace.account.userID,
-                                     highlighted: workspace.highlightedID, action: act, onBottom: { _ in })
+                                     highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
+                                     previews: workspace.previews, formatter: workspace.formatter)
                             Composer(workspace: workspace, channel: room.id, root: root).id(root)
                         }.frame(minWidth: 230, idealWidth: 330)
                     }

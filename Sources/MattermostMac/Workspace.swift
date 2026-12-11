@@ -7,6 +7,8 @@ import UserNotifications
 final class Workspace: ObservableObject {
     let account: Account
     let client: MattermostClient
+    let previews: AttachmentPreviews
+    let formatter = MessageFormatter()
     let store: LocalStore
     private let snapshotQueue = DispatchQueue(label: "MattermostMac.cache", qos: .utility)
     private let recentHistory = NSCache<NSString, HistorySnapshot>()
@@ -52,6 +54,7 @@ final class Workspace: ObservableObject {
         self.client = client
         self.transport = transport
         postSender = PostSender(server: account.server, token: token, transport: transport)
+        previews = AttachmentPreviews(client: client, connection: postSender)
         store = LocalStore(account: account, root: storageRoot)
         outbox = store.load([String: OutgoingPost].self, key: "outbox") ?? [:]
         attachments = store.load([String: [Attachment]].self, key: "attachments") ?? [:]

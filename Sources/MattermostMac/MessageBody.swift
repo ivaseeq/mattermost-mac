@@ -37,21 +37,61 @@ struct MessageBlock: Equatable {
     }
 }
 
+struct FormattedBlock: Sendable {
+    let text: AttributedString
+    let code: Bool
+}
+
+actor MessageFormatter {
+    private final class Entry {
+        let blocks: [FormattedBlock]
+        init(_ blocks: [FormattedBlock]) { self.blocks = blocks }
+    }
+    private let cache = NSCache<NSString, Entry>()
+    init() {
+        cache.totalCostLimit = 4 * 1_048_576
+        cache.countLimit = 384
+    }
+
+    func format(_ body: String) -> [FormattedBlock] {
+        if let hit = cache.object(forKey: body as NSString) { return hit.blocks }
+        let blocks = MessageBlock.parse(body).map { block in
+            let text = block.code ? AttributedString(block.text) :
+                (try? AttributedString(markdown: block.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                    ?? AttributedString(block.text)
+            return FormattedBlock(text: text, code: block.code)
+        }
+        cache.setObject(Entry(blocks), forKey: body as NSString, cost: body.utf8.count * 3)
+        return blocks
+    }
+}
+
 struct MessageBody: View {
     let bodyText: String
+    let formatter: MessageFormatter?
+    @State private var rendered: (source: String, blocks: [FormattedBlock])?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(MessageBlock.parse(bodyText).enumerated()), id: \.offset) { _, block in
-                if block.code {
-                    Text(verbatim: block.text).font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
-                } else {
-                    let formatted = (try? AttributedString(markdown: block.text,
-                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text)
-                    Text(formatted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let rendered, rendered.source == bodyText {
+                ForEach(Array(rendered.blocks.enumerated()), id: \.offset) { _, block in
+                    if block.code {
+                        Text(block.text).font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                    } else {
+                        Text(block.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+            } else {
+                Text(verbatim: bodyText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: bodyText) {
+            guard bodyText.contains(where: { "*_`~[]<>".contains($0) }) || bodyText.contains("://"),
+                  let blocks = await formatter?.format(bodyText), !Task.isCancelled else { return }
+            rendered = (bodyText, blocks)
+        }
     }
 }
