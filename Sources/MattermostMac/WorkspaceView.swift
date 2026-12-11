@@ -153,6 +153,9 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
             if note.object as? NSWindow === workspace.readingWindow { workspace.scheduleReceipt() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
+            if note.object as? NSWindow === workspace.readingWindow { workspace.scheduleReceipt() }
+        }
         .sheet(item: $panel) { panel in WorkspacePanel(workspace: workspace, panel: panel) }
         .alert("Mattermost", isPresented: Binding(get: { workspace.error != nil || workspace.note != nil },
             set: { if !$0 { workspace.error = nil; workspace.note = nil } })) {

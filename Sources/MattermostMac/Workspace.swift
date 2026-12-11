@@ -356,11 +356,13 @@ final class Workspace: ObservableObject {
 
     func scheduleReceipt() {
         receiptTask?.cancel()
-        guard atBottom, !loading, let id = channelID, conversationIsVisible else { return }
+        // AppKit sends key-window and sheet notifications before their transitions settle.
+        // Check visibility at delivery, after the debounce, so dismissal can start a receipt.
+        guard active, atBottom, !loading, !routingNotification, let id = channelID else { return }
         receiptTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(350))
-                guard atBottom, channelID == id, conversationIsVisible else { return }
+                guard !loading, atBottom, channelID == id, conversationIsVisible else { return }
                 _ = try await client.viewChannel(channelID: id)
                 if !Task.isCancelled { unreadRequest[id] = nil; await refreshUnread(id) }
             } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }

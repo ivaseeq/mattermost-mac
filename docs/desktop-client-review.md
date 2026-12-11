@@ -38,6 +38,8 @@ The first alpha required typing an emoji name to add a new reaction. On the upda
 
 In the unpacked application, an incoming post in a second room appeared under Unread. Selecting that room cleared its badge and left exactly one copy under Current conversation. A pin created by the other account appeared in the native pinned-messages sheet. The native field-editor test additionally verified that pressing Down and Return opens the second result, and that editing the query before Return opens the new match. These checks used an isolated two-account server and automated interaction on a Mac. Task times and preferences of regular workspace users have yet to be measured.
 
+With the pinned-messages sheet covering a DM, we sent a post from the other account and polled the reading account's server-side unread count. Build 2 kept the count at one after dismissal. The fix schedules a fresh receipt when the sheet ends and checks window visibility when the receipt is due. The same test then produced counts of one while covered and zero after dismissal. A second run with another application in front produced one while backgrounded and zero after returning. The separate XCUITest includes the sheet regression.
+
 We also ran the signed upstream Mattermost Desktop 6.4.1 in a fresh profile, signed into the same test account, and opened the same Town Square conversation. Its workspace exposed Back, Forward, Recent mentions, Saved messages, Threads, channel options and favorites. Recent mentions and followed threads are especially important gaps for someone who needs to catch up after meetings. Personal saved items serve a different audience from a shared pin.
 
 ### Memory in the same conversation

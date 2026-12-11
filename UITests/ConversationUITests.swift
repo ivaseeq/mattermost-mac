@@ -7,14 +7,14 @@ final class ConversationUITests: XCTestCase {
         try XCTUnwrap(ProcessInfo.processInfo.environment[name], "Load the disposable fixture before running UI tests.")
     }
 
-    private func peerRequest(_ path: String, body: [String: String]? = nil) async throws -> [String: Any] {
+    private func request(_ path: String, body: [String: String]? = nil, tokenKey: String = "MM_TEST_TOKEN_B") async throws -> [String: Any] {
         let address = try required("MM_TEST_URL")
         let server = try XCTUnwrap(URL(string: address))
         guard server.scheme == "http", server.host == "127.0.0.1" else {
             throw NSError(domain: "ConversationUITests", code: 1)
         }
         var request = URLRequest(url: server.appending(path: "api/v4/" + path))
-        request.setValue("Bearer " + (try required("MM_TEST_TOKEN_B")), forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + (try required(tokenKey)), forHTTPHeaderField: "Authorization")
         if let body {
             request.httpMethod = "POST"
             request.httpBody = try JSONEncoder().encode(body)
@@ -24,6 +24,19 @@ final class ConversationUITests: XCTestCase {
         let status = try XCTUnwrap((response as? HTTPURLResponse)?.statusCode)
         XCTAssertTrue(200..<300 ~= status, "HTTP \(status) on the test server")
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func unreadCount(in channel: String) async throws -> Int {
+        let result = try await request("users/me/channels/\(channel)/unread", tokenKey: "MM_TEST_TOKEN_A")
+        return try XCTUnwrap(result["msg_count"] as? Int)
+    }
+
+    private func waitUntilRead(_ channel: String) async throws {
+        for _ in 0..<40 {
+            if try await unreadCount(in: channel) == 0 { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("An unobstructed conversation at the bottom should become read")
     }
 
     func testConversationAcrossTwoUsersAndRelaunch() async throws {
@@ -56,7 +69,7 @@ final class ConversationUITests: XCTestCase {
 
         var confirmed = false
         for _ in 0..<30 {
-            let page = try await peerRequest("channels/\(channel)/posts")
+            let page = try await request("channels/\(channel)/posts")
             let posts = page["posts"] as? [String: [String: Any]] ?? [:]
             if posts.values.contains(where: { $0["message"] as? String == outbound }) {
                 confirmed = true
@@ -67,9 +80,20 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(confirmed, "The second user should see the post sent through the composer")
 
         let inbound = "Live reply \(nonce)"
-        _ = try await peerRequest("posts", body: ["channel_id": channel, "message": inbound])
+        _ = try await request("posts", body: ["channel_id": channel, "message": inbound])
         let liveRow = app.staticTexts[inbound].firstMatch
         XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "WebSocket delivery to the open window")
+
+        try await waitUntilRead(channel)
+        app.buttons["Pinned Messages"].click()
+        let closeSheet = app.sheets.buttons["Close"]
+        XCTAssertTrue(closeSheet.waitForExistence(timeout: 5))
+        _ = try await request("posts", body: ["channel_id": channel, "message": "Behind sheet \(nonce)"])
+        try await Task.sleep(for: .seconds(1))
+        let behindSheet = try await unreadCount(in: channel)
+        XCTAssertGreaterThan(behindSheet, 0, "A conversation covered by its sheet must stay unread")
+        closeSheet.click()
+        try await waitUntilRead(channel)
 
         writer.click()
         let draft = "Draft \(nonce)"

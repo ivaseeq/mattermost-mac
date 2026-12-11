@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${MM_TEST_URL:?Load the disposable fixture environment first}"
+: "${MM_TEST_TOKEN_A:?Missing first user token}"
 : "${MM_TEST_TOKEN_B:?Missing second user}"
 : "${MM_TEST_USER_A:?Missing first user}"
 : "${MM_TEST_PASSWORD_A:?Missing first login}"
@@ -19,7 +20,7 @@ if [[ ! -x "$generator" ]]; then
     unzip -qo "$tools_dir/xcodegen.zip" -d "$tools_dir"
 fi
 "$generator" generate --spec project.yml
-for key in MM_TEST_URL MM_TEST_TOKEN_B MM_TEST_USER_A MM_TEST_PASSWORD_A MM_TEST_CHANNEL; do
+for key in MM_TEST_URL MM_TEST_TOKEN_A MM_TEST_TOKEN_B MM_TEST_USER_A MM_TEST_PASSWORD_A MM_TEST_CHANNEL; do
     export "TEST_RUNNER_$key=${!key}"
 done
 xcodebuild -scheme Conversation -project MattermostMac.xcodeproj \
