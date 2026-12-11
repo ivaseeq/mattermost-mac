@@ -24,7 +24,8 @@ impl LocalState {
         Self::open_at(dirs.data_local_dir(), server, user_id)
     }
 
-    pub(crate) fn open_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
+    /// Open an account under an explicitly isolated data directory.
+    pub fn open_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
         if server.trim().is_empty() || user_id.trim().is_empty() {
             return Err(Error::InvalidScope);
         }

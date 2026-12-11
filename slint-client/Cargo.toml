@@ -45,3 +45,5 @@ strip = "debuginfo"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+serde_json = "1"
+tempfile = "3"

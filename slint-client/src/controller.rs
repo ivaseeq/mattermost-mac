@@ -2115,3 +2115,7 @@ mod tests {
 fn navigation_is_current(navigation: &Navigation, intent: u64) -> bool {
     navigation.load(Ordering::Acquire) == intent
 }
+
+#[cfg(test)]
+#[path = "controller_send_test.rs"]
+mod send_tests;

@@ -297,3 +297,27 @@ Verified with real Slint component key events on the headless test backend (30
 synthetic rows, including an offscreen target) and a checksum/signature-verified
 Apple Silicon package build. This is not a packaged macOS input or VoiceOver
 result: the host's existing system modal was not touched or tested through.
+
+### Accepted send, lost response
+
+The Slint controller stores the attempted draft and stable marker before the
+POST. An ambiguous delivery leaves the record in place; pressing Send again
+checks history, never resubmits that attempt. An affected destination remains
+blocked if no receipt is found (up to five pages of 60 per check); this does not
+assert delivery failed. Discard is a separate explicit action, and a later
+new send may duplicate a previously delivered message after discarding.
+
+[Mattermost v12.0.1](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/post.go#L115-L156)
+deduplicates `pending_post_id` with a 30-second cache, not a durable promise
+that resubmission is safe. Both native implementations preserve a second
+marker in post props. The older Swift implementation walks back until its last
+known post (or history ends); Slint bounds the read and neither requires nor
+issues a replacement POST when a receipt is missing.
+
+The offline controller regression uses a separate loopback HTTP fixture and a
+temporary LocalState directory. The fixture saves exactly one synthetic reply
+then closes without returning response bytes. After restart, one Send sees no
+visible receipt, a second sees the persisted post property (without the transient
+pending ID); both are GETs. Matching acknowledgement releases the attempt but
+the newer unsent draft remains in memory and on disk. Neither Keychain, a real
+workspace, packaged UI input nor the Mattermost server process is used.
