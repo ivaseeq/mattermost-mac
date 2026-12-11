@@ -13,6 +13,9 @@ final class Workspace: ObservableObject {
     let store: LocalStore
     private let snapshotQueue = DispatchQueue(label: "MattermostMac.cache", qos: .utility)
     private let recentHistory = NSCache<NSString, HistorySnapshot>()
+    @Published var savedPostIDs: Set<String>?
+    var savingPosts = Set<String>()
+    var savedRefreshID = UUID()
     let postSender: PostSender
     let transport: URLSession
     @Published var teams: [Team] = []

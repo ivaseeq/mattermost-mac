@@ -34,6 +34,7 @@ struct WorkspaceView: View {
                     ForEach(workspace.teams) { team in Text(team.title).tag(team.id) }
                 }.labelsHidden().accessibilityLabel("Team").padding()
                 Divider()
+                SavedMessagesButton(workspace: workspace)
                 Picker("Conversations", selection: $unreadOnly) {
                     Text("All").tag(false)
                     Text("Unread").tag(true)
@@ -100,7 +101,7 @@ struct WorkspaceView: View {
                                      onBottom: { bottom in
                                          workspace.atBottom = bottom
                                          workspace.scheduleReceipt()
-                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: workspace.positions, jumpToLatest: jumpToLatest)
+                                     }, previews: workspace.previews, formatter: workspace.formatter, positions: workspace.positions, jumpToLatest: jumpToLatest, savedIDs: workspace.savedPostIDs)
                                 .overlay(alignment: .bottomTrailing) {
                                     if !workspace.atBottom {
                                         Button { jumpToLatest += 1 } label: {
@@ -125,7 +126,7 @@ struct WorkspaceView: View {
                             Timeline(channel: root, rows: workspace.thread.filter { !$0.deleted },
                                      names: workspace.names, currentUser: workspace.account.userID,
                                      highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
-                                     previews: workspace.previews, formatter: workspace.formatter)
+                                     previews: workspace.previews, formatter: workspace.formatter, savedIDs: workspace.savedPostIDs)
                             Composer(workspace: workspace, channel: room.id, root: root).id(root)
                         }.frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
                     }
@@ -194,6 +195,7 @@ struct WorkspaceView: View {
     func act(_ message: Message, _ action: MessageAction) {
         switch action {
         case .thread: Task { await workspace.openThread(message.threadID) }
+        case .save(let saved): Task { await workspace.setSaved(message.id, saved: saved) }
         case .pin: Task { await workspace.setPinned(message, pinned: message.pinned != true) }
         case .edit: panel = .edit(message)
         case .delete: panel = .delete(message)

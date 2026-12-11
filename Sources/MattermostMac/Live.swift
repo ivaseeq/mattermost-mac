@@ -20,6 +20,7 @@ extension Workspace {
                 case .connected:
                     connection = "Connected"
                     if previouslyConnected {
+                        await refreshSavedPostIDs()
                         await reloadDirectory()
                         if let id = channelID { await backfill(id) }
                     }
@@ -97,7 +98,9 @@ extension Workspace {
                    let channel = try? await client.channel(id: post.channelId) { rooms.append(Room(channel)) }
             case .postUnread(let change):
                 if let id = change.channelID { await refreshUnread(id) }
-            case .channelMemberUpdated, .preferencesChanged, .preferencesDeleted:
+            case .preferencesChanged(let change): await receivePreferenceChange(change, deleted: false)
+            case .preferencesDeleted(let change): await receivePreferenceChange(change, deleted: true)
+            case .channelMemberUpdated:
                 await refreshUnread()
             case .postEdited(let post): apply([Message(post)], to: post.channelId)
             case .postDeleted(let post):
