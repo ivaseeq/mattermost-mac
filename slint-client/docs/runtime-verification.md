@@ -680,3 +680,25 @@ a parented Wayland picker needs a real exported `xdg_foreign` handle
 tied to the live surface. A Wayland pointer, XID or empty parent is not a
 replacement for that scoped integration. Wayland GPU, compositor diversity,
 keyring and portal-based attachments remain unverified or unsupported.
+
+### Private channel access revoked while disconnected
+
+The current packaged Linux amd64 artifact (SHA-256
+`2adf39d1517d21f18cc3fe5162e04a6f34326beb35f6c8edf4d93a7f136bf389`)
+passed this scenario in Debian 12 Xvfb with the GTK portal, AT-SPI,
+Mattermost Team Edition 12.0.1, and the private loopback outage relay.
+Before revocation the ordinary synthetic client got 200 for private
+history, thread and file, opened that thread, and had an unsent reply in
+its disposable draft store. While all of this client's relay sockets were
+cut, the fixture administrator removed its membership. Direct requests
+from that ordinary account then returned 403 for all three reads.
+
+After reconnecting, the private room, root/reply, thread composer and
+attachment action disappeared. The already-open GTK Save dialog returned
+a successful selection (code 0, exact fresh destination URI on the private
+bus), but no destination file was created. The unrelated room loaded and
+rendered a fresh peer post. The removed account was still denied, and no
+ordinary post by it appeared in the private room. The test does not assert
+that locally retained drafts are wiped or that bytes saved previously
+can be revoked. No production code change was needed for this case.
+See the [reproduction](../e2e/README.md#private-channel-revocation-during-an-x11-disconnect).

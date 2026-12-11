@@ -529,3 +529,43 @@ between entries and Return. Keep the server and both accounts synthetic.
   X11-only file dialogs; neither should open a chooser. If checking D-Bus,
   observe only the private session's `org.freedesktop.portal.FileChooser`
   calls. The negative actions do not validate Wayland file selection.
+
+### Private channel revocation during an X11 disconnect
+
+Use a fresh synthetic Mattermost 12.0.1 fixture and the same isolated
+packaged Xvfb/GTK setup as above. Sign Postroom in as **river**, the
+second test account. Verify via `/api/v4/users/me` that this user is not a
+system administrator: on a fresh server, the first account **linden**
+can be a system administrator, whose reads are not an ordinary
+membership-revocation control. Use linden only to seed and remove the
+member. Point Postroom at `loopback_gate.py`; keep peer/admin API requests
+on the direct published loopback origin.
+
+1. As linden, create a unique private channel in the synthetic team, add
+   river, and post a marker root plus a reply with a tiny synthetic
+   attachment. Also post a marker in Off-Topic as a positive control.
+   With river's credential, compare the HTTP outcomes of channel history,
+   the root thread and the attachment bytes. All three must be available.
+2. In Postroom, open the private channel and exact thread, write an
+   unsent reply and open the native **Save file** chooser for that reply's
+   attachment. Leave the chooser open. Create the relay outage marker
+   and wait for its acknowledgement and Postroom's reconnecting state.
+3. Remove river from only the synthetic private channel via
+   [the channel-member endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/channels.yaml).
+   Check that the three direct HTTP reads now return 403 for river.
+   Remove the outage marker so Postroom can receive an authoritative
+   membership/history result.
+4. Inspect the Postroom accessibility tree while the old chooser is
+   still open. The private room, root, reply, thread composer and old
+   attachment action must disappear. Accept a fresh destination in the
+   old chooser. In the private session, verify its response is success
+   with the expected test-only path but that no destination file appears.
+5. Open Off-Topic and verify both the existing marker and a new peer
+   post appear. Confirm river remains denied in the private room and the
+   peer sees no new ordinary post by river there. Tear down the isolated
+   fixture and private profile.
+
+This checks presentation and a pending chooser callback *after*
+authoritative revocation arrives. It cannot make a disconnected client
+instantly know about a server-side revocation or retract files already
+saved before access changed.
