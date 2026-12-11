@@ -1,13 +1,15 @@
-//! Persistent local drafts and OS-backed session resume for Postroom.
+//! Persistent drafts, uncertain sends, and OS-backed session resume for Postroom.
 //!
 //! Calls may block on filesystem IO or an OS credential dialog. Run them off
 //! the UI thread. The server argument must be the authenticated client's
 //! canonical server URL, including any installation path.
 
 mod drafts;
+mod outbox;
 mod session;
 
 pub use drafts::LocalState;
+pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
 pub use session::{forget_session, load_session, save_session};
 
 use std::{fmt, io};
@@ -20,6 +22,10 @@ pub enum Error {
     DataDirectoryUnavailable,
     InvalidScope,
     DraftIo(io::Error),
+    AccountErased,
+    InvalidLocalRecord,
+    InvalidPendingSend,
+    PendingSendExists,
     CredentialStoreUnavailable,
     CredentialStoreAccessFailed,
     InvalidSessionRecord,
@@ -35,6 +41,16 @@ impl fmt::Display for Error {
                 f.write_str("A server, account, and conversation are required to store drafts.")
             }
             Self::DraftIo(err) => write!(f, "Could not access local drafts: {err}"),
+            Self::AccountErased => f.write_str("This account’s local storage was erased."),
+            Self::InvalidLocalRecord => {
+                f.write_str("Postroom could not read a saved draft or send attempt.")
+            }
+            Self::InvalidPendingSend => {
+                f.write_str("The outgoing message or its destination is invalid.")
+            }
+            Self::PendingSendExists => {
+                f.write_str("A previous send in this conversation is still unconfirmed.")
+            }
             Self::CredentialStoreUnavailable => {
                 f.write_str("The operating system's credential store is unavailable.")
             }

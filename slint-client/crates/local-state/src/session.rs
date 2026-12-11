@@ -67,8 +67,8 @@ mod native {
         with_resume_entry(load)
     }
 
-    /// Remove the remembered session after explicit sign-out. Drafts are stored
-    /// independently of credentials and are retained for the same account.
+    /// Remove the remembered session after explicit sign-out. Separately call
+    /// LocalState::erase_account for that authenticated account's local content.
     pub fn forget_session() -> Result<()> {
         with_resume_entry(forget)
     }

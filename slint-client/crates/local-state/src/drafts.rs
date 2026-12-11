@@ -1,15 +1,19 @@
-use crate::{Error, Result};
+use crate::{Error, Result, outbox::RecordedSend};
 use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder},
+    fs::{self, DirBuilder, File},
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
+use tempfile::{Builder as TempBuilder, NamedTempFile};
 
 pub struct LocalState {
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
+    drafts_root: PathBuf,
+    account: String,
+    generation: String,
 }
 
 impl LocalState {
@@ -20,15 +24,25 @@ impl LocalState {
         Self::open_at(dirs.data_local_dir(), server, user_id)
     }
 
-    fn open_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
+    pub(crate) fn open_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
         if server.trim().is_empty() || user_id.trim().is_empty() {
             return Err(Error::InvalidScope);
         }
-        let drafts = base.join("drafts-v1");
-        create_private_dir(&drafts)?;
-        let directory = drafts.join(storage_key("account", [server, user_id]));
+        let drafts_root = base.join("drafts-v1");
+        create_private_dir(&drafts_root)?;
+        let _lock = lock_storage(&drafts_root)?;
+        let account = storage_key("account", [server, user_id]);
+        remove_directory(&erased_path(&drafts_root, &account))?;
+        let directory = drafts_root.join(&account);
         create_private_dir(&directory)?;
-        Ok(Self { directory })
+        let generation = open_generation(&directory)?;
+        sync_directory(&drafts_root)?;
+        Ok(Self {
+            directory,
+            drafts_root,
+            account,
+            generation,
+        })
     }
 
     /// Compatibility convenience accessor. Use [Self::try_draft] to surface a
@@ -39,33 +53,54 @@ impl LocalState {
 
     pub fn try_draft(&self, room: &str, root: Option<&str>) -> Result<String> {
         let path = self.path(room, root)?;
-        match fs::read_to_string(path) {
-            Ok(text) => Ok(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            Err(err) => Err(err.into()),
-        }
+        let _lock = self.lock_active()?;
+        Ok(self.read_destination(&path)?.draft)
     }
 
-    /// Replace only this draft. An empty string clears it, while whitespace is
-    /// kept as entered. Each commit replaces the previous text atomically.
+    /// Replace only the editable draft. An attempted send keeps its original
+    /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
         let path = self.path(room, root)?;
-        if text.is_empty() {
-            match fs::remove_file(path) {
-                Ok(()) => return self.sync_directory(),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(err) => return Err(err.into()),
-            }
+        let _lock = self.lock_active()?;
+        let mut state = self.read_destination(&path)?;
+        if state.draft == text {
+            return Ok(());
         }
-
-        let mut pending = NamedTempFile::new_in(&self.directory)?;
-        pending.write_all(text.as_bytes())?;
-        pending.as_file().sync_all()?;
-        pending.persist(path).map_err(|err| err.error)?;
-        self.sync_directory()
+        if let Some(attempt) = &mut state.pending {
+            attempt.preserve_draft = true;
+        }
+        state.draft = text.to_owned();
+        self.write_destination(&path, &state)
     }
 
-    fn path(&self, room: &str, root: Option<&str>) -> Result<PathBuf> {
+    /// Erase the selected account's drafts and unconfirmed sends on explicit
+    /// sign-out. A reopened scope gets a fresh generation, so late tasks using
+    /// an old handle cannot recreate or erase its data.
+    pub fn erase_account(&mut self) -> Result<()> {
+        let _lock = lock_storage(&self.drafts_root)?;
+        let erased = erased_path(&self.drafts_root, &self.account);
+        match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
+            Ok(generation) if generation == self.generation => {
+                fs::rename(&self.directory, &erased)?;
+                sync_directory(&self.drafts_root)?;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // The directory may already be retired after an interrupted
+                // cleanup. Refuse to touch a live directory without its marker.
+                match fs::symlink_metadata(&self.directory) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                    Ok(_) => return Err(Error::AccountErased),
+                }
+            }
+            Err(err) => return Err(err.into()),
+            Ok(_) => return Err(Error::AccountErased),
+        }
+        remove_directory(&erased)?;
+        sync_directory(&self.drafts_root)
+    }
+
+    pub(crate) fn path(&self, room: &str, root: Option<&str>) -> Result<PathBuf> {
         if room.trim().is_empty() {
             return Err(Error::InvalidScope);
         }
@@ -74,11 +109,142 @@ impl LocalState {
             .join(storage_key("draft", [room].into_iter().chain(root))))
     }
 
-    fn sync_directory(&self) -> Result<()> {
-        #[cfg(unix)]
-        fs::File::open(&self.directory)?.sync_all()?;
-        Ok(())
+    pub(crate) fn matches_account(&self, server: &str, user_id: &str) -> bool {
+        self.account == storage_key("account", [server, user_id])
     }
+
+    pub(crate) fn lock_active(&self) -> Result<File> {
+        let lock = lock_storage(&self.drafts_root)?;
+        match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
+            Ok(generation) if generation == self.generation => Ok(lock),
+            Ok(_) => Err(Error::AccountErased),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(Error::AccountErased),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub(crate) fn read_destination(&self, path: &Path) -> Result<DestinationState> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(DestinationState::default());
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if let Some(record) = bytes.strip_prefix(OUTBOX_HEADER) {
+            let state: DestinationState =
+                serde_json::from_slice(record).map_err(|_| Error::InvalidLocalRecord)?;
+            let attempt = state.pending.as_ref().ok_or(Error::InvalidLocalRecord)?;
+            if !attempt.send.valid()
+                || self.path(&attempt.send.channel_id, attempt.send.root_id.as_deref())? != path
+            {
+                return Err(Error::InvalidLocalRecord);
+            }
+            Ok(state)
+        } else {
+            // Pre-outbox files contain the editor text as UTF-8.
+            Ok(DestinationState {
+                draft: String::from_utf8(bytes).map_err(|_| Error::InvalidLocalRecord)?,
+                pending: None,
+            })
+        }
+    }
+
+    pub(crate) fn write_destination(&self, path: &Path, state: &DestinationState) -> Result<()> {
+        if state.pending.is_none() && state.draft.is_empty() {
+            return match fs::remove_file(path) {
+                Ok(()) => sync_directory(&self.directory),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            };
+        }
+
+        let mut pending = NamedTempFile::new_in(&self.directory)?;
+        if state.pending.is_some() {
+            pending.write_all(OUTBOX_HEADER)?;
+            // Serialize before writing so I/O errors remain distinct from format errors.
+            let record = serde_json::to_vec(state).map_err(|_| Error::InvalidLocalRecord)?;
+            pending.write_all(&record)?;
+        } else {
+            pending.write_all(state.draft.as_bytes())?;
+        }
+        persist_file(pending, path)?;
+        sync_directory(&self.directory)
+    }
+}
+
+// This lock stays outside account directories so the same lock coordinates
+// any active reader, read-modify-write operation, and explicit erasure.
+fn lock_storage(root: &Path) -> Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(root.join(".updates.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+const GENERATION_FILE: &str = ".generation";
+
+fn open_generation(directory: &Path) -> Result<String> {
+    let marker = directory.join(GENERATION_FILE);
+    match fs::read_to_string(&marker) {
+        Ok(generation) if !generation.is_empty() => return Ok(generation),
+        Ok(_) => return Err(Error::InvalidLocalRecord),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let mut pending = TempBuilder::new()
+        .prefix(".generation-")
+        .rand_bytes(24)
+        .tempfile_in(directory)?;
+    let generation = pending
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::InvalidLocalRecord)?
+        .to_owned();
+    pending.write_all(generation.as_bytes())?;
+    persist_file(pending, &marker)?;
+    sync_directory(directory)?;
+    Ok(generation)
+}
+
+fn persist_file(pending: NamedTempFile, path: &Path) -> Result<()> {
+    pending.as_file().sync_all()?;
+    pending.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn erased_path(root: &Path, account: &str) -> PathBuf {
+    root.join(format!(".erased-{account}"))
+}
+
+fn remove_directory(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn sync_directory(_directory: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(_directory)?.sync_all()?;
+    Ok(())
+}
+
+// The invalid UTF-8 leading byte cannot collide with previous plain-text drafts.
+const OUTBOX_HEADER: &[u8] = b"\xffPostroom-outbox-v1\n";
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct DestinationState {
+    pub(crate) draft: String,
+    pub(crate) pending: Option<RecordedSend>,
 }
 
 fn storage_key<'a>(domain: &str, components: impl IntoIterator<Item = &'a str>) -> String {
