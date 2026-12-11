@@ -1,0 +1,663 @@
+//! Mattermost v4 API client scoped to one authenticated account and installation URL.
+
+mod address;
+mod live;
+
+pub use live::LiveEvent;
+use reqwest::header::{self, HeaderMap, HeaderValue};
+use reqwest::{Method, Response, StatusCode, redirect};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use url::Url;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Address,
+    HttpsRequired,
+    InvalidInput(&'static str),
+    Transport,
+    Redirect,
+    Http(StatusCode),
+    InvalidResponse,
+    MissingToken,
+}
+
+impl Error {
+    pub fn is_unauthorized(self) -> bool {
+        self == Self::Http(StatusCode::UNAUTHORIZED)
+    }
+
+    pub fn may_have_sent(self) -> bool {
+        matches!(
+            self,
+            Self::Transport | Self::InvalidResponse | Self::Redirect
+        ) || matches!(self, Self::Http(status) if status.is_server_error()
+                || status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::CONFLICT)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Address => output.write_str(
+                "Enter a Mattermost server address without credentials, query or fragment.",
+            ),
+            Self::HttpsRequired => output.write_str("Use HTTPS for remote Mattermost servers."),
+            Self::InvalidInput(message) => output.write_str(message),
+            Self::Transport => output.write_str(
+                "Could not reach the Mattermost server. Check the connection and try again.",
+            ),
+            Self::Redirect => output.write_str(
+                "The server redirected an API request. Use the final Mattermost server address.",
+            ),
+            Self::Http(StatusCode::UNAUTHORIZED) => output
+                .write_str("Mattermost did not accept the credentials or the session expired."),
+            Self::Http(StatusCode::FORBIDDEN) => {
+                output.write_str("Mattermost denied access to that operation.")
+            }
+            Self::Http(StatusCode::NOT_FOUND) => {
+                output.write_str("Mattermost could not find that resource.")
+            }
+            Self::Http(StatusCode::TOO_MANY_REQUESTS) => {
+                output.write_str("Mattermost is rate limiting requests. Try again shortly.")
+            }
+            Self::Http(code) => write!(output, "Mattermost returned HTTP {}.", code.as_u16()),
+            Self::InvalidResponse => {
+                output.write_str("The server did not return a valid Mattermost response.")
+            }
+            Self::MissingToken => {
+                output.write_str("Mattermost did not return an API session token.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Me {
+    pub id: String,
+    pub username: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Room {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub direct: bool,
+    pub unread: u32,
+    pub team_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Post {
+    pub id: String,
+    pub channel_id: String,
+    pub root_id: String,
+    pub user_id: String,
+    pub author: String,
+    pub body: String,
+    pub created_at: i64,
+    pub reply_count: u32,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    server: Url,
+    token: Arc<str>,
+    authorization: HeaderValue,
+    me: Arc<Me>,
+    profiles: Arc<RwLock<HashMap<String, String>>>,
+}
+
+impl Client {
+    pub async fn login(server: &str, login: &str, secret: &str) -> Result<Self> {
+        if login.trim().is_empty() {
+            return Self::resume(server, secret.trim()).await;
+        }
+        Self::password(server, login, secret, None).await
+    }
+
+    /// Password login with Mattermost's optional TOTP token in the API JSON body.
+    pub async fn login_with_mfa(
+        server: &str,
+        login: &str,
+        password: &str,
+        code: &str,
+    ) -> Result<Self> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err(Error::InvalidInput("Enter a verification code."));
+        }
+        Self::password(server, login, password, Some(code)).await
+    }
+
+    async fn password(
+        server: &str,
+        login: &str,
+        password: &str,
+        otp: Option<&str>,
+    ) -> Result<Self> {
+        let login = login.trim();
+        if login.is_empty() || password.is_empty() {
+            return Err(Error::InvalidInput("Enter your username and password."));
+        }
+        let server = address::normalize(server)?;
+        let http = Self::transport(&server)?;
+
+        #[derive(Serialize)]
+        struct Login<'a> {
+            login_id: &'a str,
+            password: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            token: Option<&'a str>,
+        }
+        let endpoint = address::endpoint(&server, &["users", "login"])?;
+        let response = checked(
+            http.post(endpoint)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .json(&Login {
+                    login_id: login,
+                    password,
+                    token: otp,
+                })
+                .send()
+                .await,
+        )?;
+        let token = login_token(response.headers()).ok_or(Error::MissingToken)?;
+        let me = body(response).await?;
+        Self::authenticated(http, server, token, me)
+    }
+
+    pub async fn resume(server: &str, token: &str) -> Result<Self> {
+        let server = address::normalize(server)?;
+        let http = Self::transport(&server)?;
+        let authorization = bearer(token)?;
+        let endpoint = address::endpoint(&server, &["users", "me"])?;
+        let response = checked(
+            http.get(endpoint)
+                .header(header::AUTHORIZATION, authorization)
+                .send()
+                .await,
+        )?;
+        Self::authenticated(http, server, token.to_owned(), body(response).await?)
+    }
+
+    fn transport(server: &Url) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .redirect(redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("Postroom/", env!("CARGO_PKG_VERSION")));
+        if address::is_loopback(server) {
+            builder = builder.no_proxy();
+        }
+        builder.build().map_err(|_| Error::Transport)
+    }
+
+    fn authenticated(http: reqwest::Client, server: Url, token: String, me: Me) -> Result<Self> {
+        if me.id.is_empty() || me.username.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        let authorization = bearer(&token)?;
+        let profiles = Arc::new(RwLock::new(HashMap::from([(
+            me.id.clone(),
+            me.username.clone(),
+        )])));
+        Ok(Self {
+            http,
+            server,
+            token: token.into(),
+            authorization,
+            me: Arc::new(me),
+            profiles,
+        })
+    }
+
+    pub fn server(&self) -> &str {
+        self.server.as_str()
+    }
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+    pub fn me(&self) -> &Me {
+        &self.me
+    }
+
+    fn request(&self, method: Method, path: &[&str]) -> Result<reqwest::RequestBuilder> {
+        Ok(self
+            .http
+            .request(method, address::endpoint(&self.server, path)?)
+            .header(header::AUTHORIZATION, self.authorization.clone()))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        body(checked(self.request(Method::GET, path)?.send().await)?).await
+    }
+
+    pub async fn teams(&self) -> Result<Vec<Team>> {
+        #[derive(Deserialize)]
+        struct RawTeam {
+            id: String,
+            name: String,
+            display_name: String,
+        }
+        let rows: Vec<RawTeam> = self.get(&["users", "me", "teams"]).await?;
+        let mut teams: Vec<_> = rows
+            .into_iter()
+            .map(|row| Team {
+                id: row.id,
+                name: if row.display_name.is_empty() {
+                    row.name
+                } else {
+                    row.display_name
+                },
+            })
+            .collect();
+        teams.sort_unstable_by(|left, right| {
+            left.name.to_lowercase().cmp(&right.name.to_lowercase())
+        });
+        Ok(teams)
+    }
+
+    pub async fn rooms(&self, team: &str) -> Result<Vec<Room>> {
+        let memberships = ["users", "me", "teams", team, "channels", "members"];
+        let (channels, members): (Vec<RawChannel>, Vec<ChannelMember>) = tokio::try_join!(
+            self.get(&["users", "me", "channels"]),
+            self.get(&memberships),
+        )?;
+        let channels: Vec<_> = channels
+            .into_iter()
+            .filter(|channel| {
+                channel.delete_at == 0 && (channel.direct() || channel.team_id == team)
+            })
+            .collect();
+        self.resolve_profiles(
+            channels
+                .iter()
+                .filter_map(|row| row.peer(self.me().id.as_str())),
+        )
+        .await;
+        let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
+        let members: HashMap<_, _> = members
+            .iter()
+            .map(|entry| (entry.channel_id.as_str(), entry))
+            .collect();
+        let mut rooms: Vec<_> = channels
+            .into_iter()
+            .map(|row| {
+                let direct = row.direct();
+                let unread = members
+                    .get(row.id.as_str())
+                    .map_or(0, |member| member.unread(row.total_msg_count));
+                let peer = row
+                    .peer(self.me().id.as_str())
+                    .and_then(|id| profiles.get(id));
+                let name = if let Some(peer) = peer {
+                    format!("@{peer}")
+                } else if !row.display_name.is_empty() {
+                    row.display_name
+                } else if row.kind == "D" {
+                    "Direct message".into()
+                } else if row.kind == "G" {
+                    "Group message".into()
+                } else {
+                    row.name
+                };
+                let detail = if !row.purpose.is_empty() {
+                    row.purpose
+                } else if row.kind == "P" {
+                    "Private channel".into()
+                } else {
+                    String::new()
+                };
+                Room {
+                    id: row.id,
+                    name,
+                    detail,
+                    direct,
+                    unread,
+                    team_id: row.team_id,
+                }
+            })
+            .collect();
+        rooms.sort_unstable_by(|left, right| {
+            left.direct
+                .cmp(&right.direct)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+        Ok(rooms)
+    }
+
+    pub async fn posts(&self, channel: &str) -> Result<Vec<Post>> {
+        let list: PostList = body(checked(
+            self.request(Method::GET, &["channels", channel, "posts"])?
+                .query(&[("per_page", "60"), ("collapsedThreads", "true")])
+                .send()
+                .await,
+        )?)
+        .await?;
+        self.posts_from_list(list, None).await
+    }
+
+    pub async fn thread(&self, root: &str) -> Result<Vec<Post>> {
+        let list = self.get(&["posts", root, "thread"]).await?;
+        self.posts_from_list(list, Some(root)).await
+    }
+
+    pub async fn send(
+        &self,
+        channel: &str,
+        root: Option<&str>,
+        body_text: &str,
+        pending_id: &str,
+    ) -> Result<Post> {
+        address::endpoint(&self.server, &[channel])?;
+        if let Some(root) = root {
+            address::endpoint(&self.server, &[root])?;
+        }
+        if body_text.trim().is_empty() {
+            return Err(Error::InvalidInput("Enter a message before sending."));
+        }
+        validate_pending(pending_id)?;
+        let raw: RawPost = body(checked(
+            self.request(Method::POST, &["posts"])?
+                .json(&serde_json::json!({
+                    "channel_id": channel, "root_id": root.unwrap_or(""), "message": body_text,
+                    "pending_post_id": pending_id, "props": {"postroom_pending_id": pending_id}
+                }))
+                .send()
+                .await,
+        )?)
+        .await?;
+        self.post_from_raw(raw).await
+    }
+
+    /// Search recent history for the application's stable post marker after an uncertain send.
+    pub async fn recover_send(&self, channel: &str, pending_id: &str) -> Result<Option<Post>> {
+        validate_pending(pending_id)?;
+        let mut before = None;
+        for _ in 0..5 {
+            let mut request = self
+                .request(Method::GET, &["channels", channel, "posts"])?
+                .query(&[("per_page", "60")]);
+            if let Some(id) = before.as_deref() {
+                request = request.query(&[("before", id)]);
+            }
+            let list: PostList = body(checked(request.send().await)?).await?;
+            if let Some(raw) = list.posts.into_values().find(|post| {
+                post.user_id == self.me.id
+                    && post.channel_id == channel
+                    && post.delete_at == 0
+                    && (post.pending_post_id.as_deref() == Some(pending_id)
+                        || post
+                            .props
+                            .get("postroom_pending_id")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(pending_id))
+            }) {
+                return self.post_from_raw(raw).await.map(Some);
+            }
+            if list.order.len() < 60 {
+                break;
+            }
+            let next = list.order.last().cloned();
+            if before == next {
+                break;
+            }
+            before = next;
+        }
+        Ok(None)
+    }
+
+    pub async fn mark_read(&self, channel: &str) -> Result<()> {
+        address::endpoint(&self.server, &[channel])?;
+        checked(
+            self.request(Method::POST, &["channels", "members", "me", "view"])?
+                .json(&serde_json::json!({"channel_id": channel, "prev_channel_id": ""}))
+                .send()
+                .await,
+        )?;
+        Ok(())
+    }
+
+    async fn posts_from_list(&self, list: PostList, root: Option<&str>) -> Result<Vec<Post>> {
+        let mut rows = list.posts;
+        let mut posts: Vec<_> = list
+            .order
+            .into_iter()
+            .filter_map(|id| rows.remove(&id))
+            .filter(|post| {
+                post.delete_at == 0 && root.is_none_or(|id| post.id == id || post.root_id == id)
+            })
+            .collect();
+        posts.sort_unstable_by(|left, right| {
+            (left.create_at, &left.id).cmp(&(right.create_at, &right.id))
+        });
+        self.resolve_profiles(posts.iter().map(|post| post.user_id.as_str()))
+            .await;
+        let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
+        Ok(posts
+            .into_iter()
+            .map(|raw| raw.to_post(&profiles))
+            .collect())
+    }
+
+    async fn post_from_raw(&self, raw: RawPost) -> Result<Post> {
+        self.resolve_profiles([raw.user_id.as_str()]).await;
+        let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
+        Ok(raw.to_post(&profiles))
+    }
+
+    async fn resolve_profiles<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
+        let ids: Vec<_> = {
+            let Ok(known) = self.profiles.read() else {
+                return;
+            };
+            ids.into_iter()
+                .filter(|id| !id.is_empty() && !known.contains_key(*id))
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for batch in ids.chunks(100) {
+            let Ok(request) = self.request(Method::POST, &["users", "ids"]) else {
+                return;
+            };
+            let Ok(response) = checked(request.json(&batch).send().await) else {
+                continue;
+            };
+            let Ok(users) = body::<Vec<Me>>(response).await else {
+                continue;
+            };
+            let Ok(mut profiles) = self.profiles.write() else {
+                return;
+            };
+            profiles.extend(users.into_iter().map(|user| (user.id, user.username)));
+        }
+    }
+}
+
+fn checked(result: reqwest::Result<Response>) -> Result<Response> {
+    let response = result.map_err(|_| Error::Transport)?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(Error::Redirect);
+    }
+    if !status.is_success() {
+        return Err(Error::Http(status));
+    }
+    Ok(response)
+}
+
+async fn body<T: DeserializeOwned>(response: Response) -> Result<T> {
+    response.json().await.map_err(|error| {
+        if error.is_body() || error.is_timeout() {
+            Error::Transport
+        } else {
+            Error::InvalidResponse
+        }
+    })
+}
+
+fn bearer(token: &str) -> Result<HeaderValue> {
+    if token.is_empty() || token.len() > 4096 || !token.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(Error::InvalidInput("Enter a valid access token."));
+    }
+    let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| Error::InvalidInput("Enter a valid access token."))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn login_token(headers: &HeaderMap) -> Option<String> {
+    let token = headers
+        .get("token")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        return Some(token.to_owned());
+    }
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .find_map(|cookie| cookie.trim().strip_prefix("MMAUTHTOKEN="))
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+}
+
+fn validate_pending(pending_id: &str) -> Result<()> {
+    if pending_id.is_empty()
+        || pending_id.len() > 120
+        || pending_id
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(Error::InvalidInput("Invalid pending message identifier."));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct RawChannel {
+    id: String,
+    #[serde(default)]
+    team_id: String,
+    name: String,
+    display_name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    purpose: String,
+    #[serde(default)]
+    delete_at: i64,
+    #[serde(default)]
+    total_msg_count: u64,
+}
+
+impl RawChannel {
+    fn direct(&self) -> bool {
+        matches!(self.kind.as_str(), "D" | "G")
+    }
+    fn peer(&self, me: &str) -> Option<&str> {
+        if self.kind != "D" {
+            return None;
+        }
+        let (first, second) = self.name.split_once("__")?;
+        if first == me {
+            Some(second)
+        } else if second == me {
+            Some(first)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ChannelMember {
+    channel_id: String,
+    #[serde(default)]
+    msg_count: u64,
+    #[serde(default)]
+    mention_count: u64,
+    #[serde(default)]
+    notify_props: HashMap<String, String>,
+}
+
+impl ChannelMember {
+    fn unread(&self, total: u64) -> u32 {
+        let mentions_only = self
+            .notify_props
+            .get("mark_unread")
+            .is_some_and(|value| value == "mention");
+        let count = if mentions_only {
+            self.mention_count
+        } else {
+            total.saturating_sub(self.msg_count).max(self.mention_count)
+        };
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+}
+
+#[derive(Deserialize)]
+struct PostList {
+    #[serde(default)]
+    order: Vec<String>,
+    #[serde(default)]
+    posts: HashMap<String, RawPost>,
+}
+
+#[derive(Deserialize)]
+struct RawPost {
+    id: String,
+    channel_id: String,
+    #[serde(default)]
+    root_id: String,
+    user_id: String,
+    message: String,
+    create_at: i64,
+    #[serde(default)]
+    delete_at: i64,
+    #[serde(default)]
+    reply_count: u32,
+    pending_post_id: Option<String>,
+    #[serde(default)]
+    props: serde_json::Value,
+}
+
+impl RawPost {
+    fn to_post(self, profiles: &HashMap<String, String>) -> Post {
+        let author = profiles
+            .get(&self.user_id)
+            .cloned()
+            .unwrap_or_else(|| "Unknown author".to_owned());
+        Post {
+            id: self.id,
+            channel_id: self.channel_id,
+            root_id: self.root_id,
+            user_id: self.user_id,
+            author,
+            body: self.message,
+            created_at: self.create_at,
+            reply_count: self.reply_count,
+        }
+    }
+}
