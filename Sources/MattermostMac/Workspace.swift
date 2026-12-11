@@ -8,6 +8,8 @@ final class Workspace: ObservableObject {
     let account: Account
     let client: MattermostClient
     let store: LocalStore
+    private let snapshotQueue = DispatchQueue(label: "MattermostMac.cache", qos: .utility)
+    private let recentHistory = NSCache<NSString, HistorySnapshot>()
     let postSender: PostSender
     let transport: URLSession
     @Published var teams: [Team] = []
@@ -45,6 +47,7 @@ final class Workspace: ObservableObject {
     var visibleRooms: [Room] { rooms.filter { $0.team == teamID || $0.direct } }
 
     init(account: Account, client: MattermostClient, transport: URLSession, token: String, storageRoot: URL? = nil) {
+        recentHistory.countLimit = 16
         self.account = account
         self.client = client
         self.transport = transport
@@ -66,6 +69,18 @@ final class Workspace: ObservableObject {
         do { try store.save(value, key: key) } catch { handle(error) }
     }
 
+    /// Writes execute in submission order. Acknowledgements and logout drain them before editing the same files.
+    func persistSnapshot<T: Encodable & Sendable>(_ value: T, key: String) {
+        guard active else { return }
+        let store = self.store
+        snapshotQueue.async { [weak self] in
+            do { try store.save(value, key: key) }
+            catch { Task { @MainActor [weak self] in self?.handle(error) } }
+        }
+    }
+
+    func flushSnapshots() { snapshotQueue.sync {} }
+
     func start() async {
         guard liveTask == nil else { return }
         liveTask = Task { [weak self] in await self?.listen() }
@@ -75,6 +90,7 @@ final class Workspace: ObservableObject {
 
     func stop() {
         active = false
+        flushSnapshots()
         liveTask?.cancel()
         receiptTask?.cancel()
         sidebarTask?.cancel()
@@ -99,7 +115,9 @@ final class Workspace: ObservableObject {
             let removed = Set(rooms.map(\.id)).subtracting(joined)
             revoked.formUnion(removed)
             revoked.subtract(joined)
+            if !removed.isEmpty { flushSnapshots() }
             for id in removed {
+                recentHistory.removeObject(forKey: id as NSString)
                 try store.remove("messages." + id)
                 try store.remove("cursor." + id)
                 unread[id] = nil
@@ -180,7 +198,13 @@ final class Workspace: ObservableObject {
         await refreshUnread()
     }
 
-    func cached(_ id: String) -> [Message] { store.load([Message].self, key: "messages." + id) ?? [] }
+    func cached(_ id: String) -> [Message] {
+        if let snapshot = recentHistory.object(forKey: id as NSString) { return snapshot.messages }
+        flushSnapshots()
+        let rows = store.load([Message].self, key: "messages." + id) ?? []
+        recentHistory.setObject(HistorySnapshot(rows), forKey: id as NSString)
+        return rows
+    }
 
     func select(_ id: String) async {
         guard active, !revoked.contains(id) else { return }
@@ -216,7 +240,9 @@ final class Workspace: ObservableObject {
                 thread = Message.merge(thread, incoming.filter { $0.threadID == root })
             }
         }
-        save(Array(merged.suffix(240)), "messages." + id)
+        let snapshot = Array(merged.suffix(240))
+        recentHistory.setObject(HistorySnapshot(snapshot), forKey: id as NSString)
+        persistSnapshot(snapshot, key: "messages." + id)
     }
 
     func earlier() async {
@@ -262,7 +288,7 @@ final class Workspace: ObservableObject {
 
     func setDraft(_ text: String, key: String) {
         drafts[key] = text.isEmpty ? nil : text
-        save(drafts, "drafts")
+        persistSnapshot(drafts, key: "drafts")
     }
 
     func upload(_ url: URL, channel: String, key: String) async {

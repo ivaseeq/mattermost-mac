@@ -74,6 +74,7 @@ extension Workspace {
         // Persist draft/attachment removal first. Recovery can repeat this acknowledgement after a crash.
         if drafts[item.key] == item.body { drafts.removeValue(forKey: item.key) }
         attachments[item.key]?.removeAll { item.files.contains($0) }
+        flushSnapshots()
         try store.save(drafts, key: "drafts")
         try store.save(attachments, key: "attachments")
         try record(nil, key: item.key)

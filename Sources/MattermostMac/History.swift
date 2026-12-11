@@ -61,7 +61,12 @@ struct Message: Codable, Identifiable, Equatable {
     }
 }
 
-struct LocalStore {
+final class HistorySnapshot {
+    let messages: [Message]
+    init(_ messages: [Message]) { self.messages = messages }
+}
+
+struct LocalStore: Sendable {
     let directory: URL
 
     init(account: Account, root: URL? = nil) {

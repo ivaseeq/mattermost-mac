@@ -52,6 +52,9 @@ struct MattermostMacApp: App {
             }
             .frame(minWidth: 720, minHeight: 460)
             .onAppear { session.restore() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                session.workspace?.flushSnapshots()
+            }
             .onOpenURL { url in
                 if let workspace = session.workspace { Task { await workspace.openLink(url) } }
             }

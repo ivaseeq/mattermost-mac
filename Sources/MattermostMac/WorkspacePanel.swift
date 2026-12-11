@@ -46,10 +46,14 @@ struct WorkspacePanel: View {
                     }
                 }.frame(height: 280)
             case .switcher:
-                TextField("Filter channels and direct messages", text: $query).focused($focused)
-                List(workspace.visibleRooms.filter {
+                let matches = workspace.visibleRooms.filter {
                     query.isEmpty || workspace.title($0).localizedCaseInsensitiveContains(query)
-                }) { room in
+                }.sorted { workspace.title($0).localizedStandardCompare(workspace.title($1)) == .orderedAscending }
+                TextField("Filter channels and direct messages", text: $query).focused($focused)
+                    .onSubmit {
+                        if let room = matches.first { dismiss(); Task { await workspace.select(room.id) } }
+                    }
+                List(matches) { room in
                     Button { dismiss(); Task { await workspace.select(room.id) } } label: {
                         Label(workspace.title(room), systemImage: room.icon)
                     }.buttonStyle(.plain)
