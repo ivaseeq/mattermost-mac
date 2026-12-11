@@ -1,0 +1,39 @@
+name: Alpha 4 arm64 package on macOS 15
+
+on:
+  push:
+    branches: [OP/alpha4-arm64-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      SOURCE_REVISION: 255f18402b55e62702254471e9d27fee6d032bf5
+      SDK_REVISION: ec9b42869b662fc24af6bbc39d6147db05cfeff3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 255f18402b55e62702254471e9d27fee6d032bf5
+          persist-credentials: false
+      - name: Test and package the pinned source
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          xcodebuild -version
+          swift --version
+          swift test --force-resolved-versions
+          scripts/package-app
+          test "$(git -C .build/checkouts/MattermostSwift rev-parse HEAD)" = "$SDK_REVISION"
+          git -C .build/checkouts/MattermostSwift diff --exit-code
+          git diff --exit-code -- Package.swift Package.resolved
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: MattermostMac-arm64
+          path: dist/MattermostMac-*
+          if-no-files-found: error
