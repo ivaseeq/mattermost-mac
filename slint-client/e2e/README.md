@@ -326,3 +326,26 @@ the `/login/desktop` redirect as data and never executes a `mattermost://` URI.
 It then verifies session bearer identity, sequential reuse rejection and
 server logout. This doesn't start Postroom, register a default protocol
 handler, or test any real identity provider.
+
+### Public OAuth + PKCE compatibility preflight
+
+```sh
+slint-client/e2e/sso/run public
+```
+
+This uses a fresh copy of the same server/provider fixture, not the corp
+workspace. The newly provisioned synthetic administrator pre-registers a
+public client via `POST /api/v4/oauth/apps` with the exact callback URI of an
+already bound loopback test listener. Dynamic client registration remains
+disabled. The Python browser stand-in authenticates via the synthetic
+provider. This mode does not register any OS protocol or use Postroom's
+native sign-in.
+
+The verification also attempts a second, non-registered port, a missing
+challenge, and `plain` PKCE. The real server denies those attempts and rejects
+an invalid verifier, an omitted verifier and a mismatched token-exchange
+redirect. The test receiver rejects inconsistent state/issuer, cancelled or
+expired receiver state and callback reuse. The authorization code succeeds
+once with S256, and its access token is verified against the expected
+synthetic user's `/users/me`. The expired receiver case does not simulate the
+server's authorization-code clock.

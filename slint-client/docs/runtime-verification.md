@@ -424,3 +424,38 @@ path, not a drop-in replacement for the server token handoff or a certified
 corporate SSO flow. A native SSO implementation still needs an explicit
 callback design, tested provider compatibility, and application-level
 cancel/error and secure session handling.
+
+### Public OAuth + PKCE does not currently solve the native callback
+
+A separate `slint-client/e2e/sso/run public` run on stock Mattermost 12.0.1
+verified the [public client authorization-code path](https://docs.mattermost.com/developers/integrate/apps/authentication/oauth2)
+without using a shared `mattermost://` registration. An administrator of the
+fresh fixture preregistered the precise loopback URI of a test receiver, with
+Dynamic Client Registration disabled. Discovery advertised the expected
+configured issuer and same-installation authorization and token endpoints.
+A synthetic provider authenticated the browser, Mattermost issued the code,
+and the local receiver and S256 exchange yielded a bearer that read the
+expected synthetic account. The server rejected missing or plain PKCE,
+incorrect/missing verifier, a different token-exchange redirect, and
+sequential reuse of the authorization code. The test receiver separately
+rejected mismatched state and supplied issuer, cancelled or timed-out
+receiver state, and callback replay. The server-side
+[ten-minute authorization-code lifetime](https://github.com/mattermost/mattermost/blob/v12.0.1/server/public/model/authorize.go)
+is source evidence only, not a wall-clock test.
+
+**Compatibility blocker:** The [pinned redirect matching](https://github.com/mattermost/mattermost/blob/v12.0.1/server/public/model/oauth.go#L174-L176)
+requires the complete registered URI, including its port; the live probe
+confirmed it rejects a second otherwise identical loopback URI on another
+port. The
+[token exchange](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/oauth.go#L348-L369)
+also requires the exact redirect used to authorize. That differs from
+[RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3),
+which requires authorization servers to allow any port for loopback IP
+redirects, even though the server correctly enforced S256 as specified by
+[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html). The fixture can register
+a freshly selected port because it owns the test server; a normal Postroom
+user cannot assume `ManageOAuth` permission or register one on every login.
+No fixed-port fallback, auto-registration, shared scheme takeover, or
+Postroom authentication code was added. A production path needs a verified
+upstream redirect policy or a separately approved and verified callback
+design for the target deployment.

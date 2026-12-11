@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+mode="${1:-desktop}"
+case "$mode" in desktop|public) ;; *) echo "Usage: $0 [desktop|public]" >&2; exit 2 ;; esac
+[[ $# -le 1 ]] || exit 2
 cd "$(dirname "$0")"
 docker_endpoint="${DOCKER_HOST:-$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')}"
 if [[ "$docker_endpoint" != unix://* ]]; then
@@ -26,4 +29,8 @@ export POSTROOM_SSO_DB_PASSWORD POSTROOM_SSO_PROVIDER_SECRET
 compose=(docker compose --project-name "$project" --file compose.yaml)
 trap '"${compose[@]}" down --volumes --remove-orphans' EXIT
 "${compose[@]}" up -d
-python3 -B sso.py probe
+if [[ "$mode" == public ]]; then
+    python3 -B public_pkce.py
+else
+    python3 -B sso.py probe
+fi
