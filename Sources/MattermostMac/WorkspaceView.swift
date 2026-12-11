@@ -132,7 +132,7 @@ struct WorkspaceView: View {
             } message: { Text(workspace.error ?? workspace.note ?? "") }
         .onReceive(NotificationCenter.default.publisher(for: .searchMessages)) { _ in panel = .search }
         .onReceive(NotificationCenter.default.publisher(for: .chooseRoom)) { _ in panel = .switcher }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in workspace.scheduleReceipt() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in workspace.resume() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in workspace.scheduleReceipt() }
     }
 

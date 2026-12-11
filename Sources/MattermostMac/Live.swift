@@ -89,7 +89,7 @@ extension Workspace {
                 let alreadySeen = (channelID == post.channelId ? messages : cached(post.channelId)).contains { $0.id == post.id }
                 apply([Message(post)], to: post.channelId)
                 await resolve([post.userId])
-                guard !alreadySeen, post.userId != account.userID else { return }
+                guard active, !Task.isCancelled, !alreadySeen, post.userId != account.userID else { return }
                 await refreshUnread(post.channelId)
                 if channelID == post.channelId, atBottom, NSApp.isActive { scheduleReceipt() }
                 else { await notify(post, event: event) }
@@ -134,7 +134,7 @@ extension Workspace {
         guard room?.direct == true || ["D", "G"].contains(event.stringData("channel_type") ?? "")
                 || mentions.contains(account.userID) else { return }
         let center = UNUserNotificationCenter.current()
-        guard await center.notificationSettings().authorizationStatus == .authorized else { return }
+        guard await center.notificationSettings().authorizationStatus == .authorized, active, !Task.isCancelled else { return }
         let content = UNMutableNotificationContent()
         content.title = names[post.userId] ?? "Mattermost"
         content.subtitle = room.map(title) ?? ""

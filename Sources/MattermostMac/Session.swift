@@ -1,6 +1,7 @@
 import AppKit
 import MattermostSwift
 import SwiftUI
+import UserNotifications
 
 enum SignInMethod: String, CaseIterable {
     case password = "Password", token = "Access token", browser = "Browser SSO"
@@ -59,6 +60,7 @@ final class Session: ObservableObject {
         current.invalidSession = { [weak self, weak current] in
             guard let self, let current, self.workspace === current else { return }
             current.stop()
+            self.clearNotifications(scope: current.account.scope)
             UserDefaults.standard.removeObject(forKey: self.accountKey)
             self.workspace = nil
             do {
@@ -69,11 +71,21 @@ final class Session: ObservableObject {
         workspace = current
     }
 
+    private func clearNotifications(scope: String) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications().map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: delivered.filter { $0.hasPrefix(scope) })
+        }
+    }
+
     func signOut() {
         guard let workspace else { return }
         do {
             try Credentials.remove(workspace.account)
             workspace.stop()
+            clearNotifications(scope: workspace.account.scope)
             UserDefaults.standard.removeObject(forKey: accountKey)
             self.workspace = nil
             try workspace.store.erase()

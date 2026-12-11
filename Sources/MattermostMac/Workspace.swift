@@ -40,6 +40,7 @@ final class Workspace: ObservableObject {
     private var directoryRequest = UUID()
     private var unreadRequest: [String: UUID] = [:]
     private var generation = UUID()
+    private var activationTask: Task<Void, Never>?
     private var sidebarTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var receiptTask: Task<Void, Never>?
@@ -97,7 +98,28 @@ final class Workspace: ObservableObject {
         liveTask?.cancel()
         receiptTask?.cancel()
         sidebarTask?.cancel()
-        transport.invalidateAndCancel()
+        activationTask?.cancel()
+        // A canceled task may still be queued on the main actor. Creating a task
+        // on an invalidated URLSession raises an Objective-C exception on macOS.
+        transport.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+    }
+
+    deinit { transport.finishTasksAndInvalidate() }
+
+    func resume() {
+        scheduleReceipt()
+        guard active, liveTask != nil, activationTask == nil else { return }
+        activationTask = Task {
+            defer { activationTask = nil }
+            do {
+                let profile = try await client.currentUser()
+                guard active, !Task.isCancelled else { return }
+                guard profile.id == account.userID else { invalidSession?(); return }
+                await reloadDirectory()
+                if let id = channelID { await backfill(id) }
+                await reconcilePending()
+            } catch { handle(error) }
+        }
     }
 
     func handle(_ failure: Error) {
@@ -158,6 +180,7 @@ final class Workspace: ObservableObject {
         let missing = Array(Set(ids.filter { !$0.isEmpty && names[$0] == nil }))
         for offset in stride(from: 0, to: missing.count, by: 100) {
             let batch = Array(missing[offset..<min(offset + 100, missing.count)])
+            guard active, !Task.isCancelled else { return }
             guard let users = try? await client.users(ids: batch), active else { return }
             for user in users { names[user.id] = user.username }
         }
@@ -184,6 +207,7 @@ final class Workspace: ObservableObject {
     }
 
     func refreshUnread(_ id: String) async {
+        guard active, !Task.isCancelled, !revoked.contains(id) else { return }
         let request = UUID()
         unreadRequest[id] = request
         do {
@@ -300,7 +324,9 @@ final class Workspace: ObservableObject {
         defer { pending.remove(key) }
         do {
             let data = try await Task.detached { try Data(contentsOf: url, options: .mappedIfSafe) }.value
+            guard active, !Task.isCancelled else { return }
             let result = try await client.uploadFile(channelID: channel, filename: url.lastPathComponent, data: data)
+            guard active, !Task.isCancelled else { return }
             attachments[key, default: []].append(contentsOf: result.fileInfos.map { Attachment(id: $0.id, name: $0.name) })
             save(attachments, "attachments")
         } catch { handle(error) }

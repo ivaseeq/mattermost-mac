@@ -139,7 +139,7 @@ struct WorkspacePanel: View {
             case .edit(let message): query = message.body
             case .react(let message):
                 do { reactions = try await workspace.client.reactions(postID: message.id) }
-                catch { self.error = error.localizedDescription }
+                catch { show(error) }
             default: break
             }
         }
@@ -157,6 +157,11 @@ struct WorkspacePanel: View {
         }
     }
 
+    func show(_ failure: Error) {
+        if case MattermostError.httpStatus(code: 401, message: _) = failure { workspace.handle(failure) }
+        else { error = failure.localizedDescription }
+    }
+
     func search() {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, !busy else { return }
@@ -172,7 +177,7 @@ struct WorkspacePanel: View {
                 case .people: people = try await workspace.client.searchUsers(term: term)
                 default: break
                 }
-            } catch { self.error = error.localizedDescription }
+            } catch { show(error) }
         }
     }
 
@@ -183,7 +188,7 @@ struct WorkspacePanel: View {
         Task {
             defer { busy = false }
             do { try await work(); dismiss() }
-            catch { self.error = error.localizedDescription }
+            catch { show(error) }
         }
     }
 

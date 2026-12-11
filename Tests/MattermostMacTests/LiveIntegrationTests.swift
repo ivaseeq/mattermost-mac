@@ -105,7 +105,6 @@ struct LiveIntegrationTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let transport = ServerTransport.session()
-        defer { transport.invalidateAndCancel() }
         let client = try MattermostClient(serverURL: server, token: token, urlSession: transport)
         let me = try await client.currentUser()
         let account = Account(server: server, userID: me.id, username: me.username)
@@ -136,7 +135,7 @@ struct LiveIntegrationTests {
         try #require(["localhost", "127.0.0.1", "[::1]"].contains(server.host?.lowercased() ?? ""))
         let transport = ServerTransport.session()
         let peerTransport = ServerTransport.session()
-        defer { transport.invalidateAndCancel(); peerTransport.invalidateAndCancel() }
+        defer { transport.invalidateAndCancel() }
         let owner = try MattermostClient(serverURL: server, token: required("MM_TEST_TOKEN_A"), urlSession: transport)
         let token = try required("MM_TEST_TOKEN_B")
         let peer = try MattermostClient(serverURL: server, token: token, urlSession: peerTransport)
