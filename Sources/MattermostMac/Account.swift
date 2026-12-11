@@ -47,8 +47,8 @@ enum Credentials {
 
     static func save(_ token: String, for account: Account) throws {
         let query = query(account)
-        let fields: [String: Any] = [kSecValueData as String: Data(token.utf8),
-                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        // Use the login Keychain, including for locally signed app bundles.
+        let fields: [String: Any] = [kSecValueData as String: Data(token.utf8)]
         var result = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
         if result == errSecItemNotFound {
             result = SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil)

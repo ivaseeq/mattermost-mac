@@ -4,15 +4,27 @@ import UserNotifications
 
 extension Workspace {
     func listen() async {
+        var previouslyConnected = false
         do {
             for try await lifecycle in client.liveEventStream().lifecycleEvents() {
                 try Task.checkCancellation()
                 switch lifecycle {
                 case .connecting: connection = "Connecting"
-                case .reconnecting: connection = "Reconnecting"
+                case .reconnecting:
+                    connection = "Reconnecting"
+                    do { _ = try await client.currentUser() }
+                    catch let MattermostError.httpStatus(code: 401, message: message) {
+                        handle(MattermostError.httpStatus(code: 401, message: message))
+                        return
+                    } catch { /* Reachability is retried by the stream. */ }
                 case .connected:
                     connection = "Connected"
-                    if let id = channelID { await backfill(id) }
+                    if previouslyConnected {
+                        await reloadDirectory()
+                        if let id = channelID { await backfill(id) }
+                    }
+                    previouslyConnected = true
+                    await reconcilePending()
                 case .event(let event): await receive(event)
                 }
             }
@@ -21,31 +33,75 @@ extension Workspace {
     }
 
     func backfill(_ id: String) async {
+        guard active, !revoked.contains(id) else { return }
+        let initial = channelID == id ? messages : cached(id)
+        guard let cursor = store.load(Int64.self, key: "cursor." + id) ?? initial.map(\.updated).max() else { return }
         do {
-            let cursor = cached(id).map(\.updated).max()
-            let page = try await client.posts(channelID: id, since: cursor.map { max(0, $0 - 1) })
-            apply(page.posts.values.map(Message.init), to: id)
-            await resolve(page.posts.values.map(\.userId))
+            let page = try await client.postsSince(channelID: id, since: max(0, cursor - 1))
+            try Task.checkCancellation()
+            guard active, !revoked.contains(id) else { return }
+            let changes = page.posts.values.map(Message.init)
+            // The server limits a delta to 1,000 updates before ordering it. A timestamp
+            // cursor alone cannot prove that intermediate updates were included.
+            if page.order.count >= 1_000 {
+                try await recoverHistory(id, baseline: initial)
+            }
+            apply(changes, to: id)
+            if active, !revoked.contains(id) {
+                let previous = store.load(Int64.self, key: "cursor." + id) ?? 0
+                save(max(previous, changes.map(\.updated).max() ?? cursor), "cursor." + id)
+            }
+            await resolve(changes.map(\.user))
             if let root = threadID, channelID == id { await openThread(root) }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { handle(error) }
+    }
+
+    private func recoverHistory(_ id: String, baseline: [Message]) async throws {
+        let oldest = baseline.first?.created ?? .max
+        var seen = Set<String>()
+        var before: String?
+        repeat {
+            try Task.checkCancellation()
+            guard active, !revoked.contains(id) else { throw CancellationError() }
+            let page = try await client.posts(channelID: id, perPage: 200, before: before)
+            let batch = page.posts.values.map(Message.init)
+            seen.formUnion(batch.map(\.id))
+            apply(batch, to: id)
+            if page.order.count < 200 || (page.orderedPosts.last?.createAt ?? 0) < oldest { break }
+            guard let next = page.order.last, before != next else { throw ClientError("Channel history did not advance.") }
+            before = next
+        } while true
+        for message in baseline where !message.deleted && !seen.contains(message.id) {
+            try Task.checkCancellation()
+            guard active, !revoked.contains(id) else { throw CancellationError() }
+            do { apply([Message(try await client.post(id: message.id))], to: id) }
+            catch MattermostError.httpStatus(code: 404, message: _) { apply([message.tombstone()], to: id) }
+        }
     }
 
     private func receive(_ event: MattermostLiveEvent) async {
         do {
             switch try event.typedEvent() {
             case .posted(let post):
+                if let item = outbox[post.rootId.isEmpty ? post.channelId : post.rootId], item.matches(post, author: account.userID) {
+                    try acknowledged(item, post: post)
+                }
                 let alreadySeen = (channelID == post.channelId ? messages : cached(post.channelId)).contains { $0.id == post.id }
                 apply([Message(post)], to: post.channelId)
                 await resolve([post.userId])
                 guard !alreadySeen, post.userId != account.userID else { return }
-                unread[post.channelId, default: 0] += 1
+                await refreshUnread(post.channelId)
                 if channelID == post.channelId, atBottom, NSApp.isActive { scheduleReceipt() }
                 else { await notify(post, event: event) }
                 if !rooms.contains(where: { $0.id == post.channelId }),
                    let channel = try? await client.channel(id: post.channelId) { rooms.append(Room(channel)) }
+            case .postUnread(let change):
+                if let id = change.channelID { await refreshUnread(id) }
+            case .channelMemberUpdated, .preferencesChanged, .preferencesDeleted:
+                await refreshUnread()
             case .postEdited(let post): apply([Message(post)], to: post.channelId)
             case .postDeleted(let post):
-                if let post { apply([Message(post)], to: post.channelId) }
+                if let post { apply([Message(post).tombstone()], to: post.channelId) }
             case .reactionAdded(let value), .reactionRemoved(let value):
                 if let value, messages.contains(where: { $0.id == value.postId }) || thread.contains(where: { $0.id == value.postId }) {
                     let post = try await client.post(id: value.postId)
@@ -57,7 +113,7 @@ extension Workspace {
                 await reloadDirectory()
             default: break
             }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { handle(error) }
     }
 
     func enableNotifications() async {

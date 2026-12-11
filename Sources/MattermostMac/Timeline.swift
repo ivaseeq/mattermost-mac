@@ -10,11 +10,6 @@ struct MessageRow: View {
     let author: String
     let own: Bool
     let action: (MessageAction) -> Void
-    private var markdown: AttributedString {
-        (try? AttributedString(markdown: message.body,
-                              options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(message.body)
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Text(String(author.prefix(1)).uppercased())
@@ -28,6 +23,10 @@ struct MessageRow: View {
                     Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                     if message.edited { Text("edited").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
+                    Button { action(.thread) } label: { Image(systemName: "arrowshape.turn.up.left") }
+                        .buttonStyle(.borderless).accessibilityLabel("Reply in thread").help("Reply in thread")
+                    Button { action(.react) } label: { Image(systemName: "face.smiling") }
+                        .buttonStyle(.borderless).accessibilityLabel("React to message").help("React to message")
                     Menu {
                         Button("Open Thread") { action(.thread) }
                         Button("React…") { action(.react) }
@@ -41,8 +40,7 @@ struct MessageRow: View {
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Message actions")
                 }
                 if !message.body.isEmpty {
-                    Text(markdown).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MessageBody(bodyText: message.body)
                 }
                 ForEach(Array(message.files.enumerated()), id: \.element) { index, file in
                     Button { action(.download(file)) } label: {

@@ -38,7 +38,7 @@ struct LiveIntegrationTests {
         try #require(me.id != peer.id)
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let workspace = Workspace(account: Account(server: server, userID: me.id, username: me.username),
-                                  client: a, transport: transport, storageRoot: root)
+                                  client: a, transport: transport, token: try required("MM_TEST_TOKEN_A"), storageRoot: root)
         defer { workspace.stop(); try? FileManager.default.removeItem(at: root) }
 
         let env = ProcessInfo.processInfo.environment

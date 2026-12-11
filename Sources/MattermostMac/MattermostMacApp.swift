@@ -100,15 +100,15 @@ struct LoginView: View {
                 TextField("MFA code (if required)", text: $mfa)
             case .token: SecureField("Personal access token", text: $secret)
             case .browser:
-                TextField("Public OAuth client ID", text: $login)
-                Text("Use a public OAuth app registered on this server with the callback \(OAuthRequest.callback).")
+                TextField("Existing dynamic client ID (optional)", text: $login)
+                Text("Your server must allow OAuth dynamic client registration for \(OAuthRequest.callback).")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
                 Button(method == .browser ? "Continue in Browser" : "Sign In") {
                     Task { await session.signIn(server: address, method: method, login: login, secret: secret, mfa: mfa) }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(address.isEmpty || (method != .token && login.isEmpty) || (method != .browser && secret.isEmpty))
+                    .disabled(address.isEmpty || (method == .password && login.isEmpty) || (method != .browser && secret.isEmpty))
                 if session.busy { ProgressView().controlSize(.small) }
             }
         }

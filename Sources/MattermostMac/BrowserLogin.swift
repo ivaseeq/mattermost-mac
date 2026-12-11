@@ -27,6 +27,22 @@ struct OAuthRequest {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
+    static func register(server: URL, transport: URLSession) async throws -> String {
+        var request = URLRequest(url: server.appending(path: "api/v4/oauth/apps/register"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "redirect_uris": [callback], "client_name": "Mattermost Mac", "token_endpoint_auth_method": "none"
+        ])
+        let (data, response) = try await transport.data(for: request)
+        struct Registration: Decodable { let client_id: String }
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              let registration = try? JSONDecoder().decode(Registration.self, from: data), !registration.client_id.isEmpty else {
+            throw ClientError("Browser sign-in requires dynamic client registration on this server and permission for the callback " + callback + ". Contact your administrator or use another sign-in method.")
+        }
+        return registration.client_id
+    }
+
     var authorizationURL: URL {
         let challenge = Self.base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         return server.appending(path: "oauth/authorize").appending(queryItems: [
@@ -76,7 +92,15 @@ final class BrowserLogin: NSObject, ASWebAuthenticationPresentationContextProvid
     }
 
     func token(server: URL, clientID: String, transport: URLSession) async throws -> String {
-        let request = OAuthRequest(server: server, clientID: clientID)
+        let key = "MattermostMac.oauthClient." + server.absoluteString
+        let registered: String
+        if !clientID.isEmpty { registered = clientID }
+        else if let cached = UserDefaults.standard.string(forKey: key) { registered = cached }
+        else {
+            registered = try await OAuthRequest.register(server: server, transport: transport)
+            UserDefaults.standard.set(registered, forKey: key)
+        }
+        let request = OAuthRequest(server: server, clientID: registered)
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             session = ASWebAuthenticationSession(url: request.authorizationURL,
                 callback: .customScheme("mattermostmac")) { url, error in

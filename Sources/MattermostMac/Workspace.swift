@@ -8,6 +8,7 @@ final class Workspace: ObservableObject {
     let account: Account
     let client: MattermostClient
     let store: LocalStore
+    let postSender: PostSender
     let transport: URLSession
     @Published var teams: [Team] = []
     @Published var teamID = ""
@@ -29,18 +30,28 @@ final class Workspace: ObservableObject {
     @Published var pending = Set<String>()
     @Published var highlightedID: String?
     @Published var atBottom = false
+    var invalidSession: (() -> Void)?
+    var revoked = Set<String>()
+    private var unreadRules: [String: String] = [:]
+    private var directoryRequest = UUID()
+    private var unreadRequest: [String: UUID] = [:]
     private var generation = UUID()
+    private var sidebarTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var receiptTask: Task<Void, Never>?
-    private var active = true
+    private(set) var active = true
+    @Published var outbox: [String: OutgoingPost] = [:]
     var room: Room? { rooms.first { $0.id == channelID } }
     var visibleRooms: [Room] { rooms.filter { $0.team == teamID || $0.direct } }
 
-    init(account: Account, client: MattermostClient, transport: URLSession, storageRoot: URL? = nil) {
+    init(account: Account, client: MattermostClient, transport: URLSession, token: String, storageRoot: URL? = nil) {
         self.account = account
         self.client = client
         self.transport = transport
+        postSender = PostSender(server: account.server, token: token, transport: transport)
         store = LocalStore(account: account, root: storageRoot)
+        outbox = store.load([String: OutgoingPost].self, key: "outbox") ?? [:]
+        attachments = store.load([String: [Attachment]].self, key: "attachments") ?? [:]
         teams = store.load([Team].self, key: "teams") ?? []
         rooms = store.load([Room].self, key: "rooms") ?? []
         names = store.load([String: String].self, key: "names") ?? [:]
@@ -52,7 +63,7 @@ final class Workspace: ObservableObject {
 
     func save<T: Encodable>(_ value: T, _ key: String) {
         guard active else { return }
-        do { try store.save(value, key: key) } catch { self.error = error.localizedDescription }
+        do { try store.save(value, key: key) } catch { handle(error) }
     }
 
     func start() async {
@@ -66,29 +77,53 @@ final class Workspace: ObservableObject {
         active = false
         liveTask?.cancel()
         receiptTask?.cancel()
+        sidebarTask?.cancel()
         transport.invalidateAndCancel()
     }
 
+    func handle(_ failure: Error) {
+        guard active, !Task.isCancelled, !(failure is CancellationError) else { return }
+        if case MattermostError.httpStatus(code: 401, message: _) = failure { invalidSession?() }
+        else { error = failure.localizedDescription }
+    }
+
     func reloadDirectory() async {
+        let request = UUID()
+        directoryRequest = request
         do {
             async let teamList = client.teams()
             async let roomList = client.joinedChannelsAcrossTeams()
             let (teamResult, roomResult) = try await (teamList, roomList)
-            guard active else { return }
+            guard active, !Task.isCancelled, directoryRequest == request else { return }
+            let joined = Set(roomResult.filter { !$0.isDeleted }.map(\.id))
+            let removed = Set(rooms.map(\.id)).subtracting(joined)
+            revoked.formUnion(removed)
+            revoked.subtract(joined)
+            for id in removed {
+                try store.remove("messages." + id)
+                try store.remove("cursor." + id)
+                unread[id] = nil
+            }
             teams = teamResult.map(Team.init)
             rooms = roomResult.filter { !$0.isDeleted }.map(Room.init)
             if !teams.contains(where: { $0.id == teamID }) { teamID = teams.first?.id ?? "" }
             if let id = channelID, !visibleRooms.contains(where: { $0.id == id }) {
+                generation = UUID()
+                receiptTask?.cancel()
                 channelID = nil
+                try store.remove("channel")
                 messages = []
                 closeThread()
             }
             save(teams, "teams")
             save(rooms, "rooms")
             let ids = rooms.filter { $0.type == "D" }.flatMap { $0.name.components(separatedBy: "__") }
-            await resolve(ids)
-            await refreshUnread()
-        } catch { if active { self.error = error.localizedDescription } }
+            sidebarTask?.cancel()
+            sidebarTask = Task {
+                await resolve(ids)
+                if directoryRequest == request && !Task.isCancelled { await refreshUnread() }
+            }
+        } catch { handle(error) }
     }
 
     func title(_ room: Room) -> String {
@@ -109,18 +144,32 @@ final class Workspace: ObservableObject {
     }
 
     func refreshUnread() async {
+        let team = teamID
+        guard !team.isEmpty, active else { return }
+        do {
+            let members = try await client.channelMembersForUser(teamID: team)
+            guard active, team == teamID else { return }
+            for member in members { unreadRules[member.channelId] = member.channelNotifyProps.markUnread }
+        } catch { handle(error); return }
         let ids = visibleRooms.map(\.id)
-        // Bound concurrent reads even in workspaces with hundreds of channels.
         for start in stride(from: 0, to: ids.count, by: 8) {
-            guard active, !Task.isCancelled else { return }
-            let batch = ids[start..<min(start + 8, ids.count)]
-            await withTaskGroup(of: MattermostChannelUnread?.self) { group in
-                for id in batch { group.addTask { [client] in try? await client.channelUnread(channelID: id) } }
-                for await value in group {
-                    if let value { unread[value.channelId] = max(value.msgCount, value.mentionCount) }
+            guard active, team == teamID, !Task.isCancelled else { return }
+            await withTaskGroup(of: Void.self) { group in
+                for id in ids[start..<min(start + 8, ids.count)] {
+                    group.addTask { await self.refreshUnread(id) }
                 }
             }
         }
+    }
+
+    func refreshUnread(_ id: String) async {
+        let request = UUID()
+        unreadRequest[id] = request
+        do {
+            let count = try await client.channelUnread(channelID: id)
+            guard active, unreadRequest[id] == request, !revoked.contains(id) else { return }
+            unread[id] = unreadRules[id] == "mention" ? count.mentionCount : max(count.msgCount, count.mentionCount)
+        } catch { if !revoked.contains(id) { handle(error) } }
     }
 
     func selectTeam(_ id: String) async {
@@ -134,6 +183,7 @@ final class Workspace: ObservableObject {
     func cached(_ id: String) -> [Message] { store.load([Message].self, key: "messages." + id) ?? [] }
 
     func select(_ id: String) async {
+        guard active, !revoked.contains(id) else { return }
         let token = UUID()
         generation = token
         let changed = channelID != id
@@ -146,16 +196,19 @@ final class Workspace: ObservableObject {
         loading = true
         defer { if generation == token { loading = false; scheduleReceipt() } }
         do {
-            let fresh = try await client.posts(channelID: id, perPage: 60)
+            if !messages.isEmpty { await backfill(id) }
             guard active, generation == token else { return }
+            let fresh = try await client.posts(channelID: id, perPage: 60)
+            guard active, generation == token, !Task.isCancelled else { return }
             apply(fresh.posts.values.map(Message.init), to: id)
+            if store.load(Int64.self, key: "cursor." + id) == nil, let latest = fresh.posts.values.map(\.cacheTimestamp).max() { save(latest, "cursor." + id) }
             hasEarlier = fresh.order.count >= 60 || messages.count > fresh.order.count
             await resolve(fresh.posts.values.map(\.userId))
-        } catch { if generation == token { self.error = error.localizedDescription } }
+        } catch { if generation == token { handle(error) } }
     }
 
     func apply(_ incoming: [Message], to id: String) {
-        guard active, !incoming.isEmpty else { return }
+        guard active, !revoked.contains(id), !incoming.isEmpty else { return }
         let merged = Message.merge(channelID == id ? messages : cached(id), incoming)
         if channelID == id {
             messages = merged
@@ -177,7 +230,7 @@ final class Workspace: ObservableObject {
             apply(page.posts.values.map(Message.init), to: id)
             hasEarlier = page.order.count >= 60 && messages.first?.id != first.id
             await resolve(page.posts.values.map(\.userId))
-        } catch { self.error = error.localizedDescription }
+        } catch { handle(error) }
     }
 
     func openThread(_ id: String) async {
@@ -189,7 +242,7 @@ final class Workspace: ObservableObject {
             guard generation == current, threadID == id else { return }
             thread = Message.merge(thread, result.posts.values.map(Message.init))
             await resolve(thread.map(\.user))
-        } catch { self.error = error.localizedDescription }
+        } catch { handle(error) }
     }
 
     func closeThread() { threadID = nil; thread = [] }
@@ -202,7 +255,7 @@ final class Workspace: ObservableObject {
                 try await Task.sleep(for: .milliseconds(350))
                 guard atBottom, channelID == id, NSApp.isActive, NSApp.keyWindow != nil else { return }
                 _ = try await client.viewChannel(channelID: id)
-                if !Task.isCancelled { unread[id] = 0 }
+                if !Task.isCancelled { unreadRequest[id] = nil; await refreshUnread(id) }
             } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
@@ -210,21 +263,6 @@ final class Workspace: ObservableObject {
     func setDraft(_ text: String, key: String) {
         drafts[key] = text.isEmpty ? nil : text
         save(drafts, "drafts")
-    }
-
-    func send(channel: String, root: String?) async {
-        let key = root ?? channel
-        let body = drafts[key] ?? ""
-        let files = attachments[key] ?? []
-        guard !pending.contains(key), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
-        pending.insert(key)
-        defer { pending.remove(key) }
-        do {
-            let result = try await client.sendPost(channelID: channel, message: body, rootID: root, fileIDs: files.map(\.id))
-            apply([Message(result)], to: channel)
-            if drafts[key] == body { setDraft("", key: key) }
-            attachments[key]?.removeAll { files.contains($0) }
-        } catch { self.error = error.localizedDescription }
     }
 
     func upload(_ url: URL, channel: String, key: String) async {
@@ -235,7 +273,8 @@ final class Workspace: ObservableObject {
             let data = try await Task.detached { try Data(contentsOf: url, options: .mappedIfSafe) }.value
             let result = try await client.uploadFile(channelID: channel, filename: url.lastPathComponent, data: data)
             attachments[key, default: []].append(contentsOf: result.fileInfos.map { Attachment(id: $0.id, name: $0.name) })
-        } catch { self.error = error.localizedDescription }
+            save(attachments, "attachments")
+        } catch { handle(error) }
     }
 
     func jump(to post: Message) async {
@@ -254,7 +293,7 @@ final class Workspace: ObservableObject {
                 let (earlier, later) = try await (before, after)
                 guard channelID == post.channel else { return }
                 apply([post] + (Array(earlier.posts.values) + Array(later.posts.values)).map(Message.init), to: post.channel)
-            } catch { self.error = error.localizedDescription }
+            } catch { handle(error) }
         }
         highlightedID = post.id
         if !post.root.isEmpty { await openThread(post.root) }

@@ -54,7 +54,7 @@ struct Message: Codable, Identifiable, Equatable {
     static func merge(_ current: [Message], _ incoming: [Message]) -> [Message] {
         var indexed = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
         for message in incoming {
-            if let old = indexed[message.id], old.deleted || old.updated > message.updated { continue }
+            if let old = indexed[message.id], old.deleted || (!message.deleted && old.updated > message.updated) { continue }
             indexed[message.id] = message
         }
         return indexed.values.sorted { ($0.created, $0.id) < ($1.created, $1.id) }
@@ -84,6 +84,11 @@ struct LocalStore {
                                                 attributes: [.posixPermissions: 0o700])
         let data = try JSONEncoder().encode(value)
         try data.write(to: file(key), options: .atomic)
+    }
+
+    func remove(_ key: String) throws {
+        let url = file(key)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
     func erase() throws {

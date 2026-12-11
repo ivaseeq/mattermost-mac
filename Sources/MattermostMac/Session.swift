@@ -53,8 +53,19 @@ final class Session: ObservableObject {
     }
 
     private func open(account: Account, token: String, transport: URLSession) throws {
-        workspace = Workspace(account: account, client: try MattermostClient(
-            serverURL: account.server, token: token, urlSession: transport), transport: transport)
+        let current = Workspace(account: account, client: try MattermostClient(
+            serverURL: account.server, token: token, urlSession: transport), transport: transport, token: token)
+        current.invalidSession = { [weak self, weak current] in
+            guard let self, let current, self.workspace === current else { return }
+            current.stop()
+            UserDefaults.standard.removeObject(forKey: self.accountKey)
+            self.workspace = nil
+            do {
+                try Credentials.remove(current.account)
+                self.error = "Your session expired. Sign in again to recover your drafts."
+            } catch { self.error = error.localizedDescription }
+        }
+        workspace = current
     }
 
     func signOut() {
@@ -101,7 +112,7 @@ struct Room: Codable, Identifiable, Hashable {
     }
 }
 
-struct Attachment: Equatable, Identifiable {
+struct Attachment: Codable, Equatable, Identifiable {
     let id: String
     let name: String
 }

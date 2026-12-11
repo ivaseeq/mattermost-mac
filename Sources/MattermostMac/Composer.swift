@@ -13,10 +13,17 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if workspace.outbox[key] != nil, !workspace.pending.contains(key) {
+                HStack {
+                    Text("Previous send unconfirmed").foregroundStyle(.secondary)
+                    Button("Check and Retry") { send() }
+                    Button("Discard Send") { workspace.discardUnconfirmed(key: key) }
+                }.font(.caption)
+            }
             ForEach(workspace.attachments[key] ?? []) { item in
                 HStack {
                     Label(item.name, systemImage: "doc")
-                    Button("Remove") { workspace.attachments[key]?.removeAll { $0.id == item.id } }
+                    Button("Remove") { workspace.removeAttachment(key: key, id: item.id) }
                         .buttonStyle(.link)
                 }.font(.caption)
             }
@@ -30,7 +37,9 @@ struct Composer: View {
                             .foregroundStyle(.tertiary).padding(.top, 5).padding(.leading, 5)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    MessageEditor(text: text, focusRequest: focus, label: root == nil ? "Channel message" : "Thread reply", submit: send)
+                    MessageEditor(text: text, focusRequest: focus, label: root == nil ? "Channel message" : "Thread reply", submit: send) { urls in
+                        Task { for url in urls { await workspace.upload(url, channel: channel, key: key) } }
+                    }
                 }.frame(height: 57)
                 Button(action: send) { Image(systemName: "paperplane.fill") }
                     .buttonStyle(.borderedProminent).accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").accessibilityLabel("Send message").accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").help("Send message (Return)")
@@ -61,10 +70,29 @@ struct MessageEditor: NSViewRepresentable {
     let focusRequest: Int
     let label: String
     let submit: () -> Void
+    let attach: ([URL]) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Editor: NSTextView {
         var submit: (() -> Void)?
+        var attach: (([URL]) -> Void)?
+
+        private func files(_ board: NSPasteboard) -> [URL] {
+            board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+        override func paste(_ sender: Any?) {
+            let urls = files(.general)
+            if urls.isEmpty { super.paste(sender) } else { attach?(urls) }
+        }
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            files(sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+        }
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            let urls = files(sender.draggingPasteboard)
+            if urls.isEmpty { return super.performDragOperation(sender) }
+            attach?(urls)
+            return true
+        }
         override func keyDown(with event: NSEvent) {
             if [36, 76].contains(event.keyCode), !hasMarkedText() {
                 if event.modifierFlags.intersection([.shift, .option]).isEmpty { submit?() }
@@ -91,6 +119,7 @@ struct MessageEditor: NSViewRepresentable {
         let editor = Editor()
         editor.setAccessibilityLabel(label)
         editor.isRichText = false
+        editor.registerForDraggedTypes([.fileURL])
         editor.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         editor.textColor = .labelColor
         editor.drawsBackground = false
@@ -111,6 +140,7 @@ struct MessageEditor: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.submit = submit
+        editor.attach = attach
         if editor.string != text { editor.string = text }
         if context.coordinator.focus != focusRequest {
             context.coordinator.focus = focusRequest
