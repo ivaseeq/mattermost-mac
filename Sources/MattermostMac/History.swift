@@ -9,6 +9,7 @@ struct Message: Codable, Identifiable, Equatable {
     let created: Int64
     let updated: Int64
     private(set) var deleted: Bool
+    let pinned: Bool?
     let edited: Bool
     private(set) var body: String
     private(set) var files: [String]
@@ -22,6 +23,7 @@ struct Message: Codable, Identifiable, Equatable {
         root = post.rootId
         created = post.createAt
         updated = post.cacheTimestamp
+        pinned = post.isPinned
         deleted = post.isDeleted
         edited = post.isEdited
         body = deleted ? "" : post.message

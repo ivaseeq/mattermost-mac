@@ -62,6 +62,11 @@ struct LiveIntegrationTests {
         let fromPeer = try await b.post(id: sent.id)
         #expect(fromPeer.userId == me.id && fromPeer.message == marker)
 
+        await workspace.setPinned(sent, pinned: true)
+        #expect(try await b.pinnedPosts(channelID: channel).posts[sent.id] != nil)
+        await workspace.setPinned(sent, pinned: false)
+        #expect(try await b.pinnedPosts(channelID: channel).posts[sent.id] == nil)
+
         let upload = try await b.uploadFile(channelID: channel, filename: "hello.txt", data: Data(marker.utf8), contentType: "text/plain")
         let file = try #require(upload.fileInfos.first)
         let incoming = try await b.sendPost(channelID: channel, message: "reply " + marker, rootID: sent.id, fileIDs: [file.id])

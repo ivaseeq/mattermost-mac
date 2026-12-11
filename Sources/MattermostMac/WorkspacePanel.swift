@@ -9,6 +9,7 @@ struct WorkspacePanel: View {
     @State private var results: [Message] = []
     @State private var people: [MattermostUser] = []
     @State private var recipients: [MattermostUser] = []
+    @State private var loadingReactions = true
     @State private var reactions: [MattermostReaction] = []
     @State private var busy = false
     @State private var error: String?
@@ -44,8 +45,15 @@ struct WorkspacePanel: View {
                             Task { await workspace.jump(to: post) }
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(workspace.names[post.user] ?? "Message").font(.headline)
-                                Text(post.body).lineLimit(3)
+                                HStack {
+                                    Text(workspace.names[post.user] ?? "Message").font(.headline)
+                                    if let room = workspace.rooms.first(where: { $0.id == post.channel }) {
+                                        Label(workspace.title(room), systemImage: room.icon).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(post.date.formatted(date: .abbreviated, time: .shortened))
+                                }.font(.caption).foregroundStyle(.secondary)
+                                Text(post.body.isEmpty ? "Attachment" : post.body).lineLimit(3)
                             }
                         }.buttonStyle(.plain)
                     }
@@ -60,36 +68,30 @@ struct WorkspacePanel: View {
                     }
                 }.frame(height: 280)
             case .switcher:
-                let matches = workspace.visibleRooms.filter {
-                    query.isEmpty || workspace.title($0).localizedCaseInsensitiveContains(query)
-                }.sorted { workspace.title($0).localizedStandardCompare(workspace.title($1)) == .orderedAscending }
-                TextField("Filter channels and direct messages", text: $query).focused($focused)
-                    .onSubmit {
-                        if let room = matches.first { dismiss(); Task { await workspace.select(room.id) } }
-                        else if let person = people.first { openConversation([person]) }
-                    }
-                List {
-                    ForEach(matches) { room in
-                        Button { dismiss(); Task { await workspace.select(room.id) } } label: {
-                            Label(workspace.title(room), systemImage: room.icon)
+                ConversationSwitcher(workspace: workspace, openRoom: { room in
+                    dismiss()
+                    Task { await workspace.select(room.id) }
+                }, openPerson: { openConversation([$0]) }, cancel: { dismiss() })
+                .disabled(busy)
+            case .pins(let room):
+                Text(workspace.title(room)).foregroundStyle(.secondary)
+                if busy { ProgressView().controlSize(.small) }
+                else if searched && results.isEmpty && error == nil {
+                    ContentUnavailableView("No pinned messages", systemImage: "pin",
+                        description: Text("Choose Pin to Channel from a message’s actions to keep it here for everyone in the conversation."))
+                }
+                if workspace.rooms.contains(where: { $0.id == room.id }) && !results.isEmpty {
+                    List(results) { post in
+                        Button {
+                            dismiss()
+                            Task { await workspace.openPost(post.id) }
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(workspace.names[post.user] ?? "Message").font(.headline)
+                                Text(post.body.isEmpty ? "Attachment" : post.body).lineLimit(3)
+                            }
                         }.buttonStyle(.plain)
-                    }
-                    ForEach(people) { user in
-                        Button { openConversation([user]) } label: {
-                            Label("@" + user.username, systemImage: "person")
-                        }.buttonStyle(.plain)
-                    }
-                }.frame(height: 280)
-                .task(id: query) {
-                    people = []
-                    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard term.count >= 2 else { return }
-                    do {
-                        try await Task.sleep(for: .milliseconds(200))
-                        let found = try await workspace.client.searchUsers(term: term)
-                        try Task.checkCancellation()
-                        people = Array(found.prefix(12))
-                    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+                    }.frame(height: 260)
                 }
             case .link:
                 TextField("Channel URL or post permalink", text: $query).focused($focused)
@@ -116,18 +118,28 @@ struct WorkspacePanel: View {
                     }
                 }.disabled(busy)
             case .react(let message):
+                HStack {
+                    ForEach(QuickReaction.common) { item in
+                        let mine = reactions.contains { $0.emojiName == item.id && $0.userId == workspace.account.userID }
+                        Button { react(item.id, message) } label: {
+                            Text(item.symbol).font(.title2).frame(minWidth: 32, minHeight: 26)
+                        }
+                        .overlay { if mine { RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor, lineWidth: 2) } }
+                        .accessibilityLabel((mine ? "Remove " : "Add ") + item.label)
+                        .accessibilityIdentifier("reaction-" + item.id)
+                        .help((mine ? "Remove " : "Add ") + item.label)
+                    }
+                }.disabled(busy || loadingReactions)
                 ForEach(Array(Set(reactions.map(\.emojiName))).sorted(), id: \.self) { name in
-                    Button {
-                        react(name, message)
-                    } label: {
-                        let group = reactions.filter { $0.emojiName == name }
-                        Label(":\(name):  \(group.count)", systemImage: group.contains { $0.userId == workspace.account.userID }
-                              ? "checkmark.circle.fill" : "circle")
-                    }.disabled(busy)
+                    let group = reactions.filter { $0.emojiName == name }
+                    Button { react(name, message) } label: {
+                        Label(QuickReaction.display(name) + "  " + String(group.count), systemImage:
+                            group.contains { $0.userId == workspace.account.userID } ? "checkmark.circle.fill" : "circle")
+                    }.disabled(busy || loadingReactions)
                 }
                 HStack {
-                    TextField("Emoji name (e.g. +1)", text: $query).focused($focused)
-                    Button("Toggle Reaction") { react(query, message) }.disabled(busy || query.isEmpty)
+                    TextField("Emoji name (e.g. +1)", text: $query).focused($focused).onSubmit { react(query, message) }
+                    Button("Toggle Reaction") { react(query, message) }.disabled(busy || loadingReactions || query.isEmpty)
                 }
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -136,8 +148,17 @@ struct WorkspacePanel: View {
         .task {
             focused = true
             switch panel {
+            case .pins(let room):
+                busy = true
+                defer { busy = false; searched = true }
+                do {
+                    let page = try await workspace.client.pinnedPosts(channelID: room.id)
+                    results = page.orderedPosts.map(Message.init).filter { !$0.deleted }
+                    await workspace.resolve(results.map(\.user))
+                } catch { show(error) }
             case .edit(let message): query = message.body
             case .react(let message):
+                defer { loadingReactions = false }
                 do { reactions = try await workspace.client.reactions(postID: message.id) }
                 catch { show(error) }
             default: break
@@ -147,6 +168,7 @@ struct WorkspacePanel: View {
 
     var title: String {
         switch panel {
+        case .pins: "Pinned messages"
         case .search: "Search messages"
         case .people: "New direct message"
         case .switcher: "Switch channel"
@@ -212,6 +234,7 @@ struct WorkspacePanel: View {
     }
 
     func react(_ input: String, _ message: Message) {
+        guard !loadingReactions else { return }
         let name = input.trimmingCharacters(in: CharacterSet(charactersIn: ": ").union(.whitespacesAndNewlines))
         let valid = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-")
         guard !name.isEmpty, name.unicodeScalars.allSatisfy(valid.contains) else {
@@ -219,7 +242,8 @@ struct WorkspacePanel: View {
             return
         }
         perform {
-            if reactions.contains(where: { $0.emojiName == name && $0.userId == workspace.account.userID }) {
+            let current = try await workspace.client.reactions(postID: message.id)
+            if current.contains(where: { $0.emojiName == name && $0.userId == workspace.account.userID }) {
                 _ = try await workspace.client.removeReaction(postID: message.id, userID: workspace.account.userID, emojiName: name)
             } else {
                 _ = try await workspace.client.addReaction(postID: message.id, userID: workspace.account.userID, emojiName: name)

@@ -345,13 +345,22 @@ final class Workspace: ObservableObject {
 
     func closeThread() { threadID = nil; thread = [] }
 
+    weak var readingWindow: NSWindow?
+    var routingNotification = false { didSet { scheduleReceipt() } }
+
+    var conversationIsVisible: Bool {
+        guard active, !routingNotification, let window = readingWindow else { return false }
+        return NSApp.isActive && window.isKeyWindow && !window.isMiniaturized
+            && window.occlusionState.contains(.visible) && window.attachedSheet == nil
+    }
+
     func scheduleReceipt() {
         receiptTask?.cancel()
-        guard atBottom, !loading, let id = channelID, NSApp.isActive, NSApp.keyWindow != nil else { return }
+        guard atBottom, !loading, let id = channelID, conversationIsVisible else { return }
         receiptTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(350))
-                guard atBottom, channelID == id, NSApp.isActive, NSApp.keyWindow != nil else { return }
+                guard atBottom, channelID == id, conversationIsVisible else { return }
                 _ = try await client.viewChannel(channelID: id)
                 if !Task.isCancelled { unreadRequest[id] = nil; await refreshUnread(id) }
             } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }
@@ -359,6 +368,7 @@ final class Workspace: ObservableObject {
     }
 
     func setDraft(_ text: String, key: String) {
+        guard text != (drafts[key] ?? "") else { return }
         drafts[key] = text.isEmpty ? nil : text
         persistSnapshot(drafts, key: "drafts")
     }

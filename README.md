@@ -20,7 +20,10 @@ With dynamic client registration enabled, the application obtains a client ID. O
 
 | Action | How |
 | --- | --- |
-| Switch conversation | Press **⌘K**, type a channel or person, and press Return. |
+| Switch conversation | Press **⌘K**, type part of a name, choose a result with ↑ or ↓, and press Return. |
+| Catch up | Select **Unread** above the sidebar. The open conversation stays available as its unread count clears. |
+| Acknowledge a message | Open its reaction button and choose an emoji. Choose your reaction again to remove it. |
+| Find a shared decision | Choose **Pin to Channel** in the message menu. Open **Pinned Messages** in the toolbar to revisit it. |
 | Find a message | Press **⌘F** and search the active team. Select a result to open it in context. |
 | Write or reply | Press **⌘L** to focus the composer. Return sends. Shift-Return inserts a new line. |
 | Open a thread | Use the reply button on the message. Escape closes the thread. |
@@ -80,6 +83,8 @@ python3 integration/fixture.py down profile tmp/profile.env
 The benchmark opens the native window and exercises a workspace with 100 generated channels and 50,000 posts. It reports 36 warm channel switches, 240 display-link intervals during scrolling, process CPU over a 12-second idle sample, and physical memory footprint before and after another pass through the working set. Display-link intervals measure scheduling on the UI thread. Run on a fixed, awake display for comparable results.
 
 On a MacBook Air M5 with 16 GB RAM and macOS 27.0.1, the release benchmark at `f202170` measured 91 ms p95 for a warm channel switch, 16.7 ms p95 between display-link callbacks, 0.07% CPU during the idle sample, and 61.8 to 63.3 MiB physical footprint. The 12-channel working set and test dataset above define this result.
+
+The [desktop client review](docs/desktop-client-review.md) records feature coverage, upstream bugs, their resolutions and remaining daily-use checks.
 
 ## Roadmap
 

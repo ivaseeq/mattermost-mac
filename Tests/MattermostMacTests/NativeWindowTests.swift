@@ -26,6 +26,43 @@ struct NativeWindowTests {
         throw ClientError("Timed out waiting for " + description)
     }
 
+    @Test func switcherOpensHighlightedResultAndResetsOnEdit() async throws {
+        let site = try Account.normalize("http://127.0.0.1:1")
+        let transport = ServerTransport.session()
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let model = Workspace(account: Account(server: site, userID: "sample", username: "sample"),
+            client: try MattermostClient(serverURL: site, token: "fixture", urlSession: transport),
+            transport: transport, token: "fixture", storageRoot: directory)
+        defer { model.stop(); try? FileManager.default.removeItem(at: directory) }
+        let rooms = [["id": "a", "team": "design", "name": "alpha", "title": "Alpha", "type": "O"],
+                     ["id": "b", "team": "design", "name": "beta", "title": "Beta", "type": "O"]]
+        model.rooms = try JSONDecoder().decode([Room].self, from: JSONEncoder().encode(rooms))
+        model.teamID = "design"
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 460, height: 340),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var opened: String?
+        window.contentView = NSHostingView(rootView: ConversationSwitcher(workspace: model,
+            openRoom: { opened = $0.id }, openPerson: { _ in }, cancel: {}))
+        window.makeKeyAndOrderFront(nil)
+        let field = try await wait("the switcher search field") {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return descendant(NSSearchField.self, in: window.contentView) { _ in true }
+        }
+        field.selectText(nil)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(opened == "b")
+        editor.insertText("l", replacementRange: .init(location: 0, length: 0))
+        try await Task.sleep(for: .milliseconds(80))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(opened == "a")
+        #expect(field.stringValue == "l")
+    }
+
     @Test func sendReceiveAndRestoreInNativeWindow() async throws {
         let env = ProcessInfo.processInfo.environment
         let site = try Account.normalize(try #require(env["MM_TEST_URL"]))

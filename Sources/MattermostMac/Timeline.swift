@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum MessageAction {
-    case thread, edit, delete, react, download(String), copyLink
+    case thread, edit, delete, react, pin, download(String), copyLink
 }
 
 struct MessageRow: View {
@@ -32,6 +32,7 @@ struct MessageRow: View {
                     Text(message.date.formatted(date: width < 430 ? .omitted : .abbreviated, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         .help(message.date.formatted())
+                    if message.pinned == true { Image(systemName: "pin.fill").font(.caption).accessibilityLabel("Pinned in channel") }
                     if message.edited { Text("edited").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     if width >= 340 {
@@ -43,6 +44,7 @@ struct MessageRow: View {
                     Menu {
                         Button("Open Thread") { action(.thread) }
                         Button("React…") { action(.react) }
+                        Button(message.pinned == true ? "Unpin from Channel" : "Pin to Channel") { action(.pin) }
                         Button("Copy Link") { action(.copyLink) }
                         if own {
                             Divider()
@@ -60,7 +62,7 @@ struct MessageRow: View {
                 }
                 if !message.reactions.isEmpty {
                     Button { action(.react) } label: {
-                        Text(message.reactions.keys.sorted().map { ":\($0): \(message.reactions[$0] ?? 0)" }.joined(separator: "  "))
+                        Text(message.reactions.keys.sorted().map { "\(QuickReaction.display($0)) \(message.reactions[$0] ?? 0)" }.joined(separator: "  "))
                     }.buttonStyle(.link).font(.caption)
                 }
                 if message.replies > 0 || !message.root.isEmpty {

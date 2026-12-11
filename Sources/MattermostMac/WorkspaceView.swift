@@ -4,7 +4,7 @@ import MattermostSwift
 
 enum Panel: Identifiable {
     case search, switcher, people, link
-    case edit(Message), react(Message), delete(Message)
+    case edit(Message), react(Message), delete(Message), pins(Room)
 
     var id: String {
         switch self {
@@ -12,6 +12,7 @@ enum Panel: Identifiable {
         case .switcher: "switch"
         case .people: "people"
         case .link: "link"
+        case .pins(let room): "pins-" + room.id
         case .edit(let post): "edit" + post.id
         case .react(let post): "react" + post.id
         case .delete(let post): "delete" + post.id
@@ -24,6 +25,7 @@ struct WorkspaceView: View {
     let signOut: () -> Void
     @State private var panel: Panel?
     @State private var jumpToLatest = 0
+    @State private var unreadOnly = false
 
     var body: some View {
         NavigationSplitView {
@@ -32,12 +34,25 @@ struct WorkspaceView: View {
                     ForEach(workspace.teams) { team in Text(team.title).tag(team.id) }
                 }.labelsHidden().accessibilityLabel("Team").padding()
                 Divider()
+                Picker("Conversations", selection: $unreadOnly) {
+                    Text("All").tag(false)
+                    Text("Unread").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Conversation filter")
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                let rooms = workspace.visibleRooms.filter { !unreadOnly || workspace.unread[$0.id, default: 0] > 0 }
                 List(selection: Binding(get: { workspace.channelID }, set: { id in
                     guard let id, id != workspace.channelID else { return }
                     Task { await workspace.select(id) }
                 })) {
-                    roomSection("Channels", direct: false)
-                    roomSection("Direct messages", direct: true)
+                    if unreadOnly, let room = workspace.room, !rooms.contains(where: { $0.id == room.id }) {
+                        Section("Current conversation") { roomLabel(room) }
+                    }
+                    if unreadOnly && rooms.isEmpty {
+                        Text("No unread conversations").font(.callout).foregroundStyle(.secondary)
+                    }
+                    roomSection("Channels", rooms: rooms.filter { !$0.direct })
+                    roomSection("Direct messages", rooms: rooms.filter(\.direct))
                 }
                 Divider()
                 Menu {
@@ -121,6 +136,9 @@ struct WorkspaceView: View {
             }
         }
         .toolbar {
+            if let room = workspace.room {
+                Button { panel = .pins(room) } label: { Label("Pinned Messages", systemImage: "pin") }.help("Pinned messages in this conversation")
+            }
             Button { panel = .people } label: { Label("New Direct Message", systemImage: "square.and.pencil") }
             Button { panel = .search } label: { Label("Search Messages", systemImage: "magnifyingglass") }
         }
@@ -131,6 +149,10 @@ struct WorkspaceView: View {
             }
             return ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
         })
+        .background(ReadingWindowObserver(workspace: workspace).frame(width: 0, height: 0))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            if note.object as? NSWindow === workspace.readingWindow { workspace.scheduleReceipt() }
+        }
         .sheet(item: $panel) { panel in WorkspacePanel(workspace: workspace, panel: panel) }
         .alert("Mattermost", isPresented: Binding(get: { workspace.error != nil || workspace.note != nil },
             set: { if !$0 { workspace.error = nil; workspace.note = nil } })) {
@@ -142,18 +164,34 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in workspace.scheduleReceipt() }
     }
 
-    func roomSection(_ title: String, direct: Bool) -> some View {
-        Section(title) {
-            ForEach(workspace.visibleRooms.filter { $0.direct == direct }.sorted { workspace.title($0).localizedCaseInsensitiveCompare(workspace.title($1)) == .orderedAscending }) { room in
-                Label(workspace.title(room), systemImage: room.icon)
-                    .badge(workspace.unread[room.id, default: 0]).accessibilityIdentifier("room-" + room.id).tag(room.id)
+    @ViewBuilder
+    private func roomSection(_ title: String, rooms: [Room]) -> some View {
+        if !rooms.isEmpty {
+            Section(title) {
+                ForEach(rooms.sorted { workspace.title($0).localizedStandardCompare(workspace.title($1)) == .orderedAscending }) {
+                    roomLabel($0)
+                }
             }
         }
+    }
+
+    private func roomLabel(_ room: Room) -> some View {
+        HStack {
+            Label(workspace.title(room), systemImage: room.icon)
+            if workspace.drafts[room.id] != nil || !(workspace.attachments[room.id] ?? []).isEmpty {
+                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("Unsent draft").help("Unsent draft")
+            }
+        }
+            .badge(workspace.unread[room.id, default: 0])
+            .accessibilityIdentifier("room-" + room.id)
+            .tag(room.id)
     }
 
     func act(_ message: Message, _ action: MessageAction) {
         switch action {
         case .thread: Task { await workspace.openThread(message.threadID) }
+        case .pin: Task { await workspace.setPinned(message, pinned: message.pinned != true) }
         case .edit: panel = .edit(message)
         case .delete: panel = .delete(message)
         case .react: panel = .react(message)
@@ -176,5 +214,27 @@ struct WorkspaceView: View {
             let data = try await workspace.client.downloadFile(id: id)
             try await Task.detached { try data.write(to: url, options: .atomic) }.value
         } catch { workspace.error = error.localizedDescription }
+    }
+}
+
+private struct ReadingWindowObserver: NSViewRepresentable {
+    let workspace: Workspace
+
+    final class Observer: NSView {
+        weak var workspace: Workspace?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            workspace?.readingWindow = window
+        }
+    }
+
+    func makeNSView(context: Context) -> Observer {
+        let observer = Observer()
+        observer.workspace = workspace
+        return observer
+    }
+    func updateNSView(_ view: Observer, context: Context) {
+        view.workspace = workspace
+        workspace.readingWindow = view.window
     }
 }

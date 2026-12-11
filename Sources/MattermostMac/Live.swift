@@ -91,7 +91,7 @@ extension Workspace {
                 await resolve([post.userId])
                 guard active, !Task.isCancelled, !alreadySeen, post.userId != account.userID else { return }
                 await refreshUnread(post.channelId)
-                if channelID == post.channelId, atBottom, NSApp.isActive { scheduleReceipt() }
+                if channelID == post.channelId, atBottom, conversationIsVisible { scheduleReceipt() }
                 else { await notify(post, event: event) }
                 if !rooms.contains(where: { $0.id == post.channelId }),
                    let channel = try? await client.channel(id: post.channelId) { rooms.append(Room(channel)) }
@@ -144,9 +144,24 @@ extension Workspace {
         try? await center.add(UNNotificationRequest(identifier: account.scope + post.id, content: content, trigger: nil))
     }
 
-    func openPost(_ id: String) async {
-        do { await jump(to: Message(try await client.post(id: id))) }
-        catch { self.error = error.localizedDescription }
+    func setPinned(_ message: Message, pinned: Bool) async {
+        guard active, !revoked.contains(message.channel) else { return }
+        do {
+            if pinned { _ = try await client.pinPost(id: message.id) }
+            else { _ = try await client.unpinPost(id: message.id) }
+            apply([Message(try await client.post(id: message.id))], to: message.channel)
+        } catch { handle(error) }
+    }
+
+    @discardableResult
+    func openPost(_ id: String) async -> Bool {
+        do {
+            let post = try await client.post(id: id)
+            try Task.checkCancellation()
+            guard active else { return false }
+            await jump(to: Message(post))
+            return !Task.isCancelled && channelID == post.channelId && highlightedID == id
+        } catch { handle(error); return false }
     }
 
     func openLink(_ link: URL) async {

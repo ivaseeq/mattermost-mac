@@ -2,14 +2,20 @@ import SwiftUI
 import UserNotifications
 
 extension Notification.Name {
-    static let openMention = Notification.Name("MattermostMac.openMention")
     static let searchMessages = Notification.Name("MattermostMac.searchMessages")
     static let chooseRoom = Notification.Name("MattermostMac.chooseRoom")
     static let composeMessage = Notification.Name("MattermostMac.composeMessage")
 }
 
+struct NotificationDestination: Equatable {
+    let request = UUID()
+    let post: String
+    let account: String
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
+    @Published var destination: NotificationDestination?
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -22,8 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         guard let post = info["post"] as? String, let scope = info["account"] as? String else { return }
         await MainActor.run {
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: .openMention, object: nil, userInfo: ["post": post, "account": scope])
+            destination = NotificationDestination(post: post, account: scope)
         }
     }
 }
@@ -34,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 struct MattermostMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var session = Session()
+    @State private var readyScope: String?
+    @State private var notice: NotificationDestination?
 
     var body: some Scene {
         Window("Mattermost", id: "workspace") {
@@ -41,13 +48,33 @@ struct MattermostMacApp: App {
                 if let workspace = session.workspace {
                     WorkspaceView(workspace: workspace, signOut: session.signOut)
                         .id(workspace.account.scope)
-                        .task { await workspace.start() }
-                        .onReceive(NotificationCenter.default.publisher(for: .openMention)) { notification in
-                            if let id = notification.userInfo?["post"] as? String,
-                               notification.userInfo?["account"] as? String == workspace.account.scope {
-                                Task { await workspace.openPost(id) }
+                        .task {
+                            await workspace.start()
+                            if workspace.active && !Task.isCancelled { readyScope = workspace.account.scope }
+                        }
+                        .onReceive(delegate.$destination) { target in
+                            if let target, target.account == workspace.account.scope {
+                                workspace.routingNotification = true
+                                notice = target
+                            } else {
+                                notice = nil
+                                workspace.routingNotification = false
+                                if let target {
+                                    Task { if delegate.destination == target { delegate.destination = nil } }
+                                }
                             }
                         }
+                        .task(id: readyScope == workspace.account.scope ? notice : nil) {
+                            guard readyScope == workspace.account.scope, let target = notice else { return }
+                            let arrived = await workspace.openPost(target.post)
+                            guard workspace.active, !Task.isCancelled, delegate.destination == target else { return }
+                            if arrived {
+                                workspace.readingWindow?.makeKeyAndOrderFront(nil)
+                                NSApp.activate(ignoringOtherApps: true)
+                            }
+                            delegate.destination = nil
+                        }
+                        .onDisappear { readyScope = nil }
                 } else { LoginView(session: session) }
             }
             .frame(minWidth: 720, minHeight: 460)
