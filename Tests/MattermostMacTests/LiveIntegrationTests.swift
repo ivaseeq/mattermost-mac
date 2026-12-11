@@ -166,4 +166,102 @@ struct LiveIntegrationTests {
         #expect(workspace.store.load(String.self, key: "channel") == nil)
         _ = try await owner.deleteChannel(id: room.id)
     }
+
+    @Test func discoverJoinAndWriteInPublicChannelsWhilePrivateChannelsStayPrivate() async throws {
+        let server = try Account.normalize(required("MM_TEST_URL"))
+        try #require(["localhost", "127.0.0.1", "[::1]"].contains(server.host?.lowercased() ?? ""))
+        let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+
+        func connect(_ token: String) async throws -> Workspace {
+            let transport = ServerTransport.session()
+            let client = try MattermostClient(serverURL: server, token: token, urlSession: transport)
+            let me = try await client.currentUser()
+            let workspace = Workspace(account: Account(server: server, userID: me.id, username: me.username),
+                                      client: client, transport: transport, token: token, storageRoot: cache)
+            await workspace.reloadDirectory()
+            return workspace
+        }
+
+        let owner = try await connect(required("MM_TEST_TOKEN_A"))
+        let peer = try await connect(required("MM_TEST_TOKEN_B"))
+        defer { owner.stop(); peer.stop() }
+        let team = try #require(try await owner.client.channel(id: required("MM_TEST_CHANNEL")).teamId)
+        if owner.teamID != team { await owner.selectTeam(team) }
+        if peer.teamID != team { await peer.selectTeam(team) }
+        let prefix = "directory-" + UUID().uuidString.lowercased().prefix(8)
+        let draft = ChannelDraft(title: "Project " + prefix, address: prefix, visibility: .open)
+        let channel = try await owner.createChannel(draft, team: team)
+        #expect(owner.channelID == channel.id)
+        #expect(channel.type == "O")
+        #expect(!peer.rooms.contains { $0.id == channel.id })
+        let results = try await peer.publicChannels(team: team, term: prefix)
+        let found = try #require(results.rooms.first { $0.id == channel.id })
+        peer.teamID = "switched-away"
+        await #expect(throws: CancellationError.self) { try await peer.joinChannel(found, team: team) }
+        peer.teamID = team
+        #expect(!(try await peer.client.joinedChannels(teamID: team)).contains { $0.id == channel.id })
+        try await peer.joinChannel(found, team: team)
+        try await peer.joinChannel(found, team: team)
+        #expect(peer.channelID == channel.id)
+        #expect(peer.rooms.filter { $0.id == channel.id }.count == 1)
+        let text = "Hello from the channel directory " + prefix
+        peer.setDraft(text, key: channel.id)
+        await peer.send(channel: channel.id, root: nil)
+        let posted = try await owner.client.posts(channelID: channel.id)
+        #expect(posted.orderedPosts.contains { $0.userId == peer.account.userID && $0.message == text })
+        await #expect(throws: MattermostError.self) { try await owner.createChannel(draft, team: team) }
+
+        let hidden = try await owner.createChannel(ChannelDraft(title: prefix + " Private",
+            address: prefix + "-private", visibility: .invitation), team: team)
+        #expect(owner.channelID == hidden.id && hidden.type == "P")
+        let available = try await peer.publicChannels(team: team, term: prefix)
+        #expect(!available.rooms.contains { $0.id == hidden.id })
+        #expect(!peer.rooms.contains { $0.id == hidden.id })
+        do {
+            _ = try await peer.client.posts(channelID: hidden.id)
+            Issue.record("A non-member could read the private channel.")
+        } catch let MattermostError.httpStatus(code, _) { #expect([403, 404].contains(code)) }
+        _ = try await owner.client.deleteChannel(id: channel.id)
+        _ = try await owner.client.deleteChannel(id: hidden.id)
+    }
+
+    @Test func serverDeniesCreationAfterTeamAccessIsLost() async throws {
+        let server = try Account.normalize(required("MM_TEST_URL"))
+        try #require(["localhost", "127.0.0.1", "[::1]"].contains(server.host?.lowercased() ?? ""))
+        let adminToken = try required("MM_TEST_TOKEN_A")
+        let peerToken = try required("MM_TEST_TOKEN_B")
+        let admin = ServerTransport.session()
+        defer { admin.invalidateAndCancel() }
+        // An invite-only fixture team gives us a real denial without changing shared roles.
+        var setup = URLRequest(url: server.appending(path: "api/v4/teams"))
+        setup.httpMethod = "POST"
+        setup.setValue("Bearer " + adminToken, forHTTPHeaderField: "Authorization")
+        setup.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        setup.httpBody = try JSONEncoder().encode(["name": "restricted-" + UUID().uuidString.prefix(8).lowercased(),
+                                                  "display_name": "Restricted test team", "type": "I"])
+        let (data, response) = try await admin.data(for: setup)
+        try #require((response as? HTTPURLResponse)?.statusCode == 201)
+        struct FixtureTeam: Decodable { let id: String }
+        let restricted = try JSONDecoder().decode(FixtureTeam.self, from: data).id
+
+        let transport = ServerTransport.session()
+        let api = try MattermostClient(serverURL: server, token: peerToken, urlSession: transport)
+        let me = try await api.currentUser()
+        let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let peer = Workspace(account: Account(server: server, userID: me.id, username: me.username),
+                             client: api, transport: transport, token: peerToken, storageRoot: cache)
+        defer { peer.stop(); try? FileManager.default.removeItem(at: cache) }
+        peer.teamID = restricted // A stale selection from before access was revoked.
+        do {
+            _ = try await peer.createChannel(ChannelDraft(title: "Denied", visibility: .invitation), team: restricted)
+            Issue.record("Channel creation unexpectedly succeeded.")
+        } catch let MattermostError.httpStatus(code, _) { #expect(code == 403) }
+        #expect(peer.channelID == nil && peer.rooms.isEmpty)
+        var cleanup = URLRequest(url: server.appending(path: "api/v4/teams").appending(path: restricted))
+        cleanup.httpMethod = "DELETE"
+        cleanup.setValue("Bearer " + adminToken, forHTTPHeaderField: "Authorization")
+        let (_, removed) = try await admin.data(for: cleanup)
+        #expect((removed as? HTTPURLResponse)?.statusCode == 200)
+    }
 }

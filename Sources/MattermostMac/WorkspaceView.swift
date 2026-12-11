@@ -4,10 +4,13 @@ import MattermostSwift
 
 enum Panel: Identifiable {
     case search, switcher, people, link
+    case browseChannels(Team), createChannel(Team)
     case edit(Message), react(Message), delete(Message), pins(Room)
 
     var id: String {
         switch self {
+        case .browseChannels(let team): "browse-" + team.id
+        case .createChannel(let team): "create-" + team.id
         case .search: "search"
         case .switcher: "switch"
         case .people: "people"
@@ -40,6 +43,17 @@ struct WorkspaceView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Conversation filter")
                 .padding(.horizontal, 10).padding(.vertical, 6)
+                if let team = workspace.teams.first(where: { $0.id == workspace.teamID }) {
+                    HStack {
+                        Button { panel = .browseChannels(team) } label: {
+                            Label("Browse Channels", systemImage: "rectangle.stack")
+                        }.accessibilityIdentifier("browse-channels")
+                        Spacer()
+                        Button { panel = .createChannel(team) } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("Create Channel").help("Create channel")
+                            .accessibilityIdentifier("create-channel")
+                    }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.vertical, 4)
+                }
                 let rooms = workspace.visibleRooms.filter { !unreadOnly || workspace.unread[$0.id, default: 0] > 0 }
                 List(selection: Binding(get: { workspace.channelID }, set: { id in
                     guard let id, id != workspace.channelID else { return }
