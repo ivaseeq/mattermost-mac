@@ -32,3 +32,22 @@ Use matched tasks with two ordinary accounts, plus moderator/admin accounts for 
 Usability preferences need people using the same representative tasks. Automated interaction verifies behavior; it cannot certify that users find a layout more pleasant. Keep benchmark observations, design hypotheses and participant feedback separately attributable.
 
 For a workspace extension, exercise an actual action from a message under two roles. Check both the successful server-side result and the permission denial, and return to the same thread. Record every extra sign-in or context switch on a browser route. A menu entry alone cannot pass this test.
+
+## Matched usability tasks
+
+1. Give the participant a channel with a decision in the middle of a long history. Ask them to read it, respond to a separate DM, return and quote the decision. A peer sends messages during the interruption. Record whether they can resume without searching, how far the original line moved and how long it took to continue.
+2. Seed a quiet unread channel, a direct mention and a thread reply. Ask the participant to find the item that needs their response and reply in the thread using the keyboard. Observe which controls they discover unaided, whether they can tell channel unread from thread unread, and whether they return to the parent without losing focus. Keep a visible reply count and a labeled way to open the first reply on a post.
+3. Run the same tasks in the official client and Postroom with equivalent content and alternated order. Collect successful completions, misdirected sends, input actions and elapsed times alongside the participant's preference and reason. Record screen size, text scale and input method. The study has not yet been run with participants.
+
+## Swift behavior that must survive the rewrite
+
+The following source-level regression targets supplement the [official inventory](reference-inventory.md). A green Swift test records the earlier implementation's behavior. Each needs a fresh Slint result.
+
+| Existing Mac workflow | Native regression |
+| --- | --- |
+| Browser login and session recovery. [OAuth tests](../../Tests/MattermostMacTests/OAuthIntegrationTests.swift) | Complete browser return to the right workspace. Cover expired credentials, MFA, cancel and relaunch. |
+| Durable send reconciliation. [Delivery tests](../../Tests/MattermostMacTests/DeliveryRecoveryTests.swift) | Save the pending identity before submission. Drop the acknowledgment after commit, restart and recover the single server post while a newer draft remains intact. An unresolved attempt must have a deliberate recovery action. |
+| Followed threads, saved messages and personal mentions. [Threads](../../Tests/MattermostMacTests/ThreadInboxTests.swift) · [Saved](../../Tests/MattermostMacTests/SavedMessagesTests.swift) · [Mentions](../../Tests/MattermostMacTests/RecentMentionsTests.swift) | Navigate to an old reply from every entry point. Verify channel, parent, reply, reading position and keyboard focus, including after access changes. |
+| Channel organization, roster, and read state. [Sidebar](../../Tests/MattermostMacTests/SidebarIntegrationTests.swift) · [Members](../../Tests/MattermostMacTests/ChannelMembersIntegrationTests.swift) · [Mark unread](../../Sources/MattermostMac/MarkUnread.swift) | Preserve favorites, mute and order across clients. Open a channel with an unread followed thread; the unread reply must remain after viewing the channel. Exercise role-based membership controls. |
+| Mention completion, native input and navigation. [Completion](../../Tests/MattermostMacTests/MentionCompletionTests.swift) · [Navigation](../../Tests/MattermostMacTests/NavigationIntentTests.swift) · [Window checks](../../Tests/MattermostMacTests/NativeWindowTests.swift) | Complete a mention, switch rooms, resume two drafts, open a search result and inspect which message receives keyboard focus at each step. |
+| Attachments, formatting and system integration. [Media](../../Sources/MattermostMac/Media.swift) · [Rendering](../../Sources/MattermostMac/MessageBody.swift) · [Mac application](../../Sources/MattermostMac/MattermostMacApp.swift) | Attach and paste files, verify downloaded bytes using a second member, read actual code blocks, open the right DM from a notification and exercise shortcuts and text scaling at narrow width. |

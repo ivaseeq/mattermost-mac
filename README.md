@@ -13,7 +13,7 @@ cd slint-client
 cargo run --locked --release
 ```
 
-The [Slint design study](slint-client/docs/slint-design.md) connects source-level findings from real applications to native interaction and regression tests. The [workflow coverage matrix](slint-client/docs/coverage.md) tracks what a person can do on a Mattermost server and what each workflow needs to pass in the native client. It includes permissions, enterprise sign-in, files, search, calls and plugin behavior. The [desktop-client research](docs/desktop-client-review.md) records earlier findings and their original benchmarks.
+The [Slint design study](slint-client/docs/slint-design.md) connects source-level findings from real applications to native interaction and regression tests. The [official Web and Desktop inventory](slint-client/docs/reference-inventory.md) covers the user-facing baseline, desktop integration and server-specific capabilities. The [workflow coverage matrix](slint-client/docs/coverage.md) tracks what a person can do on a Mattermost server and what each workflow needs to pass in the native client. It includes permissions, enterprise sign-in, files, search, calls and plugin behavior. The [desktop-client research](docs/desktop-client-review.md) records earlier findings and their original benchmarks.
 
 ## Earlier macOS releases
 
