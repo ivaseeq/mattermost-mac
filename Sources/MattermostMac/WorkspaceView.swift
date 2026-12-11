@@ -124,6 +124,13 @@ struct WorkspaceView: View {
             Button { panel = .people } label: { Label("New Direct Message", systemImage: "square.and.pencil") }
             Button { panel = .search } label: { Label("Search Messages", systemImage: "magnifyingglass") }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if DeepLink(url, server: workspace.account.server) != nil {
+                Task { await workspace.openLink(url) }
+                return .handled
+            }
+            return ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+        })
         .sheet(item: $panel) { panel in WorkspacePanel(workspace: workspace, panel: panel) }
         .alert("Mattermost", isPresented: Binding(get: { workspace.error != nil || workspace.note != nil },
             set: { if !$0 { workspace.error = nil; workspace.note = nil } })) {

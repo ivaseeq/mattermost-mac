@@ -53,7 +53,7 @@ struct MessageRow: View {
                     }.buttonStyle(.link).font(.caption)
                 }
                 if message.replies > 0 || !message.root.isEmpty {
-                    Button(message.root.isEmpty ? "\(message.replies) replies" : "View thread") { action(.thread) }
+                    Button(message.root.isEmpty ? (message.replies == 1 ? "1 reply" : "\(message.replies) replies") : "View thread") { action(.thread) }
                         .buttonStyle(.link).font(.caption)
                 }
             }
