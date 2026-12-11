@@ -205,6 +205,22 @@ struct PostroomWindow {
         }
     }
 
+    func sampleFootprint(script: String, report: String) throws {
+        let sampler = Process()
+        let output = Pipe()
+        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        sampler.arguments = [script, String(pid)]
+        sampler.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MM_TEST_") }
+        sampler.standardOutput = output
+        try sampler.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        sampler.waitUntilExit()
+        guard sampler.terminationStatus == 0 else {
+            throw E2EFailure("Process-tree footprint sampling failed.")
+        }
+        try data.write(to: URL(fileURLWithPath: report), options: .atomic)
+    }
+
     func rssKiB() throws -> Int {
         let output = Pipe()
         let action = Process()
@@ -431,6 +447,14 @@ struct MacOSE2E {
         for _ in 0..<5 {
             rss.append(try ui.rssKiB())
             try await Task.sleep(for: .milliseconds(250))
+        }
+
+        if let report = environment["MM_TEST_FOOTPRINT_CSV"] {
+            let script = try required("MM_TEST_FOOTPRINT_SCRIPT")
+            try ui.click(await ui.action(["Close thread"]))
+            try await ui.fill(ui.input(composerNames), "")
+            try await Task.sleep(for: .seconds(10))
+            try ui.sampleFootprint(script: script, report: report)
         }
 
         let receipt: [String: Any] = [

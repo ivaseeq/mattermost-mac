@@ -40,6 +40,8 @@ A passing run exercises the following steps.
 
 The driver reports one launch's timings from Accessibility observations. Login ends when channel search is available. The reply interval includes the peer's HTTP request and its observation in the thread. The draft interval starts at the return click. RSS comes from five samples of the Postroom process after the screenshot and a two-second wait. It is the process's resident set in KiB as reported by macOS `ps`. Record the OS version, architecture, build mode and fixture route for comparisons.
 
+For comparison with the official Desktop or Swift clients, set `MM_TEST_FOOTPRINT_SCRIPT` to the absolute path of `scripts/sample-app-footprint.swift` and `MM_TEST_FOOTPRINT_CSV` to a scratch output path before running the driver. After the thread screenshot, it closes the thread, clears the synthetic draft, settles in the same channel for ten seconds and invokes the existing process-tree physical footprint sampler. For each reference client, open the same channel with the same account, equivalent window dimensions and thread closed, then use the same settle time and sampler. Keep the CSV series separate from the process RSS samples.
+
 If Accessibility is unavailable, use this sequence as a manual acceptance check. Open the same fixture as the synthetic peer in a separate browser profile for the message and reply steps. Record manual results without reporting driver timings. An Accessibility failure in the product remains an acceptance finding.
 
 Set `MM_TEST_KEEP_WINDOW=1` to leave a failed fixture window available for inspection. Sign out only if the app is still connected to the disposable fixture. Quit the test copy and tear down its Compose project on the fixture host.
