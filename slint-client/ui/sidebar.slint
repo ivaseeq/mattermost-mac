@@ -88,7 +88,7 @@ component RoomItem inherits Rectangle {
     }
 
     pointer := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: MouseCursor.pointer;
         clicked => { keys.focus(); root.clicked(); }
     }
 }
@@ -233,7 +233,7 @@ export component WorkspaceSidebar inherits Rectangle {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             for room in root.rooms : RoomItem {
-                visible: root.filter == "" || room.name.to-lowercase().contains(root.filter.to-lowercase());
+                visible: root.filter == "" || room.name.to-lowercase().starts-with(root.filter.to-lowercase());
                 height: self.visible ? 42px : 0px;
                 width: list.visible-width;
                 room: room;

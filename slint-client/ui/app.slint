@@ -148,7 +148,11 @@ export component Postroom inherits Window {
 
     forward-focus: key-router;
     key-router := FocusScope {
-        forward-focus: sign-in;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        init => { if !root.signed-in { sign-in.take-focus(); } }
         key-pressed(event) => {
             if root.signed-in && event.text == Key.Escape &&
                 (PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
@@ -174,6 +178,8 @@ export component Postroom inherits Window {
             visible: root.signed-in;
 
             HorizontalLayout {
+                x: 0px;
+                y: 0px;
                 width: parent.width;
                 height: parent.height;
                 if !root.compact : WorkspaceSidebar {

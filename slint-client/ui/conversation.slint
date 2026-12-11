@@ -111,49 +111,49 @@ export component MessageItem inherits Rectangle {
             HorizontalLayout {
                 height: 26px;
                 spacing: 7px;
-            Text {
-                min-width: 0px;
-                text: root.message.author;
-                color: Paper.ink;
-                font-size: 14px;
-                font-weight: 700;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.message.time;
-                color: Paper.muted;
-                font-size: 11px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 2; }
-            if root.allow-save : ActionButton {
-                text: "Save";
-                a11y-label: "Save message";
-                quiet: true;
-                height: 24px;
-                clicked => { PostActions.save-post(root.message.id); }
-            }
-            thread-action := ActionButton {
-                visible: root.threading;
-                enabled: root.threading;
-                text: root.message.replies == 0 ? "Reply"
-                    : root.message.replies == 1 ? "1 reply" : "\{root.message.replies} replies";
-                a11y-label: "Open thread by " + root.message.author;
-                quiet: true;
-                height: 24px;
-                clicked => { root.open-thread(root.message); }
-            }
+                Text {
+                    min-width: 0px;
+                    text: root.message.author;
+                    color: Paper.ink;
+                    font-size: 14px;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.message.time;
+                    color: Paper.muted;
+                    font-size: 11px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 2; }
+                if root.allow-save : ActionButton {
+                    text: "Save";
+                    a11y-label: "Save message";
+                    quiet: true;
+                    height: 24px;
+                    clicked => { PostActions.save-post(root.message.id); }
+                }
+                thread-action := ActionButton {
+                    visible: root.threading;
+                    enabled: root.threading;
+                    text: root.message.replies == 0 ? "Reply"
+                        : root.message.replies == 1 ? "1 reply" : "\{root.message.replies} replies";
+                    a11y-label: "Open thread by " + root.message.author;
+                    quiet: true;
+                    height: 24px;
+                    clicked => { root.open-thread(root.message); }
+                }
             }
 
             if root.message.body != "" : StyledText {
                 text: root.message.formatted;
-                wrap: word-wrap;
                 default-font-size: 14px;
                 default-color: Paper.ink;
                 link-color: Paper.focus;
                 selectable: true;
+                accessible-role: text;
                 accessible-label: root.message.body;
                 link-clicked(link) => { PostLinks.open(link); }
             }

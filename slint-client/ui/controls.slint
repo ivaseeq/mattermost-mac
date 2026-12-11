@@ -56,7 +56,7 @@ export component ActionButton inherits Rectangle {
 
     pointer := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
+        mouse-cursor: MouseCursor.pointer;
         clicked => { keys.focus(); root.clicked(); }
     }
 }
