@@ -404,6 +404,12 @@ fn wire_callbacks(
             }
         }
     });
+    ui.on_load_older({
+        let (state, commands) = (state.clone(), commands.clone());
+        move || {
+            let _ = commands.send(Command::LoadOlder(state.lock().unwrap().view.epoch));
+        }
+    });
     ui.on_refresh({
         let (state, commands) = (state.clone(), commands.clone());
         move || {
@@ -638,6 +644,10 @@ fn render(
 
     ui.set_signed_in(view.signed_in);
     ui.set_busy(view.busy);
+    ui.set_history_visible(view.history_visible);
+    ui.set_history_loading(view.history_loading);
+    ui.set_history_can_load(view.history_can_load);
+    ui.set_history_label(view.history_label.as_str().into());
     ui.set_mfa_required(view.mfa_required);
     ui.set_account_label(view.account.as_str().into());
     if !view.server.is_empty() && view.server != old.server {
@@ -783,6 +793,27 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
     };
     if switched {
         rows.set_vec(new.iter().map(post_row).collect::<Vec<_>>());
+        return;
+    }
+    // History pages prepend without replacing the surviving native rows.
+    // The ListView then resolves the remembered post ID at its new index.
+    if let Some(first) = old.first()
+        && let Some(prefix) = new.iter().position(|row| row.id == first.id)
+        && prefix > 0
+        && old.iter().zip(&new[prefix..]).all(|(a, b)| a.id == b.id)
+        && new.len() >= prefix + old.len()
+    {
+        for (index, added) in new.iter().take(prefix).enumerate() {
+            rows.insert(index, post_row(added));
+        }
+        for (index, (left, right)) in old.iter().zip(&new[prefix..]).enumerate() {
+            if left != right {
+                rows.set_row_data(index + prefix, post_row(right));
+            }
+        }
+        for added in new.iter().skip(prefix + old.len()) {
+            rows.push(post_row(added));
+        }
         return;
     }
     // A rolling server page can lose its oldest row while appending a new

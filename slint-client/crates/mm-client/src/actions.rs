@@ -278,7 +278,7 @@ impl Client {
         Ok(post)
     }
 
-    async fn require_membership(&self, channel_id: &str) -> Result<()> {
+    pub(crate) async fn require_membership(&self, channel_id: &str) -> Result<()> {
         let member: ChannelMember = self
             .get(&["channels", channel_id, "members", &self.me().id])
             .await?;

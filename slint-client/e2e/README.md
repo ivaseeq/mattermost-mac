@@ -251,3 +251,25 @@ To record the known pagination boundary, add
 001–121, then checks how many the current latest-page API request returns.
 This is separate from the visual scroll-anchor check. It is not a requirement
 to preserve the cap when adding pagination.
+
+## Load older channel posts
+
+Set `MM_TEST_OLDER_ONLY=1` while seeding and running the macOS driver. It seeds
+two separate synthetic channels with 132 mixed-length posts each. Launch
+`loopback_gate.py` for the fixture port as in the reconnect scenario, adding
+`--history-fail-and-delay`, and point the client's `MM_TEST_URL` at the relay.
+Use a scratch root from `mktemp -d /tmp/postroom-older.XXXXXX`; compile a
+test-only Keychain service named `io.github.ivaseeq.postroom.test.<root-basename>`
+into this package and give the signed copy a disposable bundle ID like
+`io.github.ivaseeq.postroom.notification-test-older1`. Supply
+`MM_TEST_INSTALL_HOME` under that scratch root and `MM_TEST_INSTALL_SERVICE`
+with that exact service name. The driver rejects binaries compiled against the
+normal credential namespace. Set `MM_TEST_HISTORY_WITNESS` to the ready
+file with its extension replaced by `.history-delay` to check that the proxy
+received the delayed request before switching.
+Only the first `before` request is failed with HTTP 503 and only the second
+is delayed. The driver checks Retry, switches channels while the delayed
+request is pending, then returns to the original room and loads two pages.
+It measures an exact visible post's position across the first prepend with
+one concurrent synthetic peer append, checks the actual beginning appears after the final short page, and scrolls to a
+post that was outside the initial 60. Stop the relay after the scenario.

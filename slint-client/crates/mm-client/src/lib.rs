@@ -385,13 +385,48 @@ impl Client {
     }
 
     pub async fn posts(&self, channel: &str) -> Result<Vec<Post>> {
-        let list: PostList = body(checked(
-            self.request(Method::GET, &["channels", channel, "posts"])?
-                .query(&[("per_page", "60"), ("collapsedThreads", "true")])
-                .send()
-                .await,
-        )?)
-        .await?;
+        self.channel_posts(channel, None, 60).await
+    }
+
+    /// Reload the current bounded history window from the source of truth.
+    /// More than the ordinary live page is only retained if still joined.
+    pub async fn history_window(&self, channel: &str, limit: usize) -> Result<Vec<Post>> {
+        let posts = self.channel_posts(channel, None, limit).await?;
+        self.require_membership(channel).await?;
+        Ok(posts)
+    }
+
+    /// Fetch one page strictly before the oldest current post ID in the same
+    /// collapsed channel timeline, not an offset that shifts on live appends.
+    pub async fn older_posts(
+        &self,
+        channel: &str,
+        before: &str,
+        limit: usize,
+    ) -> Result<Vec<Post>> {
+        reactions::validate_post_id(before)?;
+        let posts = self.channel_posts(channel, Some(before), limit).await?;
+        self.require_membership(channel).await?;
+        Ok(posts)
+    }
+
+    async fn channel_posts(
+        &self,
+        channel: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Post>> {
+        if !(1..=180).contains(&limit) {
+            return Err(Error::InvalidInput("Invalid history page size."));
+        }
+        let count = limit.to_string();
+        let mut request = self
+            .request(Method::GET, &["channels", channel, "posts"])?
+            .query(&[("per_page", count.as_str()), ("collapsedThreads", "true")]);
+        if let Some(before) = before {
+            request = request.query(&[("before", before)]);
+        }
+        let list: PostList = body(checked(request.send().await)?).await?;
         self.posts_from_list(list, None).await
     }
 

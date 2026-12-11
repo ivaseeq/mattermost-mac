@@ -64,6 +64,11 @@ export component Postroom inherits Window {
 
     in property <bool> signed-in;
     in property <bool> busy;
+    in property <bool> history-visible;
+    in property <bool> history-loading;
+    in property <bool> history-can-load;
+    in property <string> history-label;
+    callback load-older();
     in property <bool> mfa-required;
     in-out property <string> browser-sign-in-error;
     in property <string> account-label;
@@ -498,6 +503,22 @@ export component Postroom inherits Window {
                                 detail: root.busy || root.error-text != "" ? "" : root.selected-room == ""
                                     ? "Pick a channel or direct message to start reading."
                                     : "Start the conversation with a message.";
+                            }
+                            if root.history-visible : HorizontalLayout {
+                                alignment: center;
+                                if root.history-can-load || root.history-loading : ActionButton {
+                                    text: root.history-label;
+                                    enabled: root.history-can-load && !root.history-loading;
+                                    clicked => { root.load-older(); }
+                                }
+                                if !root.history-can-load && !root.history-loading : Text {
+                                    text: root.history-label;
+                                    height: 34px;
+                                    color: Paper.muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    accessible-live-region: polite;
+                                }
                             }
                             timeline := MessageList {
                                 visible: root.posts.length > 0;

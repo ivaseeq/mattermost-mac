@@ -163,3 +163,45 @@ async fn two_accounts_read_send_reply_and_receive_invalidations() {
     wait_for_event(&mut events, LiveEvent::ChannelChanged(channel.clone())).await;
     assert!(b.reactions(&first.id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+#[ignore = "requires an explicitly seeded 132-message disposable channel"]
+async fn older_cursor_pages_are_exclusive_and_bounded() {
+    let address = variable("MM_TEST_URL");
+    let url = Url::parse(&address).unwrap();
+    assert!(matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    ));
+    let channel = variable("MM_TEST_OLDER_CHANNEL");
+    let client = Client::resume(&address, &variable("MM_TEST_TOKEN_A"))
+        .await
+        .unwrap();
+    let latest = client.posts(&channel).await.unwrap();
+    assert_eq!(latest.len(), 60);
+    let earlier = client
+        .older_posts(&channel, &latest[0].id, 60)
+        .await
+        .unwrap();
+    assert_eq!(earlier.len(), 60);
+    let oldest = client
+        .older_posts(&channel, &earlier[0].id, 60)
+        .await
+        .unwrap();
+    assert!(!oldest.is_empty() && oldest.len() < 60);
+    let combined: Vec<_> = oldest.iter().chain(&earlier).chain(&latest).collect();
+    let unique: std::collections::HashSet<_> = combined.iter().map(|post| &post.id).collect();
+    assert_eq!(unique.len(), combined.len());
+    assert_eq!(
+        combined
+            .iter()
+            .filter(|post| post.body.starts_with("PERF COAST "))
+            .count(),
+        132
+    );
+    let bounded = client.history_window(&channel, 180).await.unwrap();
+    assert_eq!(
+        combined.iter().map(|post| &post.id).collect::<Vec<_>>(),
+        bounded.iter().map(|post| &post.id).collect::<Vec<_>>()
+    );
+}

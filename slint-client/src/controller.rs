@@ -25,6 +25,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+const HISTORY_PAGE: usize = 60;
+const HISTORY_MAX: usize = 180;
 const ONLINE_REFRESH: Duration = Duration::from_secs(30);
 const OFFLINE_REFRESH: Duration = Duration::from_secs(5);
 const DIRECTORY_REFRESH: Duration = Duration::from_secs(30);
@@ -77,6 +79,7 @@ pub(crate) enum Command {
     Edit(u64, Destination, Draft),
     Send(u64, Destination, Draft),
     Refresh(u64),
+    LoadOlder(u64),
     SignOut(u64),
     Shutdown,
 }
@@ -108,6 +111,10 @@ pub(crate) struct Snapshot {
     pub epoch: u64,
     pub intent: u64,
     pub thread_revision: u64,
+    pub history_visible: bool,
+    pub history_loading: bool,
+    pub history_label: String,
+    pub history_can_load: bool,
     pub signed_in: bool,
     pub busy: bool,
     pub mfa_required: bool,
@@ -151,6 +158,7 @@ enum Job {
         Result<(Vec<Post>, bool)>,
         Option<Result<Vec<Post>>>,
     ),
+    Older(u64, u64, u64, Selection, String, usize, Result<Vec<Post>>),
     Read(u64, Result<()>),
     Unread(u64, String, Result<()>),
     Original(u64, u64, Result<Box<(Directory, OpenOriginal)>>),
@@ -195,6 +203,61 @@ impl ReadOrder {
     }
 }
 
+#[derive(Default)]
+struct History {
+    room: Option<String>,
+    requested: usize,
+    end: bool,
+    error: bool,
+    sequence: u64,
+    job: Option<AbortHandle>,
+}
+
+impl History {
+    fn cancel(&mut self) {
+        self.sequence = self.sequence.wrapping_add(1);
+        if let Some(job) = self.job.take() {
+            job.abort();
+        }
+    }
+
+    fn reset(&mut self, room: Option<String>) {
+        self.cancel();
+        *self = Self {
+            room,
+            requested: HISTORY_PAGE,
+            sequence: self.sequence,
+            ..Self::default()
+        };
+    }
+}
+
+fn merge_older(current: &mut Vec<Post>, mut older: Vec<Post>, room: &str) -> usize {
+    let Some(cursor) = current.first() else {
+        return 0;
+    };
+    let mut seen: HashSet<_> = current.iter().map(|post| post.id.clone()).collect();
+    let remaining = HISTORY_MAX.saturating_sub(current.len());
+    // Server-side before() may include the cursor or overlapping rows. Never
+    // accept these or rows on the newer side of the existing page.
+    older.retain(|post| {
+        post.channel_id == room
+            && post.root_id.is_empty()
+            && (post.created_at, &post.id) < (cursor.created_at, &cursor.id)
+            && seen.insert(post.id.clone())
+    });
+    older.sort_unstable_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    if older.len() > remaining {
+        older.drain(..older.len() - remaining);
+    }
+    let added = older.len();
+    if added > 0 {
+        older.append(current);
+        *current = older;
+    }
+    added
+}
+
 struct Controller {
     client: Option<Client>,
     store: Option<LocalState>,
@@ -227,6 +290,7 @@ struct Controller {
     directory_id: u64,
     directory_job: Option<AbortHandle>,
     view_job: Option<AbortHandle>,
+    history: History,
     next_directory: Instant,
     next_view: Instant,
     view_dirty: bool,
@@ -274,6 +338,7 @@ impl Default for Controller {
             directory_id: 0,
             directory_job: None,
             view_job: None,
+            history: History::default(),
             next_directory: Instant::now(),
             next_view: Instant::now(),
             view_dirty: false,
@@ -423,6 +488,7 @@ impl Controller {
             Command::Notice(epoch, error) if self.current(epoch) => self.error = error,
             Command::Edit(epoch, key, draft) if self.current(epoch) => self.edit(&key, draft),
             Command::Send(epoch, key, draft) if self.current(epoch) => self.send(key, draft),
+            Command::LoadOlder(epoch) if self.current(epoch) => self.load_older(),
             Command::Refresh(epoch) if self.current(epoch) => {
                 self.error.clear();
                 self.directory_dirty = true;
@@ -486,6 +552,7 @@ impl Controller {
         *self.visibility.lock().unwrap() = None;
         self.directory_job = None;
         self.view_job = None;
+        self.history.reset(None);
         self.directory_dirty = false;
         self.view_dirty = false;
         self.mark_read = None;
@@ -606,6 +673,39 @@ impl Controller {
                     self.install_view(selection, posts, replies);
                 } else {
                     self.view_dirty = true;
+                }
+            }
+            Job::Older(epoch, sequence, intent, selection, cursor, limit, result)
+                if self.current(epoch) && self.history.sequence == sequence =>
+            {
+                self.history.job = None;
+                if self.workspace.selection.matches(&selection)
+                    && navigation_is_current(&self.navigation, intent)
+                    && self
+                        .workspace
+                        .posts
+                        .first()
+                        .is_some_and(|post| post.id == cursor)
+                    && let Some(room) = selection.room.as_deref()
+                {
+                    match result {
+                        Ok(page) => {
+                            let received = page.len();
+                            let added = merge_older(&mut self.workspace.posts, page, room);
+                            self.history.end = received < limit || added == 0;
+                            self.history.requested =
+                                self.workspace.posts.len().clamp(HISTORY_PAGE, HISTORY_MAX);
+                        }
+                        Err(error) if status(error) == Some(401) => self.expired(),
+                        Err(error) if matches!(status(error), Some(403 | 404)) => {
+                            // Revalidate the current room immediately; a
+                            // public history response alone is not membership.
+                            self.view_dirty = true;
+                            self.directory_dirty = true;
+                            self.history.error = true;
+                        }
+                        Err(_) => self.history.error = true,
+                    }
                 }
             }
             Job::Read(epoch, result) if self.current(epoch) => {
@@ -760,6 +860,7 @@ impl Controller {
             self.refresh_directory();
         }
         if self.view_job.is_none()
+            && self.history.job.is_none()
             && navigation_is_current(&self.navigation, self.intent)
             && (self.view_dirty || now >= self.next_view)
         {
@@ -889,6 +990,10 @@ impl Controller {
     }
 
     fn restart_view(&mut self) {
+        self.history.cancel();
+        if self.history.room != self.workspace.selection.room {
+            self.history.reset(self.workspace.selection.room.clone());
+        }
         if let Some(job) = self.view_job.take() {
             job.abort();
         }
@@ -905,7 +1010,47 @@ impl Controller {
         self.refresh_view();
     }
 
+    fn can_load_history(&self) -> bool {
+        self.active_context.is_none()
+            && self.history.room == self.workspace.selection.room
+            && self.view_ready.as_ref() == Some(&self.workspace.selection)
+            && self.workspace.posts.len() >= HISTORY_PAGE
+            && self.workspace.posts.len() < HISTORY_MAX
+            && !self.history.end
+    }
+
+    fn load_older(&mut self) {
+        if !self.can_load_history() || self.history.job.is_some() {
+            return;
+        }
+        let (Some(client), Some(room), Some(first)) = (
+            self.client.clone(),
+            self.workspace.selection.room.clone(),
+            self.workspace.posts.first(),
+        ) else {
+            return;
+        };
+        let selection = self.workspace.selection.clone();
+        let epoch = self.epoch;
+        let intent = self.intent;
+        let cursor = first.id.clone();
+        let limit = HISTORY_PAGE.min(HISTORY_MAX - self.workspace.posts.len());
+        if let Some(job) = self.view_job.take() {
+            job.abort();
+        }
+        self.history.error = false;
+        self.history.sequence = self.history.sequence.wrapping_add(1);
+        let sequence = self.history.sequence;
+        self.history.job = Some(self.jobs.spawn(async move {
+            let result = client.older_posts(&room, &cursor, limit).await;
+            Job::Older(epoch, sequence, intent, selection, cursor, limit, result)
+        }));
+    }
+
     fn refresh_view(&mut self) {
+        if self.history.job.is_some() {
+            return;
+        }
         self.view_dirty = false;
         self.next_view = Instant::now()
             + if self.connected {
@@ -920,6 +1065,13 @@ impl Controller {
         };
         let selection = self.workspace.selection.clone();
         let context = self.active_context.clone();
+        // Leave headroom when the server already returned the beginning:
+        // new posts should not drop its oldest item while below the cap.
+        let window = if self.history.end && self.history.requested > HISTORY_PAGE {
+            (self.history.requested + HISTORY_PAGE).min(HISTORY_MAX)
+        } else {
+            self.history.requested
+        };
         let intent = self.intent;
         let epoch = self.epoch;
         self.view_job = Some(self.jobs.spawn(async move {
@@ -927,6 +1079,10 @@ impl Controller {
                 async {
                     match context {
                         Some(id) => client.refresh_anchored_timeline(&room, &id).await,
+                        None if window > HISTORY_PAGE => client
+                            .history_window(&room, window)
+                            .await
+                            .map(|posts| (posts, false)),
                         None => client.posts(&room).await.map(|posts| (posts, false)),
                     }
                 },
@@ -981,6 +1137,18 @@ impl Controller {
 
         if anchor_gone {
             self.active_context = None;
+        }
+        if self.history.end && self.history.requested > HISTORY_PAGE {
+            if posts.len() >= HISTORY_MAX
+                && self.workspace.posts.first().zip(posts.first()).is_some_and(
+                    |(previous, updated)| {
+                        (updated.created_at, &updated.id) > (previous.created_at, &previous.id)
+                    },
+                )
+            {
+                self.history.end = false;
+            }
+            self.history.requested = posts.len().clamp(HISTORY_PAGE, HISTORY_MAX);
         }
         self.view_ready = Some(selection.clone());
         self.workspace.posts = posts
@@ -1180,6 +1348,7 @@ impl Controller {
         let room = original.post.channel_id;
         self.denied.remove(&room);
         self.workspace.select_room(Some(room.clone()));
+        self.history.reset(Some(room.clone()));
         self.read_order
             .observe_room(self.workspace.selection.room.as_deref());
         self.workspace.posts = original
@@ -1688,6 +1857,25 @@ impl Controller {
             epoch: self.epoch,
             intent: self.intent,
             thread_revision: self.thread_revision,
+            history_visible: self.active_context.is_none()
+                && self.history.room == selection.room
+                && (self.workspace.posts.len() >= HISTORY_PAGE
+                    || self.history.end
+                    || self.history.requested > HISTORY_PAGE),
+            history_loading: self.history.job.is_some(),
+            history_can_load: self.can_load_history(),
+            history_label: if self.history.job.is_some() {
+                "Loading older posts…"
+            } else if self.history.error {
+                "Retry older posts"
+            } else if self.history.end {
+                "Beginning of channel"
+            } else if self.workspace.posts.len() >= HISTORY_MAX {
+                "History window full · Search for older posts"
+            } else {
+                "Load older posts"
+            }
+            .into(),
             signed_in: account.is_some(),
             busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
             mfa_required: self.mfa_required,
@@ -1823,6 +2011,69 @@ mod tests {
     }
 
     use super::*;
+
+    fn history_post(id: &str, timestamp: i64, room: &str) -> Post {
+        Post {
+            id: id.into(),
+            channel_id: room.into(),
+            root_id: String::new(),
+            user_id: "writer".into(),
+            author: "writer".into(),
+            body: id.into(),
+            created_at: timestamp,
+            reply_count: 0,
+            pending_id: String::new(),
+            files: Vec::new(),
+            reactions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn older_page_ignores_overlap_wrong_room_and_newer_rows() {
+        let mut current = vec![
+            history_post("cursor", 10, "room"),
+            history_post("recent", 12, "room"),
+        ];
+        assert_eq!(
+            merge_older(
+                &mut current,
+                vec![
+                    history_post("cursor", 10, "room"),
+                    history_post("old", 2, "room"),
+                    history_post("old", 2, "room"),
+                    history_post("foreign", 1, "other"),
+                    history_post("new", 14, "room"),
+                    history_post("older", 8, "room"),
+                ],
+                "room"
+            ),
+            2
+        );
+        assert_eq!(
+            current
+                .iter()
+                .map(|post| post.id.as_str())
+                .collect::<Vec<_>>(),
+            ["old", "older", "cursor", "recent"]
+        );
+    }
+
+    #[test]
+    fn historical_window_remains_bounded_under_overlapping_input() {
+        let mut current: Vec<_> = (100..279)
+            .map(|n| history_post(&n.to_string(), n, "r"))
+            .collect();
+        assert_eq!(
+            merge_older(
+                &mut current,
+                vec![history_post("1", 1, "r"), history_post("99", 99, "r")],
+                "r"
+            ),
+            1
+        );
+        assert_eq!(current.len(), HISTORY_MAX);
+        assert_eq!(current[0].id, "99");
+    }
 
     #[test]
     fn read_requires_recent_continuous_visibility_of_the_exact_rendered_route() {

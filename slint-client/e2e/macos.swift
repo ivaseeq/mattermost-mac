@@ -475,6 +475,7 @@ struct MacOSE2E {
         guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
             throw E2EFailure("Expected an unmodified fixture scenario.")
         }
+        let older = environment["MM_TEST_OLDER_ONLY"] == "1"
         let perf = environment["MM_TEST_LONG_ONLY"] == "1"
         let mfa = environment["MM_TEST_MFA_ONLY"] == "1"
         let tokenOnly = environment["MM_TEST_TOKEN_ONLY"] == "1"
@@ -504,18 +505,24 @@ struct MacOSE2E {
         let bundleID = appBundle?.bundleIdentifier ?? ""
         let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
         let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
-        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly || perf || environment["MM_TEST_CORE_ONLY"] == "1")
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly || perf || older || environment["MM_TEST_CORE_ONLY"] == "1")
         let isInstallTest = ["seed", "upgrade", "rollback"].contains(installPhase ?? "")
             && bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]install-smoke-[a-zA-Z0-9]+$", options: .regularExpression) != nil
             && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-install[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
             && URL(fileURLWithPath: installHome).standardizedFileURL.path.hasPrefix("/tmp/postroom-install.")
             && FileManager.default.fileExists(atPath: installHome)
+        let isOlderProfile = older && disposableID
+            && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-older[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && URL(fileURLWithPath: installHome).standardizedFileURL.path.hasPrefix("/tmp/postroom-older.")
+            && FileManager.default.fileExists(atPath: installHome)
+        let isolatedProfile = isInstallTest || isOlderProfile
+        if older && !isOlderProfile { throw E2EFailure("Use the compiled, isolated pagination test credential profile.") }
         guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest || isInstallTest,
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
               NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
             throw E2EFailure("Use a packaged Postroom.app in a fresh synthetic macOS profile with no other Postroom open.")
         }
-        if isInstallTest {
+        if isolatedProfile {
             guard let executable = appBundle?.executableURL,
                   let binary = try? Data(contentsOf: executable, options: .mappedIfSafe),
                   binary.range(of: Data(installService.utf8)) != nil,
@@ -523,12 +530,12 @@ struct MacOSE2E {
                 throw E2EFailure("Test package is not compiled for the isolated synthetic credential namespace.")
             }
         }
-        try requireNoSavedPostroomSession(service: isInstallTest ? installService : nil)
+        try requireNoSavedPostroomSession(service: isolatedProfile ? installService : nil)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
-        if isInstallTest {
+        if isolatedProfile {
             // The temporary HOME covers Postroom's draft/outbox profile. A
             // test-only service is compiled into the two scratch packages,
             // not selected by data from the user or environment at runtime.
@@ -631,6 +638,78 @@ struct MacOSE2E {
             return
         }
 
+
+        if older {
+            let previousPointer = CGEvent(source: nil)?.location
+            defer { if let previousPointer { CGWarpMouseCursorPosition(previousPointer) } }
+            do {
+                func select(_ name: String, _ notes: String) async throws {
+                    try await ui.fill(search, name)
+                    try ui.click(await ui.roomAction(name))
+                    _ = try await until("visible timeline " + notes) {
+                        ui.timelineMarkers(notes).isEmpty ? nil : true
+                    }
+                }
+                try await select(scenario.channel, "COAST")
+                FileHandle.standardOutput.write(Data("History: initial room visible.\n".utf8))
+                try ui.click(await ui.action(["Load older posts"]))
+                _ = try await ui.action(["Retry older posts"])
+                FileHandle.standardOutput.write(Data("History: injected rejection reached Retry.\n".utf8))
+                try ui.click(await ui.action(["Retry older posts"]))
+                if let witness = environment["MM_TEST_HISTORY_WITNESS"] {
+                    _ = try await until("relay received and delayed the older request", seconds: 4) {
+                        FileManager.default.fileExists(atPath: witness) ? true : nil
+                    }
+                }
+                try await select(scenario.alternate, "DESIGN")
+                try await Task.sleep(for: .milliseconds(1_700))
+                guard ui.timelineMarkers("COAST").isEmpty else {
+                    throw E2EFailure("A stale history request crossed a channel switch.")
+                }
+                _ = try await ui.action(["Load older posts"])
+                FileHandle.standardOutput.write(Data("History: other channel did not receive stale rows.\n".utf8))
+                try await select(scenario.channel, "COAST")
+                try await Task.sleep(for: .milliseconds(350))
+                try await ui.dragTimeline(0.87, 0.53)
+                guard let anchor = ui.timelineMarkers("COAST").first else {
+                    throw E2EFailure("No visible pre-insertion anchor.")
+                }
+                try ui.click(await ui.action(["Load older posts"]))
+                async let peerAppend: Void = peer.send(in: scenario.channelID, text: "PERF COAST 133")
+                _ = try await ui.wait("history page merged without leaving the room") {
+                    $0.named(["Load older posts"]) && ui.isAction($0)
+                }
+                try await peerAppend
+                try await Task.sleep(for: .milliseconds(1_250))
+                guard let same = ui.timelineMarkers("COAST").first(where: { $0.0 == anchor.0 }) else {
+                    throw E2EFailure("The exact visible post was lost while prepending.")
+                }
+                let drift = abs(same.1 - anchor.1)
+                guard drift <= 12 else { throw E2EFailure("History prepend drift was \(drift) pt.") }
+                FileHandle.standardOutput.write(Data("Exact historical prepend anchor \(anchor.0) drift \(Int(drift)) pt.\n".utf8))
+                // After two pages the 132 seeded messages plus their
+                // fixture setup posts must expose the actual beginning.
+                try ui.click(await ui.action(["Load older posts"]))
+                _ = try await ui.wait("beginning after the final short page") { $0.displays("Beginning of channel") }
+                for _ in 0..<4 {
+                    try await ui.dragTimeline(0.98, 0.02)
+                    if ui.find({ $0.displays("PERF COAST 004") }) != nil { break }
+                }
+                _ = try await ui.wait("old post in the native history beyond the initial sixty") { $0.displays("PERF COAST 004") }
+                let all = try await peer.posts(in: scenario.channelID, perPage: 140)
+                guard all.filter({ $0.message.hasPrefix("PERF COAST ") }).count == 133,
+                      all.filter({ $0.message == "PERF COAST 133" }).count == 1 else {
+                    throw E2EFailure("The concurrent peer append was missing or duplicated.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                try await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+                print("Older pages recovered from error, ignored stale response, retained anchor and exposed the beginning.")
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+                throw error
+            }
+            return
+        }
 
         if perf {
             let previousPointer = CGEvent(source: nil)?.location
@@ -820,7 +899,8 @@ struct MacOSE2E {
         }
 
         let layoutOnly = environment["MM_TEST_LAYOUT_ONLY"] == "1"
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly { _ = try await ui.roomAction(scenario.alternate) }
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly
+            && environment["MM_TEST_CORE_ONLY"] != "1" { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
         if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {

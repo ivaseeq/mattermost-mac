@@ -239,3 +239,39 @@ separate gap. Implement cursor-based `before` pagination only with bounded
 loaded history, deduplication, deletion/membership handling and an anchor
 invariant at every prepend. No full-history or cross-client performance
 claim follows from this scenario. [Reproduce](../e2e/README.md#long-mixed-height-conversations).
+
+### Load earlier channel history
+
+The native History control requests the pinned server's
+[`/api/v4/channels/{id}/posts?before=<id>` cursor](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L675-L765)
+with the same collapsed-thread semantics as the live page. It retains at most
+180 posts for the active channel. The request is canceled and its result
+cannot commit after the channel or selection changes. Cursor overlap,
+duplicates, rows belonging elsewhere, and rows that are not earlier than
+the cursor are rejected. A short or non-advancing page ends the cursor loop;
+a transient failure leaves the current timeline untouched and exposes Retry.
+The expanded window is reloaded authoritatively instead of retaining an
+indefinite stale prefix. Membership is checked again before returning
+historical posts, even when the public channel API could otherwise read them.
+Search remains the route outside the bounded window.
+
+Verified independently on the same disposable Mattermost server with 132
+mixed posts: latest 60, exclusive older 60 and final short page, no duplicate
+IDs, and the combined chronological result matches the 180-row authorized
+window request. Standalone fault injection returned 503 on the first older
+request and delayed the second. Locked workspace tests and the signed
+Apple Silicon package verification passed.
+
+The packaged **UI** test for Retry, a late response during a room switch,
+pixel anchor preservation under a concurrent peer append and reaching the
+beginning is implemented, but the shared Mac's SecurityAgent held foreground
+even with a separate scratch credential service and HOME. The driver stopped
+without approving or interacting with that prompt. Do not treat exact
+prepend Y, Retry presentation, deselection or live append handling as observed
+package outcomes until that test passes on a disposable interactive profile.
+Postroom currently displays filename/Save file rather than delayed inline
+thumbnails; the late-image resize case in
+[Mattermost PR #37007](https://github.com/mattermost/mattermost/pull/37007)
+is not covered. When inline previews are added, delay a fixture image response
+until after the prepend and peer append, then compare the same visible post
+ID/Y before and after image reflow and check unique IDs again.
