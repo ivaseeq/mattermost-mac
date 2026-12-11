@@ -393,3 +393,34 @@ headless component checks on the macOS runner, after building the ordinary
 archive. Its hosted run on this change has not been started or observed. The
 separate Live Mattermost workflow targets the older Swift client; use the
 synthetic Slint fixture tests documented here for current backend evidence.
+
+### Desktop SSO server handoff: additive preflight
+
+The independent [desktop SSO fixture](../e2e/README.md#desktop-sso-server-preflight-no-os-handler)
+now covers an isolated stock Mattermost Team Edition 12.0.1 with a synthetic
+GitLab-shaped OAuth provider. The earlier shared fixture's missing Site URL
+does not prevent checking the upstream desktop protocol in a separate
+configured project.
+
+The pinned [OAuth web route](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/web/oauth.go)
+returned HTTP 400 for tampered state and for a callback without the earlier
+browser correlation cookie. A successful provider callback returned HTTP 307
+to the configured Mattermost `/login/desktop`, echoed the browser request's
+client nonce and supplied a different server token. A client without the
+browser cookies sent that server token to
+[`POST /api/v4/users/login/desktop_token`](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/user.go).
+The returned Token header authenticated `GET /api/v4/users/me` as the synthetic
+user; sequential reuse of the desktop token and use of the bearer after logout
+both returned 401. This tests server traffic, not client-side redirect UX,
+credential persistence, timeout tolerance, or concurrency.
+
+The official [Web component](https://github.com/mattermost/mattermost/blob/v12.0.1/webapp/channels/src/components/desktop_auth_token.tsx)
+locally compares the client nonce before exchanging the server token and the
+external browser uses the shared `mattermost://` scheme. The probe intercepted
+the HTTP landing rather than handling this scheme. Postroom must not claim
+that association from the official app. A separate preregistered public OAuth
+client with its own callback and PKCE is a different, promising integration
+path, not a drop-in replacement for the server token handoff or a certified
+corporate SSO flow. A native SSO implementation still needs an explicit
+callback design, tested provider compatibility, and application-level
+cancel/error and secure session handling.

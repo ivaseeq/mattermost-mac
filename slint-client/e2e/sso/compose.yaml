@@ -1,0 +1,53 @@
+services:
+  db:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    environment:
+      POSTGRES_USER: mattermost
+      POSTGRES_DB: mattermost
+      POSTGRES_PASSWORD: ${POSTROOM_SSO_DB_PASSWORD:?Generate a disposable DB password}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mattermost"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - database:/var/lib/postgresql/data
+  provider:
+    image: python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+    environment:
+      POSTROOM_SSO_PROVIDER_SECRET: ${POSTROOM_SSO_PROVIDER_SECRET:?Generate a disposable provider secret}
+      POSTROOM_SSO_SITE_PORT: ${POSTROOM_SSO_SITE_PORT:?Choose a free loopback port}
+    command: ["python", "-B", "/fixture/sso.py", "provider"]
+    volumes:
+      - ./sso.py:/fixture/sso.py:ro
+    ports:
+      - "127.0.0.1:${POSTROOM_SSO_PROVIDER_PORT:?Choose a free loopback port}:8090"
+  chat:
+    image: mattermost/mattermost-team-edition:12.0.1@sha256:8ca1050cb8a2ec1ec0be5aff90ee40aa03e134f48443f7526b7b2b18872cf31b
+    platform: linux/amd64
+    depends_on:
+      db:
+        condition: service_healthy
+      provider:
+        condition: service_started
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mattermost:${POSTROOM_SSO_DB_PASSWORD}@db:5432/mattermost?sslmode=disable
+      MM_SERVICESETTINGS_SITEURL: http://127.0.0.1:${POSTROOM_SSO_SITE_PORT}
+      MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS: provider
+      MM_GITLABSETTINGS_ENABLE: "true"
+      MM_GITLABSETTINGS_ID: postroom-fixture
+      MM_GITLABSETTINGS_SECRET: ${POSTROOM_SSO_PROVIDER_SECRET}
+      MM_GITLABSETTINGS_SCOPE: read_user
+      MM_GITLABSETTINGS_AUTHENDPOINT: http://127.0.0.1:${POSTROOM_SSO_PROVIDER_PORT}/oauth/authorize
+      MM_GITLABSETTINGS_TOKENENDPOINT: http://provider:8090/oauth/token
+      MM_GITLABSETTINGS_USERAPIENDPOINT: http://provider:8090/api/v4/user
+      MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS: "false"
+      MM_LOGSETTINGS_CONSOLELEVEL: ERROR
+      MM_LOGSETTINGS_ENABLEFILE: "false"
+      MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
+      MM_PLUGINSETTINGS_ENABLE: "false"
+    ports:
+      - "127.0.0.1:${POSTROOM_SSO_SITE_PORT}:8065"
+volumes:
+  database:

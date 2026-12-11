@@ -301,3 +301,28 @@ the operating system, and does not run the credential-store test in
 headless event backend. The packaged native macOS driver remains a separate
 acceptance layer. Prepare a clean distribution build without
 `SLINT_EMIT_DEBUG_INFO` when validating package signing or install behavior.
+
+## Desktop SSO server preflight (no OS handler)
+
+```sh
+slint-client/e2e/sso/run
+```
+
+Run from the repository root with a local Unix-socket Docker/Compose engine,
+Python 3 and OpenSSL. The pinned Mattermost image is Linux amd64; an Apple
+Silicon engine needs amd64 execution available. This creates its own project,
+passwords, database and synthetic GitLab-shaped OAuth provider. The only
+published ports are assigned on 127.0.0.1. No credentials are printed. The
+server-to-provider exception is scoped to the throwaway Docker service
+`provider`; it is not an instruction to change a real server. The runner tears
+down its unique project and volume even on probe failure. It doesn't reuse
+the core fixture; the minimal provider is test-only, not a real GitLab server
+or general-purpose IdP.
+
+The HTTP probe uses a transient cookie jar for the provider browser flow and a
+different client for the native-token exchange. It checks incorrect state and
+missing browser correlation cookie before issuing a valid request. It reads
+the `/login/desktop` redirect as data and never executes a `mattermost://` URI.
+It then verifies session bearer identity, sequential reuse rejection and
+server logout. This doesn't start Postroom, register a default protocol
+handler, or test any real identity provider.

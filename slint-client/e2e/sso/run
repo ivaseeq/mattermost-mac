@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+docker_endpoint="${DOCKER_HOST:-$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')}"
+if [[ "$docker_endpoint" != unix://* ]]; then
+    echo "Use a local Unix-socket Docker engine for this disposable fixture." >&2
+    exit 1
+fi
+
+project="postroom-sso-$(openssl rand -hex 8)"
+ports=$(python3 - <<'PY'
+import socket
+with socket.socket() as site, socket.socket() as provider:
+    site.bind(("127.0.0.1", 0))
+    provider.bind(("127.0.0.1", 0))
+    print(site.getsockname()[1], provider.getsockname()[1])
+PY
+)
+read -r POSTROOM_SSO_SITE_PORT POSTROOM_SSO_PROVIDER_PORT <<<"$ports"
+export POSTROOM_SSO_SITE_PORT POSTROOM_SSO_PROVIDER_PORT
+POSTROOM_SSO_DB_PASSWORD=$(openssl rand -hex 24)
+POSTROOM_SSO_PROVIDER_SECRET=$(openssl rand -hex 24)
+export POSTROOM_SSO_DB_PASSWORD POSTROOM_SSO_PROVIDER_SECRET
+
+compose=(docker compose --project-name "$project" --file compose.yaml)
+trap '"${compose[@]}" down --volumes --remove-orphans' EXIT
+"${compose[@]}" up -d
+python3 -B sso.py probe
