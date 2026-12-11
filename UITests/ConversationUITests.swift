@@ -45,7 +45,7 @@ final class ConversationUITests: XCTestCase {
         let room = app.descendants(matching: .any).matching(identifier: "room-" + channel).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout: 25))
         room.click()
-        let writer = app.textViews["Channel message"]
+        let writer = app.textViews["Message"]
         XCTAssertTrue(writer.waitForExistence(timeout: 15))
 
         let nonce = UUID().uuidString.prefix(8)
@@ -77,6 +77,6 @@ final class ConversationUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts[inbound].firstMatch.waitForExistence(timeout: 20))
-        XCTAssertEqual(app.textViews["Channel message"].value as? String, draft)
+        XCTAssertEqual(app.textViews["Message"].value as? String, draft)
     }
 }

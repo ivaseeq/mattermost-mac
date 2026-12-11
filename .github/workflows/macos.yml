@@ -1,0 +1,25 @@
+name: macOS
+on:
+  push:
+    branches: [main, feature/native-client]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: swift test
+      - run: scripts/package-app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: MattermostMac-arm64
+          path: dist/MattermostMac-*
+          if-no-files-found: error

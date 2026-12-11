@@ -20,10 +20,11 @@ jobs:
         uses: douglascamata/setup-docker-macos-action@d5ccc6aae0ce23e7700154f5e63cc53e6433ac48
       - name: Start isolated Mattermost
         run: python3 integration/fixture.py up ci "$RUNNER_TEMP/fixture.env"
-      - name: Verify the test workspace
+      - name: Run client integration and UI tests
         run: |
           source "$RUNNER_TEMP/fixture.env"
-          curl --fail --silent --show-error "$MM_TEST_URL/api/v4/system/ping"
+          swift test
+          scripts/test-ui
       - name: Remove test workspace
         if: always()
         run: |

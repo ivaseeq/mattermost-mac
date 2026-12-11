@@ -33,7 +33,7 @@ struct Composer: View {
                     MessageEditor(text: text, focusRequest: focus, label: root == nil ? "Channel message" : "Thread reply", submit: send)
                 }.frame(height: 57)
                 Button(action: send) { Image(systemName: "paperplane.fill") }
-                    .buttonStyle(.borderedProminent).accessibilityLabel("Send message").accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").help("Send message (Return)")
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").accessibilityLabel("Send message").accessibilityIdentifier(root == nil ? "send-channel" : "send-thread").help("Send message (Return)")
                     .disabled(workspace.pending.contains(key) || (text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         && (workspace.attachments[key] ?? []).isEmpty))
             }

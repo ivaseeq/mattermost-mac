@@ -86,15 +86,15 @@ struct LoginView: View {
             Text("Sign in to your workspace").font(.title2.weight(.semibold))
             VStack(alignment: .leading, spacing: 6) {
                 Text("Server address")
-                TextField("https://chat.example.com", text: $address).accessibilityLabel("Server address").accessibilityIdentifier("serverAddress")
+                TextField("https://chat.example.com", text: $address).accessibilityLabel("Server address").accessibilityIdentifier("serverAddress").accessibilityIdentifier("serverAddress")
             }
             Picker("Sign-in method", selection: $method) {
                 ForEach(SignInMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
             switch method {
             case .password:
-                TextField("Email or username", text: $login).accessibilityIdentifier("loginUser")
-                SecureField("Password", text: $secret).accessibilityIdentifier("loginPassword")
+                TextField("Email or username", text: $login).accessibilityIdentifier("loginUser").accessibilityIdentifier("loginUser")
+                SecureField("Password", text: $secret).accessibilityIdentifier("loginPassword").accessibilityIdentifier("loginPassword")
                 TextField("MFA code (if required)", text: $mfa)
             case .token: SecureField("Personal access token", text: $secret)
             case .browser:
