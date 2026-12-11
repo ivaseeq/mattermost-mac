@@ -2,6 +2,8 @@
 
 A native macOS client for Mattermost. Read a channel, open a thread alongside it, and keep your place when you return. Conversations use an AppKit message list and text editor inside a SwiftUI window.
 
+![Channel with a thread open in the native Mac client](docs/conversation.png)
+
 ## Installation
 
 The [releases page](https://github.com/ivaseeq/mattermost-mac/releases) hosts the Apple Silicon build for macOS 15 or later. Download the ZIP, extract **Mattermost Mac.app** and move it to Applications. Alpha archives are ad hoc signed. A Developer ID signature and Apple notarization are still release milestones. You can also build from source with full Xcode.
@@ -50,11 +52,13 @@ mkdir -p tmp
 python3 integration/fixture.py up local tmp/fixture.env
 (
     . tmp/fixture.env
-    swift test
+    swift test --no-parallel
     scripts/test-ui
 )
 python3 integration/fixture.py down local tmp/fixture.env
 ```
+
+To exercise a compatible custom build, set `MM_TEST_SERVER_IMAGE` and optionally `MM_TEST_DATABASE_IMAGE` before provisioning. Pin a digest to reproduce the same build. Each fixture starts with an empty database. Integration scenarios share the two accounts and run serially.
 
 Use a fresh macOS test account for XCUITest. It launches the application, signs into the local server, sends a message from the editor, receives a second user's reply and checks draft restoration after relaunch. Other integration tests cover threads, files, reactions, search, OAuth and delivery recovery. Unit tests cover cache isolation, deep links, paginated history and invalid sessions. Generated fixture credentials stay in the private environment file. Teardown removes the containers, database volume and file.
 
@@ -72,5 +76,15 @@ python3 integration/fixture.py down profile tmp/profile.env
 ```
 
 The benchmark opens the native window and exercises a workspace with 100 generated channels and 50,000 posts. It reports 36 warm channel switches, 240 display-link intervals during scrolling, process CPU over a 12-second idle sample, and physical memory footprint before and after another pass through the working set. Display-link intervals measure scheduling on the UI thread. Run on a fixed, awake display for comparable results.
+
+On a MacBook Air M5 with 16 GB RAM and macOS 27.0.1, the release benchmark at `f202170` measured 91 ms p95 for a warm channel switch, 16.7 ms p95 between display-link callbacks, 0.07% CPU during the idle sample, and 61.8 to 63.3 MiB physical footprint. The 12-channel working set and test dataset above define this result.
+
+## Roadmap
+
+| Milestone | Acceptance |
+| --- | --- |
+| Public alpha | Installable Apple Silicon build, real-server message exchange, recovery tests, and reproducible window measurements. |
+| Compatibility beta | Repeat the two-user scenarios on supported server versions and custom builds. Cover enterprise sign-in, notifications after cold launch, and VoiceOver navigation with a real workspace. |
+| Stable Mac distribution | Developer ID signing, notarization, a verified clean installation and upgrade, and a longer battery and memory run on a second Mac. |
 
 [CI runs](https://github.com/ivaseeq/mattermost-mac/actions) publish the Apple Silicon bundle and run release checks. This project is independent of Mattermost, Inc. Source and bundled SDK licensing are documented in the MIT [license](LICENSE) and the application bundle.

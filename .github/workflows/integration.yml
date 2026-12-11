@@ -25,7 +25,7 @@ jobs:
       - name: Run client integration and UI tests
         run: |
           source "$RUNNER_TEMP/fixture.env"
-          swift test
+          swift test --no-parallel
           scripts/test-ui
       - name: Remove test workspace
         if: always()
