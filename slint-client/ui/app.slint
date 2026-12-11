@@ -1,0 +1,459 @@
+import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
+import { SignInScreen } from "login.slint";
+import { WorkspaceSidebar } from "sidebar.slint";
+import { Composer, InlineNotice, MessageItem, MessageList, WaitingState } from "conversation.slint";
+import { RoomRow, TeamRow, PostRow } from "models.slint";
+import { PostActions, PostActionsPane } from "post_actions.slint";
+import { Reactions } from "reactions.slint";
+import { FileRow } from "media.slint";
+import { PostLinks } from "rich_body.slint";
+
+export { RoomRow, TeamRow, PostRow, PostActions, Reactions, FileRow, PostLinks }
+
+component SendRecovery inherits VerticalLayout {
+    in property <bool> active;
+    private property <bool> confirming;
+    callback discard();
+    spacing: 5px;
+
+    changed active => { if !root.active { root.confirming = false; } }
+    if root.active : HorizontalLayout {
+        spacing: 7px;
+        Text {
+            text: root.confirming
+                ? "The previous send may already be delivered. Discard the pending attempt?"
+                : "Delivery is unconfirmed. Refresh to check the previous send.";
+            wrap: word-wrap;
+            color: Paper.ember;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-live-region: polite;
+        }
+        ActionButton {
+            text: root.confirming ? "Discard attempt" : "Discard…";
+            a11y-label: root.confirming ? "Discard pending send" : "Discard pending send options";
+            height: 28px;
+            clicked => {
+                if root.confirming {
+                    root.confirming = false;
+                    root.discard();
+                } else {
+                    root.confirming = true;
+                }
+            }
+        }
+        if root.confirming : ActionButton {
+            text: "Cancel";
+            height: 28px;
+            clicked => { root.confirming = false; }
+        }
+    }
+}
+
+export component Postroom inherits Window {
+    title: "Postroom";
+    background: Paper.canvas;
+    default-font-size: 14px;
+    min-width: 640px;
+    min-height: 500px;
+    preferred-width: 1180px;
+    preferred-height: 790px;
+
+    in property <bool> signed-in;
+    in property <bool> busy;
+    in property <string> account-label;
+    in property <string> team-label;
+    in property <string> channel-name;
+    in property <string> status-text;
+    in property <string> error-text;
+    in property <string> selected-team;
+    in property <string> selected-room;
+    in property <string> thread-root;
+    in property <PostRow> thread-parent;
+    in property <[TeamRow]> teams;
+    in property <[RoomRow]> rooms;
+    in property <[PostRow]> posts;
+    in property <[PostRow]> replies;
+    in-out property <string> draft;
+    in-out property <string> reply-draft;
+    in-out property <string> server-address;
+    in property <[FileRow]> draft-files;
+    in property <[FileRow]> reply-files;
+    in property <bool> draft-uploading;
+    in property <bool> reply-uploading;
+    in property <bool> channel-send-unconfirmed;
+    in property <bool> thread-send-unconfirmed;
+
+    callback login(string, string, string);
+    callback select-room(string);
+    callback select-team(string);
+    callback send-post(string);
+    callback open-thread(string);
+    callback close-thread();
+    callback send-reply(string);
+    callback change-draft(string, bool);
+    callback refresh();
+    callback sign-out();
+    callback save-reading-position(string, float);
+    callback restore-reading-position(string) -> float;
+    callback download-file(string);
+    callback attach-file(bool);
+    callback remove-file(string, bool);
+    callback discard-send(bool);
+
+    private property <bool> compact: root.width < 850px;
+    private property <bool> sidebar-open;
+    private property <bool> docked-thread: root.width >= 1110px;
+    private property <PostRow> opened-post;
+    private property <PostRow> parent-post: root.thread-parent.id == root.thread-root ? root.thread-parent
+        : root.opened-post.id == root.thread-root ? root.opened-post : { };
+    private property <string> thread-opener;
+    private property <string> action-focus;
+    out property <float> channel-reading-offset: timeline.reading-offset;
+    out property <float> thread-reading-offset: thread-list.reading-offset;
+
+    changed signed-in => {
+        if root.signed-in {
+            sign-in.clear-secret();
+        } else {
+            root.sidebar-open = false;
+            sign-in.take-focus();
+        }
+    }
+
+    changed selected-room => {
+        root.opened-post = { };
+        root.thread-opener = "";
+    }
+
+    changed thread-root => {
+        if root.thread-root == "" && root.thread-opener != "" {
+            timeline.focus-post(root.thread-opener);
+            root.thread-opener = "";
+        }
+    }
+
+    function close-modal() {
+        if PostActions.visible {
+            PostActions.close();
+        } else if root.compact && root.sidebar-open {
+            root.sidebar-open = false;
+            channels-button.take-focus();
+        } else if root.thread-root != "" {
+            root.close-thread();
+        }
+    }
+
+    forward-focus: key-router;
+    key-router := FocusScope {
+        forward-focus: sign-in;
+        key-pressed(event) => {
+            if root.signed-in && event.text == Key.Escape &&
+                (PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                root.close-modal();
+                return accept;
+            }
+            reject
+        }
+
+        sign-in := SignInScreen {
+            width: parent.width;
+            height: parent.height;
+            visible: !root.signed-in;
+            busy: root.busy;
+            error-text: root.error-text;
+            server-address <=> root.server-address;
+            login(server, user, secret) => { root.login(server, user, secret); }
+        }
+
+        workspace := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            visible: root.signed-in;
+
+            HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                if !root.compact : WorkspaceSidebar {
+                    width: 232px;
+                    account-label: root.account-label;
+                    team-label: root.team-label;
+                    status-text: root.status-text;
+                    selected-room: root.selected-room;
+                    selected-team: root.selected-team;
+                    rooms: root.rooms;
+                    teams: root.teams;
+                    busy: root.busy;
+                    select-room(id) => { root.select-room(id); }
+                    select-team(id) => { root.select-team(id); }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
+
+                    Rectangle {
+                        height: 67px;
+                        background: Paper.surface;
+
+                        HorizontalLayout {
+                            padding-left: 15px;
+                            padding-right: 16px;
+                            spacing: 8px;
+
+                            channels-button := ActionButton {
+                                text: "Channels";
+                                visible: root.compact;
+                                enabled: root.compact;
+                                clicked => { root.sidebar-open = true; }
+                            }
+                            Text {
+                                text: root.channel-name != "" ? root.channel-name : "Conversations";
+                                font-family: Paper.display-face;
+                                font-size: root.compact ? 23px : 27px;
+                                color: Paper.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            search-button := ActionButton {
+                                text: "Search";
+                                a11y-label: "Search messages";
+                                clicked => {
+                                    root.action-focus = "search";
+                                    PostActions.show-search();
+                                }
+                            }
+                            saved-button := ActionButton {
+                                text: "Saved";
+                                a11y-label: "Saved messages";
+                                clicked => {
+                                    root.action-focus = "saved";
+                                    PostActions.show-saved();
+                                }
+                            }
+                            ActionButton {
+                                text: "Refresh";
+                                enabled: !root.busy;
+                                clicked => { root.refresh(); }
+                            }
+                            ActionButton {
+                                text: "Sign out";
+                                enabled: !root.busy;
+                                clicked => { root.sign-out(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Paper.line; }
+
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            visible: root.thread-root == "" || root.docked-thread;
+                            padding-top: 13px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 13px;
+                            spacing: 8px;
+
+                            if root.error-text != "" : InlineNotice {
+                                message: root.error-text;
+                                retry-enabled: !root.busy;
+                                retry => { root.refresh(); }
+                            }
+                            if root.posts.length == 0 : WaitingState {
+                                vertical-stretch: 1;
+                                loading: root.busy;
+                                title: root.busy ? "Loading messages…" : root.selected-room == ""
+                                    ? "Choose a conversation" : "No messages yet";
+                                detail: root.busy || root.error-text != "" ? "" : root.selected-room == ""
+                                    ? "Pick a channel or direct message to start reading."
+                                    : "Start the conversation with a message.";
+                            }
+                            timeline := MessageList {
+                                visible: root.posts.length > 0;
+                                vertical-stretch: 1;
+                                address: root.selected-room;
+                                messages: root.posts;
+                                threading: true;
+                                open-thread(row) => {
+                                    root.opened-post = row;
+                                    root.thread-opener = row.id;
+                                    root.open-thread(row.id);
+                                }
+                                save-position(room, offset) => { root.save-reading-position(room, offset); }
+                                restore-position(room) => { root.restore-reading-position(room) }
+                                download-file(id) => { root.download-file(id); }
+                            }
+                            SendRecovery {
+                                active: root.channel-send-unconfirmed;
+                                discard => { root.discard-send(false); }
+                            }
+                            if root.selected-room != "" : Composer {
+                                text <=> root.draft;
+                                files: root.draft-files;
+                                uploading: root.draft-uploading;
+                                enabled: !root.busy;
+                                submit(text) => { root.send-post(text); }
+                                edited(text) => { root.change-draft(text, false); }
+                                attach => { root.attach-file(false); }
+                                remove-file(id) => { root.remove-file(id, false); }
+                            }
+                        }
+
+                        if root.thread-root != "" && root.docked-thread : Rectangle {
+                            width: 1px;
+                            background: Paper.line;
+                        }
+
+                        VerticalLayout {
+                            visible: root.thread-root != "";
+                            min-width: root.thread-root == "" ? 0px : root.docked-thread ? 330px : 0px;
+                            max-width: root.thread-root == "" ? 0px : root.docked-thread ? 356px : 10000px;
+                            horizontal-stretch: root.docked-thread ? 0 : 1;
+                            padding: root.thread-root == "" ? 0px : 12px;
+                            spacing: 9px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "Thread";
+                                    color: Paper.ink;
+                                    font-family: Paper.display-face;
+                                    font-size: 22px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    text: root.docked-thread ? "Close" : "Back";
+                                    a11y-label: "Close thread";
+                                    clicked => { root.close-thread(); }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Paper.line; }
+                            if root.parent-post.id != "" : Rectangle {
+                                height: root-preview.preferred-height + 12px;
+                                background: Paper.soft;
+                                border-radius: 7px;
+                                root-preview := VerticalLayout {
+                                    x: 9px;
+                                    y: 6px;
+                                    width: parent.width - 18px;
+                                    spacing: 3px;
+                                    Text {
+                                        text: root.parent-post.author + "  " + root.parent-post.time;
+                                        color: Paper.ink;
+                                        font-size: 12px;
+                                        font-weight: 650;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.parent-post.body;
+                                        color: Paper.muted;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        max-height: 62px;
+                                    }
+                                }
+                            }
+                            if root.replies.length == 0 : WaitingState {
+                                vertical-stretch: 1;
+                                loading: root.busy;
+                                title: root.busy ? "Loading thread…" : "No replies yet";
+                            }
+                            thread-list := MessageList {
+                                visible: root.replies.length > 0;
+                                vertical-stretch: 1;
+                                address: root.thread-root == "" ? "" : "thread:" + root.thread-root;
+                                messages: root.replies;
+                                save-position(id, offset) => { root.save-reading-position(id, offset); }
+                                restore-position(id) => { root.restore-reading-position(id) }
+                                download-file(id) => { root.download-file(id); }
+                            }
+                            SendRecovery {
+                                active: root.thread-send-unconfirmed;
+                                discard => { root.discard-send(true); }
+                            }
+                            if root.thread-root != "" : Composer {
+                                text <=> root.reply-draft;
+                                files: root.reply-files;
+                                uploading: root.reply-uploading;
+                                reply: true;
+                                enabled: !root.busy;
+                                submit(text) => { root.send-reply(text); }
+                                edited(text) => { root.change-draft(text, true); }
+                                attach => { root.attach-file(true); }
+                                remove-file(id) => { root.remove-file(id, true); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.compact && root.sidebar-open && !PostActions.visible : Rectangle {
+                z: 3;
+                width: parent.width;
+                height: parent.height;
+                background: #152d2670;
+                TouchArea {
+                    clicked => {
+                        root.sidebar-open = false;
+                        channels-button.take-focus();
+                    }
+                }
+                WorkspaceSidebar {
+                    width: 282px;
+                    height: parent.height;
+                    narrow: true;
+                    account-label: root.account-label;
+                    team-label: root.team-label;
+                    status-text: root.status-text;
+                    selected-room: root.selected-room;
+                    selected-team: root.selected-team;
+                    rooms: root.rooms;
+                    teams: root.teams;
+                    busy: root.busy;
+                    dismiss => {
+                        root.sidebar-open = false;
+                        channels-button.take-focus();
+                    }
+                    select-room(id) => {
+                        root.sidebar-open = false;
+                        root.select-room(id);
+                        channels-button.take-focus();
+                    }
+                    select-team(id) => { root.select-team(id); }
+                }
+            }
+
+            if PostActions.visible : Rectangle {
+                z: 4;
+                width: parent.width;
+                height: parent.height;
+                background: #152d2670;
+                TouchArea {
+                    clicked => { PostActions.close(); }
+                }
+                PostActionsPane {
+                    x: parent.width - self.width;
+                    width: min(440px, parent.width - 36px);
+                    height: parent.height;
+                }
+            }
+        }
+    }
+
+    property <bool> action-visible: PostActions.visible;
+    changed action-visible => {
+        if !root.action-visible {
+            if root.action-focus == "search" { search-button.take-focus(); }
+            else if root.action-focus == "saved" { saved-button.take-focus(); }
+        }
+    }
+}

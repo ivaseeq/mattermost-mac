@@ -1,0 +1,26 @@
+import { FileRow } from "media.slint";
+
+export struct RoomRow {
+    id: string,
+    name: string,
+    detail: string,
+    unread: int,
+    direct: bool,
+}
+
+export struct PostRow {
+    id: string,
+    author: string,
+    body: string,
+    formatted: styled-text,
+    files: [FileRow],
+    time: string,
+    initials: string,
+    replies: int,
+    mine: bool,
+}
+
+export struct TeamRow {
+    id: string,
+    name: string,
+}

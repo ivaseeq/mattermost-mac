@@ -1,0 +1,118 @@
+import { Paper } from "theme.slint";
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> a11y-label: root.text;
+    in property <bool> enabled: true;
+    in property <bool> emphasized;
+    in property <bool> on-dark;
+    in property <bool> selected;
+    in property <bool> quiet;
+    callback clicked();
+
+    height: 34px;
+    min-width: caption.preferred-width + 24px;
+    preferred-width: root.min-width;
+    border-radius: 7px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? (root.on-dark ? Paper.apricot : Paper.focus)
+        : root.emphasized || root.quiet ? transparent
+        : root.on-dark ? Paper.forest-line
+        : root.selected ? Paper.focus : Paper.line;
+    background: !root.enabled ? (root.on-dark ? Paper.forest : Paper.soft)
+        : root.emphasized ? (pointer.has-hover ? Paper.ember-hover : Paper.ember)
+        : root.on-dark ? (pointer.has-hover || root.selected ? Paper.forest-raised : Paper.forest)
+        : pointer.has-hover || root.selected ? Paper.soft : root.quiet ? transparent : Paper.surface;
+    forward-focus: keys;
+
+    public function take-focus() { keys.focus(); }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        accessible-role: button;
+        accessible-label: root.a11y-label;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        key-pressed(event) => {
+            if root.enabled && (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    caption := Text {
+        width: parent.width;
+        height: parent.height;
+        color: !root.enabled ? (root.on-dark ? Paper.light-muted : Paper.muted)
+            : root.emphasized || root.on-dark ? Paper.light : Paper.ink;
+        font-size: 12px;
+        font-weight: 650;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: root.text;
+    }
+
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> secret;
+    in property <bool> enabled: true;
+    in-out property <string> value <=> edit.text;
+    callback accepted();
+
+    spacing: 6px;
+    forward-focus: edit;
+    public function take-focus() { edit.focus(); }
+
+    Text {
+        text: root.label;
+        font-size: 13px;
+        font-weight: 650;
+        color: Paper.ink;
+    }
+
+    Rectangle {
+        height: 42px;
+        border-radius: 7px;
+        background: Paper.surface;
+        border-width: edit.has-focus ? 2px : 1px;
+        border-color: edit.has-focus ? Paper.focus : Paper.line;
+
+        if root.value == "" : Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.hint;
+            color: Paper.muted;
+            font-size: 14px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        edit := TextInput {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            single-line: true;
+            input-type: root.secret ? password : text;
+            enabled: root.enabled;
+            color: Paper.ink;
+            selection-background-color: Paper.forest-raised;
+            selection-foreground-color: Paper.light;
+            font-size: 14px;
+            vertical-alignment: center;
+            accessible-label: root.label;
+            accessible-placeholder-text: root.hint;
+            accepted => { root.accepted(); }
+        }
+    }
+}
