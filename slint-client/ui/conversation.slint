@@ -599,6 +599,7 @@ export component Composer inherits Rectangle {
         HorizontalLayout {
             spacing: 7px;
             AttachFileButton {
+                a11y-label: root.reply ? "Attach file to reply" : "Attach file";
                 enabled: root.enabled && !root.uploading && root.files.length < 5;
                 activated => { root.attach(); }
             }

@@ -605,3 +605,31 @@ assistive technology run. The isolated non-Flatpak session had no FUSE
 document mount or system keyring. Wayland, Flatpak write grants, Windows
 dialogs and native AT are unverified. See the
 [reproduction steps](../e2e/README.md#linux-x11-packaged-gtk-chooser).
+
+### Packaged Linux keyboard and accessibility
+
+A trusted Debian 12 amd64 package (SHA-256
+`90fc55bb46513a32bc16c3cbe4212c15abc1a3a98e0e13212657356e9b86bf3a`)
+ran on isolated Xvfb/Openbox with the actual AccessKit-to-AT-SPI bridge.
+Following [AccessKit's Linux inspector guidance](https://github.com/AccessKit/accesskit/blob/main/README-APPLICATION-DEVELOPERS.md#linux-1),
+the test enabled AT-SPI only on the private guest session bus before launch.
+Unlike a visual check or a toolkit-only test, the driver read actual
+platform roles, name and keyboard focus as seen by AT-SPI consumers.
+
+The live baseline passed Search and Followed Threads focus/restore and
+reached the channel composer, then failed: once a thread was open, both
+composer attachment buttons reported the same accessible name. The
+corrected package passed that exact walk, with **Attach file** in the
+channel and **Attach file to reply** in the thread. The visible UI and key
+bindings are unchanged; it uses Slint's existing
+[accessible label](https://docs.slint.dev/latest/docs/slint/reference/common/#accessible-label)
+mechanism. The 56 macOS headless workspace tests also passed.
+
+[Apple's focus guidance](https://developer.apple.com/design/human-interface-guidelines/focus-and-selection/)
+is a useful baseline for predictable focus order; it does not establish
+platform parity. One remaining defect is reproducible: repeated Tab from
+a still-open Search or Followed Threads panel can enter dimmed background
+controls. Escape restored the opener, but background focus containment was
+not fixed by the label change. The [fixture and driver](../e2e/README.md#linux-x11-at-spi-keyboard-acceptance)
+do not test spoken Orca output, macOS VoiceOver, Windows UI Automation,
+Wayland, or a real user account.

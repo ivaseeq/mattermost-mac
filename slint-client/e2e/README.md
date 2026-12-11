@@ -458,3 +458,37 @@ fixture origin. Never reuse an actual account or desktop session.
 The archive smoke and mock portal test belong in CI. This packaged GUI
 scenario is separate: it depends on an actual desktop portal backend and
 a synthetic Mattermost server.
+
+### Linux X11 AT-SPI keyboard acceptance
+
+Use the same disposable Debian 12 amd64 Xvfb and synthetic Mattermost
+setup as the GTK chooser scenario, with `at-spi2-core`, `python3-pyatspi`
+and `libglib2.0-bin` also installed **in the guest only**. Before launching
+the trusted package, in the new private D-Bus session with DISPLAY set,
+activate the accessibility bridge (do not run this on a real desktop):
+
+```sh
+gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
+gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.freedesktop.DBus.Properties.Set org.a11y.Status ScreenReaderEnabled '<true>'
+```
+
+Sign in on the synthetic workspace and open Off-Topic at a wide window
+size (both channel and thread composers must be visible). Leave a
+synthetic post present. Run the driver from the same private session:
+
+```sh
+POSTROOM_ATSPI_FIXTURE=1 python3 slint-client/e2e/linux-atspi.py
+```
+
+The driver sends only Tab, Return and Escape to the focused Postroom
+window. It reads actual AT-SPI roles/names/focus to check Search and
+Followed Threads initial focus and Escape restoration, then checks the
+distinct channel and thread attachment buttons. It does not submit
+a message or open a file dialog, and does not exercise speech output.
+
+Known gap: with Search or Followed Threads left open, looping Tab at
+the panel boundary can reach the dimmed underlying workspace (for
+example Channel search). The driver does not claim these are fully
+focus-contained panels; its verified Escape is an explicit way out.
