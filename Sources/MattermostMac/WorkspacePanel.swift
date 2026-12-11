@@ -25,6 +25,8 @@ struct WorkspacePanel: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(channelTeam != nil && busy)
             }
             switch panel {
+            case .channelMembers(let room):
+                ChannelMembersView(workspace: workspace, room: room)
             case .browseChannels(let team):
                 ChannelDirectoryView(workspace: workspace, team: team, busy: busy) { room, joined in
                     perform {
@@ -192,6 +194,7 @@ struct WorkspacePanel: View {
 
     var title: String {
         switch panel {
+        case .channelMembers(let room): "Members of " + workspace.title(room)
         case .browseChannels(let team): "Channels in " + team.title
         case .createChannel(let team): "Create a channel in " + team.title
         case .pins: "Pinned messages"
