@@ -4,6 +4,7 @@ mod media;
 mod post_actions;
 mod reactions;
 mod rich_body;
+mod thread_inbox;
 mod workspace;
 
 use controller::{ClientSlot, Command, Navigation, PostLine, Snapshot, Visibility, VisibleRoom};
@@ -27,6 +28,7 @@ thread_local! {
 struct Addons {
     actions: Rc<post_actions::Actions>,
     reactions: Rc<reactions::Reactions>,
+    threads: Rc<thread_inbox::Inbox>,
 }
 
 #[derive(Default)]
@@ -148,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             move |id| {
                 let epoch = state.lock().unwrap().view.epoch;
                 let intent = next_navigation(&navigation);
-                let _ = commands.send(Command::OpenOriginal(epoch, intent, id));
+                let _ = commands.send(Command::OpenOriginal(epoch, intent, id, false));
             }
         });
     ui.global::<PostActions>().on_mark_unread({
@@ -198,8 +200,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let threads = thread_inbox::wire(&ui, runtime.handle().clone(), current_client.clone(), {
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |id| {
+            let epoch = state.lock().unwrap().view.epoch;
+            let intent = next_navigation(&navigation);
+            let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
+        }
+    });
     let reactions = reactions::wire_reactions(&ui, runtime.handle().clone(), current_client);
-    ADDONS.with(|addons| addons.replace(Some(Addons { actions, reactions })));
+    ADDONS.with(|addons| {
+        addons.replace(Some(Addons {
+            actions,
+            reactions,
+            threads,
+        }))
+    });
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
     let reader = track_visibility(&ui, &state, &visibility);
 
@@ -578,6 +594,7 @@ fn render(
         ADDONS.with(|addons| {
             if let Some(addons) = addons.borrow().as_ref() {
                 addons.actions.reset();
+                addons.threads.reset();
                 addons.reactions.reset();
             }
         });
@@ -645,6 +662,19 @@ fn render(
             || view.selection.room != old.selection.room
             || view.selection.root != old.selection.root,
     );
+    if !new_epoch
+        && !old
+            .rooms
+            .iter()
+            .map(|r| &r.id)
+            .eq(view.rooms.iter().map(|r| &r.id))
+    {
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.threads.invalidate_membership();
+            }
+        });
+    }
     if view.posts != old.posts
         || view.replies != old.replies
         || view.thread_parent != old.thread_parent

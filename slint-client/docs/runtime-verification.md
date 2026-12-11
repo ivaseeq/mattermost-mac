@@ -44,6 +44,12 @@ A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-po
 
 The two-account fixture verified that only the caller became unread and that a later read cleared the marker. The packaged Apple Silicon smoke drove the post menu, checked the live server counter stayed nonzero while the channel remained open, and then verified that returning to the conversation cleared it. The tests do not cover explicit followed-thread unread, notification preferences, or missed-event reconciliation.
 
+## Followed threads
+
+**Threads** lists the selected team's followed conversations (including direct/group conversations when returned by the server). It uses Mattermost 12.0.1's [thread list and follow APIs](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/users.yaml#L3302-L3372) and [older-than cursor](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/store/sqlstore/thread_store.go#L359-L370), showing server unread-reply and mention counts. Only rows in the current accessible channel directory are shown. Selecting a result reauthorizes and opens the original channel and native thread. Follow and Unfollow are in the thread header. A thread without a reply does not yet appear through the pinned server's follow-state read path; the UI offers following after the first reply.
+
+A two-account fixture used two channels to verify account-specific follow/unfollow, an unread reply, and exact navigation. The packaged Apple Silicon flow also verified follow, unread badge, opening the exact reply in another channel, removal after unfollow, and clean sign-out. Counts are refreshed when reopening the inbox; live inbox updates and dwell-gated thread read receipts are separate acceptance work. Opening a thread does not yet auto-clear its server unread count.
+
 ## Reading position and compact window
 
 A separate 58-row test ran the compiled Slint components with the software renderer. It scrolled away from the latest post, verified that the channel stopped qualifying for a read receipt, prepended five rows and recovered the original visible post. Switching rooms and returning restored the same identity and offset. On a narrow window the test clicked Reply, escaped from the reply editor and used Return to reopen the same thread. These are component interaction tests with synthetic state.

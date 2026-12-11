@@ -177,6 +177,14 @@ impl Client {
     }
 
     pub async fn open_original(&self, id: &str) -> Result<OpenOriginal> {
+        self.open_post_context(id, false).await
+    }
+
+    pub async fn open_followed_original(&self, root: &str) -> Result<OpenOriginal> {
+        self.open_post_context(root, true).await
+    }
+
+    async fn open_post_context(&self, id: &str, include_thread: bool) -> Result<OpenOriginal> {
         let post = self.post_from_raw(self.original_post(id).await?).await?;
         let channel_id = &post.channel_id;
         let metadata = async {
@@ -192,7 +200,7 @@ impl Client {
             &post.root_id
         };
         let replies = async {
-            if post.root_id.is_empty() {
+            if post.root_id.is_empty() && !include_thread {
                 Ok(Vec::new())
             } else {
                 self.thread(anchor_id).await

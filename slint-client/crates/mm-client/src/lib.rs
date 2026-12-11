@@ -6,6 +6,7 @@ mod files;
 mod live;
 mod mfa;
 mod reactions;
+mod threads;
 
 pub use actions::{ActionPage, OpenOriginal};
 pub use files::{FileError, FileInfo, MAX_POST_FILES};
@@ -18,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+pub use threads::{FollowedPage, FollowedThread};
 use url::Url;
 
 pub type Result<T> = std::result::Result<T, Error>;

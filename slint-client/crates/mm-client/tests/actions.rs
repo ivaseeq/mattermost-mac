@@ -386,3 +386,116 @@ async fn mark_unread_from_post_changes_only_the_calling_users_channel_count() {
         "a new deliberate read may clear the marker"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires two ordinary accounts on the disposable loopback fixture"]
+async fn followed_thread_is_personal_across_two_channels_and_preserves_reply_context() {
+    let env = |name: &str| std::env::var(name).unwrap();
+    let base = Url::parse(&env("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    let token_a = env("MM_TEST_TOKEN_A");
+    let token_b = env("MM_TEST_TOKEN_B");
+    let a = Client::resume(base.as_str(), &token_a).await.unwrap();
+    let b = Client::resume(base.as_str(), &token_b).await.unwrap();
+    assert_ne!(a.me().id, b.me().id);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .build()
+        .unwrap();
+    let team = env("MM_TEST_TEAM");
+    let first = env("MM_TEST_CHANNEL");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let second: Value = fixture_request(&http, &base, &token_a, Method::POST, "channels", Some(json!({
+        "name": format!("postroom-followed-{nonce}"), "display_name": "Postroom followed threads",
+        "team_id": team, "type": "O",
+    }))).await;
+    let second = second["id"].as_str().unwrap();
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &token_a,
+        Method::POST,
+        &format!("channels/{second}/members"),
+        Some(json!({"user_id": b.me().id})),
+    )
+    .await;
+    let first_root = b
+        .send(
+            &first,
+            None,
+            "Other fixture thread",
+            &format!("other-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let root = b
+        .send(
+            second,
+            None,
+            "Followed fixture thread",
+            &format!("followed-{nonce}"),
+        )
+        .await
+        .unwrap();
+    b.send(
+        second,
+        Some(&root.id),
+        "First reply materializes the thread",
+        &format!("followed-existing-{nonce}"),
+    )
+    .await
+    .unwrap();
+    assert!(!a.is_following_thread(&team, &root.id).await.unwrap());
+    a.set_thread_following(&team, &root.id, true).await.unwrap();
+    assert!(a.is_following_thread(&team, &root.id).await.unwrap());
+    let reply = b
+        .send(
+            second,
+            Some(&root.id),
+            "A new fixture reply",
+            &format!("followed-reply-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let page = a.followed_threads(&team, None).await.unwrap();
+    assert!(
+        !page
+            .threads
+            .iter()
+            .any(|thread| thread.root.id == first_root.id)
+    );
+    let followed = page
+        .threads
+        .iter()
+        .find(|thread| thread.root.id == root.id)
+        .unwrap();
+    assert_eq!(followed.root.channel_id, second);
+    assert!(followed.unread_replies >= 1);
+    let b_following = b.is_following_thread(&team, &root.id).await.unwrap();
+    let original = a.open_followed_original(&root.id).await.unwrap();
+    assert_eq!(original.post.id, root.id);
+    assert!(original.thread.iter().any(|post| post.id == reply.id));
+    a.set_thread_following(&team, &root.id, false)
+        .await
+        .unwrap();
+    assert!(!a.is_following_thread(&team, &root.id).await.unwrap());
+    assert!(
+        !a.followed_threads(&team, None)
+            .await
+            .unwrap()
+            .threads
+            .iter()
+            .any(|row| row.root.id == root.id)
+    );
+    assert_eq!(
+        b.is_following_thread(&team, &root.id).await.unwrap(),
+        b_following
+    );
+}

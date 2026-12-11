@@ -1,0 +1,93 @@
+import { Button, HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct FollowedRow {
+    id: string,
+    author: string,
+    body: string,
+    unread: string,
+}
+
+export global ThreadInbox {
+    in-out property <bool> visible;
+    in-out property <bool> busy;
+    in-out property <bool> more;
+    in-out property <string> error-text;
+    in-out property <string> follow-state;
+    in-out property <[FollowedRow]> rows;
+    callback show(string);
+    callback close();
+    callback load-more();
+    callback open(string);
+    callback context(string, string);
+    callback toggle(string, string);
+}
+
+export component FollowedThreadsPane inherits Rectangle {
+    background: #fbf8ef;
+    VerticalBox {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalBox {
+            padding: 0px;
+            alignment: space-between;
+            Text {
+                text: "Followed threads";
+                color: #24342b;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Close";
+                accessible-label: "Close followed threads";
+                init => { self.focus(); }
+                clicked => { ThreadInbox.close(); }
+            }
+        }
+        if ThreadInbox.busy : Text { text: "Loading threads…"; color: #405049; }
+        if ThreadInbox.error-text != "" : Text {
+            text: ThreadInbox.error-text;
+            color: #8c3c23;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if ThreadInbox.rows.length == 0 && !ThreadInbox.busy && ThreadInbox.error-text == "" : Text {
+            text: "No followed threads in this team.";
+            color: #405049;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for result in ThreadInbox.rows : Rectangle {
+                height: 111px;
+                background: #fffdf6;
+                VerticalBox {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalBox {
+                        padding: 0px;
+                        spacing: 8px;
+                        Text { text: result.author; color: #24342b; font-weight: 600; }
+                        Text { text: result.unread; color: #8c3c23; font-weight: 700; }
+                    }
+                    Text {
+                        text: result.body;
+                        color: #24342b;
+                        vertical-stretch: 1;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                    Button {
+                        text: "Open thread";
+                        accessible-label: "Open followed thread: " + result.body;
+                        clicked => { ThreadInbox.open(result.id); }
+                    }
+                }
+            }
+        }
+        if ThreadInbox.more : Button {
+            text: "Load more";
+            enabled: !ThreadInbox.busy;
+            clicked => { ThreadInbox.load-more(); }
+        }
+    }
+}

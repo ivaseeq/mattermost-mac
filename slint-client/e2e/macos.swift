@@ -434,9 +434,10 @@ struct MacOSE2E {
         let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
         let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
         let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"
-        if !footprintOnly && !mentionsOnly && !unreadOnly { _ = try await ui.roomAction(scenario.alternate) }
+        let threadsOnly = environment["MM_TEST_THREADS_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly { _ = try await ui.roomAction(scenario.alternate) }
         try await ui.fill(search, scenario.search)
-        if !footprintOnly && !mentionsOnly && !unreadOnly {
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly {
             _ = try await until("the unrelated channel to leave the filtered results") {
                 ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
             }
@@ -501,6 +502,43 @@ struct MacOSE2E {
             }
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("Explicit channel unread persisted while open, then cleared after leaving and returning.")
+            return
+        }
+        if threadsOnly {
+            try await ui.fill(ui.input(searchNames), scenario.alternate)
+            try ui.click(await ui.roomAction(scenario.alternate))
+            let rootText = "The reading notes are ready. Keep follow-up questions in this channel."
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == rootText
+            }) else { throw E2EFailure("The followed-thread fixture root is missing.") }
+            let existingReply = "First synthetic reply."
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: existingReply)
+            try ui.click(await ui.threadAction(for: rootText, id: root.id))
+            try ui.click(await ui.action(["Follow thread"]))
+            _ = try await ui.action(["Unfollow thread"])
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+            try ui.click(await ui.action(["Close thread"]))
+            try await ui.fill(ui.input(searchNames), scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            try ui.click(await ui.action(["Followed threads"]))
+            let open = try await ui.action(["Open followed thread: " + rootText])
+            _ = try await ui.wait("the server's unread reply badge") { $0.displays("1 unread reply") }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try ui.click(open)
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("the exact followed-thread reply in its original channel") {
+                $0.displays(scenario.reply)
+            }
+            try ui.click(await ui.action(["Unfollow thread"]))
+            _ = try await ui.action(["Follow thread"])
+            try ui.click(await ui.action(["Followed threads"]))
+            _ = try await until("the unfollowed thread to leave the inbox") { () -> Bool? in
+                guard ui.find({ $0.displays("Loading threads…") }) == nil else { return nil }
+                return ui.find({ $0.named(["Open followed thread: " + rootText]) && ui.isAction($0) }) == nil ? true : nil
+            }
+            try ui.click(await ui.action(["Close followed threads"]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Follow, unread badge, exact original thread and Unfollow passed.")
             return
         }
         let composer = try await ui.input(composerNames)

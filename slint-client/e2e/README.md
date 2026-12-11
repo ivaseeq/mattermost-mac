@@ -98,3 +98,13 @@ for a read receipt, marks the peer's post unread from its **More** menu, and
 reads the synthetic user's server counter. It checks the marker is still
 present with the room open, then navigates away and back and verifies a new
 read receipt clears it. It signs out as in the main scenario.
+
+## Follow a thread from another channel
+
+Seed a fresh scenario and set `MM_TEST_THREADS_ONLY=1`. The synthetic peer first
+adds a reply to materialize the thread on Mattermost. The driver follows it
+from the thread header, switches channels after the peer adds another reply,
+and checks the server-derived unread badge in **Threads**. It reopens the
+original thread and checks that the exact reply is visible. Unfollow must
+remove the result on the next inbox open. The driver captures the synthetic
+inbox before navigation and signs out at the end.

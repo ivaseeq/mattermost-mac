@@ -65,7 +65,7 @@ pub(crate) enum Command {
     SelectRoom(u64, u64, String),
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
-    OpenOriginal(u64, u64, String),
+    OpenOriginal(u64, u64, String, bool),
     MarkUnread(u64, String, String),
     PickAttachment(u64, Destination, PathBuf),
     RemoveAttachment(u64, Destination, String),
@@ -376,8 +376,8 @@ impl Controller {
                     self.restart_view();
                 }
             }
-            Command::OpenOriginal(epoch, intent, id) if self.current(epoch) => {
-                self.open_original(intent, id)
+            Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
+                self.open_original(intent, id, thread)
             }
             Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
                 self.request_unread(room, post);
@@ -1071,7 +1071,7 @@ impl Controller {
             .is_some_and(|view| view.ready(self.epoch, selection, latest, now))
     }
 
-    fn open_original(&mut self, intent: u64, id: String) {
+    fn open_original(&mut self, intent: u64, id: String, thread: bool) {
         if self.navigation.load(Ordering::Acquire) != intent {
             return;
         }
@@ -1085,7 +1085,11 @@ impl Controller {
         let current_team = self.workspace.selection.team.clone();
         self.open_job = Some(self.jobs.spawn(async move {
             let result = async {
-                let original = client.open_original(&id).await?;
+                let original = if thread {
+                    client.open_followed_original(&id).await?
+                } else {
+                    client.open_original(&id).await?
+                };
                 let teams = client.teams().await?;
                 let team = if original.team_id.is_empty() {
                     current_team
@@ -1143,8 +1147,12 @@ impl Controller {
             .into_iter()
             .filter(|post| post.channel_id == room)
             .collect();
-        if !original.post.root_id.is_empty() {
-            let root = original.post.root_id;
+        if !original.post.root_id.is_empty() || !original.thread.is_empty() {
+            let root = if original.post.root_id.is_empty() {
+                original.post.id.clone()
+            } else {
+                original.post.root_id
+            };
             self.workspace.select_thread(Some(root.clone()));
             self.root_post = original
                 .thread

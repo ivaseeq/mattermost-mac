@@ -4,12 +4,13 @@ import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
 import { Composer, InlineNotice, MessageItem, MessageList, WaitingState } from "conversation.slint";
 import { RoomRow, TeamRow, PostRow, ReadingAnchor } from "models.slint";
+import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
 import { PostActions, PostActionsPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, BodyBlock, PostLinks }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
 
 component SendRecovery inherits VerticalLayout {
     in property <bool> active;
@@ -71,6 +72,10 @@ export component Postroom inherits Window {
     in property <string> selected-team;
     in property <string> selected-room;
     in property <string> thread-root;
+    changed selected-team => {
+        ThreadInbox.close();
+        ThreadInbox.context(root.selected-team, root.thread-root);
+    }
     in property <PostRow> thread-parent;
     in property <[TeamRow]> teams;
     in property <[RoomRow]> rooms;
@@ -112,10 +117,16 @@ export component Postroom inherits Window {
     private property <PostRow> opened-post;
     private property <PostRow> parent-post: root.thread-parent.id == root.thread-root ? root.thread-parent
         : root.opened-post.id == root.thread-root ? root.opened-post : { };
+    private property <bool> thread-has-replies: root.parent-post.replies > 0 || root.replies.length > 0;
+    changed thread-has-replies => {
+        if root.thread-has-replies && root.thread-root != "" {
+            ThreadInbox.context(root.selected-team, root.thread-root);
+        }
+    }
     private property <string> thread-opener;
     private property <int> thread-opener-index;
     private property <string> action-focus;
-    out property <bool> channel-readable: root.signed-in && !PostActions.visible
+    out property <bool> channel-readable: root.signed-in && !PostActions.visible && !ThreadInbox.visible
         && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
@@ -138,6 +149,7 @@ export component Postroom inherits Window {
     }
 
     changed thread-root => {
+        ThreadInbox.context(root.selected-team, root.thread-root);
         if root.thread-root == "" && root.thread-opener != "" {
             timeline.focus-post(root.thread-opener, root.thread-opener-index);
             root.thread-opener = "";
@@ -145,7 +157,9 @@ export component Postroom inherits Window {
     }
 
     function close-modal() {
-        if PostActions.visible {
+        if ThreadInbox.visible {
+            ThreadInbox.close();
+        } else if PostActions.visible {
             PostActions.close();
         } else if root.compact && root.sidebar-open {
             root.sidebar-open = false;
@@ -242,6 +256,7 @@ export component Postroom inherits Window {
                                 a11y-label: "Search messages";
                                 clicked => {
                                     root.action-focus = "search";
+                                    ThreadInbox.close();
                                     PostActions.show-search();
                                 }
                             }
@@ -250,7 +265,17 @@ export component Postroom inherits Window {
                                 a11y-label: "Recent mentions";
                                 clicked => {
                                     root.action-focus = "mentions";
+                                    ThreadInbox.close();
                                     PostActions.show-mentions();
+                                }
+                            }
+                            threads-button := ActionButton {
+                                text: "Threads";
+                                a11y-label: "Followed threads";
+                                enabled: root.selected-team != "";
+                                clicked => {
+                                    PostActions.close();
+                                    ThreadInbox.show(root.selected-team);
                                 }
                             }
                             saved-button := ActionButton {
@@ -258,6 +283,7 @@ export component Postroom inherits Window {
                                 a11y-label: "Saved messages";
                                 clicked => {
                                     root.action-focus = "saved";
+                                    ThreadInbox.close();
                                     PostActions.show-saved();
                                 }
                             }
@@ -418,6 +444,16 @@ export component Postroom inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 ActionButton {
+                                    text: !root.thread-has-replies ? "Follow after first reply"
+                                        : ThreadInbox.follow-state == "followed" ? "Unfollow"
+                                        : ThreadInbox.follow-state == "not-followed" ? "Follow"
+                                        : ThreadInbox.follow-state == "error" ? "Retry follow"
+                                        : "Checking…";
+                                    a11y-label: self.text + " thread";
+                                    enabled: root.thread-has-replies && (ThreadInbox.follow-state == "followed" || ThreadInbox.follow-state == "not-followed" || ThreadInbox.follow-state == "error");
+                                    clicked => { ThreadInbox.toggle(root.selected-team, root.thread-root); }
+                                }
+                                ActionButton {
                                     text: root.docked-thread ? "Close" : "Back";
                                     a11y-label: "Close thread";
                                     clicked => { root.close-thread(); }
@@ -522,6 +558,19 @@ export component Postroom inherits Window {
                 }
             }
 
+            if ThreadInbox.visible : Rectangle {
+                z: 4;
+                width: parent.width;
+                height: parent.height;
+                background: #152d2670;
+                TouchArea { clicked => { ThreadInbox.close(); } }
+                FollowedThreadsPane {
+                    x: parent.width - self.width;
+                    width: min(440px, parent.width - 36px);
+                    height: parent.height;
+                }
+            }
+
             if PostActions.visible : Rectangle {
                 z: 4;
                 width: parent.width;
@@ -539,6 +588,10 @@ export component Postroom inherits Window {
         }
     }
 
+    property <bool> thread-inbox-visible: ThreadInbox.visible;
+    changed thread-inbox-visible => {
+        if !root.thread-inbox-visible { threads-button.take-focus(); }
+    }
     property <bool> action-visible: PostActions.visible;
     changed action-visible => {
         if !root.action-visible {
