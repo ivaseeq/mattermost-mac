@@ -8,3 +8,5 @@ DerivedData/
 *.xcodeproj/
 xcuserdata/
 __pycache__/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/schemas/
