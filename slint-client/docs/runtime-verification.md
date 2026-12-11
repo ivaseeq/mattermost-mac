@@ -386,7 +386,7 @@ component checks. The OS credential-store test was not run.
 | Send and draft | Fresh offline tests include a controlled accepted POST with lost response, restart, read-only checks and the preserved newer draft. Debug-enabled Slint component events exercise Check delivery and separate discard confirmation. | Not a latest macOS input/assistive-technology run. |
 | Attachments | Two live fixture accounts exercise authenticated thumbnail and original-byte save; deterministic Slint events from delayed overlay state verify equal underlying row position. Negative transport and format/size checks run offline. | Native window, Save dialog, VoiceOver, and delayed image plus live scroll interaction on the packaged build remain unverified. |
 | Identity and OS features | Password with simulated MFA challenge and token sign-in have earlier isolated evidence. Native notification logic has mock and opt-in-negative evidence. | Native corporate SSO/browser callback is not implemented; use a disposable configured IdP before claiming support. Native notification permission allow, delivery and click are not certified. |
-| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | The packaged X11 chooser passed select and save against a real GTK desktop portal in a later isolated test (below). Wayland, GPU/hardware, native keyring, assistive technology and a normal user desktop session remain unverified. |
+| Linux x86-64 | The unchanged current executable sources rebuilt on Debian 12 with 53 workspace tests passing and a real extracted-package X11 window visible. See the detailed Linux acceptance below. | The packaged X11 chooser passed a real GTK portal test; Wayland launch and limited interaction now pass on isolated compositors (below). Wayland file dialogs, GPU/hardware, native keyring, spoken assistive technology and a normal user desktop session remain unverified. |
 | Windows | The package gate passed in Linux PowerShell against a synthetic x64 PE; see the Windows evidence below. Hosted Windows CI is configured but not observed. | Build and launch Postroom itself on Windows, verify the credential store and UI, and implement/test the native file chooser/Save dialogs before claiming attachment parity. |
 
 The Postroom package workflow now runs Rust formatting and the debug-enabled
@@ -649,3 +649,34 @@ reachable afterwards. The
 [fixture and driver](../e2e/README.md#linux-x11-at-spi-keyboard-acceptance)
 do not test virtual-cursor isolation, spoken Orca output, macOS VoiceOver,
 Windows UI Automation, Wayland, or a real user account.
+
+### Packaged Linux Wayland session
+
+The current package (same SHA-256 as the preceding focus check) ran on
+Debian 12 amd64 **without `DISPLAY`, an X11 socket, or Xwayland**. In a
+networkless, software-rendered Weston 10.0.1 kiosk session, the client
+Wayland log showed Postroom's own `xdg_toplevel`, acknowledged configure,
+and a real buffer attached to the same Wayland surface. With the Wayland
+socket deliberately absent, Winit failed to initialize rather than
+falling back to X11. The standard Weston desktop shell crashed in this
+headless fixture; the kiosk shell and a separate Sway compositor worked.
+This does not attribute that compositor crash to Postroom.
+
+On headless Sway 1.7/Pixman (non-root, Xwayland explicitly disabled), the
+compositor listed Postroom as `xdg_shell` with no X11 window ID. Virtual
+Wayland keyboard input signed into the disposable workspace. Search
+opened via real AT-SPI and closed via Wayland Escape. **Attach file** and
+**Save attachment** for a synthetic peer file both displayed the explicit
+X11-only notice. The private bus received no `FileChooser.OpenFile` or
+`FileChooser.SaveFile` call. The
+[Wayland smoke instructions](../e2e/README.md#linux-wayland-packaged-startup)
+separate this optional acceptance check from the existing Xvfb CI gate.
+
+The [Slint Winit backend](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/)
+can support both Linux window systems, but a window starting on Wayland
+does not enable X11-only integrations. Per
+[XDG Portal window identifiers](https://flatpak.github.io/xdg-desktop-portal/docs/window-identifiers.html),
+a parented Wayland picker needs a real exported `xdg_foreign` handle
+tied to the live surface. A Wayland pointer, XID or empty parent is not a
+replacement for that scoped integration. Wayland GPU, compositor diversity,
+keyring and portal-based attachments remain unverified or unsupported.

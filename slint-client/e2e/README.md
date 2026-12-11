@@ -495,3 +495,37 @@ For the compact-toolbar variant, resize the signed-in guest window to
 and verifies Escape restores **Inbox**; it checks that Tab can then move
 to the channel composer. The synthetic team should have no followed
 threads so that the two expected panel controls are deterministic.
+
+### Linux Wayland packaged startup
+
+Run on a separate, disposable Debian 12 amd64 runtime with the trusted
+package and its SHA-256 sidecar, the Linux runtime libraries, and Weston
+10. No X11 socket or Xwayland should be present. A networkless container
+with a temporary runtime directory and an unprivileged user is sufficient.
+
+```sh
+slint-client/scripts/smoke-linux-wayland /path/to/Postroom-*-linux-amd64.tar.gz
+```
+
+This boots the stock Weston headless kiosk shell with Pixman. It requires
+a Wayland configure ACK and a rendered buffer attached to the same
+`xdg_toplevel` surface the package declared as Postroom; merely starting
+a process is not success. It does not authenticate or drive controls.
+
+For a manual interaction check, use Debian Sway 1.7 with
+`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,
+`WLR_LIBINPUT_NO_DEVICES=1`, and this scoped compositor config:
+`xwayland disable`, `output HEADLESS-1 resolution 1280x900`,
+`seat seat0 fallback true`. Keep `DISPLAY` unset. Use the private bus setup
+from X11 AT-SPI acceptance above, with `XDG_SESSION_TYPE=wayland`.
+Launch the verified package on the guest's `WAYLAND_DISPLAY` with
+`SLINT_BACKEND=winit-software`. In the guest only, `wtype` can send keys
+to the virtual seat; send login fields in one invocation with short pauses
+between entries and Return. Keep the server and both accounts synthetic.
+
+* Open Search and use Escape to return.
+* Activate Attach file. Then refresh to clear the notice and activate
+  Save file on the synthetic peer's attachment. Verify both actions report
+  X11-only file dialogs; neither should open a chooser. If checking D-Bus,
+  observe only the private session's `org.freedesktop.portal.FileChooser`
+  calls. The negative actions do not validate Wayland file selection.
