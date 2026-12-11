@@ -54,6 +54,9 @@ final class Workspace: ObservableObject {
     private var sidebarTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var receiptTask: Task<Void, Never>?
+    private var receiptsInFlight: [String: Task<Void, Never>] = [:]
+    private var markingUnread = Set<String>()
+    private var manuallyUnread: Set<String>
     private(set) var active = true
     @Published var outbox: [String: OutgoingPost] = [:]
     var room: Room? { rooms.first { $0.id == channelID } }
@@ -73,6 +76,7 @@ final class Workspace: ObservableObject {
         teams = store.load([Team].self, key: "teams") ?? []
         rooms = store.load([Room].self, key: "rooms") ?? []
         names = store.load([String: String].self, key: "names") ?? [:]
+        manuallyUnread = store.load(Set<String>.self, key: "manually-unread") ?? []
         drafts = store.load([String: String].self, key: "drafts") ?? [:]
         teamID = store.load(String.self, key: "team") ?? teams.first?.id ?? ""
         channelID = store.load(String.self, key: "channel")
@@ -181,6 +185,10 @@ final class Workspace: ObservableObject {
             revoked.formUnion(removed)
             revoked.subtract(joined)
             if !removed.isEmpty { flushSnapshots() }
+            if !manuallyUnread.isDisjoint(with: removed) {
+                manuallyUnread.subtract(removed)
+                save(manuallyUnread, "manually-unread")
+            }
             for id in removed {
                 positions.channels.removeValue(forKey: id)
                 recentHistory.removeObject(forKey: id as NSString)
@@ -248,13 +256,15 @@ final class Workspace: ObservableObject {
     }
 
     func refreshUnread(_ id: String) async {
-        guard active, !Task.isCancelled, !revoked.contains(id) else { return }
+        guard active, !Task.isCancelled, !revoked.contains(id), !markingUnread.contains(id) else { return }
         let request = UUID()
         unreadRequest[id] = request
         do {
             let count = try await client.channelUnread(channelID: id)
             guard active, unreadRequest[id] == request, !revoked.contains(id) else { return }
-            unread[id] = unreadRules[id] == "mention" ? count.mentionCount : max(count.msgCount, count.mentionCount)
+            let total = max(count.msgCount, count.mentionCount)
+            if total == 0, manuallyUnread.remove(id) != nil { save(manuallyUnread, "manually-unread") }
+            unread[id] = unreadRules[id] == "mention" && !manuallyUnread.contains(id) ? count.mentionCount : total
         } catch { if !revoked.contains(id) { handle(error) } }
     }
 
@@ -280,6 +290,9 @@ final class Workspace: ObservableObject {
         generation = token
         let changed = channelID != id
         if changed { saveReadingPosition() }
+        // A deliberate return to this channel resumes automatic reading. Restoring
+        // the selected channel on launch keeps the explicit unread marker.
+        if changed, manuallyUnread.remove(id) != nil { save(manuallyUnread, "manually-unread") }
         channelID = id
         if changed { closeThread(); highlightedID = nil; atBottom = false }
         messages = cached(id)
@@ -358,15 +371,44 @@ final class Workspace: ObservableObject {
         receiptTask?.cancel()
         // AppKit sends key-window and sheet notifications before their transitions settle.
         // Check visibility at delivery, after the debounce, so dismissal can start a receipt.
-        guard active, atBottom, !loading, !routingNotification, let id = channelID else { return }
+        guard let id = channelID, atBottom, !loading, !routingNotification, permitsReceipt(id) else { return }
         receiptTask = Task {
-            do {
-                try await Task.sleep(for: .milliseconds(350))
-                guard !loading, atBottom, channelID == id, conversationIsVisible else { return }
-                _ = try await client.viewChannel(channelID: id)
-                if !Task.isCancelled { unreadRequest[id] = nil; await refreshUnread(id) }
-            } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            await receiptsInFlight[id]?.value
+            guard !Task.isCancelled, !loading, atBottom, channelID == id, conversationIsVisible,
+                  permitsReceipt(id), receiptsInFlight[id] == nil else { return }
+            // The debounce may be cancelled. Once a request starts, let it finish so
+            // an explicit unread mutation can reliably run after it on the server.
+            receiptsInFlight[id] = Task {
+                defer { receiptsInFlight[id] = nil }
+                do { _ = try await client.viewChannel(channelID: id) }
+                catch { handle(error); return }
+                await refreshUnread(id)
+            }
         }
+    }
+
+    private func permitsReceipt(_ id: String) -> Bool {
+        active && !revoked.contains(id) && !manuallyUnread.contains(id)
+            && !markingUnread.contains(id)
+    }
+
+    func markUnread(from message: Message) async {
+        let id = message.channel
+        guard active, !message.deleted, rooms.contains(where: { $0.id == id }),
+              !revoked.contains(id), markingUnread.insert(id).inserted else { return }
+        if channelID == id { receiptTask?.cancel() }
+        unreadRequest[id] = nil
+        await receiptsInFlight[id]?.value
+        do {
+            guard active, !revoked.contains(id) else { throw CancellationError() }
+            try await postSender.markUnread(postID: message.id, userID: account.userID)
+            if active, !revoked.contains(id), manuallyUnread.insert(id).inserted {
+                save(manuallyUnread, "manually-unread")
+            }
+        } catch { handle(error) }
+        markingUnread.remove(id)
+        await refreshUnread(id)
     }
 
     func setDraft(_ text: String, key: String) {

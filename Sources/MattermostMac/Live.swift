@@ -108,7 +108,8 @@ extension Workspace {
                     apply([Message(post)], to: post.channelId)
                 }
             case .channelViewed(let view):
-                if view.userID == account.userID, let id = view.channelID { unread[id] = 0 }
+                // A view event can arrive after a subsequent unread mutation.
+                if view.userID == account.userID, let id = view.channelID { await refreshUnread(id) }
             case .channelCreated, .channelUpdated, .channelDeleted, .cacheInvalidated:
                 await reloadDirectory()
             default: break

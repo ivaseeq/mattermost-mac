@@ -198,6 +198,7 @@ struct WorkspaceView: View {
         case .edit: panel = .edit(message)
         case .delete: panel = .delete(message)
         case .react: panel = .react(message)
+        case .markUnread: Task { await workspace.markUnread(from: message) }
         case .copyLink:
             if let team = workspace.teams.first(where: { $0.id == workspace.teamID }) {
                 let url = workspace.account.server.appending(path: team.name + "/pl/" + message.id)

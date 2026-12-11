@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum MessageAction {
-    case thread, edit, delete, react, pin, download(String), copyLink
+    case thread, edit, delete, react, pin, download(String), copyLink, markUnread
 }
 
 struct MessageRow: View {
@@ -46,6 +46,7 @@ struct MessageRow: View {
                         Button("React…") { action(.react) }
                         Button(message.pinned == true ? "Unpin from Channel" : "Pin to Channel") { action(.pin) }
                         Button("Copy Link") { action(.copyLink) }
+                        Button("Mark as Unread") { action(.markUnread) }
                         if own {
                             Divider()
                             Button("Edit Message…") { action(.edit) }
@@ -53,6 +54,7 @@ struct MessageRow: View {
                         }
                     } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Message actions")
+                    .accessibilityIdentifier("message-actions-" + message.id)
                 }
                 if !message.body.isEmpty {
                     MessageBody(bodyText: message.body, formatter: formatter)
@@ -74,6 +76,7 @@ struct MessageRow: View {
         .padding(.horizontal, 16).padding(.vertical, 7)
         .frame(width: max(1, width), alignment: .leading)
         .accessibilityElement(children: .contain)
+        .accessibilityAction(named: Text("Mark as Unread")) { action(.markUnread) }
     }
 }
 
