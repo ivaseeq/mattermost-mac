@@ -40,20 +40,7 @@ struct WorkspaceView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Conversation filter")
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                let rooms = workspace.visibleRooms.filter { !unreadOnly || workspace.unread[$0.id, default: 0] > 0 }
-                List(selection: Binding(get: { workspace.channelID }, set: { id in
-                    guard let id, id != workspace.channelID else { return }
-                    Task { await workspace.select(id) }
-                })) {
-                    if unreadOnly, let room = workspace.room, !rooms.contains(where: { $0.id == room.id }) {
-                        Section("Current conversation") { roomLabel(room) }
-                    }
-                    if unreadOnly && rooms.isEmpty {
-                        Text("No unread conversations").font(.callout).foregroundStyle(.secondary)
-                    }
-                    roomSection("Channels", rooms: rooms.filter { !$0.direct })
-                    roomSection("Direct messages", rooms: rooms.filter(\.direct))
-                }
+                SidebarConversations(workspace: workspace, unreadOnly: unreadOnly)
                 Divider()
                 Menu {
                     Button("New Direct Message…") { panel = .people }
@@ -165,30 +152,6 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .chooseRoom)) { _ in panel = .switcher }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in workspace.resume() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in workspace.scheduleReceipt() }
-    }
-
-    @ViewBuilder
-    private func roomSection(_ title: String, rooms: [Room]) -> some View {
-        if !rooms.isEmpty {
-            Section(title) {
-                ForEach(rooms.sorted { workspace.title($0).localizedStandardCompare(workspace.title($1)) == .orderedAscending }) {
-                    roomLabel($0)
-                }
-            }
-        }
-    }
-
-    private func roomLabel(_ room: Room) -> some View {
-        HStack {
-            Label(workspace.title(room), systemImage: room.icon)
-            if workspace.drafts[room.id] != nil || !(workspace.attachments[room.id] ?? []).isEmpty {
-                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
-                    .accessibilityLabel("Unsent draft").help("Unsent draft")
-            }
-        }
-            .badge(workspace.unread[room.id, default: 0])
-            .accessibilityIdentifier("room-" + room.id)
-            .tag(room.id)
     }
 
     func act(_ message: Message, _ action: MessageAction) {

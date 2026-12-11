@@ -15,9 +15,14 @@ final class Workspace: ObservableObject {
     private let recentHistory = NSCache<NSString, HistorySnapshot>()
     let postSender: PostSender
     let transport: URLSession
+    let sidebarAPI: SidebarAPI
     @Published var teams: [Team] = []
     @Published var teamID = ""
     @Published var rooms: [Room] = []
+    @Published var sidebarCategories: [String: [MattermostSidebarCategory]] = [:]
+    @Published var sidebarActivity: [String: Int64] = [:]
+    @Published var editingSidebarTeam: String?
+    var sidebarRequests: [String: UUID] = [:]
     @Published var channelID: String?
     @Published var messages: [Message] = []
     @Published var threadID: String?
@@ -64,6 +69,7 @@ final class Workspace: ObservableObject {
         self.account = account
         self.client = client
         self.transport = transport
+        sidebarAPI = SidebarAPI(server: account.server, token: token, transport: transport)
         postSender = PostSender(server: account.server, token: token, transport: transport)
         previews = AttachmentPreviews(client: client, connection: postSender)
         store = LocalStore(account: account, root: storageRoot)
@@ -173,9 +179,10 @@ final class Workspace: ObservableObject {
         directoryRequest = request
         do {
             async let teamList = client.teams()
-            async let roomList = client.joinedChannelsAcrossTeams()
-            let (teamResult, roomResult) = try await (teamList, roomList)
+            async let roomList = sidebarAPI.joinedChannels()
+            let (teamResult, joinedChannels) = try await (teamList, roomList)
             guard active, !Task.isCancelled, directoryRequest == request else { return }
+            let roomResult = joinedChannels.map(\.channel)
             let joined = Set(roomResult.filter { !$0.isDeleted }.map(\.id))
             let removed = Set(rooms.map(\.id)).subtracting(joined)
             revoked.formUnion(removed)
@@ -190,6 +197,9 @@ final class Workspace: ObservableObject {
             }
             teams = teamResult.map(Team.init)
             rooms = roomResult.filter { !$0.isDeleted }.map(Room.init)
+            sidebarActivity = Dictionary(joinedChannels.filter { !$0.channel.isDeleted }.map { entry in
+                (entry.channel.id, max(entry.activity, sidebarActivity[entry.channel.id, default: 0]))
+            }, uniquingKeysWith: max)
             if !teams.contains(where: { $0.id == teamID }) { teamID = teams.first?.id ?? "" }
             if let id = channelID, !visibleRooms.contains(where: { $0.id == id }) {
                 generation = UUID()
@@ -207,6 +217,7 @@ final class Workspace: ObservableObject {
                 await resolve(ids)
                 if directoryRequest == request && !Task.isCancelled { await refreshUnread() }
             }
+            await refreshSidebar(for: teamID)
         } catch { handle(error) }
     }
 
@@ -304,6 +315,9 @@ final class Workspace: ObservableObject {
 
     func apply(_ incoming: [Message], to id: String) {
         guard active, !revoked.contains(id), !incoming.isEmpty else { return }
+        if let latest = incoming.map(\.created).max(), latest > sidebarActivity[id, default: 0] {
+            sidebarActivity[id] = latest
+        }
         let merged = Message.merge(channelID == id ? messages : cached(id), incoming)
         if channelID == id {
             messages = merged

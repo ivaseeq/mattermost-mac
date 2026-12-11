@@ -80,6 +80,12 @@ extension Workspace {
     }
 
     private func receive(_ event: MattermostLiveEvent) async {
+        switch event.event {
+        case "sidebar_category_created", "sidebar_category_updated", "sidebar_category_deleted", "sidebar_category_order_updated":
+            await refreshSidebar(for: event.stringData("team_id") ?? event.broadcast?.teamId ?? teamID)
+            return
+        default: break
+        }
         do {
             switch try event.typedEvent() {
             case .posted(let post):
