@@ -1,0 +1,7 @@
+{
+  "identifier": "launcher",
+  "description": "Let the bundled launcher open a workspace and read its remembered address.",
+  "local": true,
+  "windows": ["launcher"],
+  "permissions": ["allow-open-workspace", "allow-remembered-workspace"]
+}
