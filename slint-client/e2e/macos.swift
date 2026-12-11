@@ -521,7 +521,7 @@ struct MacOSE2E {
             try await ui.fill(ui.input(searchNames), scenario.search)
             try ui.click(await ui.roomAction(scenario.channel))
             try ui.click(await ui.action(["Followed threads"]))
-            let open = try await ui.action(["Open followed thread: " + rootText])
+            let open = try await ui.action(["Open followed thread: " + scenario.alternate + " · " + rootText])
             _ = try await ui.wait("the server's unread reply badge") { $0.displays("1 unread reply") }
             try ui.screenshot(URL(fileURLWithPath: args[3]))
             try ui.click(open)
@@ -534,7 +534,7 @@ struct MacOSE2E {
             try ui.click(await ui.action(["Followed threads"]))
             _ = try await until("the unfollowed thread to leave the inbox") { () -> Bool? in
                 guard ui.find({ $0.displays("Loading threads…") }) == nil else { return nil }
-                return ui.find({ $0.named(["Open followed thread: " + rootText]) && ui.isAction($0) }) == nil ? true : nil
+                return ui.find({ $0.named(["Open followed thread: " + scenario.alternate + " · " + rootText]) && ui.isAction($0) }) == nil ? true : nil
             }
             try ui.click(await ui.action(["Close followed threads"]))
             try await signOut(ui: ui, running: running, serverNames: serverNames)

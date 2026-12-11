@@ -1,6 +1,6 @@
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use super::{Client, Error, Post, RawPost, Result, body, checked};
 
@@ -25,6 +25,7 @@ struct RawThreads {
 #[derive(Debug)]
 pub struct FollowedThread {
     pub root: Post,
+    pub room_name: String,
     pub unread_replies: u32,
     pub unread_mentions: u32,
 }
@@ -59,34 +60,36 @@ impl Client {
         };
         // Request the same directory that powers the sidebar before presenting
         // snippets. A stale thread row is not permission to show a revoked room.
-        let rooms: HashSet<_> = self
+        let rooms: HashMap<_, _> = self
             .rooms(team)
             .await?
             .into_iter()
-            .map(|room| room.id)
+            .map(|room| (room.id, room.name))
             .collect();
-        let posts: Vec<_> = records
-            .into_iter()
-            .filter_map(|row| {
-                let post = row.post?;
-                (post.id == row.id
-                    && post.root_id.is_empty()
-                    && post.delete_at == 0
-                    && rooms.contains(&post.channel_id))
-                .then_some((post, row.unread_replies, row.unread_mentions))
-            })
-            .collect();
-        self.resolve_profiles(posts.iter().map(|(raw, _, _)| raw.user_id.as_str()))
+        let posts: Vec<_> =
+            records
+                .into_iter()
+                .filter_map(|row| {
+                    let post = row.post?;
+                    let room = rooms.get(&post.channel_id)?;
+                    (post.id == row.id && post.root_id.is_empty() && post.delete_at == 0)
+                        .then_some((post, room.clone(), row.unread_replies, row.unread_mentions))
+                })
+                .collect();
+        self.resolve_profiles(posts.iter().map(|(raw, _, _, _)| raw.user_id.as_str()))
             .await;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         Ok(FollowedPage {
             threads: posts
                 .into_iter()
-                .map(|(raw, unread_replies, unread_mentions)| FollowedThread {
-                    root: raw.to_post(&profiles),
-                    unread_replies,
-                    unread_mentions,
-                })
+                .map(
+                    |(raw, room_name, unread_replies, unread_mentions)| FollowedThread {
+                        root: raw.to_post(&profiles),
+                        room_name,
+                        unread_replies,
+                        unread_mentions,
+                    },
+                )
                 .collect(),
             older_than,
         })

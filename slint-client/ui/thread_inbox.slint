@@ -1,8 +1,11 @@
-import { Button, HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
 
 export struct FollowedRow {
     id: string,
     author: string,
+    room: string,
+
     body: string,
     unread: string,
 }
@@ -37,10 +40,10 @@ export component FollowedThreadsPane inherits Rectangle {
                 font-weight: 700;
                 vertical-alignment: center;
             }
-            Button {
+            ActionButton {
                 text: "Close";
-                accessible-label: "Close followed threads";
-                init => { self.focus(); }
+                a11y-label: "Close followed threads";
+                init => { self.take-focus(); }
                 clicked => { ThreadInbox.close(); }
             }
         }
@@ -66,7 +69,13 @@ export component FollowedThreadsPane inherits Rectangle {
                     HorizontalBox {
                         padding: 0px;
                         spacing: 8px;
-                        Text { text: result.author; color: #24342b; font-weight: 600; }
+                        Text {
+                            text: result.room + " · " + result.author;
+                            color: #24342b;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
                         Text { text: result.unread; color: #8c3c23; font-weight: 700; }
                     }
                     Text {
@@ -76,15 +85,16 @@ export component FollowedThreadsPane inherits Rectangle {
                         wrap: word-wrap;
                         overflow: elide;
                     }
-                    Button {
+                    ActionButton {
                         text: "Open thread";
-                        accessible-label: "Open followed thread: " + result.body;
+                        quiet: true;
+                        a11y-label: "Open followed thread: " + result.room + " · " + result.body;
                         clicked => { ThreadInbox.open(result.id); }
                     }
                 }
             }
         }
-        if ThreadInbox.more : Button {
+        if ThreadInbox.more : ActionButton {
             text: "Load more";
             enabled: !ThreadInbox.busy;
             clicked => { ThreadInbox.load-more(); }

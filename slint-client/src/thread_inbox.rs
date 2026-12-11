@@ -191,6 +191,7 @@ impl Inbox {
             self.model.push(FollowedRow {
                 id: thread.root.id.into(),
                 author: thread.root.author.into(),
+                room: thread.room_name.into(),
                 body: if snippet.is_empty() {
                     "Thread without text".into()
                 } else {
