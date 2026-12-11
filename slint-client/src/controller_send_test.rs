@@ -143,7 +143,7 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
             },
         );
         finish(&mut before).await;
-        assert!(before.snapshot().thread_send_unconfirmed);
+        assert!(!before.snapshot().thread_delivery.attempt.is_empty());
         let newer = Draft {
             text: "new unsent edit".into(),
             edit: 2,
@@ -158,22 +158,151 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
 
         let mut after = make(Client::resume(&addr, "synthetic-token").await.unwrap());
         after.restore_attempts();
-        assert!(after.snapshot().thread_send_unconfirmed);
-        after.send(key.clone(), newer.clone());
+        after.ensure_draft(&key);
+        after.command(Command::Discard(
+            after.epoch,
+            key.clone(),
+            "stale-attempt".into(),
+        ));
+        after.command(Command::CheckDelivery(
+            after.epoch,
+            key.clone(),
+            "stale-attempt".into(),
+        ));
+        assert!(after.jobs.is_empty());
+        assert_eq!(open().pending_sends().unwrap(), pending);
+        assert!(!after.snapshot().thread_delivery.attempt.is_empty());
+        after.command(Command::CheckDelivery(
+            after.epoch,
+            key.clone(),
+            pending[0].pending_id.clone(),
+        ));
         finish(&mut after).await;
         assert!(
-            after.snapshot().thread_send_unconfirmed,
+            !after.snapshot().thread_delivery.attempt.is_empty(),
             "missing receipt is not proof of failure"
         );
         assert_eq!(open().pending_sends().unwrap(), pending);
-        after.send(key.clone(), newer.clone());
+        after.command(Command::CheckDelivery(
+            after.epoch,
+            key.clone(),
+            pending[0].pending_id.clone(),
+        ));
         finish(&mut after).await;
-        assert!(!after.snapshot().thread_send_unconfirmed);
+        assert!(after.snapshot().thread_delivery.attempt.is_empty());
         assert!(open().pending_sends().unwrap().is_empty());
         assert_eq!(open().draft(ROOM, key.root.as_deref()), newer.text);
         assert_eq!(after.workspace.drafts.entries[&key].text, newer.text);
+        // An old check action dispatched after confirmation has no send fallback.
+        after.command(Command::CheckDelivery(
+            after.epoch,
+            key,
+            pending[0].pending_id.clone(),
+        ));
+        assert!(after.jobs.is_empty());
         fixture.await.unwrap();
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn delivery_recovery_uses_check_action_without_overwriting_draft() {
+    use crate::Postroom;
+    use slint::{ComponentHandle, platform::WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+    ui.show().unwrap();
+    ui.set_signed_in(true);
+    ui.set_selected_room(ROOM.into());
+    ui.set_channel_delivery(DeliveryState {
+        attempt: "attempt-a".into(),
+        busy: false,
+    });
+    let checked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let checks = checked.clone();
+    ui.on_check_delivery(move |reply, id| {
+        assert!(!reply);
+        checks.borrow_mut().push(id.to_string());
+    });
+    let discarded = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let discards = discarded.clone();
+    ui.on_discard_send(move |reply, id| {
+        assert!(!reply);
+        discards.borrow_mut().push(id.to_string());
+    });
+    ui.on_send_post(|_| panic!("check must not invoke send"));
+    let key = |value: &str, down| {
+        ui.window().dispatch_event(if down {
+            WindowEvent::KeyPressed { text: value.into() }
+        } else {
+            WindowEvent::KeyReleased { text: value.into() }
+        });
+    };
+    let press = |value: &str| {
+        key(value, true);
+        key(value, false);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+    };
+    for _ in 0..40 {
+        press("\t");
+        press("a");
+        if !ui.get_draft().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(ui.get_draft(), "a");
+    key("\u{11}", true);
+    press("\n");
+    key("\u{11}", false);
+    assert_eq!(checked.borrow().as_slice(), ["attempt-a"]);
+    assert_eq!(ui.get_draft(), "a");
+    assert!(discarded.borrow().is_empty());
+    ui.set_channel_delivery(DeliveryState {
+        attempt: "attempt-a".into(),
+        busy: true,
+    });
+    key("\u{11}", true);
+    press("\n");
+    key("\u{11}", false);
+    assert_eq!(checked.borrow().len(), 1);
+
+    // Optional debug build exercises the exact public accessible names by
+    // mouse without assuming coordinates or changing production metadata.
+    if option_env!("SLINT_EMIT_DEBUG_INFO") == Some("1") {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::PointerEventButton;
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        assert_eq!(
+            button("Waiting for delivery…").accessible_enabled(),
+            Some(false)
+        );
+        ui.set_channel_delivery(DeliveryState {
+            attempt: "attempt-a".into(),
+            busy: false,
+        });
+        ui.set_draft("".into());
+        button("Check delivery").mock_single_click(PointerEventButton::Left);
+        assert_eq!(checked.borrow().as_slice(), ["attempt-a", "attempt-a"]);
+        button("Discard pending send options").mock_single_click(PointerEventButton::Left);
+        press("\n"); // Confirmation defaults to Cancel.
+        assert!(discarded.borrow().is_empty());
+        button("Discard pending send options").mock_single_click(PointerEventButton::Left);
+        ui.set_channel_delivery(DeliveryState {
+            attempt: "attempt-b".into(),
+            busy: false,
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+        button("Discard pending send options").mock_single_click(PointerEventButton::Left);
+        assert!(discarded.borrow().is_empty());
+        button("Discard pending send").mock_single_click(PointerEventButton::Left);
+        assert_eq!(discarded.borrow().as_slice(), ["attempt-b"]);
+    }
+    ui.hide().unwrap();
 }

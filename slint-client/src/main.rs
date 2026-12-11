@@ -397,10 +397,19 @@ fn wire_callbacks(
     }
     ui.on_discard_send({
         let (state, commands) = (state.clone(), commands.clone());
-        move |reply| {
+        move |reply, id| {
             let state = state.lock().unwrap();
             if let Some(key) = state.view.selection.destination(reply) {
-                let _ = commands.send(Command::Discard(state.view.epoch, key));
+                let _ = commands.send(Command::Discard(state.view.epoch, key, id.into()));
+            }
+        }
+    });
+    ui.on_check_delivery({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |reply, id| {
+            let state = state.lock().unwrap();
+            if let Some(key) = state.view.selection.destination(reply) {
+                let _ = commands.send(Command::CheckDelivery(state.view.epoch, key, id.into()));
             }
         }
     });
@@ -674,8 +683,8 @@ fn render(
     }
     ui.set_draft_uploading(view.draft_uploading);
     ui.set_reply_uploading(view.reply_uploading);
-    ui.set_channel_send_unconfirmed(view.channel_send_unconfirmed);
-    ui.set_thread_send_unconfirmed(view.thread_send_unconfirmed);
+    ui.set_channel_delivery(view.channel_delivery.clone());
+    ui.set_thread_delivery(view.thread_delivery.clone());
     if view.thread_parent != old.thread_parent {
         ui.set_thread_parent(
             view.thread_parent

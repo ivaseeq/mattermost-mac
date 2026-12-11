@@ -301,8 +301,8 @@ result: the host's existing system modal was not touched or tested through.
 ### Accepted send, lost response
 
 The Slint controller stores the attempted draft and stable marker before the
-POST. An ambiguous delivery leaves the record in place; pressing Send again
-checks history, never resubmits that attempt. An affected destination remains
+POST. An ambiguous delivery leaves the record in place; checking delivery
+reads history and never resubmits that attempt. An affected destination remains
 blocked if no receipt is found (up to five pages of 60 per check); this does not
 assert delivery failed. Discard is a separate explicit action, and a later
 new send may duplicate a previously delivered message after discarding.
@@ -316,8 +316,27 @@ issues a replacement POST when a receipt is missing.
 
 The offline controller regression uses a separate loopback HTTP fixture and a
 temporary LocalState directory. The fixture saves exactly one synthetic reply
-then closes without returning response bytes. After restart, one Send sees no
+then closes without returning response bytes. After restart, one check sees no
 visible receipt, a second sees the persisted post property (without the transient
 pending ID); both are GETs. Matching acknowledgement releases the attempt but
 the newer unsent draft remains in memory and on disk. Neither Keychain, a real
 workspace, packaged UI input nor the Mattermost server process is used.
+
+The UI now presents **Check delivery** while the outcome is unknown. It can
+check with an empty composer. Checking is visibly pending and does not post
+or modify editor text. Discard is a separate confirmation with a duplicate
+warning and Cancel focused; it applies only to the particular attempt shown,
+and cannot send a new message. The draft remains available after discarding.
+
+[Apple HIG Feedback](https://developer.apple.com/design/human-interface-guidelines/feedback.md)
+supports placing status feedback next to what it describes, and
+[Alerts](https://developer.apple.com/design/human-interface-guidelines/alerts.md)
+recommends explicit action labels. [Apple Messages](https://support.apple.com/en-us/118433)
+offers retry on a known Not Delivered state. Postroom doesn't use that wording
+for a lost response, because the existing message might already be posted.
+
+Headless Slint: normal test covers compose keyboard input and Control-Return;
+`SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delivery_recovery_uses_check_action`
+also locates the actual controls by accessibility label and exercises mouse
+Check on an empty draft, Cancel focus, and attempt-specific discard. No macOS
+window, VoiceOver, or production workspace was used.

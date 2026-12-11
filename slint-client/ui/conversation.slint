@@ -1,7 +1,7 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
-import { PostRow, ReadingAnchor } from "models.slint";
+import { PostRow, ReadingAnchor, DeliveryState } from "models.slint";
 import { PostActions } from "post_actions.slint";
 import { RichBody } from "rich_body.slint";
 import { PostReactions, Reactions, ReactionState } from "reactions.slint";
@@ -507,6 +507,8 @@ export component MessageList inherits Rectangle {
 }
 
 export component Composer inherits Rectangle {
+    in property <DeliveryState> delivery;
+    callback check-delivery(string);
     in-out property <string> text <=> input.text;
     in property <bool> enabled: true;
     in property <bool> reply;
@@ -530,7 +532,10 @@ export component Composer inherits Rectangle {
     public function take-focus() { input.focus(); }
 
     function send() {
-        if root.enabled && !root.uploading && (root.text != "" || root.files.length > 0) {
+        if !root.enabled || root.delivery.busy { return; }
+        if root.delivery.attempt != "" {
+            root.check-delivery(root.delivery.attempt);
+        } else if !root.uploading && (root.text != "" || root.files.length > 0) {
             root.submit(root.text);
         }
     }
@@ -572,7 +577,7 @@ export component Composer inherits Rectangle {
                 key-pressed(event) => {
                     if event.text == Key.Return && event.modifiers.control && !event.modifiers.alt &&
                         !event.modifiers.shift && !event.modifiers.meta {
-                        root.send();
+                        if !event.repeat { root.send(); }
                         return accept;
                     }
                     reject
@@ -606,10 +611,12 @@ export component Composer inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             ActionButton {
-                text: root.reply ? "Send reply" : "Send";
+                text: root.delivery.busy ? "Waiting for delivery…"
+                    : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
                 emphasized: true;
                 height: 30px;
-                enabled: root.enabled && !root.uploading && (root.text != "" || root.files.length > 0);
+                enabled: root.enabled && !root.delivery.busy
+                    && (root.delivery.attempt != "" || (!root.uploading && (root.text != "" || root.files.length > 0)));
                 clicked => { root.send(); }
             }
         }

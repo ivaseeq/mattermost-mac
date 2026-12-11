@@ -1,5 +1,5 @@
-use crate::draft_io::DraftWriter;
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
+use crate::{DeliveryState, draft_io::DraftWriter};
 use chrono::{DateTime, Local};
 use local_state::{
     ConfirmedSend, LocalState, PendingSend, forget_session, load_session, save_session,
@@ -74,7 +74,8 @@ pub(crate) enum Command {
     PickAttachment(u64, Destination, PathBuf),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
-    Discard(u64, Destination),
+    Discard(u64, Destination, String),
+    CheckDelivery(u64, Destination, String),
     Notice(u64, String),
     Edit(u64, Destination, Draft),
     Send(u64, Destination, Draft),
@@ -106,7 +107,7 @@ pub(crate) struct PostLine {
     pub reactions: Vec<ReactionCount>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
     pub epoch: u64,
     pub intent: u64,
@@ -136,8 +137,8 @@ pub(crate) struct Snapshot {
     pub reply_files: Vec<FileInfo>,
     pub draft_uploading: bool,
     pub reply_uploading: bool,
-    pub channel_send_unconfirmed: bool,
-    pub thread_send_unconfirmed: bool,
+    pub channel_delivery: DeliveryState,
+    pub thread_delivery: DeliveryState,
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -484,7 +485,24 @@ impl Controller {
             Command::Download(epoch, key, id, path) if self.current(epoch) => {
                 self.download(key, id, path)
             }
-            Command::Discard(epoch, key) if self.current(epoch) => self.discard(key),
+            Command::Discard(epoch, key, id) if self.current(epoch) => self.discard(key, &id),
+            Command::CheckDelivery(epoch, key, id) if self.current(epoch) => {
+                if self
+                    .workspace
+                    .selection
+                    .destination(key.root.is_some())
+                    .as_ref()
+                    == Some(&key)
+                    && self
+                        .workspace
+                        .drafts
+                        .attempts
+                        .get(&key)
+                        .is_some_and(|attempt| attempt.id == id)
+                {
+                    self.recover(key);
+                }
+            }
             Command::Notice(epoch, error) if self.current(epoch) => self.error = error,
             Command::Edit(epoch, key, draft) if self.current(epoch) => self.edit(&key, draft),
             Command::Send(epoch, key, draft) if self.current(epoch) => self.send(key, draft),
@@ -1658,7 +1676,7 @@ impl Controller {
         }
     }
 
-    fn discard(&mut self, key: Destination) {
+    fn discard(&mut self, key: Destination, expected_id: &str) {
         if self
             .workspace
             .selection
@@ -1673,7 +1691,7 @@ impl Controller {
             .drafts
             .attempts
             .get(&key)
-            .filter(|pending| !pending.checking)
+            .filter(|pending| !pending.checking && pending.id == expected_id)
             .map(|pending| pending.id.clone())
         else {
             return;
@@ -1818,11 +1836,15 @@ impl Controller {
                 .and_then(|key| view.drafts.entries.get(&key).cloned())
                 .unwrap_or_default()
         };
-        let pending = |reply| {
+        let delivery = |reply| {
             selection
                 .destination(reply)
                 .and_then(|key| view.drafts.attempts.get(&key))
-                .is_some_and(|attempt| !attempt.checking)
+                .map(|attempt| DeliveryState {
+                    attempt: attempt.id.as_str().into(),
+                    busy: attempt.checking,
+                })
+                .unwrap_or_default()
         };
         let files = |reply| {
             selection
@@ -1835,21 +1857,11 @@ impl Controller {
                 .destination(reply)
                 .is_some_and(|key| self.uploads.contains(&key))
         };
-        let delivery = if pending(false) || pending(true) {
-            "Delivery unconfirmed. Refresh or use Send to check the previous attempt."
-        } else {
-            ""
-        };
         let messages: Vec<&str> = [false, true]
             .into_iter()
             .filter_map(|reply| selection.destination(reply))
             .filter_map(|key| self.delivery_errors.get(&key).map(String::as_str))
-            .chain([
-                &*self.error,
-                delivery,
-                &*self.read_error,
-                &*self.storage_error,
-            ])
+            .chain([&*self.error, &*self.read_error, &*self.storage_error])
             .filter(|entry| !entry.is_empty())
             .collect();
         let error = messages.join("\n");
@@ -1933,8 +1945,8 @@ impl Controller {
             reply_files: files(true),
             draft_uploading: uploading(false),
             reply_uploading: uploading(true),
-            channel_send_unconfirmed: pending(false),
-            thread_send_unconfirmed: pending(true),
+            channel_delivery: delivery(false),
+            thread_delivery: delivery(true),
         }
     }
 }

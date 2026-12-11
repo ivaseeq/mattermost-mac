@@ -3,52 +3,60 @@ import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
 import { Composer, InlineNotice, MessageItem, MessageList, WaitingState } from "conversation.slint";
-import { RoomRow, TeamRow, PostRow, ReadingAnchor } from "models.slint";
+import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
 import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
 import { PostActions, PostActionsPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, PostActions, Reactions, FileRow, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
 
 component SendRecovery inherits VerticalLayout {
-    in property <bool> active;
-    private property <bool> confirming;
-    callback discard();
+    in property <DeliveryState> delivery;
+    private property <string> confirmed-target;
+    property <bool> confirming: root.confirmed-target != "" && root.confirmed-target == root.delivery.attempt && !root.delivery.busy;
+    callback discard(string);
     spacing: 5px;
 
-    changed active => { if !root.active { root.confirming = false; } }
-    if root.active : HorizontalLayout {
-        spacing: 7px;
+    changed delivery => {
+        if root.delivery.busy || root.delivery.attempt != root.confirmed-target { root.confirmed-target = ""; }
+    }
+    if root.delivery.attempt != "" : VerticalLayout {
+        spacing: 5px;
         Text {
-            text: root.confirming
-                ? "The previous send may already be delivered. Discard the pending attempt?"
-                : "Delivery is unconfirmed. Refresh to check the previous send.";
+            text: root.delivery.busy ? "Waiting for delivery confirmation…"
+                : root.confirming
+                ? "The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate."
+                : "Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one.";
             wrap: word-wrap;
             color: Paper.ember;
             font-size: 12px;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
             accessible-live-region: polite;
         }
-        ActionButton {
-            text: root.confirming ? "Discard attempt" : "Discard…";
-            a11y-label: root.confirming ? "Discard pending send" : "Discard pending send options";
-            height: 28px;
-            clicked => {
-                if root.confirming {
-                    root.confirming = false;
-                    root.discard();
-                } else {
-                    root.confirming = true;
+        if !root.delivery.busy : HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            discard-options := ActionButton {
+                text: root.confirming ? "Discard attempt" : "Discard…";
+                a11y-label: root.confirming ? "Discard pending send" : "Discard pending send options";
+                height: 28px;
+                clicked => {
+                    if root.confirming {
+                        root.discard(root.confirmed-target);
+                        root.confirmed-target = "";
+                    } else {
+                        root.confirmed-target = root.delivery.attempt;
+                        cancel-discard.take-focus();
+                    }
                 }
             }
-        }
-        if root.confirming : ActionButton {
-            text: "Cancel";
-            height: 28px;
-            clicked => { root.confirming = false; }
+            cancel-discard := ActionButton {
+                text: "Cancel";
+                collapsed: !root.confirming;
+                height: 28px;
+                clicked => { root.confirmed-target = ""; discard-options.take-focus(); }
+            }
         }
     }
 }
@@ -95,8 +103,8 @@ export component Postroom inherits Window {
     in property <[FileRow]> reply-files;
     in property <bool> draft-uploading;
     in property <bool> reply-uploading;
-    in property <bool> channel-send-unconfirmed;
-    in property <bool> thread-send-unconfirmed;
+    in property <DeliveryState> channel-delivery;
+    in property <DeliveryState> thread-delivery;
 
     callback login(string, string, string, string);
     callback cancel-verification();
@@ -121,7 +129,8 @@ export component Postroom inherits Window {
     callback download-file(string);
     callback attach-file(bool);
     callback remove-file(string, bool);
-    callback discard-send(bool);
+    callback discard-send(bool, string);
+    callback check-delivery(bool, string);
     callback open-web-workspace();
 
     private property <bool> compact: root.width < 850px;
@@ -539,11 +548,13 @@ export component Postroom inherits Window {
                                 download-file(id) => { root.download-file(id); }
                             }
                             SendRecovery {
-                                active: root.channel-send-unconfirmed;
-                                discard => { root.discard-send(false); }
+                                delivery: root.channel-delivery;
+                                discard(id) => { root.discard-send(false, id); }
                             }
                             if root.selected-room != "" : Composer {
                                 text <=> root.draft;
+                                delivery: root.channel-delivery;
+                                check-delivery(id) => { root.check-delivery(false, id); }
                                 files: root.draft-files;
                                 uploading: root.draft-uploading;
                                 enabled: !root.busy;
@@ -637,11 +648,13 @@ export component Postroom inherits Window {
                                 download-file(id) => { root.download-file(id); }
                             }
                             SendRecovery {
-                                active: root.thread-send-unconfirmed;
-                                discard => { root.discard-send(true); }
+                                delivery: root.thread-delivery;
+                                discard(id) => { root.discard-send(true, id); }
                             }
                             if root.thread-root != "" : Composer {
                                 text <=> root.reply-draft;
+                                delivery: root.thread-delivery;
+                                check-delivery(id) => { root.check-delivery(true, id); }
                                 files: root.reply-files;
                                 uploading: root.reply-uploading;
                                 reply: true;
