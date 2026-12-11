@@ -28,14 +28,18 @@ struct MessageRow: View {
                 .foregroundStyle(authorColor).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
-                    Text(author).fontWeight(.semibold)
-                    Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                    Text(author).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                    Text(message.date.formatted(date: width < 430 ? .omitted : .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .help(message.date.formatted())
                     if message.edited { Text("edited").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Button { action(.thread) } label: { Image(systemName: "arrowshape.turn.up.left") }
-                        .buttonStyle(.borderless).accessibilityLabel("Reply in thread").help("Reply in thread")
-                    Button { action(.react) } label: { Image(systemName: "face.smiling") }
-                        .buttonStyle(.borderless).accessibilityLabel("React to message").help("React to message")
+                    if width >= 340 {
+                        Button { action(.thread) } label: { Image(systemName: "arrowshape.turn.up.left") }
+                            .buttonStyle(.borderless).accessibilityLabel("Reply in thread").help("Reply in thread")
+                        Button { action(.react) } label: { Image(systemName: "face.smiling") }
+                            .buttonStyle(.borderless).accessibilityLabel("React to message").help("React to message")
+                    }
                     Menu {
                         Button("Open Thread") { action(.thread) }
                         Button("React…") { action(.react) }

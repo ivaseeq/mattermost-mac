@@ -112,7 +112,7 @@ struct WorkspaceView: View {
                                      highlighted: workspace.highlightedID, action: act, onBottom: { _ in },
                                      previews: workspace.previews, formatter: workspace.formatter)
                             Composer(workspace: workspace, channel: room.id, root: root).id(root)
-                        }.frame(minWidth: 240, idealWidth: 310, maxWidth: 370)
+                        }.frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
                     }
                 }
                 .navigationTitle(workspace.title(room))
