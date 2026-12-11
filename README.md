@@ -31,6 +31,11 @@ With dynamic client registration enabled, the application obtains a client ID. O
 | --- | --- |
 | Switch conversation | Press **⌘K**, type part of a name, choose a result with ↑ or ↓, and press Return. |
 | Catch up | Select **Unread** above the sidebar. The open conversation stays available as its unread count clears. |
+| Join or create a channel | Choose **Browse Channels** to find a public channel in the selected team. Use the adjacent **+** to create a public or private channel when your role permits it. |
+| Follow a conversation | Open a thread and choose **Follow**. The **Threads** sidebar item lists followed conversations and lets you filter for unread replies. |
+| Review personal mentions | Open **Recent Mentions** and select a result to return to the original post or reply. |
+| Save something privately | Choose **Save for Later** from a message’s actions. Reopen the original from **Saved Messages** in the sidebar. |
+| Mention a teammate or channel | Type **@** or **~**, then part of the name. Choose a suggestion with the arrow keys and insert it with Tab or Return. |
 | Acknowledge a message | Open its reaction button and choose an emoji. Choose your reaction again to remove it. |
 | Find a shared decision | Choose **Pin to Channel** in the message menu. Open **Pinned Messages** in the toolbar to revisit it. |
 | Find a message | Press **⌘F** and search the active team. Select a result to open it in context. |

@@ -20,6 +20,7 @@ extension Workspace {
                 case .connected:
                     connection = "Connected"
                     if previouslyConnected {
+                        await refreshSavedPostIDs()
                         await reloadDirectory()
                         if let id = channelID { await backfill(id) }
                     }
@@ -52,7 +53,7 @@ extension Workspace {
                 save(max(previous, changes.map(\.updated).max() ?? cursor), "cursor." + id)
             }
             await resolve(changes.map(\.user))
-            if let root = threadID, channelID == id { await openThread(root) }
+            if let root = threadID, channelID == id { await openThread(root, intent: navigationIntent) }
         } catch { handle(error) }
     }
 
@@ -97,7 +98,9 @@ extension Workspace {
                    let channel = try? await client.channel(id: post.channelId) { rooms.append(Room(channel)) }
             case .postUnread(let change):
                 if let id = change.channelID { await refreshUnread(id) }
-            case .channelMemberUpdated, .preferencesChanged, .preferencesDeleted:
+            case .preferencesChanged(let change): await receivePreferenceChange(change, deleted: false)
+            case .preferencesDeleted(let change): await receivePreferenceChange(change, deleted: true)
+            case .channelMemberUpdated:
                 await refreshUnread()
             case .postEdited(let post): apply([Message(post)], to: post.channelId)
             case .postDeleted(let post):
@@ -112,6 +115,8 @@ extension Workspace {
                 if view.userID == account.userID, let id = view.channelID { await refreshUnread(id) }
             case .channelCreated, .channelUpdated, .channelDeleted, .cacheInvalidated:
                 await reloadDirectory()
+            case .threadUpdated, .threadFollowChanged, .threadReadChanged:
+                threadInboxChanged.send()
             default: break
             }
         } catch { handle(error) }
@@ -155,14 +160,18 @@ extension Workspace {
     }
 
     @discardableResult
-    func openPost(_ id: String) async -> Bool {
+    func openPost(_ id: String, intent: UUID? = nil, asThread: Bool = false) async -> Bool {
+        guard active, !Task.isCancelled else { return false }
+        let intent = intent ?? beginNavigation()
+        guard isCurrentNavigation(intent) else { return false }
         do {
             let post = try await client.post(id: id)
-            try Task.checkCancellation()
-            guard active else { return false }
-            await jump(to: Message(post))
-            return !Task.isCancelled && channelID == post.channelId && highlightedID == id
-        } catch { handle(error); return false }
+            guard isCurrentNavigation(intent) else { return false }
+            return await jump(to: Message(post), intent: intent, asThread: asThread)
+        } catch {
+            if isCurrentNavigation(intent) { handle(error) }
+            return false
+        }
     }
 
     func openLink(_ link: URL) async {
@@ -173,13 +182,16 @@ extension Workspace {
         switch target {
         case .post(let id): await openPost(id)
         case .channel(let team, let name):
+            guard active, !Task.isCancelled else { return }
+            let intent = beginNavigation()
             do {
                 let channel = Room(try await client.channel(teamName: team, channelName: name))
+                guard isCurrentNavigation(intent), !revoked.contains(channel.id) else { return }
                 if !rooms.contains(channel) { rooms.append(channel) }
                 teamID = channel.team
                 save(teamID, "team")
-                await select(channel.id)
-            } catch { self.error = error.localizedDescription }
+                await select(channel.id, intent: intent)
+            } catch { if isCurrentNavigation(intent) { handle(error) } }
         }
     }
 }

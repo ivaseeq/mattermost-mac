@@ -14,6 +14,7 @@ struct WorkspacePanel: View {
     @State private var busy = false
     @State private var error: String?
     @State private var searched = false
+    @State private var actionTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -21,9 +22,22 @@ struct WorkspacePanel: View {
             HStack {
                 Text(title).font(.title2.weight(.semibold))
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(channelTeam != nil && busy)
             }
             switch panel {
+            case .browseChannels(let team):
+                ChannelDirectoryView(workspace: workspace, team: team, busy: busy) { room, joined in
+                    perform {
+                        if joined { try await workspace.openJoinedChannel(room, team: team.id) }
+                        else { try await workspace.joinChannel(room, team: team.id) }
+                    }
+                }
+            case .createChannel(let team):
+                CreateChannelView(workspace: workspace, team: team, busy: busy, open: { room in
+                    perform { try await workspace.openJoinedChannel(room, team: team.id) }
+                }) { draft in
+                    perform { _ = try await workspace.createChannel(draft, team: team.id) }
+                }
             case .search, .people:
                 HStack {
                     TextField("Search", text: $query).focused($focused).onSubmit(search)
@@ -145,6 +159,9 @@ struct WorkspacePanel: View {
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         }
         .textFieldStyle(.roundedBorder).padding(22).frame(width: 460)
+        .interactiveDismissDisabled(channelTeam != nil && busy)
+        .onDisappear { if channelTeam != nil { actionTask?.cancel() } }
+        .onChange(of: workspace.teamID) { if let channelTeam, channelTeam.id != workspace.teamID { dismiss() } }
         .task {
             focused = true
             switch panel {
@@ -166,8 +183,17 @@ struct WorkspacePanel: View {
         }
     }
 
+    private var channelTeam: Team? {
+        switch panel {
+        case .browseChannels(let team), .createChannel(let team): team
+        default: nil
+        }
+    }
+
     var title: String {
         switch panel {
+        case .browseChannels(let team): "Channels in " + team.title
+        case .createChannel(let team): "Create a channel in " + team.title
         case .pins: "Pinned messages"
         case .search: "Search messages"
         case .people: "New direct message"
@@ -181,7 +207,9 @@ struct WorkspacePanel: View {
 
     func show(_ failure: Error) {
         if case MattermostError.httpStatus(code: 401, message: _) = failure { workspace.handle(failure) }
-        else { error = failure.localizedDescription }
+        else if case MattermostError.httpStatus(code: 403, message: _) = failure, let team = channelTeam {
+            error = "You don’t have permission to perform this action in " + team.title + ". Contact a team administrator."
+        } else { error = failure.localizedDescription }
     }
 
     func search() {
@@ -207,9 +235,9 @@ struct WorkspacePanel: View {
         guard !busy else { return }
         busy = true
         error = nil
-        Task {
-            defer { busy = false }
-            do { try await work(); dismiss() }
+        actionTask = Task {
+            defer { busy = false; actionTask = nil }
+            do { try await work(); if !Task.isCancelled { dismiss() } }
             catch { show(error) }
         }
     }
