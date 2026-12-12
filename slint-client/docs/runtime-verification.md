@@ -264,6 +264,50 @@ and click ordering relative to read receipts. The isolated Apple Silicon
 type check compiled the UserNotifications and AppKit bridge without
 launching it. The macOS acceptance driver passed Swift syntax checking.
 
+### Apple Silicon notification settings with permission unchanged
+
+On 13 December 2026 (Moscow), the archived `fa1fb51` Apple Silicon
+package closed the Workspace menu without exposing Notifications after
+AX press, pointer click or Return. The enclosing panel did not appear
+in the native window. The same failure in headless Slint reached the
+Notifications menu item and then found no Enable alerts action.
+In `307cfbcf456d749a1844d6bec861fcb92f07c084`, the Workspace menu
+shows notification controls inside the same popup. The new headless
+regression opens that panel, invokes the consent callback once through
+the control, and verifies that Done dismisses it. The Presenter mock
+and 54 default app tests passed, with eight ignored.
+
+A verified ad hoc ARM64 package from that commit had ZIP SHA-256
+`65a9b271f98eab84f2a7f6ff87e6a899efffa2b548531862b4ec863cd1e86de9`.
+The native run used macOS 27.0.1, a re-signed copy with executable
+SHA-256 `7237ec9baa8c52c1b9fc4c0e6f20fbd47ec1288e024db6ef84de8851ab629fd2`,
+a private bundle identity, local data and credential namespace, and two
+synthetic members on stock loopback Mattermost Team 12.0.1 build 39742891057.
+Return opened the controls and the pointer reopened them. Consent and
+previews started off. A real incoming message appeared with the exact
+text and server post ID once, and the UI still reported alerts off.
+
+A separate read-only UserNotifications probe for the disposable bundle
+identifier reported `notDetermined` and zero pending or delivered
+requests before and after the run. The Enable alerts action was left
+untouched. macOS requests authorization when the user chooses that action.
+[Apple's UserNotifications authorization guidance](https://developer.apple.com/documentation/UserNotifications/asking-permission-to-use-notifications)
+describes the permission boundary. The test window and local fixture
+were removed.
+
+The exact notification transport source is unchanged between the
+baseline and fix. Two live `mm-client` contracts passed against the same
+stock fixture. They exercised consent, mute, active-room suppression,
+duplicate and own events, DND, unauthorized and reused route keys, the
+exact followed reply, and rejection after membership revocation.
+In the app, eligibility precedes scheduling. A failed scheduling
+completion removes its route. A successful scheduling completion
+acknowledges the request to UserNotifications. The actual banner and
+click are separate observations. The owner must grant alerts once to an
+isolated test identity before checking banner delivery and clicking
+through to the exact reply with mute, active, duplicate and revocation
+controls. Sound, Focus and release signing were outside this check.
+
 ### Reconnect when a permalink target disappears
 
 The pinned [Mattermost post API](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/post.go)
