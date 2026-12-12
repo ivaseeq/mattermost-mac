@@ -1053,3 +1053,34 @@ and its app data, credentials file, temporary app and server resources
 were removed. This covers the tested ZIP's macOS search and cross-channel
 navigation and the different-origin rejection. It does not establish the
 non-root install-prefix, revoked-membership or Inbox cases.
+
+
+## Apple Silicon Inbox with two unread followed threads
+
+On 12 December 2026, the macOS 27.0.1 arm64 run used Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The ZIP executable matched the recorded digest. The isolated ad hoc signed
+copy used separate app data, bundle and credential namespaces. Its executable
+SHA-256 was `d48e93765ed61026ba41c21c1d4fff69b573142cff26b3cbefa797cf2a20e649`.
+No Postroom rebuild was needed.
+
+The temporary Swift AX driver adapted the [native driver](../e2e/macos.swift)
+at that revision. Two ordinary synthetic members used stock loopback
+Mattermost Team Edition 12.0.1 build 39742891057. In one channel the second
+member wrote similar checklist roots for the east group (A) and west group
+(B). The first member followed both. After one new peer reply to each root,
+a separate session of the first member read both counters via
+`GET /api/v4/users/me/teams/{team_id}/threads/{root_id}`.
+
+| Native action at 670 pt | Observed interface | REST unread replies A / B |
+| --- | --- | --- |
+| Inbox → Followed threads | Both rows exposed Mark read | 1 / 1 |
+| Open A, close the thread, reopen Inbox | A's root and reply appeared, B's reply was absent, and both rows still exposed Mark read on return | 1 / 1 |
+| Mark read on A | A's row remained, A's action disappeared and B retained Mark read | 0 / 1 |
+
+Sign-out returned to login. The test instance exited and its profile,
+credentials file, temporary copy, containers, database volume and network
+were removed. This covers pointer activation, exact root selection and
+independent receipts on this artifact. Paging, keyboard triage and newer
+replies arriving during Mark read were outside this run.
