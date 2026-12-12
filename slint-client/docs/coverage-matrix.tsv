@@ -26,7 +26,7 @@ F03.reply	Send a thread reply	Use the selected root ID; a live peer reply appear
 F03.collapsed	Read a collapsed-thread timeline	Keep replies in threads and compare root rows and counts under forced CRT.	reference	present:send	present:send	observed:server	open	open
 F03.draft-channel	Restore a channel draft	Navigate and restart with the same unsent text and no server-side send.	reference	present:send	present:send	open	partial:mac	open
 F03.draft-thread	Restore an independent thread draft	Two root drafts and the channel draft survive restart and remain scoped.	reference	present:send	present:send	open	open	open
-F03.draft-attachments	Recover an attachment-only draft	Restart and recover the allowed file in the right editor without sending.	reference,swift	partial:send	partial:send	open	open	open
+F03.draft-attachments	Recover an attachment-only draft	Restart and recover the allowed file in the right editor without sending.	reference,swift	present:draft-attachment-recovery	partial:send	open	open	open
 F03.draft-untouched	Leave an untouched editor	No draft appears from a navigation-only visit.	reference	present:send	present:send	open	open	open
 F03.draft-list	Find and discard a draft	Open the exact persisted channel or thread, then discard with intent.	reference,legacy	open	open	open	open	open
 F03.draft-sync	Sync drafts with another client	Converge across native and Web, including per-user opt-out and late writes.	reference,legacy	open	open	open	open	open

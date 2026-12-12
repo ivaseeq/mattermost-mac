@@ -8,7 +8,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 
 | Verification level | Applicable | Implementation present | Earlier observation | Partial | Open | Candidate pass |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Implementation | 278 | 68 | 0 | 44 | 166 | 0 |
+| Implementation | 278 | 69 | 0 | 43 | 166 | 0 |
 | UI | 272 | 67 | 0 | 39 | 166 | 0 |
 | Server | 264 | 0 | 36 | 31 | 197 | 0 |
 | Package | 278 | 0 | 16 | 29 | 233 | 0 |
@@ -104,3 +104,4 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `channel-favorites` · Personal channel Favorites in Rust and Slint. Synthetic transport and controller checks verified scoped readback, order, late-result rejection, and draft continuity. [Source](runtime-verification.md#personal-channel-favorites)
 - `channel-favorites-ui` · Linux x86_64 Slint headless check verified keyboard and pointer activation and a single channel in Favorites. Native OS, compact layout, and combined client and server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)
 - `channel-favorites-stock` · Stock Mattermost 12.0.1 with an ordinary member, two separate sessions, independent REST readback and a private channel. Server order, custom category, account and team boundaries, and denial after membership loss were checked. Web live refresh and custom-server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)
+- `draft-attachment-recovery` · Linux synthetic checks verified isolated recovery of the same unsent ID, explicit delivery, access loss, retryable failure and durable cleanup. Live Postroom and package checks remain open. [Source](runtime-verification.md#recovery-of-uploaded-draft-attachments)
