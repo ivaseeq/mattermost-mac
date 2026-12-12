@@ -1189,10 +1189,35 @@ still revoked, verified that submitting the old post permalink sent the
 member's GET for that exact post and the relay received HTTP 403. The public
 route remained visible and the private channel and text remained absent.
 The driver found no matching user-visible access explanation in that
-follow-up. This verifies content denial and leaves the error presentation open.
+follow-up. A [focused notice check](#apple-silicon-feedback-for-a-revoked-message-link)
+later verified the combined visible notification.
 
 Only the test app and its private data, relay, fixture, containers, database
 volume and network were removed. Persisted-data purge and in-flight save
 were outside this run. The separate
 [Linux in-flight Save check](#private-channel-access-revoked-while-disconnected)
 retains its original scope.
+
+
+## Apple Silicon feedback for a revoked message link
+
+A focused check on 12 December 2026 used the same Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` Apple Silicon ZIP
+(SHA-256 `77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`).
+The isolated ad hoc test executable SHA-256 was
+`49684a3fcbb213cf79bce7f279e03c0abf22fd14de1268b1f1f8ea7394a1bd7d`.
+The isolated ordinary account was already removed from a private channel
+on stock Mattermost Team Edition 12.0.1. An independent read confirmed 403
+for the exact post. The driver opened its old same-server permalink from an
+authorized public channel using the native link field and Open button.
+
+The Accessibility element for the conversation notice contained both
+“This message is no longer available to this account.” and the existing
+session-only sign-in warning. The earlier exact-text predicate failed on
+that same element. The notice aggregates these statuses in
+[the controller snapshot](../src/controller.rs), and the native UI renders
+the result in one element. The public conversation remained visible,
+the private title and body were absent, and Postroom remained foreground.
+The reconnect itself was not repeated. Existing application behavior was
+confirmed without changing the executable sources. The copy, isolated profile,
+credentials file, fixture containers, database volume and network were removed.
