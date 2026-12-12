@@ -642,3 +642,54 @@ async fn favorites_refresh_preserves_the_draft_and_discards_obsolete_scope() {
     controller.complete(load(0, controller.favorites_generation, "team"));
     assert!(controller.snapshot().favorites.is_empty());
 }
+
+#[tokio::test]
+async fn uploaded_attachment_survives_reopening_draft_storage() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(request(&mut conn).await.0.starts_with("GET /api/v4/users/me "));
+        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, bytes) = request(&mut conn).await;
+        assert!(line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt "));
+        assert_eq!(bytes, "fixture bytes");
+        json_reply(conn, json!({"file_infos": [{"id": "fixturefile", "name": "fixture.txt"}]})).await;
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &address, USER).unwrap();
+    let key = Destination { room: ROOM.into(), root: None };
+    let make = |client| {
+        let mut controller = Controller {
+            client: Some(client),
+            store: Some(open()),
+            writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+            ..Controller::default()
+        };
+        controller.workspace.known_rooms.insert(key.room.clone());
+        controller.workspace.selection.room(Some(key.room.clone()));
+        controller
+    };
+    let client = Client::resume(&address, "synthetic-token").await.unwrap();
+    let mut before = make(client.clone());
+    before.ensure_editors();
+    let file = temp.path().join("fixture.txt");
+    std::fs::write(&file, "fixture bytes").unwrap();
+    before.upload(key.clone(), file);
+    finish(&mut before).await;
+    assert_eq!(before.snapshot().draft_files[0].id, "fixturefile");
+    assert!(open().pending_sends().unwrap().is_empty());
+    drop(before);
+
+    let mut after = make(client);
+    after.restore_attempts();
+    after.ensure_editors();
+    assert_eq!(
+        after.snapshot().draft_files.first().map(|file| file.id.as_str()),
+        Some("fixturefile"),
+        "an uploaded attachment should reopen without a send attempt"
+    );
+    fixture.await.unwrap();
+}
