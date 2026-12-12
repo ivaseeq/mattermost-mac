@@ -23,7 +23,7 @@ The [Slint design study](slint-client/docs/slint-design.md) connects source-leve
 
 ## Verify macOS installation and updates
 
-The preview packages are ad hoc signed, not notarized. With two local Apple
+The preview packages use ad hoc signing. See [macOS signing and update checks](slint-client/docs/macos-signing.md) for the separate Developer ID and notarization gates. With two local Apple
 Silicon ZIPs and their SHA-256 files, run the [isolated install smoke check](slint-client/e2e/README.md#mise-install-update-and-rollback).
 It uses mise's local-file backend, verifies the extracted apps and tests both
 a rejected update and rollback, without touching your installation or mise

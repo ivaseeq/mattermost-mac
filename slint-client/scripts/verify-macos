@@ -1,17 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+    printf 'Usage: %s [--legacy-baseline | --developer-id TEAM_ID] [--compare OLD.zip] PACKAGE.zip\n' "$0" >&2
+    exit 2
+}
+
+export LC_ALL=C
 profile=current
-if [[ ${1:-} == --legacy-baseline ]]; then
-    profile=legacy
+team=
+case "${1:-}" in
+    --legacy-baseline) profile=legacy; shift ;;
+    --developer-id)
+        [[ $# -ge 3 && $2 =~ ^[A-Z0-9]{10}$ ]] || usage
+        team=$2
+        shift 2
+        ;;
+esac
+if [[ ${1:-} == --compare ]]; then
+    [[ $# == 3 && $2 != -* && $3 != -* ]] || usage
     shift
-fi
-if [[ $# != 1 ]]; then
-    printf 'Usage: %s [--legacy-baseline] path/to/Postroom-VERSION-macos-arm64.zip\n' "$0" >&2
-    exit 1
+else
+    [[ $# == 1 && $1 != -* ]] || usage
 fi
 client_dir=$(cd "$(dirname "$0")/.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
+trap 'rm -r "$scratch"' EXIT
+scratch=$(cd "$scratch" && pwd)
 
+# A subshell keeps the archive's directory local to each verification.
+verify_archive() (
 archive=$(basename "$1")
 if [[ ! $archive =~ ^Postroom-([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?-macos-arm64\.zip$ ]]; then
     printf 'Unexpected archive name: %s\n' "$archive" >&2
@@ -63,11 +81,9 @@ except (BadZipFile, ValueError):
     sys.exit("Unexpected macOS archive layout.")
 PY
 unzip -tq "$archive"
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
-trap 'rm -rf "$scratch"' EXIT
-ditto -x -k "$archive" "$scratch"
+ditto -x -k "$archive" "$2"
 
-app="$scratch/Postroom.app"
+app="$2/Postroom.app"
 plist="$app/Contents/Info.plist"
 plutil -lint -s "$plist"
 test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = Postroom
@@ -97,7 +113,70 @@ if [[ -n "$external_links" ]]; then
 fi
 
 codesign --verify --deep --strict "$app"
-signature=$(codesign -dvv "$app" 2>&1)
+signature=$(codesign -dvvv "$app" 2>&1)
 grep -Fxq 'Identifier=io.github.ivaseeq.postroom' <<< "$signature"
-grep -Fxq 'Signature=adhoc' <<< "$signature"
+if [[ -z $team ]]; then
+    grep -Fxq 'Signature=adhoc' <<< "$signature"
+else
+    if grep -Fxq 'Signature=adhoc' <<< "$signature"; then
+        printf 'Ad hoc build rejected. Expected Developer ID Application for team %s.\n' "$team" >&2
+        exit 1
+    fi
+    # Apple TN3127. Pin the application certificate class, issuer and
+    # expected team independently of the app's own designated requirement.
+    requirement='identifier "io.github.ivaseeq.postroom" and anchor apple generic'
+    requirement+=' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+    requirement+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    requirement+=" and certificate leaf[subject.OU] = \"$team\""
+    if ! codesign --verify --strict -R "=$requirement" "$app"; then
+        printf 'Expected Developer ID Application for team %s.\n' "$team" >&2
+        exit 1
+    fi
+    grep -Fxq "TeamIdentifier=$team" <<< "$signature"
+    grep -Eq '^CodeDirectory .*flags=[^(]*\(([^,]+,)*runtime(,|\))' <<< "$signature"
+    grep -Eq '^Timestamp=[[:alnum:]]' <<< "$signature"
+    printf 'Developer ID Application signature verified for %s. Notarization is a separate gate.\n' "$team"
+fi
 printf 'Verified Postroom %s (arm64, deployment target macOS %s)\n' "$short_version" "$minimum_os"
+)
+
+designated_requirement() {
+    local output expression
+    output=$(codesign --display -r- "$1" 2>&1) || return 1
+    # An implicit ad hoc requirement is printed as "# designated => cdhash ...".
+    expression=$(sed -En 's/^(# )?designated => (.+)$/\2/p' <<< "$output")
+    if [[ -z $expression || $expression == *$'\n'* ]]; then
+        printf 'Expected exactly one designated requirement.\n' >&2
+        return 1
+    fi
+    printf '%s\n' "$expression"
+}
+
+if [[ $# == 1 ]]; then
+    verify_archive "$1" "$scratch/package"
+    exit 0
+fi
+verify_archive "$1" "$scratch/old"
+profile=current
+verify_archive "$2" "$scratch/new"
+old="$scratch/old/Postroom.app"
+new="$scratch/new/Postroom.app"
+old_dr=$(designated_requirement "$old")
+new_dr=$(designated_requirement "$new")
+failed=0
+for direction in upgrade rollback; do
+    if [[ $direction == upgrade ]]; then
+        target=$new
+        dr=$old_dr
+    else
+        target=$old
+        dr=$new_dr
+    fi
+    if codesign --verify --strict -R "=$dr" "$target"; then
+        printf '%s: designated requirement satisfied\n' "$direction"
+    else
+        printf '%s: designated requirement failed\n' "$direction" >&2
+        failed=1
+    fi
+done
+exit "$failed"

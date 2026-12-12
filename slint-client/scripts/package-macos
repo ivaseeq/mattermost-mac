@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    printf 'On an Apple Silicon Mac, run: %s /path/to/release/postroom\n' "$0" >&2
-    exit 1
+usage() {
+    printf 'Usage on Apple Silicon: %s [--developer-id TEAM_ID CERT_SHA1] path/to/postroom\n' "$0" >&2
+    exit 2
+}
+
+export LC_ALL=C
+team=
+if [[ ${1:-} == --developer-id ]]; then
+    [[ $# == 4 && $2 =~ ^[A-Z0-9]{10}$ && $3 =~ ^[0-9A-Fa-f]{40}$ ]] || usage
+    team=$2
+    identity=$3
+    shift 3
 fi
+[[ $# == 1 && $1 != -* && $(uname -s) == Darwin && $(uname -m) == arm64 ]] || usage
 
 client_dir=$(cd "$(dirname "$0")/.." && pwd)
 binary=$1
 dist="$client_dir/dist"
+if [[ -n $team ]]; then
+    dist="$dist/developer-id"
+fi
 test -x "$binary"
 test "$(lipo -archs "$binary")" = arm64
 
@@ -40,11 +53,19 @@ plist="$app/Contents/Info.plist"
 cp "$client_dir/packaging/macos/Info.plist" "$plist"
 plutil -replace CFBundleShortVersionString -string "${version%%[-+]*}" "$plist"
 plutil -replace LSMinimumSystemVersion -string "$minimum_os" "$plist"
-codesign --force --options runtime --sign - "$app"
+if [[ -n $team ]]; then
+    codesign --force --options runtime --timestamp --sign "$identity" "$app"
+else
+    codesign --force --options runtime --sign - "$app"
+fi
 
 archive="Postroom-$version-macos-arm64.zip"
 ditto -c -k --norsrc --keepParent "$app" "$staging/$archive"
 (cd "$staging" && shasum -a 256 "$archive" > "$archive.sha256")
-"$client_dir/scripts/verify-macos" "$staging/$archive"
+if [[ -n $team ]]; then
+    "$client_dir/scripts/verify-macos" --developer-id "$team" "$staging/$archive"
+else
+    "$client_dir/scripts/verify-macos" "$staging/$archive"
+fi
 mv -f "$staging/$archive" "$staging/$archive.sha256" "$dist/"
 printf '%s\n' "$dist/$archive"
