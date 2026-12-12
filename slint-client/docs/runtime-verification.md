@@ -32,6 +32,33 @@ Postroom archive SHA-256: `18f15b859db7cc969fe34ea2d1d9c62e8641d9119de5ddd11a8d5
 - A file-only post and a reply with an attachment were sent using ordinary accounts. The receiving member downloaded the bytes. The native Mac file chooser requires its own UI interaction check. [Files](../crates/mm-client/tests/files.rs)
 - The reactions check exercised adding and removing the acting user's reaction while preserving the other user's entry. [Reactions](../crates/mm-client/tests/reactions.rs)
 
+## Outbox recovery with a damaged record
+
+The regression reopens an isolated account store containing a damaged send
+record and an intact attempt in a different thread in the same channel. A
+loopback HTTP fixture authenticates a synthetic user and returns the matching
+post in its history. [Regression test](../src/controller_send_test.rs)
+
+```sh
+cargo test --locked --bin postroom \
+  controller::send_tests::restart_recovers_healthy_reply_alongside_corrupt_record -- --exact
+```
+
+Both runs used a Linux x86_64 container with rustc 1.99.1.
+
+| Source revision | Source archive SHA-256 | Result |
+| --- | --- | --- |
+| `8251e54c42f670bd3518f7ef8a4cbbcd67cdc091` | `8c69a9d58d728ff788cde2f00d503498a5b16eb0bd8ed3ef88571218d6c3d139` | 0 passed, 1 failed. The restored attempt ID was empty. The fixture expected `healthy-attempt`. |
+| `18215d26c4741f0eb8a4b249b33105495be603bf` | `cdc816e6392465fd11ed0672a6b2ca44c7bcf91465284530c57674f240d7f02c` | 1 passed, 0 failed. The controller showed the intact attempt, confirmed it through history and preserved the newer editor text both in memory and on disk. |
+
+The fixture observed only authentication and history GETs. The damaged bytes
+stayed intact even after a send action in that thread. The controller's
+snapshot carried a warning without record contents, and the strict storage
+listing still reported an invalid record. This evidence covers controller and
+local-state behavior with a simulated server. Live Mattermost policy and role
+checks, native interaction, package verification and independent review remain
+outside this run.
+
 ## Recent mentions
 
 The native Mentions pane searches all teams using the signed-in user's direct username key and applicable notification keywords. It quotes literal terms, excludes the broadcast keys, and routes results through the existing membership-checked **Open original** flow. This follows the pinned [Mattermost 12.0.1 mention lookup](https://github.com/mattermost/mattermost/blob/987e57120dca630dadbcd2638064ab66a02bb81e/webapp/channels/src/actions/views/rhs.ts#L209-L235) and [mention key selection](https://github.com/mattermost/mattermost/blob/987e57120dca630dadbcd2638064ab66a02bb81e/webapp/channels/src/packages/mattermost-redux/src/selectors/entities/users.ts#L203-L236); results still depend on the server search backend and are not unread receipts or OS notifications.
