@@ -8,9 +8,9 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 
 | Verification level | Applicable | Implementation present | Earlier observation | Partial | Open | Candidate pass |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Implementation | 278 | 67 | 0 | 44 | 167 | 0 |
-| UI | 272 | 67 | 0 | 38 | 167 | 0 |
-| Server | 264 | 0 | 36 | 30 | 198 | 0 |
+| Implementation | 278 | 68 | 0 | 44 | 166 | 0 |
+| UI | 272 | 67 | 0 | 39 | 166 | 0 |
+| Server | 264 | 0 | 36 | 31 | 197 | 0 |
 | Package | 278 | 0 | 16 | 29 | 233 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
 
@@ -100,3 +100,6 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `policy-notify-app` · Policy-aware macOS routing consumes server mention and followed-thread recipients, desktop/channel settings and availability. Local preview, sound, bounce and Dock settings are wired; actual OS allow, delivery and click on this candidate remain open. [Source](../src/notifications.rs)
 - `policy-notify-native` · UserNotifications/AppKit bridge was type-checked on Apple Silicon. This covers integration syntax and types without runtime permission, delivery, click, Focus or Dock observation. [Source](../src/notifications/macos.rs)
 - `d03-server-contracts` · Synthetic stock and custom Mattermost notification contracts, including server routing revocation and Dock unread readback. [Source](runtime-verification.md#policy-aware-macos-alerts)
+- `channel-favorites` · Personal channel Favorites in Rust and Slint. Synthetic transport and controller checks verified scoped readback, order, late-result rejection, and draft continuity. [Source](runtime-verification.md#personal-channel-favorites)
+- `channel-favorites-ui` · Linux x86_64 Slint headless check verified keyboard and pointer activation and a single channel in Favorites. Native OS, compact layout, and combined client and server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)
+- `channel-favorites-stock` · Stock Mattermost 12.0.1 with an ordinary member, two separate sessions, independent REST readback and a private channel. Server order, custom category, account and team boundaries, and denial after membership loss were checked. Web live refresh and custom-server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)

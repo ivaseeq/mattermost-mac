@@ -68,7 +68,7 @@ F05.remove-member	Remove a member	Confirm intended member and verify immediate a
 F05.member-role	Change a member role	Show available roles and reject forbidden escalation.	reference,legacy	present:directory-role-app	present:directory-role-app	observed:directory-contract	open	partial:interim-review
 F05.channel-info	View channel information	Show description, header and effective read/write policy.	reference	open	open	open	open	open
 F05.edit-info	Edit header, description and settings	Authorized edits synchronize without losing current selection.	reference	open	open	open	open	open
-F05.favorite	Favorite and unfavorite a channel	Use the personal favorites section and sync to Web.	reference	open	open	open	open	open
+F05.favorite	Favorite and unfavorite a channel	Use the personal favorites section and sync to Web.	reference	present:channel-favorites	partial:channel-favorites-ui	partial:channel-favorites-stock	open	open
 F05.category	Create, rename or delete a category	Catch updates from another client and preserve contained channels.	reference,legacy	open	open	open	open	open
 F05.order	Move channels and reorder categories	Synchronize ordering and recover on a conflicting update.	reference,legacy	open	open	open	open	open
 F05.collapse	Collapse or expand a category	Remember state and keep unread information available.	reference	open	open	open	open	open
