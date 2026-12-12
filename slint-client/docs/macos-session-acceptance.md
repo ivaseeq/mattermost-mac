@@ -1,6 +1,6 @@
 # Apple Silicon session acceptance plan
 
-This run is pending. It requires approval for the new Mac build and a disposable
+[Partial native results](runtime-verification.md#apple-silicon-logout-and-profile-rollback) cover isolated, re-signed copies. Full acceptance of the unmodified packages requires a disposable
 macOS login with its own home, application data and unlocked test Keychain.
 Use a disposable loopback Mattermost fixture with synthetic accounts only.
 Stop at an unexpected permission prompt. Leave the installed client and user

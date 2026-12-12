@@ -903,3 +903,54 @@ workspace run. These counts are separate from the live test. The supplied
 credential was a synthetic login token. Actual PAT and OAuth issuance,
 other server versions, native credential persistence, desktop UI and package
 transitions remain unverified by this test. See the [planned Mac checks](macos-session-acceptance.md).
+
+## Apple Silicon logout and profile rollback
+
+On 12 December 2026, macOS 27.0.1 (26A434) arm64, the candidate was built
+once from a Git archive using Rust 1.99.1, frozen dependencies, one job,
+the unoptimized dev profile and stripped symbols. Packaging used the
+[macOS script](../scripts/package-macos) with an ad hoc signature. Both
+0.3.0-alpha.1 ZIPs passed the [verifier](../scripts/verify-macos). This
+checks package integrity. Neither ZIP was launched against a personal profile.
+
+| Artifact | A | B |
+| --- | --- | --- |
+| Git | `a1ecd1152cdab9f4b01383003083524691cc3804` | `456258d646eb66b05913db6fb10bd83936def0de` |
+| ZIP SHA-256 | `77ea2eaad9613b24ce09d0be9fad1a891091c8f13e3f7eb8a16ba5acd841adf6` | `77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f` |
+| Packaged executable SHA-256 | `b788c2da0452f83ac6fc671cc11e2e42b769a0204e0bdeedab1d1754869abff0` | `4d620b0d6ad5c877dcc4f0f85c69e11af9b1c910905ac0a6748ca46d6a8b9b6e` |
+| Isolated executable SHA-256 | `58ae7df092b8fbc6e6022f83a0c2e9c8a3beb4447929741b88b98edad7a6053d` | `31b87aa7ca343350ed3da00c2913c026c95bd010be28cffb2e8115ef7ed6b725` |
+
+Native Accessibility actions targeted only the launched test PID. Both copies
+used the real HOME with a private CFFIXED_USER_HOME, the same unique application
+data namespace, test bundle ID and Keychain service, and the same private app
+path. Each copy was re-signed after those substitutions. Each launch checked its
+executable digest and signature. Independent REST reads used synthetic members
+on loopback Mattermost Team Edition 12.0.1 build 39742891057, password login
+without MFA. Session comparisons used IDs without reading Keychain secrets.
+
+- **A → B → A, partial.** A saved a password session and distinct Cyrillic
+  channel and thread drafts. B encountered a macOS Keychain access prompt for
+  the test service. No permission was granted by the runner. B quit without
+  demonstrating restoration. On rollback A reopened the same account without
+  login, displayed both exact drafts and retained the same two session IDs.
+  No draft was posted. Signing out on A removed the credential and account
+  files while both server sessions remained. This reproduces the old behavior.
+- **Fresh B, online.** A second member started with one independent session.
+  Password login added one. Quit and relaunch restored the channel draft and
+  the identical pair without another login. Sign out displayed “Server confirmed
+  sign-out.” Only the original observer ID remained. The test item and account
+  files were absent and the next launch showed the login form.
+- **Fresh B, offline.** After another login, adding Town Square to Favorites
+  and selecting Unread left one current row. Returning to All retained the draft.
+  With the fixture server stopped, Sign out warned that the session might remain
+  active. The item and account files were absent. Restarting the same database-backed
+  fixture on its newly assigned loopback port confirmed both previous IDs remained.
+  A further app launch showed the login form.
+- **Limits.** The two builds have the same version. Installer updates, unmodified
+  package interaction, cross-signature credential migration, legacy logout in B,
+  attachment selection, TOTP, physical keyboard and IME, VoiceOver, delayed
+  reconnect and private search revocation remain outside this result. The native
+  file chooser opened but automation could not address the path field and cancelled.
+  The test processes exited. The test item, profile, containers, network and
+  database volume were removed. A pending system access dialog for the retired
+  test item remained visible at cleanup. See the [acceptance plan](macos-session-acceptance.md).
