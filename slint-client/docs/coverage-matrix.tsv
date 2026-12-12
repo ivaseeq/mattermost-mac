@@ -37,7 +37,7 @@ F03.outbox	Recover an uncertain send after restart	Cut the response after commit
 F03.retry	Recover from an outage before delivery	Retry or explicitly discard safely after checking original delivery; never lose the unsent edit.	reference	partial:send	partial:send	partial:ready	open	open
 F03.enter	Configure Return and line breaks	Apply the setting to both editors and check composition and multiline selection.	reference	open	open	open	open	open
 F03.switch-editor	Switch focus between channel and thread editors	Keep text and thread identity when moving focus in either direction.	reference,legacy	open	open	na:local keyboard behavior	open	open
-F04.live	Receive live posts and replies	Two accounts observe new posts and replies through the live subscription.	reference	present:sync	present:nav	observed:server	observed:mac	open
+F04.live	Receive live posts and replies	Two accounts observe new posts and replies through the live subscription.	reference	present:sync	present:live-tail-headless	observed:server	observed:mac	open
 F04.event-reconcile	Synchronize changed workspace metadata	Catch up on edited/deleted posts, reactions, members, categories and settings after reconnect.	reference	partial:sync	partial:nav	partial:server	open	open
 F04.catch-up	Recover missed history across room switches	Catch up every affected permitted view without losing drafts, jumping or marking hidden items read.	reference	partial:read-guard	partial:read-guard	partial:read-reconnect-x11	partial:read-reconnect-x11	partial:read-focus-x11
 F04.offline-history	Open local history while offline	Open cached rows immediately and refresh permission before exposing revoked cache.	reference	open	open	open	open	open

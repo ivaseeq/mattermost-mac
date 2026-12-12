@@ -1524,3 +1524,33 @@ relationship to the visible viewport on receipt.
 Both native test processes closed. The app copy, profile, relay, fixture
 and temporary build products were removed. Exact synthetic receipts,
 time traces and test-window captures were retained locally.
+
+
+### Live tail after a rolling history page
+
+On 13 December 2026, the new headless Slint regression on Linux x86_64
+with Rust 1.99.1 reproduced a timeline failure on
+`c0bfb0656f8b3fea676830b1c38436b5f04c83ea`. The test passes two
+channel selections and full 60-row snapshots through the real
+[render and model update path](../src/main.rs). A live page removes its
+oldest post and adds one at the end. The new ID is already at index 59
+in the Slint model. Before the fix the timeline loses its bottom state,
+even though it was at the latest row before the update.
+
+The [timeline](../ui/conversation.slint) now watches the last post ID.
+A rolling page can leave the model reference, row count and total height
+unchanged, so those signals do not cover this update. A changed tail ID
+schedules the existing scroll restore only while following the latest
+row. The headless test on fix `b7582fcfbae05c6a76df3bf29fd3c7a813e725bc`
+verified that the new row is mounted in the selected channel, the older
+post stays mounted when the reader scrolls back, and the other channel
+retains its own position. The Escape-to-thread-opener test also passed.
+The full Cargo workspace passed 100 tests with 25 ignored. Both focused
+headless cases ran separately with `SLINT_EMIT_DEBUG_INFO=1`.
+
+The fixed source was tested in one isolated Linux build. The existing
+native macOS ZIP still contains the original code, and this run did not
+build or verify a macOS package with the fix. The headless regression
+establishes a defect matching the native symptom and leaves exact
+packaged macOS confirmation open. The temporary Linux build and async
+records were removed after saving the three test logs.
