@@ -74,6 +74,7 @@ jobs:
           cargo test --release --locked delivery_recovery_uses_check_action
           cargo test --release --locked sidebar_unread_filter_keeps_the_read_room_until_leaving -- --ignored
           cargo test --release --locked sidebar_favorites_accept_keyboard_and_pointer -- --ignored
+          cargo test --release --locked sidebar_unread_favorites_keep_keyboard_focus_on_the_selected_room -- --ignored
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ matrix.artifact }}

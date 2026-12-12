@@ -895,14 +895,7 @@ fn render(
         id: team.0.as_str().into(),
         name: team.1.as_str().into(),
     });
-    if view.rooms != old.rooms || view.favorites != old.favorites {
-        update_rows(
-            ui.get_rooms(),
-            &sidebar_rows(&old),
-            &sidebar_rows(&view),
-            Clone::clone,
-        );
-    }
+    update_sidebar_rooms(ui, &old, &view);
     update_posts(
         ui.get_posts(),
         &old.posts,
@@ -1006,6 +999,22 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
     }
 }
 
+fn update_sidebar_rooms(ui: &Postroom, old: &Snapshot, view: &Snapshot) {
+    if view.rooms != old.rooms
+        || view.favorites != old.favorites
+        || view.selection.room != old.selection.room
+    {
+        // Keep selection changes inside the existing filter model so removing
+        // the previously selected room preserves the surviving row delegates.
+        update_rows(
+            ui.get_rooms(),
+            &sidebar_rows(old),
+            &sidebar_rows(view),
+            Clone::clone,
+        );
+    }
+}
+
 fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
     let ranks: std::collections::HashMap<_, _> = view
         .favorites
@@ -1024,6 +1033,7 @@ fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
             unread: room.unread,
             direct: room.direct,
             favorite: ranks.contains_key(room.id.as_str()),
+            selected: view.selection.room.as_ref() == Some(&room.id),
         })
         .collect()
 }
@@ -1031,18 +1041,10 @@ fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
 fn filter_rooms(
     rooms: ModelRc<RoomRow>,
     unread_only: bool,
-    selected: slint::SharedString,
     query: slint::SharedString,
 ) -> ModelRc<RoomRow> {
     ModelRc::new(FilterModel::new(rooms, move |room: &RoomRow| {
-        sidebar_filter::matches_room(
-            &room.id,
-            &room.name,
-            room.unread,
-            unread_only,
-            &selected,
-            &query,
-        )
+        sidebar_filter::matches_room(&room.name, room.unread, unread_only, room.selected, &query)
     }))
 }
 

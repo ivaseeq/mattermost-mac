@@ -1,12 +1,11 @@
 pub(crate) fn matches_room(
-    id: &str,
     name: &str,
     unread: i32,
     unread_only: bool,
-    selected: &str,
+    selected: bool,
     lowercase_query: &str,
 ) -> bool {
-    (!unread_only || unread > 0 || id == selected)
+    (!unread_only || unread > 0 || selected)
         && (lowercase_query.is_empty() || name.to_lowercase().starts_with(lowercase_query))
 }
 
@@ -23,7 +22,7 @@ mod tests {
                 ("read", "Random", 0),
             ]
             .into_iter()
-            .filter(|&(id, name, unread)| matches_room(id, name, unread, true, selected, ""))
+            .filter(|&(id, name, unread)| matches_room(name, unread, true, id == selected, ""))
             .map(|(id, _, _)| id)
             .collect::<Vec<_>>()
         };
@@ -35,10 +34,10 @@ mod tests {
 
     #[test]
     fn prefix_search_narrows_both_modes_including_the_selected_room() {
-        assert!(matches_room("dm", "Élodie", 1, true, "other", "élo"));
-        assert!(matches_room("dm", "Élodie", 0, false, "other", "élo"));
-        assert!(!matches_room("dm", "Élodie", 0, true, "other", "élo"));
-        assert!(!matches_room("dm", "Élodie", 0, true, "dm", "lod"));
-        assert!(!matches_room("dm", "Élodie", 1, false, "dm", "lod"));
+        assert!(matches_room("Élodie", 1, true, false, "élo"));
+        assert!(matches_room("Élodie", 0, false, false, "élo"));
+        assert!(!matches_room("Élodie", 0, true, false, "élo"));
+        assert!(!matches_room("Élodie", 0, true, true, "lod"));
+        assert!(!matches_room("Élodie", 1, false, true, "lod"));
     }
 }

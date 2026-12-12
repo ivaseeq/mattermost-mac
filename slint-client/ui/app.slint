@@ -111,9 +111,9 @@ export component Postroom inherits Window {
     callback set-favorite(string, bool);
     in-out property <bool> unread-only;
     in-out property <string> room-query;
-    pure callback filter-rooms([RoomRow], bool, string, string) -> [RoomRow];
+    pure callback filter-rooms([RoomRow], bool, string) -> [RoomRow];
     private property <[RoomRow]> sidebar-rooms: !root.unread-only && root.room-query == "" ? root.rooms
-        : root.filter-rooms(root.rooms, root.unread-only, root.unread-only ? root.selected-room : "", root.room-query.to-lowercase());
+        : root.filter-rooms(root.rooms, root.unread-only, root.room-query.to-lowercase());
     in property <[PostRow]> posts;
     in property <[PostRow]> replies;
     in-out property <string> draft;

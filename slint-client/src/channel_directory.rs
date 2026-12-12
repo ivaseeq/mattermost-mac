@@ -199,12 +199,25 @@ mod tests {
         let ui = Postroom::new().unwrap();
         ui.on_filter_rooms(crate::filter_rooms);
         let weak = ui.as_weak();
-        ui.on_select_room(move |id| weak.unwrap().set_selected_room(id));
+        ui.on_select_room(move |id| {
+            let ui = weak.unwrap();
+            let rooms = ui.get_rooms();
+            for index in 0..rooms.row_count() {
+                let mut row = rooms.row_data(index).unwrap();
+                let selected = row.id == id;
+                if row.selected != selected {
+                    row.selected = selected;
+                    rooms.set_row_data(index, row);
+                }
+            }
+            ui.set_selected_room(id);
+        });
 
         let room = |name: &str, unread| RoomRow {
             id: name.into(),
             name: name.into(),
             unread,
+            selected: name == "Engineering",
             ..RoomRow::default()
         };
         let rooms = Rc::new(VecModel::from(vec![
@@ -343,6 +356,7 @@ mod tests {
             favorites: vec!["A".into()],
             ..Snapshot::default()
         };
+        view.selection.room = Some("A".into());
         ui.set_rooms(ModelRc::new(VecModel::from(crate::sidebar_rows(&view))));
         ui.set_selected_team("team".into());
         ui.set_selected_room("A".into());
@@ -368,18 +382,13 @@ mod tests {
             .mock_single_click(PointerEventButton::Left);
         assert!(ui.get_unread_only());
 
-        let before = crate::sidebar_rows(&view);
+        let before = view.clone();
         view.rooms
             .iter_mut()
             .find(|room| room.id == "A")
             .unwrap()
             .unread = 0;
-        crate::update_rows(
-            ui.get_rooms(),
-            &before,
-            &crate::sidebar_rows(&view),
-            Clone::clone,
-        );
+        crate::update_sidebar_rooms(&ui, &before, &view);
         mock_elapsed_time(Duration::from_millis(32));
 
         let a = elements("A", AccessibleRole::ListItem);
@@ -401,6 +410,9 @@ mod tests {
         // the UI applies the selected room when its updated snapshot arrives.
         ui.set_selected_room("B".into());
         ui.set_selected_favorite(false);
+        let before = view.clone();
+        view.selection.room = Some("B".into());
+        crate::update_sidebar_rooms(&ui, &before, &view);
         mock_elapsed_time(Duration::from_millis(64));
         assert!(elements("A", AccessibleRole::ListItem).is_empty());
         assert!(elements("Favorites", AccessibleRole::Text).is_empty());
