@@ -252,6 +252,73 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
+    fn sidebar_favorites_accept_keyboard_and_pointer_without_replacing_the_draft() {
+        use crate::RoomRow;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.on_filter_rooms(crate::filter_rooms);
+        let rooms = Rc::new(VecModel::from(vec![RoomRow {
+            id: "room".into(),
+            name: "Engineering".into(),
+            ..RoomRow::default()
+        }]));
+        ui.set_rooms(ModelRc::from(rooms.clone()));
+        ui.set_selected_room("room".into());
+        ui.set_selected_team("team".into());
+        ui.set_can_favorite(true);
+        ui.set_draft("Keep this draft".into());
+        ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        mock_elapsed_time(Duration::from_millis(32));
+
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        ui.on_set_favorite({
+            let requests = requests.clone();
+            move |room, favorite| requests.borrow_mut().push((room, favorite))
+        });
+        let element = |label, role| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(role))
+                .unwrap()
+        };
+
+        element("All conversations", AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        for _ in 0..5 {
+            press(&ui, "\t");
+        }
+        press(&ui, " ");
+        assert_eq!(&*requests.borrow(), &[("room".into(), true)]);
+        assert!(!ui.get_selected_favorite());
+
+        let mut room = rooms.row_data(0).unwrap();
+        room.favorite = true;
+        rooms.set_row_data(0, room);
+        ui.set_selected_favorite(true);
+        mock_elapsed_time(Duration::from_millis(32));
+        element("Favorites", AccessibleRole::Text);
+        element("Remove from Favorites", AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        assert_eq!(
+            &*requests.borrow(),
+            &[("room".into(), true), ("room".into(), false)]
+        );
+        assert_eq!(ui.get_selected_room(), "room");
+        assert_eq!(ui.get_draft(), "Keep this draft");
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Engineering")
+                .filter(|item| item.accessible_role() == Some(AccessibleRole::ListItem))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn members_panel_only_exposes_actions_granted_for_the_target() {
         use crate::controller::channel_directory::Panel;
         use mm_client::{Me, RosterMember};

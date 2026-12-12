@@ -110,6 +110,10 @@ export component WorkspaceSidebar inherits Rectangle {
     in property <string> selected-room;
     in property <string> selected-team;
     in property <[RoomRow]> rooms;
+    in property <bool> can-favorite;
+    in property <bool> selected-favorite;
+    in property <bool> favorite-pending;
+    callback set-favorite(string, bool);
     in property <bool> has-rooms;
     in property <[TeamRow]> teams;
     in property <bool> busy;
@@ -289,6 +293,14 @@ export component WorkspaceSidebar inherits Rectangle {
             }
         }
 
+        if root.can-favorite : ActionButton {
+            text: root.favorite-pending ? "Updating Favorites…"
+                : root.selected-favorite ? "Remove from Favorites" : "Add to Favorites";
+            on-dark: true;
+            enabled: !root.favorite-pending;
+            clicked => { root.set-favorite(root.selected-room, !root.selected-favorite); }
+        }
+
         if root.rooms.length == 0 : Text {
             text: root.has-rooms
                 ? (root.filter != "" ? "No matching conversations." : "No unread conversations.")
@@ -301,11 +313,24 @@ export component WorkspaceSidebar inherits Rectangle {
         list := ListView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
-            for room in root.rooms : RoomItem {
+            for room[index] in root.rooms : VerticalLayout {
                 width: list.visible-width;
-                room: room;
-                selected: room.id == root.selected-room;
-                clicked => { root.select-room(room.id); }
+                if (index == 0 && room.favorite)
+                    || (index > 0 && !room.favorite && root.rooms[index - 1].favorite) : Text {
+                    height: 29px;
+                    text: room.favorite ? "Favorites" : "Other conversations";
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    color: Paper.light-muted;
+                    font-size: 12px;
+                    font-weight: 650;
+                    vertical-alignment: center;
+                }
+                RoomItem {
+                    room: room;
+                    selected: room.id == root.selected-room;
+                    clicked => { root.select-room(room.id); }
+                }
             }
         }
 

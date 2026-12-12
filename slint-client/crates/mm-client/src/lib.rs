@@ -4,6 +4,7 @@ mod actions;
 mod address;
 mod channels;
 mod composer;
+mod favorites;
 mod files;
 mod live;
 mod message_mutations;

@@ -17,6 +17,7 @@ pub enum LiveEvent {
     Connected,
     Disconnected,
     RoomsChanged,
+    FavoritesChanged(Option<String>),
     MembershipChanged(Option<String>),
     PostChanged(Option<String>),
     ChannelChanged(String),
@@ -218,6 +219,13 @@ fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
                 None
             };
             vec![LiveEvent::MembershipChanged(revoked_room)]
+        }
+        Some(
+            "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_created",
+        ) if nonempty(&broadcast["user_id"]) == Some(viewer) => {
+            vec![LiveEvent::FavoritesChanged(
+                nonempty(&broadcast["team_id"]).map(str::to_owned),
+            )]
         }
         Some("channel_deleted") => vec![LiveEvent::MembershipChanged(channel.map(str::to_owned))],
         Some(

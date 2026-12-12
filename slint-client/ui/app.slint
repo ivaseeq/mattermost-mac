@@ -105,6 +105,10 @@ export component Postroom inherits Window {
     in property <PostRow> thread-parent;
     in property <[TeamRow]> teams;
     in property <[RoomRow]> rooms;
+    in property <bool> can-favorite;
+    in property <bool> selected-favorite;
+    in property <bool> favorite-pending;
+    callback set-favorite(string, bool);
     in-out property <bool> unread-only;
     in-out property <string> room-query;
     pure callback filter-rooms([RoomRow], bool, string, string) -> [RoomRow];
@@ -303,6 +307,10 @@ export component Postroom inherits Window {
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
                     rooms: root.sidebar-rooms;
+                    can-favorite: root.can-favorite;
+                    selected-favorite: root.selected-favorite;
+                    favorite-pending: root.favorite-pending;
+                    set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
                     filter <=> root.room-query;
@@ -818,6 +826,10 @@ export component Postroom inherits Window {
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
                     rooms: root.sidebar-rooms;
+                    can-favorite: root.can-favorite;
+                    selected-favorite: root.selected-favorite;
+                    favorite-pending: root.favorite-pending;
+                    set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
                     filter <=> root.room-query;

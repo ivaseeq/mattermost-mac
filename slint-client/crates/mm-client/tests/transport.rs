@@ -193,3 +193,74 @@ async fn composer_lookups_keep_scope_and_use_safe_server_names() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn favorites_update_only_one_preference_and_return_the_confirmed_category_order() {
+    use serde_json::json;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}/installation", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let categories = |ids| {
+            json!({
+                "order": ["fav", "custom"],
+                "categories": [
+                    {"id":"fav","user_id":"me","team_id":"team","type":"favorites","channel_ids":ids},
+                    {"id":"custom","user_id":"me","team_id":"team","type":"custom","channel_ids":["room","hidden"]},
+                ]
+            })
+        };
+        let view = "/users/me/teams/team/channels/categories";
+        for (verb, path, reply) in [
+            ("GET", "/users/me", json!({"id":"me","username":"tester"})),
+            (
+                "GET",
+                "/channels/room",
+                json!({
+                    "id":"room","team_id":"team","name":"room","display_name":"Room","type":"P"
+                }),
+            ),
+            ("GET", view, categories(vec!["existing"])),
+            (
+                "GET",
+                "/channels/room/members/me",
+                json!({"channel_id":"room","user_id":"me"}),
+            ),
+            ("PUT", "/users/me/preferences", json!({"status":"OK"})),
+            (
+                "GET",
+                view,
+                categories(vec!["second-session", "room", "existing", "room"]),
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let message = request(&mut stream).await;
+            assert!(message.starts_with(&format!("{verb} /installation/api/v4{path} ")));
+            assert!(
+                message
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer fixture-token\r\n")
+            );
+            if verb == "PUT" {
+                let (_, body) = message.split_once("\r\n\r\n").unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                    json!([
+                        {"user_id":"me","category":"favorite_channel","name":"room","value":"true"}
+                    ])
+                );
+            }
+            respond(&mut stream, "200 OK", "", &reply.to_string()).await;
+        }
+    });
+
+    let client = Client::resume(&site, "fixture-token").await.unwrap();
+    assert_eq!(
+        client
+            .set_channel_favorite("team", "room", true)
+            .await
+            .unwrap(),
+        ["second-session", "room", "existing"]
+    );
+    server.await.unwrap();
+}

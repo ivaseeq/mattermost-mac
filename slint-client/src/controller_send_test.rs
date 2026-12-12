@@ -425,3 +425,82 @@ fn delivery_recovery_uses_check_action_without_overwriting_draft() {
     }
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+async fn favorites_refresh_preserves_the_draft_and_discards_obsolete_scope() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (mut stream, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut stream)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
+        json_reply(stream, json!({"id": USER, "username": "fixture"})).await;
+    });
+    let mut controller = Controller {
+        client: Some(Client::resume(&address, "fixture-token").await.unwrap()),
+        ..Controller::default()
+    };
+    fixture.await.unwrap();
+    controller.workspace.selection.team = "team".into();
+    let room = |id: &str, team: &str| Room {
+        id: id.into(),
+        name: id.into(),
+        team_id: team.into(),
+        detail: String::new(),
+        direct: false,
+        unread: 0,
+    };
+    controller.workspace.install_rooms(vec![
+        room("current", "team"),
+        room("revoked", "team"),
+        room("sibling", "other"),
+    ]);
+    let selection = controller.workspace.selection.clone();
+    let destination = selection.destination(false).unwrap();
+    let draft = Draft {
+        text: "unfinished".into(),
+        edit: 1,
+    };
+    controller
+        .workspace
+        .drafts
+        .edit(&destination, draft.clone());
+
+    let load = |epoch, generation, team: &str| {
+        Job::Favorites(
+            epoch,
+            generation,
+            team.into(),
+            Ok(vec!["revoked".into(), "sibling".into(), "current".into()]),
+        )
+    };
+    controller.complete(load(
+        controller.epoch,
+        controller.favorites_generation,
+        "team",
+    ));
+    assert_eq!(controller.snapshot().favorites, ["revoked", "current"]);
+    assert_eq!(controller.snapshot().draft, draft);
+    assert_eq!(controller.snapshot().selection, selection);
+    let obsolete = load(controller.epoch, controller.favorites_generation, "team");
+
+    controller.live_event(Some(LiveEvent::MembershipChanged(Some("revoked".into()))));
+    controller.complete(obsolete);
+    assert_eq!(controller.snapshot().favorites, ["current"]);
+    assert_eq!(controller.snapshot().draft, draft);
+    assert_eq!(controller.snapshot().selection, selection);
+
+    controller.complete(load(
+        controller.epoch,
+        controller.favorites_generation,
+        "other",
+    ));
+    assert_eq!(controller.snapshot().favorites, ["current"]);
+    controller.reset();
+    controller.complete(load(0, controller.favorites_generation, "team"));
+    assert!(controller.snapshot().favorites.is_empty());
+}

@@ -439,6 +439,18 @@ fn wire_callbacks(
             ));
         }
     });
+    ui.on_set_favorite({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |id, favorite| {
+            let state = state.lock().unwrap();
+            let _ = commands.send(Command::SetFavorite(
+                state.view.epoch,
+                state.view.selection.team.clone(),
+                id.into(),
+                favorite,
+            ));
+        }
+    });
     ui.on_open_thread({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         move |id| {
@@ -851,6 +863,9 @@ fn render(
     ui.set_error_text(view.error.as_str().into());
     ui.set_selected_team(view.selection.team.as_str().into());
     ui.set_selected_room(view.selection.room.as_deref().unwrap_or_default().into());
+    ui.set_can_favorite(view.can_favorite);
+    ui.set_selected_favorite(view.selected_favorite);
+    ui.set_favorite_pending(view.favorite_pending);
     ui.set_thread_root(view.selection.root.as_deref().unwrap_or_default().into());
     if ui.get_draft().as_str() != compose {
         ui.set_draft(compose.into());
@@ -880,13 +895,14 @@ fn render(
         id: team.0.as_str().into(),
         name: team.1.as_str().into(),
     });
-    update_rows(ui.get_rooms(), &old.rooms, &view.rooms, |room| RoomRow {
-        id: room.id.as_str().into(),
-        name: room.name.as_str().into(),
-        detail: room.detail.as_str().into(),
-        unread: room.unread,
-        direct: room.direct,
-    });
+    if view.rooms != old.rooms || view.favorites != old.favorites {
+        update_rows(
+            ui.get_rooms(),
+            &sidebar_rows(&old),
+            &sidebar_rows(&view),
+            Clone::clone,
+        );
+    }
     update_posts(
         ui.get_posts(),
         &old.posts,
@@ -988,6 +1004,28 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
     for added in new.iter().skip(old.len()) {
         model.push(row(added));
     }
+}
+
+fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
+    let ranks: std::collections::HashMap<_, _> = view
+        .favorites
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index))
+        .collect();
+    let mut rooms: Vec<_> = view.rooms.iter().collect();
+    rooms.sort_by_key(|room| ranks.get(room.id.as_str()).copied().unwrap_or(usize::MAX));
+    rooms
+        .into_iter()
+        .map(|room| RoomRow {
+            id: room.id.as_str().into(),
+            name: room.name.as_str().into(),
+            detail: room.detail.as_str().into(),
+            unread: room.unread,
+            direct: room.direct,
+            favorite: ranks.contains_key(room.id.as_str()),
+        })
+        .collect()
 }
 
 fn filter_rooms(

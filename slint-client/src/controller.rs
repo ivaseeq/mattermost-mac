@@ -96,6 +96,7 @@ pub(crate) enum Command {
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
     MarkUnread(u64, String, String),
+    SetFavorite(u64, String, String, bool),
     Channel(u64, u64, channel_directory::Action),
     PostChanged(u64, crate::post_actions::ConfirmedChange),
     PickAttachment(u64, Destination, PathBuf),
@@ -162,6 +163,10 @@ pub(crate) struct Snapshot {
     pub selection: Selection,
     pub teams: Vec<(String, String)>,
     pub rooms: Vec<RoomLine>,
+    pub favorites: Vec<String>,
+    pub can_favorite: bool,
+    pub selected_favorite: bool,
+    pub favorite_pending: bool,
     pub posts: Vec<PostLine>,
     pub replies: Vec<PostLine>,
     pub draft: Draft,
@@ -187,6 +192,8 @@ enum Job {
     Channel(channel_directory::Completion),
     Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
     Directory(u64, u64, Result<Directory>),
+    Favorites(u64, u64, String, Result<Vec<String>>),
+    Favorite(u64, u64, String, String, Result<Vec<String>>),
     View {
         epoch: u64,
         intent: u64,
@@ -338,6 +345,10 @@ struct Controller {
     directory_id: u64,
     channels: channel_directory::State,
     directory_job: Option<AbortHandle>,
+    favorites: Option<Vec<String>>,
+    favorites_job: Option<AbortHandle>,
+    favorites_generation: u64,
+    favorite_pending: bool,
     view_job: Option<AbortHandle>,
     view_revision: u64,
     history: History,
@@ -392,6 +403,10 @@ impl Default for Controller {
             directory_id: 0,
             channels: channel_directory::State::default(),
             directory_job: None,
+            favorites: None,
+            favorites_job: None,
+            favorites_generation: 0,
+            favorite_pending: false,
             view_job: None,
             view_revision: 0,
             history: History::default(),
@@ -548,6 +563,9 @@ impl Controller {
             Command::PostChanged(epoch, change) if self.current(epoch) => {
                 self.apply_post_change(change);
             }
+            Command::SetFavorite(epoch, team, room, favorite) if self.current(epoch) => {
+                self.set_favorite(team, room, favorite);
+            }
             Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
                 self.request_unread(room, post);
             }
@@ -648,6 +666,9 @@ impl Controller {
         *self.slot.lock().unwrap() = None;
         *self.visibility.lock().unwrap() = None;
         self.directory_job = None;
+        self.favorites = None;
+        self.favorites_job = None;
+        self.favorite_pending = false;
         self.channels = channel_directory::State::default();
         self.view_job = None;
         self.history.reset(None);
@@ -758,6 +779,38 @@ impl Controller {
                         }
                     }
                 }
+            }
+            Job::Favorites(epoch, generation, team, result)
+                if self.current(epoch)
+                    && self.favorites_generation == generation
+                    && self.workspace.selection.team == team =>
+            {
+                self.favorites_job = None;
+                match result {
+                    Ok(ids) => self.favorites = Some(ids),
+                    Err(error) if error.is_unauthorized() => self.expired(),
+                    Err(_) => {}
+                }
+            }
+            Job::Favorite(epoch, membership, team, room, result) if self.current(epoch) => {
+                self.favorite_pending = false;
+                if matches!(&result, Err(error) if error.is_unauthorized()) {
+                    self.expired();
+                    return;
+                }
+                if self.workspace.selection.team == team {
+                    match result {
+                        Ok(ids) if membership == self.membership_revision => {
+                            self.favorites = Some(ids);
+                        }
+                        Err(error) if self.workspace.selection.room.as_deref() == Some(&room) => {
+                            self.error =
+                                format!("Could not confirm the change to Favorites. {error}");
+                        }
+                        _ => {}
+                    }
+                }
+                self.refresh_favorites();
             }
             Job::Directory(epoch, id, result) if self.current(epoch) && self.directory_id == id => {
                 self.directory_job = None;
@@ -925,7 +978,9 @@ impl Controller {
                 self.live_online = true;
                 self.connected = true;
                 self.status = "Connected".into();
-                self.directory_dirty = true;
+                self.favorites = None;
+                self.cancel_favorites_read();
+                self.invalidate_directory();
                 self.backfill_view();
                 self.reconcile();
                 true
@@ -946,13 +1001,12 @@ impl Controller {
             }
             Some(LiveEvent::MembershipChanged(revoked_room)) => {
                 self.membership_revision = self.membership_revision.wrapping_add(1);
-                self.directory_id = self.directory_id.wrapping_add(1);
-                if let Some(job) = self.directory_job.take() {
-                    job.abort();
-                }
-                self.directory_dirty = true;
+                self.invalidate_directory();
+                self.cancel_favorites_read();
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
+                } else {
+                    self.favorites = None;
                 }
                 self.view_dirty = true;
                 true
@@ -963,6 +1017,15 @@ impl Controller {
                     self.invalidate_mutated_view();
                 }
                 true
+            }
+            Some(LiveEvent::FavoritesChanged(team)) => {
+                if team
+                    .as_ref()
+                    .is_none_or(|id| id == &self.workspace.selection.team)
+                {
+                    self.refresh_favorites();
+                }
+                false
             }
             Some(LiveEvent::RoomsChanged) => {
                 self.directory_dirty = true;
@@ -1037,6 +1100,8 @@ impl Controller {
         self.active_context = None;
         self.workspace.selection.team = id;
         self.workspace.rooms.clear();
+        self.favorites = None;
+        self.cancel_favorites_read();
         self.workspace.select_room(None);
         self.error.clear();
         self.read_error.clear();
@@ -1045,6 +1110,65 @@ impl Controller {
         }
         self.restart_view();
         self.refresh_directory();
+    }
+
+    fn invalidate_directory(&mut self) {
+        self.directory_id = self.directory_id.wrapping_add(1);
+        if let Some(job) = self.directory_job.take() {
+            job.abort();
+        }
+        self.directory_dirty = true;
+    }
+
+    fn cancel_favorites_read(&mut self) {
+        self.favorites_generation = self.favorites_generation.wrapping_add(1);
+        if let Some(job) = self.favorites_job.take() {
+            job.abort();
+        }
+    }
+
+    fn refresh_favorites(&mut self) {
+        if self.favorite_pending || self.workspace.selection.team.is_empty() {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.cancel_favorites_read();
+        let epoch = self.epoch;
+        let generation = self.favorites_generation;
+        let team = self.workspace.selection.team.clone();
+        self.favorites_job = Some(self.jobs.spawn(async move {
+            let result = client.favorite_channels(&team).await;
+            Job::Favorites(epoch, generation, team, result)
+        }));
+    }
+
+    fn set_favorite(&mut self, team: String, room: String, favorite: bool) {
+        if self.favorite_pending
+            || self.favorites.is_none()
+            || self.workspace.selection.team != team
+            || self.workspace.selection.room.as_deref() != Some(&room)
+            || !self
+                .workspace
+                .rooms
+                .iter()
+                .any(|entry| entry.id == room && !entry.direct && entry.team_id == team)
+        {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.cancel_favorites_read();
+        self.favorite_pending = true;
+        self.error.clear();
+        let epoch = self.epoch;
+        let membership = self.membership_revision;
+        self.jobs.spawn(async move {
+            let result = client.set_channel_favorite(&team, &room, favorite).await;
+            Job::Favorite(epoch, membership, team, room, result)
+        });
     }
 
     fn refresh_directory(&mut self) {
@@ -1086,6 +1210,7 @@ impl Controller {
         self.workspace.teams = directory.teams;
         let team = directory.selected;
         if self.workspace.selection.team != team {
+            self.favorites = None;
             self.active_context = None;
             self.workspace.selection.team = team.clone();
             self.workspace.select_room(None);
@@ -1116,6 +1241,7 @@ impl Controller {
             self.active_context = None;
             self.restart_view();
         }
+        self.refresh_favorites();
         self.read_error.clear();
         if !self.connected {
             self.status = "Online · checking for updates".into();
@@ -1355,14 +1481,19 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
-        self.workspace.known_rooms.remove(room);
+        let selected = self.workspace.selection.room.as_deref() == Some(room);
+        if self.workspace.known_rooms.remove(room) || selected {
+            self.denied
+                .insert(room.into(), self.workspace.selection.team.clone());
+        }
+        if let Some(ids) = &mut self.favorites {
+            ids.retain(|id| id != room);
+        }
         self.workspace
             .rooms
             .retain(|candidate| candidate.id != room);
         self.attachments.retain(|key, _| key.room != room);
-        if self.workspace.selection.room.as_deref() == Some(room) {
-            self.denied
-                .insert(room.into(), self.workspace.selection.team.clone());
+        if selected {
             self.active_context = None;
             self.workspace
                 .select_room(self.workspace.rooms.first().map(|entry| entry.id.clone()));
@@ -1578,9 +1709,14 @@ impl Controller {
         self.directory_id += 1;
         self.view_ready = None;
         self.root_post = None;
+        if self.workspace.selection.team != directory.selected {
+            self.favorites = None;
+            self.cancel_favorites_read();
+        }
         self.workspace.selection.team = directory.selected;
         self.workspace.teams = directory.teams;
         self.workspace.install_rooms(directory.rooms);
+        self.refresh_favorites();
         let room = original.post.channel_id;
         self.denied.remove(&room);
         self.workspace.select_room(Some(room.clone()));
@@ -2082,6 +2218,28 @@ impl Controller {
             .filter(|entry| !entry.is_empty())
             .collect();
         let error = messages.join("\n");
+        let favorite_candidates: HashSet<_> = view
+            .rooms
+            .iter()
+            .filter(|room| !room.direct && room.team_id == selection.team)
+            .map(|room| room.id.as_str())
+            .collect();
+        let favorites: Vec<_> = self
+            .favorites
+            .iter()
+            .flatten()
+            .filter(|id| favorite_candidates.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let selected_favorite = selection
+            .room
+            .as_ref()
+            .is_some_and(|id| favorites.contains(id));
+        let can_favorite = self.favorites.is_some()
+            && selection
+                .room
+                .as_ref()
+                .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
             epoch: self.epoch,
             intent: self.intent,
@@ -2149,6 +2307,10 @@ impl Controller {
                     direct: room.direct,
                 })
                 .collect(),
+            favorites,
+            can_favorite,
+            selected_favorite,
+            favorite_pending: self.favorite_pending,
             posts: view
                 .posts
                 .iter()
