@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::{Builder as TempBuilder, NamedTempFile};
@@ -89,11 +89,18 @@ impl LocalState {
 
     pub(crate) fn read_draft_file_ids(&self, draft: &Path) -> Result<Vec<String>> {
         let path = attachment_path(draft)?;
-        let record = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let file = match File::open(path) {
+            Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(err.into()),
         };
+        // Five alphanumeric IDs fit comfortably within this limit as JSON.
+        const MAX_RECORD_BYTES: u64 = 512;
+        let mut record = Vec::new();
+        file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut record)?;
+        if record.len() as u64 > MAX_RECORD_BYTES {
+            return Err(Error::InvalidLocalRecord);
+        }
         let ids: Vec<String> =
             serde_json::from_slice(&record).map_err(|_| Error::InvalidLocalRecord)?;
         if !valid_draft_file_ids(&ids) {

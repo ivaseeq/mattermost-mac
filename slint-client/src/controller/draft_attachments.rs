@@ -4,10 +4,15 @@ const SAVED_ATTACHMENT: &str = "Saved attachment";
 const UNAVAILABLE_ATTACHMENT: &str = "Unavailable attachment";
 
 #[derive(Clone, Eq, PartialEq)]
-pub(super) struct AttachmentVisit {
+struct AttachmentVisit {
     selection: Selection,
     intent: u64,
     membership: u64,
+}
+
+pub(super) struct CheckedAttachments {
+    visit: AttachmentVisit,
+    error: Option<&'static str>,
 }
 
 pub(super) struct AttachmentCheck {
@@ -120,6 +125,9 @@ impl Controller {
             if let Some(files) = self.attachments.get_mut(key) {
                 files.retain(|file| file.id != id);
             }
+            if let Some(checked) = self.restored_files.get_mut(key) {
+                *checked = None;
+            }
         } else {
             self.storage_error = "Couldn’t remove this attachment from the saved draft.".into();
         }
@@ -129,10 +137,8 @@ impl Controller {
         if !self.can_use_draft_attachments(key) {
             return Vec::new();
         }
-        let needs_check = self
-            .restored_files
-            .get(key)
-            .is_some_and(|checked| checked.as_ref() != Some(&self.attachment_visit()));
+        let needs_check =
+            self.restored_files.contains_key(key) && self.current_attachment_check(key).is_none();
         self.attachments
             .get(key)
             .into_iter()
@@ -147,15 +153,24 @@ impl Controller {
             .collect()
     }
 
+    fn current_attachment_check(&self, key: &Destination) -> Option<&CheckedAttachments> {
+        self.restored_files
+            .get(key)?
+            .as_ref()
+            .filter(|checked| checked.visit == self.attachment_visit())
+    }
+
+    pub(super) fn draft_attachment_error(&self, key: &Destination) -> Option<&'static str> {
+        self.current_attachment_check(key)?.error
+    }
+
     pub(super) fn restore_visible_attachments(&mut self) {
-        let visit = self.attachment_visit();
         for reply in [false, true] {
             if let Some(key) = self.workspace.selection.destination(reply)
                 && self.load_draft_attachments(&key)
-                && self
-                    .restored_files
-                    .get(&key)
-                    .is_some_and(|checked| checked.as_ref() != Some(&visit))
+                && self.restored_files.contains_key(&key)
+                && self.current_attachment_check(&key).is_none()
+                && !self.workspace.drafts.attempts.contains_key(&key)
             {
                 self.check_draft_attachments(key, None);
             }
@@ -219,7 +234,6 @@ impl Controller {
             return;
         }
 
-        self.restored_files.insert(key.clone(), Some(visit));
         let (files, error) = match result {
             Ok(files) => {
                 let unavailable = files.iter().any(Option::is_none);
@@ -255,9 +269,10 @@ impl Controller {
             }
         };
         self.attachments.insert(key.clone(), files);
-        if let Some(error) = error {
-            self.error = error.into();
-        } else if let Some(draft) = send
+        self.restored_files
+            .insert(key.clone(), Some(CheckedAttachments { visit, error }));
+        if error.is_none()
+            && let Some(draft) = send
             && self.workspace.drafts.entries.get(&key) == Some(&draft)
             && !self.workspace.drafts.attempts.contains_key(&key)
         {

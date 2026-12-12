@@ -337,7 +337,7 @@ struct Controller {
     intent: u64,
     visibility: Visibility,
     attachments: HashMap<Destination, Vec<FileInfo>>,
-    restored_files: HashMap<Destination, Option<draft_attachments::AttachmentVisit>>,
+    restored_files: HashMap<Destination, Option<draft_attachments::CheckedAttachments>>,
     attachment_checks: HashSet<Destination>,
     uploads: HashSet<Destination>,
     view_generation: Arc<AtomicU64>,
@@ -2236,6 +2236,11 @@ impl Controller {
             .into_iter()
             .filter_map(|reply| selection.destination(reply))
             .filter_map(|key| self.delivery_errors.get(&key).map(String::as_str))
+            .chain([false, true].into_iter().filter_map(|reply| {
+                selection
+                    .destination(reply)
+                    .and_then(|key| self.draft_attachment_error(&key))
+            }))
             .chain([&*self.error, &*self.read_error, &*self.storage_error])
             .filter(|entry| !entry.is_empty())
             .collect();

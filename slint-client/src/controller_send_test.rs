@@ -647,61 +647,71 @@ async fn favorites_refresh_preserves_the_draft_and_discards_obsolete_scope() {
 async fn uploaded_attachment_survives_reopening_draft_storage() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/", server.local_addr().unwrap());
-    let fixture =
-        tokio::spawn(async move {
-            let (mut conn, _) = server.accept().await.unwrap();
-            assert!(
-                request(&mut conn)
-                    .await
-                    .0
-                    .starts_with("GET /api/v4/users/me ")
-            );
-            json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
-            let (mut conn, _) = server.accept().await.unwrap();
-            let (line, bytes) = request(&mut conn).await;
-            assert!(
-                line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt ")
-            );
-            assert_eq!(bytes, "fixture bytes");
-            json_reply(
-                conn,
-                json!({"file_infos": [{"id": "fixturefile", "name": "fixture.txt"}]}),
-            )
-            .await;
+    let fixture = tokio::spawn(async move {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
+        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, bytes) = request(&mut conn).await;
+        assert!(line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt "));
+        assert_eq!(bytes, "fixture bytes");
+        json_reply(
+            conn,
+            json!({"file_infos": [{"id": "fixturefile", "name": "fixture.txt"}]}),
+        )
+        .await;
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+
+        for attempt in 0..3 {
+            get_draft_membership(&server).await;
+            if attempt == 1 {
+                let (mut conn, _) = server.accept().await.unwrap();
+                assert_eq!(
+                    request(&mut conn).await.0,
+                    "GET /api/v4/files/fixturefile/info HTTP/1.1"
+                );
+                conn.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                continue;
+            }
             get_draft_fixture(
                 &server,
-                "/api/v4/users/me",
-                json!({"id": USER, "username": "fixture"}),
+                "/api/v4/files/fixturefile/info",
+                draft_fixture_info(),
             )
             .await;
-
-            for _ in 0..2 {
-                get_draft_membership(&server).await;
-                get_draft_fixture(
-                    &server,
-                    "/api/v4/files/fixturefile/info",
-                    draft_fixture_info(),
-                )
-                .await;
-                get_draft_membership(&server).await;
-            }
-            let (mut conn, _) = server.accept().await.unwrap();
-            let (line, body) = request(&mut conn).await;
-            assert_eq!(line, "POST /api/v4/posts HTTP/1.1");
-            let payload: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(payload["message"], "");
-            assert_eq!(payload["file_ids"], json!(["fixturefile"]));
-            assert_eq!(payload["channel_id"], ROOM);
-            json_reply(conn, json!({
-            "id": "sent", "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 9,
-            "props": payload["props"], "file_ids": ["fixturefile"]
-        })).await;
-            assert!(
-                timeout(Duration::from_millis(150), server.accept())
-                    .await
-                    .is_err()
-            );
-        });
+            get_draft_membership(&server).await;
+        }
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, body) = request(&mut conn).await;
+        assert_eq!(line, "POST /api/v4/posts HTTP/1.1");
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["message"], "");
+        assert_eq!(payload["file_ids"], json!(["fixturefile"]));
+        assert_eq!(payload["channel_id"], ROOM);
+        json_reply(
+            conn,
+            json!({
+                "id": "sent", "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 9,
+                "props": payload["props"], "file_ids": ["fixturefile"]
+            }),
+        )
+        .await;
+        assert!(
+            timeout(Duration::from_millis(150), server.accept())
+                .await
+                .is_err()
+        );
+    });
 
     let temp = tempfile::tempdir().unwrap();
     let open = || LocalState::open_at(temp.path(), &address, USER).unwrap();
@@ -734,8 +744,12 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     let mut after = make(Client::resume(&address, "synthetic-token").await.unwrap());
     after.restore_attempts();
     after.ensure_editors();
+    let text_draft = Draft {
+        text: "Keep the file with this text".into(),
+        edit: 1,
+    };
     assert!(after.snapshot().draft_uploading);
-    after.send(key.clone(), Draft::default());
+    after.send(key.clone(), text_draft.clone());
     assert!(open().pending_sends().unwrap().is_empty());
     finish(&mut after).await;
     assert_eq!(after.snapshot().draft_files[0].name, "fixture.txt");
@@ -751,7 +765,24 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     );
     assert!(open().pending_sends().unwrap().is_empty());
 
-    after.send(key, Draft::default());
+    after.send(key.clone(), text_draft);
+    finish(&mut after).await;
+    assert!(
+        after
+            .snapshot()
+            .error
+            .contains("Couldn’t verify saved attachments")
+    );
+    assert_eq!(open().draft_file_ids(ROOM, None).unwrap(), ["fixturefile"]);
+    assert!(open().pending_sends().unwrap().is_empty());
+
+    after.send(
+        key,
+        Draft {
+            text: String::new(),
+            edit: 2,
+        },
+    );
     finish(&mut after).await;
     assert_eq!(open().pending_sends().unwrap()[0].file_ids, ["fixturefile"]);
     finish(&mut after).await;
