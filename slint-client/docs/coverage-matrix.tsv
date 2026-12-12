@@ -19,7 +19,7 @@ F02.activity-filter	Filter conversations by activity	Show eligible recently acti
 F02.page	Load earlier messages	Use an exclusive cursor, preserve visible anchor and retry a failed request without duplicates.	reference	present:nav	present:nav	observed:ready	partial:paging	open
 F02.anchor	Return to the last reading position	Recover the same post and offset through switches, relaunch, live arrivals and mixed heights.	reference	partial:nav	partial:nav	open	partial:history	open
 F02.read-only	Read archived or read-only history	Display readable history and gate the composer by role and channel state.	reference	open	open	open	open	open
-F02.late-selection	Switch while a previous load is pending	Old channel or account responses cannot replace the selected timeline, draft or receipt.	reference	partial:read-guard	partial:directory-focus	open	partial:read-focus-x11	open
+F02.late-selection	Switch while a previous load is pending	Old channel or account responses cannot replace the selected timeline, draft or receipt.	reference	partial:late-selection-http	partial:directory-focus	open	partial:read-focus-x11	open
 F02.reading-mode	Open an accessible reading mode	Read long posts without losing the original channel and keyboard focus.	reference,legacy	open	open	open	open	open
 F03.send	Send a channel post	The peer receives exactly one post under the selected channel ID.	reference	present:send	present:send	observed:server	observed:mac	open
 F03.reply	Send a thread reply	Use the selected root ID; a live peer reply appears in the native thread.	reference	present:send	present:send	observed:server	observed:mac	open

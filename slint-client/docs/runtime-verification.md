@@ -121,6 +121,28 @@ already-started receipt, and the explicit marker remains in force for the visit.
   isolated Mattermost 12.0.1 verified that explicit Mark as Unread updates
   only the caller's counter and that a later read clears it.
 
+### Delayed history after switching channels
+
+On 13 December 2026 (Moscow), the controller test at
+`4d740071bfb0a0dd92c3db50d44991012c172b46` passed on isolated Linux
+x86-64 with Rust 1.99.1. A synthetic loopback HTTP server held A's real
+history response until the controller had switched to B and opened
+B's thread. The test leaves the old HTTP job running to exercise the
+completion guard independently of normal request cancellation. It
+asserts that the released successful response carries the old room and
+the exact late post ID before delivering it to the controller.
+
+Before and after that completion, the controller snapshots contain the
+same exact B root and reply IDs and separate channel and thread drafts.
+A's draft is also unchanged. No receipt is scheduled by the stale
+completion. After a fresh visible-tail sample for B, the synthetic
+server receives one channel-view POST for B. The existing reconnect
+and explicit-unread regression also passed.
+
+This covers a same-account channel and thread transition at the
+controller and HTTP boundary. It does not exercise a cross-account
+late response, native editor or focus, or real Mattermost readback.
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
