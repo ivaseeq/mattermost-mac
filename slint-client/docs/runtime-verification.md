@@ -1554,3 +1554,38 @@ build or verify a macOS package with the fix. The headless regression
 establishes a defect matching the native symptom and leaves exact
 packaged macOS confirmation open. The temporary Linux build and async
 records were removed after saving the three test logs.
+
+### Apple Silicon package confirmation
+
+On 13 December 2026 (Moscow), the local ad hoc preview built from
+`fa1fb5126271e26a035720dfdfc9be3727dd7a27`, which contains `b7582fc`.
+The archive passed the preview verifier and the executable was arm64.
+ZIP SHA-256:
+`3022a4c60eb0983173d6a501f9ec043d007fc64170a355c502c0bfbc4b7e91b2`.
+The native run used a re-signed copy with a private bundle and credential
+namespace, independent app data, and session-only login. Its executable
+SHA-256 was
+`0acd0d4b1ab99cda061df2069c029c4750399b50bab8bdfe9e71188368137f0e`.
+The archives were kept unchanged. This was macOS 27.0.1 and stock loopback
+Mattermost Team 12.0.1 build 39742891057, with two synthetic channel members.
+
+The focused comparison used the same 1180 × 790 pt window, two channels
+seeded with 120 mixed-height entries each, six alternating switches, and
+a 1.5 s observation window. Peer dispatch occurred 1.048–1.095 s after
+switching. With the prior tail visible at dispatch, all six new rows
+appeared without reopening the channel, compared with 0/6 on `456258d`.
+Scoped AX saw them in 140–942 ms and OCR confirmed the six window
+captures taken 259–1080 ms after dispatch. Independent REST readback
+matched the exact channel, ID and text for each marker with one copy.
+
+The reading-position control used the native scrollbar to move from
+`PERF COAST 120` to `PERF COAST 108`, with the previous live tail offscreen.
+The next post reached app history at 787 ms and matched the exact ID
+and text on the server. The older row remained at the same AX y-coordinate
+(619.88 pt) and was visible in the window capture. The new tail did not
+enter the viewport. Two setup attempts sent no control post because the
+test driver had not first established the scrolled viewport.
+
+This confirms the focused channel-switch regression and one scrolled
+reading position on Apple Silicon. Overall mixed-pilot behavior, production
+signing and other platforms were outside the run.
