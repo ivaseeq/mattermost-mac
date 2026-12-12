@@ -1328,3 +1328,70 @@ timeouts restrict visibility conclusions and are separate from server
 delivery. The run had no matched Desktop arm or long soak. Raw event
 and resource traces, the summary and independent receipts were preserved
 locally. The isolated copy, profile and fixture were removed.
+
+
+### Audit of the active pilot AX timeouts
+
+Replayed the preserved events and independent server receipts with
+[audit_active_pilot.py](../benchmarks/audit_active_pilot.py).
+All 160 observer markers mapped to distinct exact server post IDs. The
+97 missing AX observations break down as follows.
+
+| Peer dispatch offset in each 20 s cycle | UI phase | AX misses | Interpretation |
+| --- | --- | ---: | --- |
+| B +1 s | B before Inbox | 16 | No recorded route change, unresolved |
+| B +3 s | Inbox preparation, then open docked thread | 8 | Context changes inside the window |
+| Thread +5, +7, +9 s | Thread remains open | 0 | All 48 seen |
+| Thread +11 s | Thread closes at +12 s | 16 | Observation continued after the reply pane was closed |
+| B +13 s | B after closing the thread | 9 | Cycles 8–16 exceed the 30-post page after the original root |
+| B +15 s | Switch to A at +16 s | 16 | Destination changed during observation. Nine also exceed the anchored page |
+| A +17 s | A remains selected | 16 | No recorded route change, unresolved |
+| A +19 s | Next cycle switches to B | 16 | 15 cross that switch. The final cycle has no switch |
+
+The watcher scanned the entire AX window tree for exact text and used a
+fixed deadline from dispatch. It lacked a destination and viewport predicate.
+The 47 windows cut short by a channel switch or thread close cannot be used
+as full-window live latency trials. Forty-five of those exact markers were
+later seen by the next-cycle switch or open assertion. The eight successful
+B +3 s observations all finished after thread-open dispatch, so even those
+latencies mix two contexts. At 1180 pt the thread is docked, so opening it
+does not itself hide B. The test cannot attribute those eight other misses
+to the overlay alone.
+
+The Followed Threads action sends OpenOriginal. In the pinned
+[controller](../src/controller.rs), opening sets the original post as
+`active_context`; closing the thread restarts the view without clearing
+that context. A channel selection clears it. In fixed context the
+[transport](../crates/mm-client/src/actions.rs) fetches the nearest 30 posts
+after the root in collapsed-thread mode. The
+[pinned server test](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/post_test.go#L4150-L4166)
+confirms that an after page starts next to its anchor. Four ordinary posts
+land in B per cycle. At B +13 s in cycles 8–16 the post is 31st or later.
+Those nine misses arise from measuring a newest-message expectation in a
+bounded historical view. The source and schedule establish the limitation.
+Individual history responses were not captured in the pilot.
+
+The 33 remaining misses have no recorded route change in their windows.
+They remain candidates for a delay. Posted events drive channel and thread
+invalidations in [the feed](../crates/mm-client/src/live.rs). The controller
+marks the matching view dirty and refreshes on its one-second tick when no
+conflicting job is running. Navigation and generation checks discard stale
+responses before publishing. The [timeline](../ui/conversation.slint)
+either follows the latest row or preserves a reading position and uses
+virtualized delegates. None of the archived fields records the WebSocket
+arrival, applied view generation, actual viewport, mount state or AX cache
+freshness. The data cannot assign the remaining misses to any of those
+causes or establish an end-to-end live-delivery regression.
+
+**Discriminating check for a future slot.** Keep the existing exact ZIP in
+one unanchored channel on its latest row. Use one distinct peer marker per
+trial, and keep the same route and viewport available for the full 1.5 s
+from dispatch. On the disposable loopback route, timestamp the posted event
+and the first app history response containing the exact post ID. Scope the
+observer to the correct timeline and use the post's stable accessibility
+element identifier where exposed. Record frame intersection and timestamp
+the first positive scoped AX probe. If necessary, inspect the painted row
+within that same authorized test window. Treat an early route change as a
+separate incomplete observation. This separates a late event/response from
+timely data with a late or missing visible row, and a visible row missed by
+AX. No native run was repeated for this audit.

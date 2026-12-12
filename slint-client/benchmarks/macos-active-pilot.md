@@ -121,3 +121,18 @@ Do not substitute this single run or historical idle data into that decision.
 Quit only the test copy and remove its scratch profile, temporary files,
 fixture credentials and uniquely named fixture resources. Retain the
 sanitized run receipt and summaries.
+
+
+## Interpreting the recorded pilot
+
+The [recorded audit](../docs/runtime-verification.md#audit-of-the-active-pilot-ax-timeouts)
+reclassifies windows that crossed a route change or measured a bounded
+historical view. Replaying that run uses the archived logs:
+
+```sh
+python3 slint-client/benchmarks/audit_active_pilot.py events.jsonl readback.json
+```
+
+Keep complete same-route misses separate from observations truncated by
+navigation. A hit after opening a thread can come from a different view
+context, and a whole-window AX hit by itself cannot establish onscreen paint.
