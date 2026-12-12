@@ -333,7 +333,12 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
     let addr = format!("http://{}/", server.local_addr().unwrap());
     let fixture = tokio::spawn(async move {
         let (mut conn, _) = server.accept().await.unwrap();
-        assert!(request(&mut conn).await.0.starts_with("GET /api/v4/users/me "));
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
         json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
         let (mut conn, _) = server.accept().await.unwrap();
         let (line, _) = request(&mut conn).await;
@@ -348,7 +353,11 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
             json!({"order": ["accepted-reply"], "posts": {"accepted-reply": post}}),
         )
         .await;
-        assert!(timeout(Duration::from_millis(150), server.accept()).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(150), server.accept())
+                .await
+                .is_err()
+        );
     });
 
     let temp = tempfile::tempdir().unwrap();
@@ -396,14 +405,22 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
         Err(local_state::Error::InvalidLocalRecord)
     ));
     let mut controller = Controller {
-        client: Some(timeout(WAIT, Client::resume(&addr, "synthetic-token")).await.unwrap().unwrap()),
+        client: Some(
+            timeout(WAIT, Client::resume(&addr, "synthetic-token"))
+                .await
+                .unwrap()
+                .unwrap(),
+        ),
         store: Some(open()),
         writer: Some(DraftWriter::start(open(), || {}).unwrap()),
         ..Controller::default()
     };
     controller.workspace.known_rooms.insert(ROOM.into());
     controller.workspace.selection.room(Some(ROOM.into()));
-    controller.workspace.selection.thread(healthy.root_id.clone());
+    controller
+        .workspace
+        .selection
+        .thread(healthy.root_id.clone());
     let key = controller.workspace.selection.destination(true).unwrap();
     controller.restore_attempts();
     controller.ensure_draft(&key);
@@ -413,7 +430,11 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
         healthy.pending_id,
         "a corrupt record must not hide the healthy attempt after restart"
     );
-    assert!(snapshot.error.contains("A local draft or send record couldn’t be read."));
+    assert!(
+        snapshot
+            .error
+            .contains("A local draft or send record couldn’t be read.")
+    );
     assert!(!snapshot.error.contains(&corrupt.body));
     assert_eq!(controller.workspace.drafts.attempts.len(), 1);
 
@@ -430,7 +451,13 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
 
     controller.workspace.selection.thread(corrupt.root_id);
     let key = controller.workspace.selection.destination(true).unwrap();
-    controller.send(key, Draft { text: "another send".into(), edit: 1 });
+    controller.send(
+        key,
+        Draft {
+            text: "another send".into(),
+            edit: 1,
+        },
+    );
     assert!(controller.jobs.is_empty());
     assert_eq!(fs::read(corrupt_path).unwrap(), corrupt_bytes);
     timeout(WAIT, fixture).await.unwrap().unwrap();

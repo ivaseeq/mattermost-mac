@@ -1825,8 +1825,15 @@ impl Controller {
         let Some(store) = self.store.as_ref() else {
             return;
         };
-        match store.pending_sends() {
-            Ok(sends) => {
+        match store.pending_sends_for_recovery() {
+            Ok((sends, skipped_invalid_records)) => {
+                if skipped_invalid_records {
+                    if !self.storage_error.is_empty() {
+                        self.storage_error.push('\n');
+                    }
+                    self.storage_error
+                        .push_str("A local draft or send record couldn’t be read.");
+                }
                 for send in sends {
                     let key = Destination {
                         room: send.channel_id,

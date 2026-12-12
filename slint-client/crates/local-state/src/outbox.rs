@@ -104,8 +104,20 @@ impl LocalState {
     /// Find saved attempts for this account after startup. Reconcile them by
     /// reading server state. This list gives no permission to dispatch a POST.
     pub fn pending_sends(&self) -> Result<Vec<PendingSend>> {
+        self.scan_pending_sends(false).map(|(attempts, _)| attempts)
+    }
+
+    /// Load attempts for read-only reconciliation and report whether any
+    /// invalid destination records were skipped. Skipped records stay on disk.
+    /// Account and I/O failures still abort the scan.
+    pub fn pending_sends_for_recovery(&self) -> Result<(Vec<PendingSend>, bool)> {
+        self.scan_pending_sends(true)
+    }
+
+    fn scan_pending_sends(&self, skip_invalid_records: bool) -> Result<(Vec<PendingSend>, bool)> {
         let _lock = self.lock_active()?;
         let mut attempts = Vec::new();
+        let mut skipped_invalid_records = false;
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -119,11 +131,19 @@ impl LocalState {
             }) {
                 continue;
             }
-            if let Some(attempt) = self.read_destination(&entry.path())?.pending {
+            let state = match self.read_destination(&entry.path()) {
+                Ok(state) => state,
+                Err(Error::InvalidLocalRecord) if skip_invalid_records => {
+                    skipped_invalid_records = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(attempt) = state.pending {
                 attempts.push(attempt.send);
             }
         }
-        Ok(attempts)
+        Ok((attempts, skipped_invalid_records))
     }
 
     /// Complete one attempt only when the authenticated server, post author,
