@@ -1158,3 +1158,41 @@ require holding back the receipt during the automatic recovery.
 
 The test app, profile, relay, temporary files, containers, database volume and
 network were removed. No personal credential was used.
+
+
+## Apple Silicon private search after offline membership revocation
+
+On 12 December 2026, the native test ran on macOS 27.0.1 arm64 with
+Postroom `456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The isolated re-signed executable SHA-256 was
+`9c2ca357d4890d99f2413246fd6095eb1f2b9f76a4391126ccb75ec91ba80ab2`.
+The copy used a private application home, unique credential namespace and
+session-only login. The loopback server was stock Team Edition 12.0.1 build
+39742891057. A synthetic owner and an ordinary, initially authorized member
+were used. The [native AX driver](../e2e/macos.swift) and
+[loopback relay](../e2e/loopback_gate.py) were reused with temporary changes.
+
+Before the outage, the member could open the private channel, render its
+post, and find it in native Search. Independent reads of channel history
+and the exact post returned 200. With the search result open, the relay
+closed all sockets for the test client and Postroom showed Reconnecting.
+The owner used the supported DELETE channel membership operation (200).
+The same member then received 403 for history and the exact post. The owner
+still received 200 for the post.
+
+After reconnect, the private channel row, text and open search result were
+absent. A fresh search for the same term displayed No matching messages.
+The driver timed out waiting for the expected linked-message error text.
+A focused follow-up from an authorized public channel, with the same account
+still revoked, verified that submitting the old post permalink sent the
+member's GET for that exact post and the relay received HTTP 403. The public
+route remained visible and the private channel and text remained absent.
+The driver found no matching user-visible access explanation in that
+follow-up. This verifies content denial and leaves the error presentation open.
+
+Only the test app and its private data, relay, fixture, containers, database
+volume and network were removed. Persisted-data purge and in-flight save
+were outside this run. The separate
+[Linux in-flight Save check](#private-channel-access-revoked-while-disconnected)
+retains its original scope.
