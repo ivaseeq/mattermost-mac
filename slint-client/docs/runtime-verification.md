@@ -1740,3 +1740,33 @@ the patch's effect on CPU, memory or latency. No matched Desktop arm, long
 soak or release threshold was tested. Both ZIPs and local measurement
 records were preserved. The test window, profile, relay and fixture were
 closed and removed.
+
+### Apple Silicon draft compatibility across the notification panel change
+
+On 13 December 2026 (Moscow), verified ARM64 previews A and B ran on
+macOS 27.0.1 against the same disposable Mattermost Team 12.0.1 instance.
+
+| Artifact | A | B |
+| --- | --- | --- |
+| Source | `fa1fb5126271e26a035720dfdfc9be3727dd7a27` | `307cfbcf456d749a1844d6bec861fcb92f07c084` |
+| ZIP SHA-256 | `3022a4c60eb0983173d6a501f9ec043d007fc64170a355c502c0bfbc4b7e91b2` | `65a9b271f98eab84f2a7f6ff87e6a899efffa2b548531862b4ec863cd1e86de9` |
+| Isolated executable SHA-256 | `65c45e8348ea75a92322a237ac5896687c296eefe8037bbad548d1a95a1cc44f` | `3674a2ac0bd7b1308d190ccbdb6cb85ea9842c8e835dcff306ac142f89691245` |
+
+Both scratch copies used the same private app path, HOME, app-data
+namespace and private bundle and credential identities. Each launch used
+session-only password sign-in as the same synthetic account and checked
+the expected workspace channels. The two source revisions share their
+draft storage implementation. No format migration was expected or used.
+
+| Phase | Observed in the app and on disk |
+| --- | --- |
+| A seed | Saved two distinct Cyrillic drafts in a channel and the editor of a specific thread. The on-disk snapshot matched the two exact texts. |
+| A → B | Reopened the same channel and exact thread, restored both drafts, and edited each. The same two files held the updated texts and matched the new snapshot by SHA-256. |
+| B → A | Reopened both editors and verified the two updated drafts. Both files remained byte-identical to the snapshot from B. |
+
+Independent REST reads confirmed no draft was posted in any phase. The
+launches verify profile data after manual replacement of the scratch
+app. Automatic restoration of the selected screen, remembered session,
+pending outbox, signed updater, Gatekeeper and notarization were outside
+this check. Both original ZIPs were kept. The temporary profile,
+snapshots and fixture were removed.
