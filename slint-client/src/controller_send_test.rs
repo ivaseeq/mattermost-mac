@@ -180,6 +180,195 @@ async fn reconnect_ignores_late_history_and_preserves_explicit_unread() {
 }
 
 #[tokio::test]
+async fn delayed_channel_response_keeps_selected_timeline_editors_and_receipt() {
+    use tokio::sync::oneshot;
+
+    const NEW_ROOM: &str = "new-room";
+    const OLD_POST: &str = "late-old-post";
+    const ROOT: &str = "new-root";
+    const REPLY: &str = "new-reply";
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let (old_requested, observed) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let fixture = tokio::spawn(async move {
+        let post = |id, room, root, time| {
+            json!({"id": id, "channel_id": room, "root_id": root,
+                   "user_id": USER, "message": id, "create_at": time})
+        };
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
+        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+
+        let (mut old_conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut old_conn)
+                .await
+                .0
+                .starts_with("GET /api/v4/channels/test-room/posts?")
+        );
+        old_requested.send(()).unwrap();
+
+        for _ in 0..3 {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, _) = request(&mut conn).await;
+            let root = post(ROOT, NEW_ROOM, "", 1);
+            let reply = if line.starts_with("GET /api/v4/channels/new-room/posts?") {
+                json!({"order": [ROOT], "posts": {(ROOT): root}})
+            } else {
+                assert!(line.starts_with("GET /api/v4/posts/new-root/thread "));
+                json!({"order": [ROOT, REPLY], "posts": {
+                    (ROOT): root, (REPLY): post(REPLY, NEW_ROOM, ROOT, 2)
+                }})
+            };
+            json_reply(conn, reply).await;
+        }
+        held.await.unwrap();
+        json_reply(
+            old_conn,
+            json!({"order": [OLD_POST], "posts": {
+                (OLD_POST): post(OLD_POST, ROOM, "", 3)
+            }}),
+        )
+        .await;
+
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, body) = request(&mut conn).await;
+        assert!(line.starts_with("POST /api/v4/channels/members/me/view "));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["channel_id"],
+            NEW_ROOM
+        );
+        json_reply(conn, json!({"status": "OK"})).await;
+    });
+
+    let mut controller = Controller {
+        client: Some(Client::resume(&address, "fixture-token").await.unwrap()),
+        ..Controller::default()
+    };
+    controller.workspace.install_rooms(
+        [ROOM, NEW_ROOM]
+            .into_iter()
+            .map(|id| Room {
+                id: id.into(),
+                name: id.into(),
+                team_id: "team".into(),
+                detail: String::new(),
+                direct: false,
+                unread: 1,
+            })
+            .collect(),
+    );
+    controller.workspace.select_room(None);
+    controller.navigation.store(1, Ordering::Release);
+    controller.command(Command::SelectRoom(0, 1, ROOM.into()));
+    timeout(WAIT, observed).await.unwrap().unwrap();
+    // Keep the completed-response lane testable independently of request
+    // cancellation. The real refresh keeps its original routing metadata.
+    let _old_request = controller.view_job.take().unwrap();
+    let old_destination = controller.workspace.selection.destination(false).unwrap();
+    let old_draft = Draft {
+        text: "old channel draft".into(),
+        edit: 1,
+    };
+    controller
+        .workspace
+        .drafts
+        .edit(&old_destination, old_draft.clone());
+
+    controller.navigation.store(2, Ordering::Release);
+    controller.command(Command::SelectRoom(0, 2, NEW_ROOM.into()));
+    finish(&mut controller).await;
+    controller.navigation.store(3, Ordering::Release);
+    controller.command(Command::OpenThread(0, 3, NEW_ROOM.into(), ROOT.into()));
+    finish(&mut controller).await;
+
+    let selection = controller.workspace.selection.clone();
+    assert_eq!(selection.room.as_deref(), Some(NEW_ROOM));
+    assert_eq!(selection.root.as_deref(), Some(ROOT));
+    let channel_draft = Draft {
+        text: "new channel draft".into(),
+        edit: 2,
+    };
+    let thread_draft = Draft {
+        text: "new thread draft".into(),
+        edit: 3,
+    };
+    controller.workspace.drafts.edit(
+        &selection.destination(false).unwrap(),
+        channel_draft.clone(),
+    );
+    controller
+        .workspace
+        .drafts
+        .edit(&selection.destination(true).unwrap(), thread_draft.clone());
+    let before = controller.snapshot();
+    assert_eq!(before.draft, channel_draft);
+    assert_eq!(before.reply_draft, thread_draft);
+    assert_eq!(
+        before
+            .posts
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        [ROOT]
+    );
+    assert_eq!(
+        before
+            .replies
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        [REPLY]
+    );
+
+    release.send(()).unwrap();
+    let late = timeout(WAIT, controller.jobs.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&late, Job::View { selection, posts: Ok((posts, _)), .. }
+        if selection.room.as_deref() == Some(ROOM) && posts.len() == 1 && posts[0].id == OLD_POST)
+    );
+    controller.complete(late);
+
+    let after = controller.snapshot();
+    assert_eq!(after.selection, selection);
+    assert_eq!(after.posts, before.posts);
+    assert_eq!(after.replies, before.replies);
+    assert_eq!(after.draft, channel_draft);
+    assert_eq!(after.reply_draft, thread_draft);
+    assert_eq!(
+        controller.workspace.drafts.entries.get(&old_destination),
+        Some(&old_draft)
+    );
+    assert!(controller.mark_read.is_none());
+    assert!(controller.receipt_job.is_none());
+
+    let now = Instant::now();
+    *controller.visibility.lock().unwrap() = Some(VisibleRoom {
+        epoch: 0,
+        intent: 3,
+        selection,
+        latest_post: ROOT.into(),
+        since: now - READ_DWELL,
+        sampled: now,
+    });
+    controller.maybe_mark_read(now);
+    finish(&mut controller).await;
+    assert_eq!(controller.mark_read, Some((NEW_ROOM.into(), ROOT.into())));
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or_draft_loss() {
     timeout(WAIT * 2, async {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
