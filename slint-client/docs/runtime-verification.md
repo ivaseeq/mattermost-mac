@@ -1023,3 +1023,33 @@ remained at one. A fresh code entered in the same challenge opened Town Square
 and showed Connected. The session count rose to two and included the original
 observer ID. This was a session-only login with isolated app data. The test
 process, profile, fixture credentials and server resources were removed.
+
+
+## Apple Silicon message search and exact thread navigation
+
+On 12 December 2026, the macOS 27.0.1 arm64 native test passed using
+Postroom `456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The ad hoc signed ZIP passed signature verification. The re-signed test
+executable used unique app data, bundle and credential namespaces and had
+SHA-256 `6beb75e086dba073a0a174e5f1aebccf6a7a510da6c5eda714b360eaf4d05af5`.
+A temporary Swift AX driver adapted the
+[existing native driver](../e2e/macos.swift). The test used a fresh loopback-only
+stock Team Edition 12.0.1 build 39742891057 and two ordinary synthetic members.
+
+With one channel open, a peer posted the target reply and a decoy in a
+thread in another channel. The driver searched by message text, checked the
+matching result, and invoked its Open original action. The native thread
+opened in the correct channel with the original root, exact hit and distinct
+reply visible. Earlier in the same run the synthetic different-origin
+`other-workspace.invalid` URL was rejected inline. The original conversation
+remained visible and Postroom remained foreground. The
+[origin check](../crates/mm-client/src/reactions.rs)
+rejects the other origin during parsing. The driver did not instrument
+background browser processes.
+
+The native sign-out returned to the login screen. The test process exited
+and its app data, credentials file, temporary app and server resources
+were removed. This covers the tested ZIP's macOS search and cross-channel
+navigation and the different-origin rejection. It does not establish the
+non-root install-prefix, revoked-membership or Inbox cases.

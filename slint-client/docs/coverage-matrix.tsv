@@ -89,13 +89,13 @@ F06.private-preview	Share a link to a protected message	A nonmember cannot see q
 F06.pin	Pin or unpin a shared message	The peer sees both mutations and an unauthorized actor is denied.	reference,swift	present:post-mutations-app	present:post-mutations-app	observed:post-mutations-contract	open	open
 F06.save	Save or unsave privately	Only the acting account's saved list changes.	reference	present:actions	present:actions	observed:server	open	open
 F06.follow	Follow or unfollow a thread	Reflect account-specific state and inbox visibility; check roots without replies.	reference	partial:actions	partial:actions	partial:threads	partial:threads	open
-F07.message-search	Search for a message	Return authorized results with channel and context, including replies.	reference	present:actions	present:actions	observed:server	open	open
+F07.message-search	Search for a message	Return authorized results with channel and context, including replies.	reference	present:actions	present:actions	observed:server	observed:search-navigation-macos	open
 F07.file-search	Search by filename	Switch between Messages and Files and open the result's authorized context.	reference	open	open	open	open	open
 F07.people-search	Find a person by name	Disambiguate matches and respect guest visibility.	reference	partial:directory-app	partial:directory-app	partial:directory-contract	open	open
 F07.channel-search	Find a channel by name	Apply access visibility and show team when results overlap.	reference	partial:directory-app	partial:directory-focus	partial:directory-contract	open	open
 F07.filters	Apply team, channel, author or date filters	Combine controls and server operators, respecting local date/time boundaries.	reference,legacy	open	open	open	open	open
 F07.result-pages	Load older results and retry a page	Deduplicate result IDs, preserve order and tolerate indexing delay.	reference,legacy	open	open	open	open	open
-F07.open-original	Open and highlight the exact original	An old reply loads the root and exact reply; denied results keep the current route.	reference	present:actions	present:actions	observed:server	partial:mentions	open
+F07.open-original	Open and highlight the exact original	An old reply loads the root and exact reply; denied results keep the current route.	reference	present:actions	present:actions	observed:server	partial:search-navigation-macos	open
 F07.return-results	Return to query and result position	Preserve query, filters, active tab and scroll through a jump.	reference	open	open	open	open	open
 F07.saved	Open a privately saved item	Access old permitted posts and drop results after private access loss.	reference	present:actions	present:actions	observed:server	open	open
 F07.pins	Open a shared channel pin	Show the current shared list and jump to the original with context.	reference,swift	present:post-access-app	present:post-access-app	observed:post-mutations-contract	open	partial:interim-review
@@ -167,7 +167,7 @@ D01.switch	Switch accounts and servers	Use identical channel names and route new
 D01.restore	Restore workspace and view after restart	Recover active route, anchor, drafts and per-server settings.	reference	open	open	open	open	open
 D01.workspace-badges	Read per-workspace attention and logout state	Switch between servers without merging badges, mutes or sign-in state.	reference	open	open	open	open	open
 D01.permissions	Keep workspace policies isolated	File, credential and media permission from one server confer no access on another.	reference	open	open	open	open	open
-D02.paste-link	Open a pasted channel or post link	Resolve a permitted exact post under the right origin, port and prefix.	reference	partial:links	partial:links	observed:ready	open	open
+D02.paste-link	Open a pasted channel or post link	Resolve a permitted exact post under the right origin, port and prefix.	reference	partial:links	partial:links	observed:ready	partial:search-navigation-macos	open
 D02.cold-link	Open a Mattermost link with Postroom closed	Sign in if necessary and route before any receipt without taking official Desktop registration.	reference	open	open	open	open	open
 D02.running-link	Open a link into a running instance	Route a second launch to the correct account and preserve unrelated drafts.	reference	open	open	open	open	open
 D02.cross-server	Open a link owned by another workspace	Select configured identity or clearly prompt for explicit setup or sign-in.	reference	open	open	open	open	open
