@@ -66,7 +66,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `history` · Earlier marker position observation on an Apple Silicon package. Older-page failure and late-result replay need another packaged run. [Source](runtime-verification.md#long-mixed-height-timeline-and-stable-reading-anchor)
 - `paging` · Verified package build and server paging; packaged Retry and continued interaction were blocked. [Source](runtime-verification.md#load-earlier-channel-history)
 - `ready` · Integrated source tests, select live API cases and artifact verification. The exact package lacks full interactive macOS acceptance. [Source](runtime-verification.md#latest-integrated-readiness)
-- `sso` · Stock Mattermost with a synthetic OAuth provider, covering server handoff traffic only. [Source](runtime-verification.md#desktop-sso-server-handoff-additive-preflight)
+- `sso` · Stock 12.0.1 desktop handoff and public PKCE with simulated consent, shared OAuth grant and mm-client REST/WebSocket. Native return remains open. [Source](runtime-verification.md#public-client-consent-and-session-reuse)
 - `x11-files` · Packaged X11 GTK portal selection, cancellation, transfer and byte consistency with two accounts. [Source](runtime-verification.md#linux-x11-attachment-dialogs)
 - `appearance` · System appearance and compact or wide Slint styling. Explicit selection and persistence remain open. [Source](ux-decisions.md#keep-both-editors-readable-across-appearances)
 - `a11y` · X11 packaged AT-SPI focus walk of Search and Threads at two window sizes. Spoken AT and other platforms are open. [Source](runtime-verification.md#packaged-linux-keyboard-and-accessibility)

@@ -623,6 +623,60 @@ upstream redirect policy or a separately approved and verified callback
 design for the target deployment.
 
 
+### Public client consent and session reuse
+
+On 12 December 2026 both [SSO probes](../e2e/README.md#desktop-sso-server-preflight-no-os-handler)
+passed at `ed782b24d874bffd60a2014bff1537e7a3836460`. Each ran with its own
+[stock Team Edition 12.0.1 instance](../e2e/sso/compose.yaml) and synthetic
+GitLab-shaped provider on loopback. The source comparison used
+[v12.0.1](https://github.com/mattermost/mattermost/tree/987e57120dca630dadbcd2638064ab66a02bb81e).
+Python 3.15.3 simulated browser requests. The optional [Rust probe](../crates/mm-client/examples/sso_fixture.rs)
+was built offline with Rust 1.99.1 on macOS 27.0.1 arm64, SHA-256
+`64edc142735c754e3aa4f52eb4141473c1d91574896f8b9141d671f885c79392`.
+This exercise covered server behavior and the Rust transport. Native browser
+interaction, packaged Postroom, external identity services and enterprise
+policies remain open. Both projects, containers, networks and volumes were removed.
+
+- **Desktop.** Wrong provider state and missing correlation cookie each returned
+  HTTP 400 without a desktop token. The correlated callback and exchange
+  succeeded as [above](#desktop-sso-server-handoff-additive-preflight), with 401
+  on reuse and after logout. [Web's scheme selection](https://github.com/mattermost/mattermost/blob/v12.0.1/webapp/channels/src/components/desktop_auth_token.tsx#L83-L90)
+  has no Postroom destination. No OS association was used.
+- **Public OAuth.** The synthetic first user was administrator. It registered
+  only the fixture's own public client, with trusted status and dynamic
+  registration both off. The first authorization returned HTML. The probe
+  simulated [Allow](https://github.com/mattermost/mattermost/blob/v12.0.1/webapp/channels/src/components/authorize/authorize.tsx#L61-L94)
+  via authenticated JSON. The Python receiver rejected incorrect or duplicate
+  state, wrong issuer and a simulated denial without state (400). Expired,
+  cancelled and replayed callbacks returned 410. The server rejected a second
+  loopback port, missing or plain PKCE, invalid or missing verifier, changed
+  exchange URI and reused code. A correct S256 exchange required no client
+  secret and returned a finite bearer without a refresh token.
+- **Session.** The bearer authenticated the expected user. The Rust probe
+  called `Client::resume`, read teams and received `LiveEvent::Connected`.
+  `logout_current_login` refused the non-password credential locally. The
+  fixture user's independent session list still showed one matching OAuth
+  session. A new state and verifier with `prompt=consent` produced an immediate
+  302, a new code and the **same** bearer and session ID. This matches the
+  [authorization preference](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/web/oauth.go#L205-L226)
+  and [grant reuse](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/oauth.go#L448-L481).
+  Revoking this grant on local sign-out could affect another instance.
+
+**Decision.** Keep D02.sso-return and E06.oauth partial at the server level.
+[PKCE](https://docs.mattermost.com/developers/integrate/apps/authentication/oauth2)
+binds redemption to an attempt. It cannot prove which application started
+a new request with a public client ID. The server requires an exact port
+([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3)
+requires port flexibility), and silent reauthorization on a loopback address
+lacks the client identity assurance recommended by
+[RFC 8252 §8.6](https://www.rfc-editor.org/rfc/rfc8252.html#section-8.6).
+The successful response also omitted `iss`. A multi-server client needs
+[issuer identification or distinct redirect URIs](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.4.2).
+The next test needs an approved return that proves app ownership, such as
+a platform-verified HTTPS link dedicated to Postroom with a distinct path
+per issuer. Check it in a system browser alongside official Desktop before
+connecting it to the login UI. No fixed-port fallback or automatic registration.
+
 ### Current Linux x86-64 archive and X11 startup
 
 A clean export of `4fdb63b` was built with Rust 1.99.1

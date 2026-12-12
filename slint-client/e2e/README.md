@@ -437,11 +437,12 @@ slint-client/e2e/sso/run public
 
 This uses a fresh copy of the same server/provider fixture, not the corp
 workspace. The newly provisioned synthetic administrator pre-registers a
-public client via `POST /api/v4/oauth/apps` with the exact callback URI of an
-already bound loopback test listener. Dynamic client registration remains
-disabled. The Python browser stand-in authenticates via the synthetic
-provider. This mode does not register any OS protocol or use Postroom's
-native sign-in.
+public client without trusted status via `POST /api/v4/oauth/apps`. The only
+callback is the exact URI of the bound loopback listener. Dynamic registration
+stays disabled. A Python browser stand-in authenticates via the synthetic
+provider and checks that Mattermost first serves HTML. The test simulates
+Allow using the fixture user's session and the same JSON contract as Web.
+No OS protocol handler or native sign-in screen is involved.
 
 The verification also attempts a second, non-registered port, a missing
 challenge, and `plain` PKCE. The real server denies those attempts and rejects
@@ -451,6 +452,27 @@ expired receiver state and callback reuse. The authorization code succeeds
 once with S256, and its access token is verified against the expected
 synthetic user's `/users/me`. The expired receiver case does not simulate the
 server's authorization-code clock.
+
+For the pinned version, a second authorization with new state, new S256 proof
+and `prompt=consent` redirects immediately. The fixture checks for a fresh
+code and the same bearer and OAuth session ID. Treat a change as a reason to
+reassess the [native return contract](../docs/runtime-verification.md#public-client-consent-and-session-reuse).
+
+To include the Rust transport, build the fixture example with the local
+toolchain and supply its absolute path. Use a trusted local build only.
+The Python probe passes the synthetic grant through stdin with an empty child
+environment. The example constructs the loopback address from a port,
+resumes the expected identity, reads teams, waits for a live connection
+and checks that password-session logout is refused. The fixture independently
+checks that the same OAuth session survives.
+
+```sh
+(cd slint-client && cargo build --locked -j 1 -p mm-client --example sso_fixture)
+slint-client/e2e/sso/run public "$PWD/slint-client/target/debug/examples/sso_fixture"
+```
+
+If using a separate Cargo target, point the second command at its
+`debug/examples/sso_fixture` instead.
 
 ## Linux x86-64 packaged startup
 
