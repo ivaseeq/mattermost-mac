@@ -325,6 +325,117 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
     .unwrap();
 }
 
+#[tokio::test]
+async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
+    use std::fs;
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(request(&mut conn).await.0.starts_with("GET /api/v4/users/me "));
+        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, _) = request(&mut conn).await;
+        assert!(line.starts_with("GET /api/v4/channels/test-room/posts?per_page=60 "));
+        let post = json!({
+            "id": "accepted-reply", "channel_id": ROOM, "root_id": "healthy-thread",
+            "user_id": USER, "message": "accepted once", "create_at": 9,
+            "props": {"postroom_pending_id": "healthy-attempt"}
+        });
+        json_reply(
+            conn,
+            json!({"order": ["accepted-reply"], "posts": {"accepted-reply": post}}),
+        )
+        .await;
+        assert!(timeout(Duration::from_millis(150), server.accept()).await.is_err());
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut store = open();
+    let corrupt = PendingSend {
+        pending_id: "corrupt-attempt".into(),
+        channel_id: ROOM.into(),
+        root_id: Some("corrupt-thread".into()),
+        body: "private fixture text".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&corrupt).unwrap();
+    // The fixture has one account directory and one destination file so far.
+    let account = fs::read_dir(temp.path().join("drafts-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .find(|entry| entry.file_type().unwrap().is_dir())
+        .unwrap();
+    let corrupt_path = fs::read_dir(account.path())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .find(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .unwrap()
+        .path();
+    let mut corrupt_bytes = fs::read(&corrupt_path).unwrap();
+    corrupt_bytes.pop();
+    fs::write(&corrupt_path, &corrupt_bytes).unwrap();
+
+    let healthy = PendingSend {
+        pending_id: "healthy-attempt".into(),
+        root_id: Some("healthy-thread".into()),
+        body: "accepted once".into(),
+        ..corrupt.clone()
+    };
+    let root = healthy.root_id.as_deref();
+    let newer = "new unsent edit";
+    store.set_draft(ROOM, root, &healthy.body).unwrap();
+    store.record_send(&healthy).unwrap();
+    store.set_draft(ROOM, root, newer).unwrap();
+    drop(store);
+
+    assert!(matches!(
+        open().pending_sends(),
+        Err(local_state::Error::InvalidLocalRecord)
+    ));
+    let mut controller = Controller {
+        client: Some(timeout(WAIT, Client::resume(&addr, "synthetic-token")).await.unwrap().unwrap()),
+        store: Some(open()),
+        writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+        ..Controller::default()
+    };
+    controller.workspace.known_rooms.insert(ROOM.into());
+    controller.workspace.selection.room(Some(ROOM.into()));
+    controller.workspace.selection.thread(healthy.root_id.clone());
+    let key = controller.workspace.selection.destination(true).unwrap();
+    controller.restore_attempts();
+    controller.ensure_draft(&key);
+    let snapshot = controller.snapshot();
+    assert_eq!(
+        snapshot.thread_delivery.attempt.as_str(),
+        healthy.pending_id,
+        "a corrupt record must not hide the healthy attempt after restart"
+    );
+    assert!(snapshot.error.contains("A local draft or send record couldn’t be read."));
+    assert!(!snapshot.error.contains(&corrupt.body));
+    assert_eq!(controller.workspace.drafts.attempts.len(), 1);
+
+    controller.command(Command::CheckDelivery(
+        controller.epoch,
+        key,
+        healthy.pending_id.clone(),
+    ));
+    finish(&mut controller).await;
+    assert!(controller.snapshot().thread_delivery.attempt.is_empty());
+    assert!(open().pending_send(ROOM, root).unwrap().is_none());
+    assert_eq!(open().try_draft(ROOM, root).unwrap(), newer);
+    assert_eq!(controller.snapshot().reply_draft.text, newer);
+
+    controller.workspace.selection.thread(corrupt.root_id);
+    let key = controller.workspace.selection.destination(true).unwrap();
+    controller.send(key, Draft { text: "another send".into(), edit: 1 });
+    assert!(controller.jobs.is_empty());
+    assert_eq!(fs::read(corrupt_path).unwrap(), corrupt_bytes);
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
 #[test]
 fn delivery_recovery_uses_check_action_without_overwriting_draft() {
     use crate::Postroom;
