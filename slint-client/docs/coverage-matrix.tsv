@@ -1,7 +1,7 @@
 id	action	acceptance	references	implementation	ui	server	package	review
 F01.password	Sign in with a password	Authenticate through a non-root install path and distinguish wrong credentials from network failure.	reference	present:session	present:session	open	observed:mac	open
 F01.token	Sign in with a personal access token	Use a permitted test token and reject an expired or revoked token.	reference	present:session	present:session	observed:identity	observed:identity	open
-F01.mfa	Complete and retry a TOTP challenge	Reject bad code, retry or start over, then authenticate with a real enrolled test account.	reference,swift	present:totp-native	present:totp-native	observed:totp-enrolled	observed:totp-enrolled	open
+F01.mfa	Complete and retry a TOTP challenge	Reject bad code, retry or start over, then authenticate with a real enrolled test account.	reference,swift	present:totp-native	present:totp-native	observed:totp-apple-silicon	observed:totp-apple-silicon	open
 F01.resume	Restore a remembered session	Restart in the same identity with its OS-stored secret; show session-only behavior if the store is unavailable.	reference,swift	present:session	present:session	open	open	open
 F01.expire	Recover after session expiry	A 401 stops authenticated work, prompts once and preserves the affected account's unsent text.	reference,swift	partial:session	partial:session	open	open	open
 F01.reauth	Reauthenticate after a password change	Resume the original route and drafts only with the expected account.	reference	open	open	open	open	open

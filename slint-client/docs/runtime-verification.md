@@ -954,3 +954,18 @@ without MFA. Session comparisons used IDs without reading Keychain secrets.
   The test processes exited. The test item, profile, containers, network and
   database volume were removed. A pending system access dialog for the retired
   test item remained visible at cleanup. See the [acceptance plan](macos-session-acceptance.md).
+
+## Enrolled TOTP retry on Apple Silicon
+
+On 12 December 2026, Postroom `456258d646eb66b05913db6fb10bd83936def0de`
+ran on macOS 27.0.1 arm64 using an isolated re-signed copy of ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The loopback fixture was stock Mattermost Team Edition 12.0.1 build 39742891057.
+The server enrolled a synthetic user through its MFA API and confirmed
+`mfa_active`. The password opened the native verification field and focused it.
+An invalid code produced “Mattermost could not verify that code. Try a current
+code.” The now-empty field regained focus and the independent session list
+remained at one. A fresh code entered in the same challenge opened Town Square
+and showed Connected. The session count rose to two and included the original
+observer ID. This was a session-only login with isolated app data. The test
+process, profile, fixture credentials and server resources were removed.
