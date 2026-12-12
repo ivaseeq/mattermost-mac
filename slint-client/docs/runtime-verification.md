@@ -1221,3 +1221,34 @@ the private title and body were absent, and Postroom remained foreground.
 The reconnect itself was not repeated. Existing application behavior was
 confirmed without changing the executable sources. The copy, isolated profile,
 credentials file, fixture containers, database volume and network were removed.
+
+
+## Apple Silicon session revocation and two restored drafts
+
+On 12 December 2026, the macOS 27.0.1 arm64 run used Postroom
+`456258d646eb66b05913db6fb10bd83936def0de`, ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The isolated ad hoc test executable SHA-256 was
+`ead4c68ae5c11d0f37e66bb84dc151551fb3a2049f4d704d84b3f6b42de77dfd`.
+It ran with a private application home, unique bundle and credential
+namespaces, and session-only sign-in on stock loopback Mattermost Team
+Edition 12.0.1 build 39742891057. Two synthetic accounts participated.
+
+The temporary [native AX driver](../e2e/macos.swift) entered different
+drafts in the channel and a thread and waited for both records in the
+private profile. A pre-existing observer session of the same ordinary
+account listed its sessions before and after the native password login.
+It used Mattermost's [targeted revoke API](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/user.go#L2604-L2647)
+(`POST /api/v4/users/{user_id}/sessions/revoke` with the single new
+`session_id`). The session list returned to its original single ID.
+Postroom returned to the login screen on its own and displayed
+“Your session expired. Sign in again to continue your saved drafts.”
+
+After native password entry for the same user, the driver selected the
+original channel and thread. It read back the two exact texts in their
+respective editors. The observer and a fresh app session were present,
+the revoked session ID was absent, and neither draft was posted. This
+covers targeted loss of a server session in the running app and password
+re-entry on the tested ZIP. Saved-credential prompts and password changes
+were outside scope. The isolated app, profile, credentials file, containers,
+database volume and network were removed.
