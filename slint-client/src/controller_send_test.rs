@@ -647,20 +647,68 @@ async fn favorites_refresh_preserves_the_draft_and_discards_obsolete_scope() {
 async fn uploaded_attachment_survives_reopening_draft_storage() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/", server.local_addr().unwrap());
-    let fixture = tokio::spawn(async move {
-        let (mut conn, _) = server.accept().await.unwrap();
-        assert!(request(&mut conn).await.0.starts_with("GET /api/v4/users/me "));
-        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
-        let (mut conn, _) = server.accept().await.unwrap();
-        let (line, bytes) = request(&mut conn).await;
-        assert!(line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt "));
-        assert_eq!(bytes, "fixture bytes");
-        json_reply(conn, json!({"file_infos": [{"id": "fixturefile", "name": "fixture.txt"}]})).await;
-    });
+    let fixture =
+        tokio::spawn(async move {
+            let (mut conn, _) = server.accept().await.unwrap();
+            assert!(
+                request(&mut conn)
+                    .await
+                    .0
+                    .starts_with("GET /api/v4/users/me ")
+            );
+            json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, bytes) = request(&mut conn).await;
+            assert!(
+                line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt ")
+            );
+            assert_eq!(bytes, "fixture bytes");
+            json_reply(
+                conn,
+                json!({"file_infos": [{"id": "fixturefile", "name": "fixture.txt"}]}),
+            )
+            .await;
+            get_draft_fixture(
+                &server,
+                "/api/v4/users/me",
+                json!({"id": USER, "username": "fixture"}),
+            )
+            .await;
+
+            for _ in 0..2 {
+                get_draft_membership(&server).await;
+                get_draft_fixture(
+                    &server,
+                    "/api/v4/files/fixturefile/info",
+                    draft_fixture_info(),
+                )
+                .await;
+                get_draft_membership(&server).await;
+            }
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, body) = request(&mut conn).await;
+            assert_eq!(line, "POST /api/v4/posts HTTP/1.1");
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(payload["message"], "");
+            assert_eq!(payload["file_ids"], json!(["fixturefile"]));
+            assert_eq!(payload["channel_id"], ROOM);
+            json_reply(conn, json!({
+            "id": "sent", "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 9,
+            "props": payload["props"], "file_ids": ["fixturefile"]
+        })).await;
+            assert!(
+                timeout(Duration::from_millis(150), server.accept())
+                    .await
+                    .is_err()
+            );
+        });
 
     let temp = tempfile::tempdir().unwrap();
     let open = || LocalState::open_at(temp.path(), &address, USER).unwrap();
-    let key = Destination { room: ROOM.into(), root: None };
+    let key = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
     let make = |client| {
         let mut controller = Controller {
             client: Some(client),
@@ -683,13 +731,130 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     assert!(open().pending_sends().unwrap().is_empty());
     drop(before);
 
-    let mut after = make(client);
+    let mut after = make(Client::resume(&address, "synthetic-token").await.unwrap());
     after.restore_attempts();
     after.ensure_editors();
+    assert!(after.snapshot().draft_uploading);
+    after.send(key.clone(), Draft::default());
+    assert!(open().pending_sends().unwrap().is_empty());
+    finish(&mut after).await;
+    assert_eq!(after.snapshot().draft_files[0].name, "fixture.txt");
+    assert!(!after.snapshot().draft_uploading);
     assert_eq!(
-        after.snapshot().draft_files.first().map(|file| file.id.as_str()),
+        after
+            .snapshot()
+            .draft_files
+            .first()
+            .map(|file| file.id.as_str()),
         Some("fixturefile"),
         "an uploaded attachment should reopen without a send attempt"
     );
-    fixture.await.unwrap();
+    assert!(open().pending_sends().unwrap().is_empty());
+
+    after.send(key, Draft::default());
+    finish(&mut after).await;
+    assert_eq!(open().pending_sends().unwrap()[0].file_ids, ["fixturefile"]);
+    finish(&mut after).await;
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert!(open().draft_file_ids(ROOM, None).unwrap().is_empty());
+    assert!(after.snapshot().draft_files.is_empty());
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+fn draft_fixture_info() -> Value {
+    json!({
+        "id": "fixturefile", "name": "fixture.txt", "user_id": USER,
+        "channel_id": ROOM, "delete_at": 0
+    })
+}
+
+async fn get_draft_fixture(server: &TcpListener, path: &str, body: Value) {
+    let (mut conn, _) = server.accept().await.unwrap();
+    assert_eq!(request(&mut conn).await.0, format!("GET {path} HTTP/1.1"));
+    json_reply(conn, body).await;
+}
+
+async fn get_draft_membership(server: &TcpListener) {
+    get_draft_fixture(
+        server,
+        &format!("/api/v4/channels/{ROOM}/members/{USER}"),
+        json!({"user_id": USER, "channel_id": ROOM}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stale_draft_file_verification_cannot_restore_removed_or_revoked_reply() {
+    for revoke in [false, true] {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            get_draft_fixture(
+                &server,
+                "/api/v4/users/me",
+                json!({"id": USER, "username": "fixture"}),
+            )
+            .await;
+            get_draft_membership(&server).await;
+            get_draft_fixture(
+                &server,
+                "/api/v4/files/fixturefile/info",
+                draft_fixture_info(),
+            )
+            .await;
+            get_draft_fixture(
+                &server,
+                "/api/v4/posts/thread-root",
+                json!({
+                    "id": "thread-root", "channel_id": ROOM, "delete_at": 0
+                }),
+            )
+            .await;
+            get_draft_membership(&server).await;
+            assert!(
+                timeout(Duration::from_millis(150), server.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let open = || LocalState::open_at(temp.path(), &address, USER).unwrap();
+        let root = Some("thread-root");
+        open()
+            .set_draft_file_ids(ROOM, root, &[], &["fixturefile".into()])
+            .unwrap();
+        let mut controller = Controller {
+            client: Some(Client::resume(&address, "synthetic-token").await.unwrap()),
+            store: Some(open()),
+            writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+            ..Controller::default()
+        };
+        controller.workspace.known_rooms.insert(ROOM.into());
+        controller.workspace.selection.room(Some(ROOM.into()));
+        controller
+            .workspace
+            .selection
+            .thread(root.map(str::to_owned));
+        let key = controller.workspace.selection.destination(true).unwrap();
+        controller.ensure_editors();
+        assert!(controller.snapshot().draft_files.is_empty());
+        assert!(controller.snapshot().reply_uploading);
+        // The HTTP result has succeeded but has not reached the editor.
+        let job = timeout(WAIT, controller.jobs.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if revoke {
+            controller.live_event(Some(LiveEvent::MembershipChanged(Some(ROOM.into()))));
+        } else {
+            controller.remove_attachment(&key, "fixturefile");
+        }
+        controller.complete(job);
+        assert!(controller.snapshot().reply_files.is_empty());
+        let saved = open().draft_file_ids(ROOM, root).unwrap();
+        assert_eq!(saved.len(), usize::from(revoke));
+        assert!(open().pending_sends().unwrap().is_empty());
+        timeout(WAIT, fixture).await.unwrap().unwrap();
+    }
 }

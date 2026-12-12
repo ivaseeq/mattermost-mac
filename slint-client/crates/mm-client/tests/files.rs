@@ -404,3 +404,110 @@ async fn thumbnail_rejects_declared_and_streamed_oversize_and_redirected_origin(
         fixture.await.unwrap();
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn draft_file_verification_rejects_invalid_metadata_access_and_reply_target() {
+    use serde_json::json;
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+
+    let member = json!({"channel_id": "room", "user_id": "author"});
+    let upload = json!({
+        "id":"draftfile", "name":"fixture.txt", "channel_id":"room", "user_id":"author",
+        "delete_at":0
+    });
+    let room_member = "/api/v4/channels/room/members/author";
+    let file_info = "/api/v4/files/draftfile/info";
+    let reply = "/api/v4/posts/thread-root";
+    let success = |body: &serde_json::Value| ("200 OK", body.clone());
+    let denial = ("403 Forbidden", json!({}));
+    let missing = ("404 Not Found", json!({}));
+    let retry = ("503 Service Unavailable", json!({}));
+    let with_field = |key: &str, value| {
+        let mut data = upload.clone();
+        data[key] = value;
+        success(&data)
+    };
+    let mut cases = Vec::new();
+    for invalid_file in [
+        with_field("user_id", json!("wrong-account")),
+        with_field("channel_id", json!("wrong-channel")),
+        with_field("id", json!("wrong-id")),
+        with_field("delete_at", json!(42)),
+        with_field("post_id", json!("already-attached")),
+        denial.clone(),
+        missing,
+    ] {
+        cases.push((
+            None,
+            vec![
+                (room_member, success(&member)),
+                (file_info, invalid_file),
+                (room_member, success(&member)),
+            ],
+            Ok(vec![None]),
+        ));
+    }
+    cases.extend([
+        (
+            None,
+            vec![(room_member, denial.clone())],
+            Err(Error::Http(reqwest::StatusCode::FORBIDDEN)),
+        ),
+        (
+            None,
+            vec![
+                (room_member, success(&member)),
+                (file_info, success(&upload)),
+                (room_member, denial),
+            ],
+            Err(Error::Http(reqwest::StatusCode::FORBIDDEN)),
+        ),
+        (
+            None,
+            vec![(room_member, success(&member)), (file_info, retry)],
+            Err(Error::Http(reqwest::StatusCode::SERVICE_UNAVAILABLE)),
+        ),
+        (
+            Some("thread-root"),
+            vec![
+                (room_member, success(&member)),
+                (file_info, success(&upload)),
+                (
+                    reply,
+                    success(&json!({
+                        "id":"thread-root", "channel_id":"wrong-channel", "delete_at":0
+                    })),
+                ),
+            ],
+            Err(Error::InvalidResponse),
+        ),
+    ]);
+
+    for (root, responses, expected) in cases {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let fixture = tokio::spawn(async move {
+                sign_in_download_fixture(&listener).await;
+                for (path, (status, body)) in responses {
+                    let mut stream = accept_download(&listener, path).await;
+                    let body = body.to_string();
+                    stream.write_all(format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}",
+                        body.len()
+                    ).as_bytes()).await.unwrap();
+                }
+            });
+            let client = Client::resume(&address, "fixture-token").await.unwrap();
+            assert_eq!(
+                client.verify_draft_files("room", root, &["draftfile".into()]).await,
+                expected
+            );
+            fixture.await.unwrap();
+        }).await.unwrap();
+    }
+}

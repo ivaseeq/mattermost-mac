@@ -1,8 +1,10 @@
 pub(crate) mod channel_directory;
+mod draft_attachments;
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter};
 use chrono::{DateTime, Local};
+use draft_attachments::AttachmentCheck;
 use local_state::{
     ConfirmedSend, LocalState, PendingSend, forget_session, load_session, save_session,
 };
@@ -208,6 +210,7 @@ enum Job {
     Unread(u64, String, Result<()>),
     Original(u64, u64, u64, Result<Box<(Directory, OpenOriginal)>>),
     Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
+    DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
     Download(u64, u64, Selection, std::result::Result<(), FileError>),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
 }
@@ -334,6 +337,8 @@ struct Controller {
     intent: u64,
     visibility: Visibility,
     attachments: HashMap<Destination, Vec<FileInfo>>,
+    restored_files: HashMap<Destination, Option<draft_attachments::AttachmentVisit>>,
+    attachment_checks: HashSet<Destination>,
     uploads: HashSet<Destination>,
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
@@ -392,6 +397,8 @@ impl Default for Controller {
             intent: 0,
             visibility: Visibility::default(),
             attachments: HashMap::new(),
+            restored_files: HashMap::new(),
+            attachment_checks: HashSet::new(),
             uploads: HashSet::new(),
             view_generation: Arc::default(),
             view_ready: None,
@@ -471,6 +478,7 @@ pub(crate) async fn run(
         };
         if changed {
             controller.close_channel_panel_if_moved();
+            controller.restore_visible_attachments();
             let view = controller.snapshot();
             if last.as_ref() != Some(&view) {
                 publish(view.clone());
@@ -573,9 +581,7 @@ impl Controller {
                 self.upload(key, path)
             }
             Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
-                if let Some(files) = self.attachments.get_mut(&key) {
-                    files.retain(|file| file.id != id);
-                }
+                self.remove_attachment(&key, &id);
             }
             Command::Download(epoch, key, id, path) if self.current(epoch) => {
                 self.download(key, id, path)
@@ -604,6 +610,9 @@ impl Controller {
             Command::LoadOlder(epoch) if self.current(epoch) => self.load_older(),
             Command::Refresh(epoch) if self.current(epoch) => {
                 self.error.clear();
+                self.restored_files
+                    .values_mut()
+                    .for_each(|visit| *visit = None);
                 self.directory_dirty = true;
                 self.view_dirty = true;
                 self.tick();
@@ -661,6 +670,8 @@ impl Controller {
         self.view_generation.fetch_add(1, Ordering::AcqRel);
         self.view_ready = None;
         self.attachments.clear();
+        self.restored_files.clear();
+        self.attachment_checks.clear();
         self.uploads.clear();
         self.root_post = None;
         *self.slot.lock().unwrap() = None;
@@ -932,7 +943,7 @@ impl Controller {
                         if !self.denied.contains_key(&key.room)
                             && self.workspace.known_rooms.contains(&key.room) =>
                     {
-                        self.attachments.entry(key).or_default().push(file);
+                        self.save_uploaded_attachment(&key, file);
                     }
                     Ok(_) => {}
                     Err(error) if error.is_unauthorized() => self.expired(),
@@ -948,6 +959,9 @@ impl Controller {
                     }
                     Err(_) => {}
                 }
+            }
+            Job::DraftFiles(check, result) if self.current(check.epoch) => {
+                self.complete_attachment_check(check, result);
             }
             Job::Download(epoch, intent, selection, result) if self.current(epoch) => {
                 match result {
@@ -1493,6 +1507,7 @@ impl Controller {
             .rooms
             .retain(|candidate| candidate.id != room);
         self.attachments.retain(|key, _| key.room != room);
+        self.restored_files.retain(|key, _| key.room != room);
         if selected {
             self.active_context = None;
             self.workspace
@@ -1762,9 +1777,11 @@ impl Controller {
                 self.ensure_draft(&key);
             }
         }
+        self.restore_visible_attachments();
     }
 
     fn ensure_draft(&mut self, key: &Destination) {
+        self.load_draft_attachments(key);
         if self.workspace.drafts.entries.contains_key(key) {
             return;
         }
@@ -1839,18 +1856,6 @@ impl Controller {
                         room: send.channel_id,
                         root: send.root_id,
                     };
-                    self.attachments.insert(
-                        key.clone(),
-                        send.file_ids
-                            .into_iter()
-                            .map(|id| FileInfo {
-                                id,
-                                name: String::new(),
-                                size: None,
-                                mime_type: None,
-                            })
-                            .collect(),
-                    );
                     self.workspace.drafts.attempts.insert(
                         key,
                         Attempt {
@@ -1874,19 +1879,12 @@ impl Controller {
     }
 
     fn send(&mut self, key: Destination, draft: Draft) {
-        if self
-            .workspace
-            .selection
-            .destination(key.root.is_some())
-            .as_ref()
-            != Some(&key)
+        if !self.can_use_draft_attachments(&key)
             || self.uploads.contains(&key)
+            || self.attachment_checks.contains(&key)
         {
             return;
         }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
         self.edit(&key, draft);
         if self.workspace.drafts.attempts.contains_key(&key) {
             self.recover(key);
@@ -1895,16 +1893,21 @@ impl Controller {
         let Some(draft) = self.workspace.drafts.entries.get(&key).cloned() else {
             return;
         };
-        let file_ids: Vec<String> = self
-            .attachments
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .map(|file| file.id.clone())
-            .collect();
+        let file_ids = self.attachment_ids(&key);
         if draft.text.trim().is_empty() && file_ids.is_empty() {
             return;
         }
+        if self.restored_files.contains_key(&key) && !file_ids.is_empty() {
+            self.check_draft_attachments(key, Some(draft));
+            return;
+        }
+        self.dispatch_send(key, draft, file_ids);
+    }
+
+    fn dispatch_send(&mut self, key: Destination, draft: Draft, file_ids: Vec<String>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
         self.error.clear();
         self.delivery_errors.remove(&key);
         if !self.fence_drafts() {
@@ -1925,7 +1928,7 @@ impl Controller {
         if store
             .set_draft(&key.room, key.root.as_deref(), &draft.text)
             .is_err()
-            || store.record_send(&record).is_err()
+            || store.record_draft_send(&record).is_err()
         {
             self.error =
                 "Couldn’t save the send attempt. The message was kept in the editor.".into();
@@ -2004,7 +2007,19 @@ impl Controller {
                         if self.workspace.selection.room.as_ref() == Some(&key.room) {
                             self.view_dirty = true;
                         }
-                        self.delivery_errors.remove(&key);
+                        if completed
+                            .file_ids
+                            .iter()
+                            .any(|id| !post.files.iter().any(|file| &file.id == id))
+                        {
+                            self.delivery_errors.insert(
+                                key,
+                                "The message was sent, but the server omitted an attachment."
+                                    .into(),
+                            );
+                        } else {
+                            self.delivery_errors.remove(&key);
+                        }
                         return;
                     }
                     _ => {
@@ -2070,6 +2085,9 @@ impl Controller {
         });
         if removed {
             self.workspace.drafts.attempts.remove(key);
+            self.attachments.remove(key);
+            self.restored_files.remove(key);
+            self.load_draft_attachments(key);
         } else {
             self.error =
                 "Couldn’t remove the saved send attempt. The draft is still available.".into();
@@ -2078,12 +2096,9 @@ impl Controller {
     }
 
     fn upload(&mut self, key: Destination, path: PathBuf) {
-        if self
-            .workspace
-            .selection
-            .destination(key.root.is_some())
-            .as_ref()
-            != Some(&key)
+        if !self.load_draft_attachments(&key)
+            || !self.can_use_draft_attachments(&key)
+            || self.attachment_checks.contains(&key)
             || self
                 .attachments
                 .get(&key)
@@ -2209,13 +2224,13 @@ impl Controller {
         let files = |reply| {
             selection
                 .destination(reply)
-                .and_then(|key| self.attachments.get(&key).cloned())
+                .map(|key| self.visible_draft_files(&key))
                 .unwrap_or_default()
         };
         let uploading = |reply| {
-            selection
-                .destination(reply)
-                .is_some_and(|key| self.uploads.contains(&key))
+            selection.destination(reply).is_some_and(|key| {
+                self.uploads.contains(&key) || self.attachment_checks.contains(&key)
+            })
         };
         let messages: Vec<&str> = [false, true]
             .into_iter()

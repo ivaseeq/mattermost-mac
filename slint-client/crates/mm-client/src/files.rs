@@ -112,6 +112,96 @@ impl Client {
         Ok(info)
     }
 
+    /// Resolve local references to this account's unattached uploads. A file
+    /// owner can still read metadata after losing channel membership.
+    pub async fn verify_draft_files(
+        &self,
+        channel: &str,
+        root: Option<&str>,
+        ids: &[String],
+    ) -> Result<Vec<Option<FileInfo>>> {
+        if ids.is_empty() || ids.len() > MAX_POST_FILES || ids.iter().any(|id| !valid_file_id(id)) {
+            return Err(Error::InvalidInput("Invalid draft attachment identifiers."));
+        }
+        self.require_draft_file_membership(channel).await?;
+
+        #[derive(Deserialize)]
+        struct UploadInfo {
+            #[serde(flatten)]
+            file: FileInfo,
+            channel_id: String,
+            user_id: String,
+            delete_at: i64,
+            #[serde(default)]
+            post_id: String,
+        }
+        let mut files = Vec::with_capacity(ids.len());
+        for id in ids {
+            let info: Result<UploadInfo> = self.fresh_draft_get(&["files", id, "info"]).await;
+            files.push(match info {
+                Ok(info)
+                    if info.file.id == *id
+                        && info.channel_id == channel
+                        && info.user_id == self.me().id
+                        && info.delete_at == 0
+                        && info.post_id.is_empty() =>
+                {
+                    Some(info.file)
+                }
+                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => None,
+                Err(error) => return Err(error),
+                _ => None,
+            });
+        }
+
+        if let Some(root) = root {
+            #[derive(Deserialize)]
+            struct Root {
+                id: String,
+                channel_id: String,
+                #[serde(default)]
+                root_id: String,
+                delete_at: i64,
+            }
+            let post: Root = self.fresh_draft_get(&["posts", root]).await?;
+            if post.id != root
+                || post.channel_id != channel
+                || post.delete_at != 0
+                || !post.root_id.is_empty()
+            {
+                return Err(Error::InvalidResponse);
+            }
+        }
+        self.require_draft_file_membership(channel).await?;
+        Ok(files)
+    }
+
+    async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Member {
+            user_id: String,
+            channel_id: String,
+        }
+        let user = &self.me().id;
+        let member: Member = self
+            .fresh_draft_get(&["channels", channel, "members", user])
+            .await?;
+        if member.user_id != *user || member.channel_id != channel {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(())
+    }
+
+    async fn fresh_draft_get<T: serde::de::DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        body(checked(
+            self.request(Method::GET, path)?
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .send()
+                .await,
+        )?)
+        .await
+    }
+
     pub async fn upload_file(
         &self,
         channel: &str,

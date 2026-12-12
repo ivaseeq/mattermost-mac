@@ -58,6 +58,66 @@ impl LocalState {
         Ok(self.read_destination(&path)?.draft)
     }
 
+    pub fn draft_file_ids(&self, room: &str, root: Option<&str>) -> Result<Vec<String>> {
+        let path = self.path(room, root)?;
+        let _lock = self.lock_active()?;
+        self.read_draft_file_ids(&path)
+    }
+
+    /// Compare with the editor's previous IDs under the account lock. Other
+    /// processes sharing this profile may have changed the same draft.
+    pub fn set_draft_file_ids(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        previous: &[String],
+        ids: &[String],
+    ) -> Result<()> {
+        let path = self.path(room, root)?;
+        let _lock = self.lock_active()?;
+        if self.read_draft_file_ids(&path)? != previous || !valid_draft_file_ids(ids) {
+            return Err(Error::InvalidLocalRecord);
+        }
+        let mut state = self.read_destination(&path)?;
+        if let Some(attempt) = &mut state.pending {
+            // Persist the conservative acknowledgement rule before the edit.
+            attempt.preserve_draft = true;
+            self.write_destination(&path, &state)?;
+        }
+        self.write_draft_file_ids(&path, ids)
+    }
+
+    pub(crate) fn read_draft_file_ids(&self, draft: &Path) -> Result<Vec<String>> {
+        let path = attachment_path(draft)?;
+        let record = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        let ids: Vec<String> =
+            serde_json::from_slice(&record).map_err(|_| Error::InvalidLocalRecord)?;
+        if !valid_draft_file_ids(&ids) {
+            return Err(Error::InvalidLocalRecord);
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn write_draft_file_ids(&self, draft: &Path, ids: &[String]) -> Result<()> {
+        let path = attachment_path(draft)?;
+        if ids.is_empty() {
+            return match fs::remove_file(path) {
+                Ok(()) => sync_directory(&self.directory),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            };
+        }
+        let mut pending = NamedTempFile::new_in(&self.directory)?;
+        let record = serde_json::to_vec(ids).map_err(|_| Error::InvalidLocalRecord)?;
+        pending.write_all(&record)?;
+        persist_file(pending, &path)?;
+        sync_directory(&self.directory)
+    }
+
     /// Replace only the editable draft. An attempted send keeps its original
     /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
@@ -242,6 +302,25 @@ fn sync_directory(_directory: &Path) -> Result<()> {
 // The invalid UTF-8 leading byte cannot collide with previous plain-text drafts.
 const OUTBOX_HEADER: &[u8] = b"\xffPostroom-outbox-v1\n";
 
+// A separate private record preserves text and outbox readability on rollback.
+fn attachment_path(draft: &Path) -> Result<PathBuf> {
+    let key = draft
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::InvalidLocalRecord)?;
+    Ok(draft.with_file_name(format!(".attachments-v1-{key}")))
+}
+
+pub(crate) fn valid_draft_file_ids(ids: &[String]) -> bool {
+    ids.len() <= 5
+        && ids.iter().enumerate().all(|(index, id)| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && !ids[..index].contains(id)
+        })
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct DestinationState {
     pub(crate) draft: String,
@@ -419,5 +498,89 @@ mod tests {
         ] {
             assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    use crate::{ConfirmedSend, PendingSend};
+
+    #[test]
+    fn attachment_refs_survive_reopen_only_in_the_original_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = "https://fixture.example";
+        let open = |server, user| LocalState::open_at(temp.path(), server, user).unwrap();
+        let mut state = open(server, "author");
+        state
+            .set_draft("room", Some("root"), "existing draft")
+            .unwrap();
+        state
+            .set_draft_file_ids("room", Some("root"), &[], &["fixturefile".into()])
+            .unwrap();
+        drop(state);
+
+        let mut state = open(server, "author");
+        assert_eq!(
+            state.try_draft("room", Some("root")).unwrap(),
+            "existing draft"
+        );
+        let refs = state.draft_file_ids("room", Some("root")).unwrap();
+        assert_eq!(refs, ["fixturefile"]);
+        for (room, root) in [
+            ("room", None),
+            ("other-room", Some("root")),
+            ("room", Some("other-root")),
+        ] {
+            assert!(state.draft_file_ids(room, root).unwrap().is_empty());
+        }
+        for another in [
+            open(server, "other-author"),
+            open("https://other.example", "author"),
+        ] {
+            assert!(
+                another
+                    .draft_file_ids("room", Some("root"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
+        let make_send = |file_ids| PendingSend {
+            pending_id: "pending".into(),
+            channel_id: "room".into(),
+            root_id: Some("root".into()),
+            body: "existing draft".into(),
+            file_ids,
+        };
+        assert!(state.record_draft_send(&make_send(vec![])).is_err());
+        state.record_draft_send(&make_send(refs.clone())).unwrap();
+        // A newer attachment edit preserves the text and leaves the attempt intact.
+        state
+            .set_draft_file_ids("room", Some("root"), &refs, &["newfile".into()])
+            .unwrap();
+        let mut state = open(server, "author");
+        assert_eq!(state.pending_sends().unwrap()[0].file_ids, refs);
+        let complete = state
+            .confirm_send(ConfirmedSend {
+                server,
+                user_id: "author",
+                channel_id: "room",
+                root_id: Some("root"),
+                pending_id: "pending",
+            })
+            .unwrap()
+            .unwrap();
+        assert!(!complete.draft_cleared);
+        let state = open(server, "author");
+        assert_eq!(
+            state.try_draft("room", Some("root")).unwrap(),
+            "existing draft"
+        );
+        assert_eq!(
+            state.draft_file_ids("room", Some("root")).unwrap(),
+            ["newfile"]
+        );
+        assert!(state.pending_sends().unwrap().is_empty());
     }
 }

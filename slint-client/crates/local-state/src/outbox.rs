@@ -1,4 +1,4 @@
-use crate::{Error, LocalState, Result};
+use crate::{Error, LocalState, Result, drafts::valid_draft_file_ids};
 use serde::{Deserialize, Serialize};
 use std::{fmt, fs};
 
@@ -63,6 +63,8 @@ impl fmt::Debug for CompletedSend {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct RecordedSend {
     pub(crate) send: PendingSend,
+    #[serde(default)]
+    draft_files_bound: bool,
     // Sticky until the attempt is removed. Changing the draft back to the
     // submitted text after an edit still makes it a newer draft.
     pub(crate) preserve_draft: bool,
@@ -72,6 +74,15 @@ impl LocalState {
     /// Durably reserve this destination before the only POST for this attempt.
     /// An existing attempt always requires reconciliation or explicit discard.
     pub fn record_send(&mut self, send: &PendingSend) -> Result<()> {
+        self.reserve_send(send, false)
+    }
+
+    /// Bind a new editor send to the current durable attachment selection.
+    pub fn record_draft_send(&mut self, send: &PendingSend) -> Result<()> {
+        self.reserve_send(send, true)
+    }
+
+    fn reserve_send(&mut self, send: &PendingSend, check_draft_files: bool) -> Result<()> {
         if !send.valid() {
             return Err(Error::InvalidPendingSend);
         }
@@ -81,8 +92,12 @@ impl LocalState {
         if state.pending.is_some() {
             return Err(Error::PendingSendExists);
         }
+        if check_draft_files && self.read_draft_file_ids(&path)? != send.file_ids {
+            return Err(Error::InvalidLocalRecord);
+        }
         state.pending = Some(RecordedSend {
             send: send.clone(),
+            draft_files_bound: check_draft_files,
             preserve_draft: state.draft != send.body,
         });
         self.write_destination(&path, &state)
@@ -168,6 +183,16 @@ impl LocalState {
         if draft_cleared {
             state.draft.clear();
         }
+        if !attempt.send.file_ids.is_empty() {
+            let mut ids = self.read_draft_file_ids(&path)?;
+            let previous_count = ids.len();
+            ids.retain(|id| !attempt.send.file_ids.contains(id));
+            if ids.len() != previous_count {
+                // If interrupted here, the pending record still supports GET
+                // reconciliation. It can never authorize another POST.
+                self.write_draft_file_ids(&path, &ids)?;
+            }
+        }
         self.write_destination(&path, &state)?;
         Ok(Some(CompletedSend {
             draft_cleared,
@@ -186,14 +211,22 @@ impl LocalState {
         let path = self.path(channel_id, root_id)?;
         let _lock = self.lock_active()?;
         let mut state = self.read_destination(&path)?;
-        if state
+        let Some(attempt) = state
             .pending
-            .as_ref()
-            .is_none_or(|attempt| attempt.send.pending_id != pending_id)
-        {
+            .take()
+            .filter(|attempt| attempt.send.pending_id == pending_id)
+        else {
             return Ok(false);
+        };
+        if !attempt.draft_files_bound
+            && !attempt.send.file_ids.is_empty()
+            && valid_draft_file_ids(&attempt.send.file_ids)
+            && self.read_draft_file_ids(&path)?.is_empty()
+        {
+            // Older clients only stored these IDs in the outbox. After
+            // discard they must still pass the draft verification path.
+            self.write_draft_file_ids(&path, &attempt.send.file_ids)?;
         }
-        state.pending = None;
         self.write_destination(&path, &state)?;
         Ok(true)
     }
