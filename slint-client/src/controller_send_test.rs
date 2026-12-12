@@ -384,7 +384,7 @@ async fn delayed_history_from_an_old_account_cannot_replace_the_current_account(
     let (old_requested, observed) = oneshot::channel();
     let (release, held) = oneshot::channel();
     let fixture = tokio::spawn(async move {
-        let page = |user, post, reply, thread| {
+        let page = |user: &str, post: &str, reply: &str, thread: bool| {
             let row = |id, root, time| {
                 json!({"id": id, "channel_id": ROOM, "root_id": root,
                        "user_id": user, "message": id, "create_at": time})
