@@ -1442,3 +1442,34 @@ the mixed-workload misses, assign a root cause to them or measure the
 performance of an uninstrumented session. The test app closed and its
 isolated profile, relay and fixture were removed. Raw receipts and window
 captures were preserved locally.
+
+
+### Exact draft in the native channel editor after outbox relaunch
+
+On 12 December 2026 (Moscow), two launches on macOS 27.0.1 arm64 used
+the saved Postroom `456258d646eb66b05913db6fb10bd83936def0de` ZIP
+(SHA-256 `77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`).
+The re-signed isolated executable SHA-256 was
+`10ce5fab6b144b7cb5909ca8cd10151e1a76d5737d439c9544b33b6e5fb5363f`.
+The app used a private profile, session-only password login and stock
+loopback Mattermost Team Edition 12.0.1 build 39742891057. Both
+launches shared the same loopback relay origin and test profile.
+
+On the first launch the relay suppressed the accepted HTTP 201. Native
+Check delivery appeared. The peer read one committed post. The author
+entered a different text in the channel editor and the driver verified
+that the persisted record held both the old send and the new draft.
+The test copy exited before any delivery check (one message POST and
+zero recovery GETs).
+
+On the second launch the driver confirmed a new process, signed into
+the same synthetic account and re-opened the original channel. AX
+read the exact newer draft from the native editor and located the
+old sent text in the timeline. The ordinary Send control returned
+after the automatic recovery. The relay observed one message POST
+and one recovery history GET across both launches. An independent
+peer read found exactly one match at the original post ID and no
+post with the newer draft text. This supplies the editor readback
+missing from the [preceding relaunch run](#apple-silicon-pending-send-recovery-after-relaunch).
+The isolated app, relay, profile, credentials file, and server
+resources were removed. The original ZIP was preserved.

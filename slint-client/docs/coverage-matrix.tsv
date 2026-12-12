@@ -33,7 +33,7 @@ F03.draft-sync	Sync drafts with another client	Converge across native and Web, i
 F03.draft-conflict	Resolve concurrent draft edits	Preserve the unsent local edit while presenting the newer server copy separately.	reference,legacy	open	open	open	open	open
 F03.draft-delete	Remove a confirmed synced draft	A confirmed send removes only that version and does not resurrect it on Web.	reference	open	open	open	open	open
 F03.delivery-state	Inspect sending and delivery errors	Differentiate pending, failed and uncertain delivery while keeping the original destination.	reference	present:send	present:send	open	open	open
-F03.outbox	Recover an uncertain send after restart	Cut the response after commit, replay by readback, keep newer edits and avoid duplicate send.	reference,swift	present:outbox-recovery	present:send	partial:ready	partial:outbox-relaunch-macos	open
+F03.outbox	Recover an uncertain send after restart	Cut the response after commit, replay by readback, keep newer edits and avoid duplicate send.	reference,swift	present:outbox-recovery	present:send	partial:ready	observed:outbox-relaunch-macos	open
 F03.retry	Recover from an outage before delivery	Retry or explicitly discard safely after checking original delivery; never lose the unsent edit.	reference	partial:send	partial:send	partial:ready	open	open
 F03.enter	Configure Return and line breaks	Apply the setting to both editors and check composition and multiline selection.	reference	open	open	open	open	open
 F03.switch-editor	Switch focus between channel and thread editors	Keep text and thread identity when moving focus in either direction.	reference,legacy	open	open	na:local keyboard behavior	open	open
