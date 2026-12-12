@@ -1121,3 +1121,40 @@ The profile, patched copy, relay, containers, database volume and network
 were removed. This run confirms same-session recovery through the native
 control. Recovery after app restart remains covered separately by the
 [controller test evidence](#accepted-send-lost-response).
+
+
+## Apple Silicon pending send recovery after relaunch
+
+On 12 December 2026, macOS 27.0.1 arm64 ran Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The isolated re-signed executable SHA-256 was
+`752bf80dab5f9e2cc9f9810f51a4f8d2a8232f215ea3661229f6bc53b0721f5a`.
+The test used a private application home, unique credential namespace,
+session-only password sign-in, and stock loopback Mattermost Team Edition
+12.0.1 build 39742891057 with two synthetic members.
+
+The app sent one message. A local relay received HTTP 201 from Mattermost
+and closed the client connection without forwarding the response. The
+native Check delivery button appeared. The driver entered a newer draft.
+Its pre-quit assertion attempted to decode the pending record as plain
+UTF-8, although the record has a binary header. The assertion timed out
+and normal driver cleanup terminated the test process. A byte check
+confirmed the newer draft was present. The peer's independent read recorded
+the one posted ID. The relay had registered one POST and zero recovery GETs.
+
+The relay resumed at the same origin with the existing counts. The app
+relaunched once using the same profile and signed in to the same synthetic
+account. It issued one recovery GET before any Check delivery action,
+which matches `restore_attempts()` followed by `reconcile()` after sign-in
+in the [controller](../src/controller.rs). The driver timed out waiting for
+the manual button. Independent readback confirmed the same single server ID,
+one total POST and one recovery GET. The destination record contained exactly
+the newer draft bytes, with the pending send removed. The run did not
+independently observe the draft in the editor after relaunch because the
+driver waited for the manual button first. Same-session manual Check delivery
+is covered by the preceding run. A native manual check after relaunch would
+require holding back the receipt during the automatic recovery.
+
+The test app, profile, relay, temporary files, containers, database volume and
+network were removed. No personal credential was used.
