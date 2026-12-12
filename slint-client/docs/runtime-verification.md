@@ -1280,3 +1280,51 @@ and was not a latency benchmark.
 
 The app copy, profile, scratch driver and fixture resources were removed.
 VoiceOver, IME, paging and Mark read activation were outside this run.
+
+
+## Apple Silicon active responsiveness pilot
+
+On 12 December 2026, one isolated launch of Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` ran on a Mac17,3 with 16 GiB,
+AC power, and macOS 27.0.1 (26A434). The original Apple Silicon ZIP
+SHA-256 was `77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`
+and the re-signed test executable SHA-256 was
+`7dc6d95ff75d7ffaff83b3f4e436c2832dcf78ac62b2e01dc67ed5c83a2832e1`.
+The test used stock loopback Mattermost Team Edition 12.0.1 build
+39742891057 with synthetic accounts.
+
+The [pilot schedule](../benchmarks/macos-active-pilot.md) ran 16 complete
+20-second cycles instead of the planned 18 to cap the entire window slot
+at six minutes, including sign-in and warmup. Active workload lasted
+320 s. The time from launch request to last recorded observation was
+340.512 s. The test copy exited before independent server readback. The
+driver prepared the open-thread action through Followed Threads as the
+root scrolled out of the channel, and used the previous reply as a witness.
+It completed 32 channel switches, 16 thread opens and 16 closes.
+
+| Measurement | Samples | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| App tree physical footprint | 161 | 178.064 MiB | 179.314 MiB | 179.517 MiB |
+| App root RSS | 33 | 130,848 KiB | 139,776 KiB | 139,840 KiB |
+| Channel A, action to AX observation | 16 | 95.746 ms | 104.530 ms | 104.530 ms |
+| Channel B, action to AX observation | 16 | 161.856 ms | 173.340 ms | 173.340 ms |
+| Thread open, action to AX observation | 16 | 133.857 ms | 167.349 ms | 167.349 ms |
+| Thread close, action to AX observation | 16 | 17.018 ms | 19.001 ms | 19.001 ms |
+
+Mean app tree CPU was 33.454% of one core across 160 attributable
+intervals and one observed process. The driver and server were outside
+the sampled tree. AX calls can induce work in the app. Navigation times
+are upper observation bounds from one launch, with zero action timeouts.
+The bounds include AX polling and do not measure pixel presentation.
+
+The peer made 160 sends with no HTTP errors and no skipped sends. A
+separate server readback found 160 expected distinct IDs, including 64
+thread replies, with no missing or duplicate markers. The AX observer
+saw 63 markers within 1.5 s of dispatch. It timed out for 32/32 posts
+in A, 49/64 in B, and 16/64 thread replies. For observed posts only,
+p95 from server acknowledgement to AX visibility was 1,086.981 ms
+in B (15 posts) and 1,076.117 ms in the thread (48 replies). The
+timeouts restrict visibility conclusions and are separate from server
+delivery. The run had no matched Desktop arm or long soak. Raw event
+and resource traces, the summary and independent receipts were preserved
+locally. The isolated copy, profile and fixture were removed.
