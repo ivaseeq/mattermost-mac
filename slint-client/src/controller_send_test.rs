@@ -369,6 +369,210 @@ async fn delayed_channel_response_keeps_selected_timeline_editors_and_receipt() 
 }
 
 #[tokio::test]
+async fn delayed_history_from_an_old_account_cannot_replace_the_current_account() {
+    use tokio::sync::oneshot;
+
+    const NEXT_USER: &str = "other-isolated-user";
+    const ROOT: &str = "shared-root";
+    const OLD_POST: &str = "old-account-post";
+    const OLD_REPLY: &str = "old-account-reply";
+    const NEXT_POST: &str = "current-account-post";
+    const NEXT_REPLY: &str = "current-account-reply";
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let (old_requested, observed) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let fixture = tokio::spawn(async move {
+        let page = |user, post, reply, thread| {
+            let row = |id, root, time| {
+                json!({"id": id, "channel_id": ROOM, "root_id": root,
+                       "user_id": user, "message": id, "create_at": time})
+            };
+            let (id, root) = if thread { (reply, ROOT) } else { (post, "") };
+            json!({"order": [ROOT, id], "posts": {(ROOT): row(ROOT, "", 1), (id): row(id, root, 2)}})
+        };
+        let mut held_connections = Vec::new();
+        let mut old_requested = Some(old_requested);
+        for (user, token, username) in [
+            (USER, "old-token", "previous"),
+            (NEXT_USER, "new-token", "current"),
+        ] {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (headers, _) = request_with_headers(&mut conn).await;
+            assert!(headers.starts_with("GET /api/v4/users/me "));
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains(&format!("authorization: bearer {token}"))
+            );
+            json_reply(conn, json!({"id": user, "username": username})).await;
+
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut conn, _) = server.accept().await.unwrap();
+                let (headers, _) = request_with_headers(&mut conn).await;
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains(&format!("authorization: bearer {token}"))
+                );
+                let thread = headers.starts_with("GET /api/v4/posts/shared-root/thread ");
+                assert!(thread || headers.starts_with("GET /api/v4/channels/test-room/posts?"));
+                paths.push(thread);
+                if user == USER {
+                    held_connections.push((conn, thread));
+                } else {
+                    json_reply(conn, page(user, NEXT_POST, NEXT_REPLY, thread)).await;
+                }
+            }
+            assert_ne!(paths[0], paths[1]);
+            if user == USER {
+                old_requested.take().unwrap().send(()).unwrap();
+            }
+        }
+        held.await.unwrap();
+        for (conn, thread) in held_connections {
+            json_reply(conn, page(USER, OLD_POST, OLD_REPLY, thread)).await;
+        }
+
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (headers, body) = request_with_headers(&mut conn).await;
+        assert!(headers.starts_with("POST /api/v4/channels/members/me/view "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer new-token")
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["channel_id"],
+            ROOM
+        );
+        json_reply(conn, json!({"status": "OK"})).await;
+    });
+
+    let profile = tempfile::tempdir().unwrap();
+    let open = |user| LocalState::open_at(profile.path(), &address, user).unwrap();
+    let seed = |user, channel, thread| {
+        let mut store = open(user);
+        store.set_draft(ROOM, None, channel).unwrap();
+        store.set_draft(ROOM, Some(ROOT), thread).unwrap();
+        store
+    };
+    let mut controller = Controller {
+        client: Some(Client::resume(&address, "old-token").await.unwrap()),
+        store: Some(seed(
+            USER,
+            "previous channel draft",
+            "previous thread draft",
+        )),
+        ..Controller::default()
+    };
+    let select = |controller: &mut Controller| {
+        // Both accounts open the same route on the same server. Route identity
+        // alone cannot distinguish the old and current sessions.
+        controller.workspace.select_room(Some(ROOM.into()));
+        controller.workspace.select_thread(Some(ROOT.into()));
+        controller.ensure_editors();
+        controller.refresh_view();
+    };
+    assert_eq!(controller.client.as_ref().unwrap().me().id, USER);
+    select(&mut controller);
+    let previous = controller.snapshot();
+    assert_eq!(previous.draft.text, "previous channel draft");
+    assert_eq!(previous.reply_draft.text, "previous thread draft");
+    timeout(WAIT, observed).await.unwrap().unwrap();
+
+    // Exercise completion across reset even if cancellation cannot stop an
+    // old response. The completed job retains the original request metadata.
+    let mut retired = std::mem::take(&mut controller.jobs);
+    controller.reset();
+    let epoch = controller.epoch;
+    controller.client = Some(Client::resume(&address, "new-token").await.unwrap());
+    assert_eq!(controller.client.as_ref().unwrap().me().id, NEXT_USER);
+    controller.store = Some(seed(
+        NEXT_USER,
+        "current channel draft",
+        "current thread draft",
+    ));
+    select(&mut controller);
+    finish(&mut controller).await;
+    let before = controller.snapshot();
+    assert_eq!(before.account, "current");
+    assert_eq!(before.selection, previous.selection);
+    assert_eq!(
+        before
+            .posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        [ROOT, NEXT_POST]
+    );
+    assert_eq!(
+        before
+            .replies
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        [NEXT_REPLY]
+    );
+    assert_eq!(before.draft.text, "current channel draft");
+    assert_eq!(before.reply_draft.text, "current thread draft");
+
+    release.send(()).unwrap();
+    let late = timeout(WAIT, retired.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&late, Job::View { epoch: old_epoch, selection, posts: Ok((posts, _)), replies: Some(Ok(replies)), .. }
+        if *old_epoch != epoch && selection == &before.selection
+            && posts.iter().any(|post| post.id == OLD_POST)
+            && replies.iter().any(|post| post.id == OLD_REPLY))
+    );
+    controller.complete(late);
+    let after = controller.snapshot();
+    assert_eq!(after.account, before.account);
+    assert_eq!(after.selection, before.selection);
+    assert_eq!(after.posts, before.posts);
+    assert_eq!(after.replies, before.replies);
+    assert_eq!(after.draft, before.draft);
+    assert_eq!(after.reply_draft, before.reply_draft);
+    assert!(controller.mark_read.is_none() && controller.receipt_job.is_none());
+
+    let now = Instant::now();
+    *controller.visibility.lock().unwrap() = Some(VisibleRoom {
+        epoch,
+        intent: controller.intent,
+        selection: after.selection,
+        latest_post: NEXT_POST.into(),
+        since: now - READ_DWELL,
+        sampled: now,
+    });
+    controller.maybe_mark_read(now);
+    finish(&mut controller).await;
+    assert_eq!(controller.mark_read, Some((ROOM.into(), NEXT_POST.into())));
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+    assert_eq!(
+        open(USER).try_draft(ROOM, None).unwrap(),
+        "previous channel draft"
+    );
+    assert_eq!(
+        open(USER).try_draft(ROOM, Some(ROOT)).unwrap(),
+        "previous thread draft"
+    );
+    assert_eq!(
+        open(NEXT_USER).try_draft(ROOM, None).unwrap(),
+        "current channel draft"
+    );
+    assert_eq!(
+        open(NEXT_USER).try_draft(ROOM, Some(ROOT)).unwrap(),
+        "current thread draft"
+    );
+}
+
+#[tokio::test]
 async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or_draft_loss() {
     timeout(WAIT * 2, async {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
