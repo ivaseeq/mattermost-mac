@@ -11,7 +11,7 @@ Run the same protocol on native Apple Silicon builds of Postroom and the officia
 | `cold-start` | p95 ≤ 1,500 ms from launch request to usable local UI |
 | `message-integrity` | Zero lost or duplicated posts in the prespecified control cases |
 
-An idle protocol with a baseline also reports the 50% target for that small-channel scenario. Use a separate workload protocol to establish the comparison on representative activity.
+An idle protocol with a baseline also reports the 50% target for that small-channel scenario. Use a separate workload protocol to establish the comparison on representative activity. The [six-minute native pilot](macos-active-pilot.md) defines a single-build workload and collection plan without a target decision.
 
 ## Prepare the protocol
 
