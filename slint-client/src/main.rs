@@ -1107,6 +1107,43 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered workspace controls"]
+    fn workspace_menu_dispatches_sign_out() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1180, 790));
+        ui.set_signed_in(true);
+        ui.set_supports_notifications(true);
+        ui.set_account_label("Fixture account".into());
+        ui.set_selected_room("fixture-room".into());
+        let requests = Rc::new(Cell::new(0));
+        let callback = requests.clone();
+        ui.on_sign_out(move || callback.set(callback.get() + 1));
+        ui.show().unwrap();
+
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("Missing button {label}"))
+        };
+        mock_elapsed_time(Duration::from_millis(32));
+        button("Workspace menu").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        button("Sign out").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(requests.get(), 1);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Sign out").count(),
+            0
+        );
+    }
+
     fn post(id: &str) -> PostLine {
         PostLine {
             id: id.into(),

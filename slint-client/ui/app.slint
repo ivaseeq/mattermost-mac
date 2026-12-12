@@ -551,8 +551,8 @@ export component Postroom inherits Window {
                                                     text: "Sign out";
                                                     enabled: !root.busy;
                                                     clicked => {
-                                                        workspace-menu.close();
                                                         root.sign-out();
+                                                        workspace-menu.close();
                                                     }
                                                 }
                                             }
