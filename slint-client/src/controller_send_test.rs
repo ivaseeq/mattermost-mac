@@ -1065,3 +1065,128 @@ async fn logout_invalid_acknowledgement_is_unconfirmed() {
     finish_logout(&mut controller).await;
     assert!(controller.snapshot().status.contains("may still be active"));
 }
+
+// Unit tests must never open a native credential store or a user's draft directory.
+// Keep the fixture local to the task that drives the controller.
+pub(super) mod credentials {
+    use local_state::{Error, LocalState, Result, SavedSession};
+    use std::cell::RefCell;
+
+    tokio::task_local! {
+        pub(super) static PROFILE: std::path::PathBuf;
+        pub(super) static CALLS: RefCell<Vec<&'static str>>;
+    }
+
+    pub(crate) fn load_session() -> Result<Option<SavedSession>> {
+        CALLS.with(|calls| calls.borrow_mut().push("read denied"));
+        Err(Error::CredentialStoreAccessFailed)
+    }
+
+    pub(crate) fn save_session(_: &str, user: &str, _: &str, login: bool) -> Result<()> {
+        assert_eq!(user, super::USER);
+        assert!(login);
+        CALLS.with(|calls| calls.borrow_mut().push("write denied"));
+        Err(Error::CredentialStoreAccessFailed)
+    }
+
+    pub(crate) fn forget_session() -> Result<()> {
+        panic!("credential deletion was not requested")
+    }
+
+    pub(crate) fn open_account(server: &str, user: &str) -> Result<LocalState> {
+        PROFILE.with(|dir| LocalState::open_at(dir, server, user))
+    }
+}
+
+#[tokio::test]
+async fn denied_resume_then_password_login_restores_both_drafts() {
+    use credentials::{CALLS, PROFILE};
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}/chat", server.local_addr().unwrap());
+    let root = Some("thread-root");
+    let dir = tempfile::tempdir().unwrap();
+    let open = |user| LocalState::open_at(dir.path(), &site, user).unwrap();
+    let mut previous = open(USER);
+    previous.set_draft(ROOM, None, "Черновик канала").unwrap();
+    previous.set_draft(ROOM, root, "Thread draft").unwrap();
+    open("other")
+        .set_draft(ROOM, None, "Other account")
+        .unwrap();
+    let mut controller = Controller::default();
+    let exercise = async {
+        controller.command(Command::Resume);
+        let denied = controller.snapshot();
+        assert!(!denied.signed_in && !denied.busy);
+        assert!(denied.error.contains("Couldn’t read the saved session"));
+        assert!(denied.error.contains("sign in again"));
+        assert!(denied.draft.text.is_empty() && denied.reply_draft.text.is_empty());
+        assert!(controller.jobs.is_empty() && controller.store.is_none());
+        assert!(!controller.clear_saved_session);
+        assert_eq!(previous.try_draft(ROOM, None).unwrap(), "Черновик канала");
+        assert_eq!(previous.try_draft(ROOM, root).unwrap(), "Thread draft");
+        CALLS.with(|calls| assert_eq!(&*calls.borrow(), &["read denied"]));
+        assert!(
+            timeout(Duration::from_millis(100), server.accept())
+                .await
+                .is_err()
+        );
+
+        controller.command(Command::Login {
+            server: site.clone(),
+            login: "fixture".into(),
+            secret: "synthetic-password".into(),
+        });
+        let pending = controller.snapshot();
+        assert!(pending.busy && !pending.signed_in && pending.error.is_empty());
+        let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        let (headers, data) = timeout(WAIT, request_with_headers(&mut conn))
+            .await
+            .unwrap();
+        assert!(headers.starts_with("POST /chat/api/v4/users/login "));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        let body: Value = serde_json::from_str(&data).unwrap();
+        assert!(body == json!({"login_id":"fixture","password":"synthetic-password"}));
+        CALLS.with(|calls| calls.borrow_mut().push("password login"));
+        let body = json!({"id":USER,"username":"fixture"}).to_string();
+        conn.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nToken: synthetic-session\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        drop(conn);
+        finish(&mut controller).await;
+        CALLS.with(|calls| {
+            assert_eq!(
+                &*calls.borrow(),
+                &["read denied", "password login", "write denied"]
+            )
+        });
+        let signed_in = controller.snapshot();
+        assert!(signed_in.signed_in);
+        assert_eq!(signed_in.account, "fixture");
+        assert!(signed_in.error.contains("The sign-in could not be saved"));
+        assert!(!signed_in.error.contains("Couldn’t read"));
+        assert!(controller.writer.is_some());
+
+        // Select the original destinations without a live directory or WebSocket.
+        controller.workspace.selection.room(Some(ROOM.into()));
+        controller
+            .workspace
+            .selection
+            .thread(root.map(str::to_owned));
+        controller.ensure_editors();
+        let view = controller.snapshot();
+        assert_eq!(view.draft.text, "Черновик канала");
+        assert_eq!(view.reply_draft.text, "Thread draft");
+        assert!(previous.pending_sends().unwrap().is_empty());
+    };
+    PROFILE
+        .scope(
+            dir.path().to_owned(),
+            CALLS.scope(Default::default(), exercise),
+        )
+        .await;
+    drop(controller);
+    assert_eq!(
+        open("other").try_draft(ROOM, None).unwrap(),
+        "Other account"
+    );
+    assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "Черновик канала");
+    assert_eq!(open(USER).try_draft(ROOM, root).unwrap(), "Thread draft");
+}

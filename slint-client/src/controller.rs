@@ -5,9 +5,12 @@ use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter};
 use chrono::{DateTime, Local};
 use draft_attachments::AttachmentCheck;
-use local_state::{
-    ConfirmedSend, LocalState, PendingSend, forget_session, load_session, save_session,
-};
+use local_state::{ConfirmedSend, LocalState, PendingSend};
+#[cfg(not(test))]
+use local_state::{forget_session, load_session, save_session};
+#[cfg(test)]
+use send_tests::credentials::{forget_session, load_session, open_account, save_session};
+
 use mm_client::{
     Client, Error, FileError, FileInfo, LiveEvent, MAX_POST_FILES, OpenOriginal, Post,
     ReactionCount, Room, Team,
@@ -28,6 +31,11 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 use uuid::Uuid;
+
+#[cfg(not(test))]
+fn open_account(server: &str, user: &str) -> local_state::Result<LocalState> {
+    LocalState::open(server, user)
+}
 
 const HISTORY_PAGE: usize = 60;
 const HISTORY_MAX: usize = 180;
@@ -791,12 +799,12 @@ impl Controller {
                                 "Signed in for this session. The sign-in could not be saved."
                                     .into();
                         }
-                        match LocalState::open(client.server(), &client.me().id) {
+                        match open_account(client.server(), &client.me().id) {
                             Ok(store) => {
                                 self.store = Some(store);
                                 let epoch = self.epoch;
                                 let errors = self.io_errors.clone();
-                                let writer = LocalState::open(client.server(), &client.me().id)
+                                let writer = open_account(client.server(), &client.me().id)
                                     .ok()
                                     .and_then(|store| {
                                         DraftWriter::start(store, move || {
