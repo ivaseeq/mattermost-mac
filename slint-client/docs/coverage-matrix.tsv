@@ -105,7 +105,7 @@ F07.inbox	Open and page followed threads	Show selected team and accurate unread 
 F07.inbox-filter	Filter threads by unread or mention	Show only matching receipts and keep the selected thread visible when appropriate.	reference	open	open	open	open	open
 F07.thread-panel	Open a reply in a side pane	Show the exact target with context. Escape restores the opener by post ID even after older history changes the visible rows.	reference	present:thread-opener-focus	present:thread-opener-focus	open	observed:threads	partial:interim-review
 F07.thread-window	Pop out a thread	Preserve root, current draft and reading state in an independent window.	reference	open	open	open	open	open
-F07.thread-triage	Move through unread followed threads by keyboard	Use Up and Down through loaded unread items, open exact thread with Enter and keep its reading state until the explicit action.	reference	present:actions	present:actions	partial:threads	partial:a11y	open
+F07.thread-triage	Move through unread followed threads by keyboard	Use Up and Down through loaded unread items, open exact thread with Enter and keep its reading state until the explicit action.	reference	present:actions	present:actions	partial:threads	observed:inbox-keys-macos	open
 F08.markdown-inline	Render Markdown and links	Round-trip inline emphasis, code, links and Unicode with Web including long text.	reference	partial:rich	partial:rich	open	open	open
 F08.code-blocks	Read fenced code	Retain whitespace and language highlighting with long lines and accessible navigation.	reference	partial:rich	partial:rich	open	open	open
 F08.markdown-blocks	Render quotes, lists and tables	Round-trip nested blocks and wide tables at large font sizes.	reference	open	open	open	open	open

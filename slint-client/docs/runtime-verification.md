@@ -1252,3 +1252,31 @@ covers targeted loss of a server session in the running app and password
 re-entry on the tested ZIP. Saved-credential prompts and password changes
 were outside scope. The isolated app, profile, credentials file, containers,
 database volume and network were removed.
+
+
+## Apple Silicon compact Inbox keyboard navigation
+
+On 12 December 2026, macOS 27.0.1 arm64 ran the packaged Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The re-signed isolated copy's executable SHA-256 was
+`d31efbe3cf88c832321c7c1293a74bad4b312a9fdc49b89ee12719128b65dc9b`.
+It used a private home and session-only password sign-in. An ordinary
+synthetic member had two followed threads in the same conversation,
+each with one unread reply on local stock Mattermost Team Edition 12.0.1
+build 39742891057. The previous [pointer and receipt run](#apple-silicon-inbox-with-two-unread-followed-threads)
+did not exercise these keys.
+
+The temporary [native AX driver](../e2e/macos.swift) waited for an idle desktop
+before launching, checked foreground ownership before delivering keys and
+used a 670 pt window. It used native keys directed to the fixture PID and AX
+to observe focus and activate the Followed threads menu item. Escape closed
+the Followed Threads pane and restored focus to Inbox. After reopening,
+Down moved from Close to the first unread row. Tab focused Mark read for
+that row. Down moved to the other unread row, Up moved back, and Down returned
+to the second. Enter opened the second root and its reply, with the other
+reply absent. The navigation sequence took under one second in this run
+and was not a latency benchmark.
+
+The app copy, profile, scratch driver and fixture resources were removed.
+VoiceOver, IME, paging and Mark read activation were outside this run.

@@ -11,7 +11,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 | Implementation | 278 | 69 | 0 | 43 | 166 | 0 |
 | UI | 272 | 67 | 0 | 39 | 166 | 0 |
 | Server | 264 | 0 | 38 | 31 | 195 | 0 |
-| Package | 278 | 0 | 18 | 32 | 228 | 0 |
+| Package | 278 | 0 | 19 | 31 | 228 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
 
 | Group | Actions | Verified at every applicable level |
@@ -114,3 +114,4 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `outbox-relaunch-macos` · Native relaunch automatically reconciles by one GET. Same server post ID, one POST, newer draft retained on disk. Manual action and restored editor unobserved in this run. [Source](runtime-verification.md#apple-silicon-pending-send-recovery-after-relaunch)
 - `revoked-macos` · Native channel and search results clear after offline revocation. Old permalink gets 403 without navigation. A focused follow-up verified the neutral notice. [Source](runtime-verification.md#apple-silicon-private-search-after-offline-membership-revocation)
 - `session-expiry-macos` · One synthetic session revoked. Native login screen and expiry notice followed by exact channel and thread drafts after password re-entry. [Source](runtime-verification.md#apple-silicon-session-revocation-and-two-restored-drafts)
+- `inbox-keys-macos` · Native Tab, Up, Down, Enter and Escape with two unread followed threads and focus restored to compact Inbox. [Source](runtime-verification.md#apple-silicon-compact-inbox-keyboard-navigation)
