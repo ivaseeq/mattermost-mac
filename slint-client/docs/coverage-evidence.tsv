@@ -1,6 +1,7 @@
 id	levels	revision	path	note
 session	implementation,ui	3af310a	../ui/login.slint	Login, verification and supported workspace inputs. See main.rs and the local-state session module for credential handling.
 nav	implementation,ui	3af310a	../ui/app.slint	Workspace controls, route and timeline callbacks. Controller and workspace modules own selection and paging.
+sidebar-unread	implementation,ui	-	../src/sidebar_filter.rs	Two standalone Rust tests on Apple Silicon macOS passed for keeping the selected room once across unread count changes, hiding the read room after leaving, and intersecting both modes with prefix search. The All and Unread controls are wired in both sidebar layouts and reset to All at an account boundary. Native keyboard, accessibility, server and package checks remain open.
 send	implementation,ui	3af310a	../src/controller_send_test.rs	Controller, native composer, local-state and outbox behaviors, including accepted-send fault injection. The relay here simulates delivery.
 sync	implementation	3af310a	../src/controller.rs	Session-scoped refresh, WebSocket invalidation, receipt ordering, access checks and request fencing.
 actions	implementation,ui	3af310a	../ui/post_actions.slint	Search, saved and original routing with post_actions.rs. See thread_inbox, conversation and reactions modules for the associated actions.

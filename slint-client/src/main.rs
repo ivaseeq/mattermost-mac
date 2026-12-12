@@ -9,6 +9,7 @@ mod notifications;
 mod post_actions;
 mod reactions;
 mod rich_body;
+mod sidebar_filter;
 mod thread_inbox;
 #[cfg(test)]
 mod timeline_focus_test;
@@ -16,7 +17,7 @@ mod workspace;
 
 use controller::{ClientSlot, Command, Navigation, PostLine, Snapshot, Visibility, VisibleRoom};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, FilterModel, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -201,6 +202,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rich_body::wire(&ui);
     ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
     ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.on_filter_rooms(|rooms, unread_only, selected, query| {
+        ModelRc::new(FilterModel::new(rooms, move |room: &RoomRow| {
+            sidebar_filter::matches_room(
+                &room.id,
+                &room.name,
+                room.unread,
+                unread_only,
+                &selected,
+                &query,
+            )
+        }))
+    });
     ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
     ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
 
@@ -820,6 +833,8 @@ fn render(
         *visibility.lock().unwrap() = None;
     }
     if new_epoch {
+        ui.set_unread_only(false);
+        ui.set_room_query("".into());
         ADDONS.with(|addons| {
             if let Some(addons) = addons.borrow().as_ref() {
                 addons.actions.reset();

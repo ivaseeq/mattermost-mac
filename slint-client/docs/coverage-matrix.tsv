@@ -13,7 +13,7 @@ F02.private-room	Read a joined private channel	Show authorized history and hide 
 F02.dm	Open an existing direct conversation	Disambiguate same-name people and render the selected private timeline.	reference	present:nav	present:nav	open	open	open
 F02.group-dm	Open an existing group conversation	Show the selected participant set and isolate its draft.	reference	present:nav	present:nav	open	open	open
 F02.switcher	Find and switch conversation with ⌘K	Select by name and keyboard without losing the current conversation on cancel.	reference,swift	open	open	open	open	open
-F02.unread-filter	Filter the sidebar to unread	Keep the open room accessible when it becomes read and avoid duplicate rows.	reference,swift	open	open	open	open	open
+F02.unread-filter	Filter the sidebar to unread	Switch All and Unread by keyboard. Keep the matching open room once when it becomes read, remove it after leaving, and combine the mode with text search.	reference,swift	present:sidebar-unread	present:sidebar-unread	open	open	open
 F02.mentions-filter	Filter conversations by mentions	Match the server's mention counts and retain ordinary unread distinctions.	reference	open	open	open	open	open
 F02.activity-filter	Filter conversations by activity	Show eligible recently active destinations without hiding the selected item.	reference	open	open	open	open	open
 F02.page	Load earlier messages	Use an exclusive cursor, preserve visible anchor and retry a failed request without duplicates.	reference	present:nav	present:nav	observed:ready	partial:paging	open

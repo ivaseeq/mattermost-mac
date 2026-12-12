@@ -105,6 +105,11 @@ export component Postroom inherits Window {
     in property <PostRow> thread-parent;
     in property <[TeamRow]> teams;
     in property <[RoomRow]> rooms;
+    in-out property <bool> unread-only;
+    in-out property <string> room-query;
+    pure callback filter-rooms([RoomRow], bool, string, string) -> [RoomRow];
+    private property <[RoomRow]> sidebar-rooms: !root.unread-only && root.room-query == "" ? root.rooms
+        : root.filter-rooms(root.rooms, root.unread-only, root.unread-only ? root.selected-room : "", root.room-query.to-lowercase());
     in property <[PostRow]> posts;
     in property <[PostRow]> replies;
     in-out property <string> draft;
@@ -297,7 +302,10 @@ export component Postroom inherits Window {
                     status-text: root.status-text;
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
-                    rooms: root.rooms;
+                    rooms: root.sidebar-rooms;
+                    has-rooms: root.rooms.length > 0;
+                    unread-only <=> root.unread-only;
+                    filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;
                     select-room(id) => { root.select-room(id); }
@@ -809,7 +817,10 @@ export component Postroom inherits Window {
                     status-text: root.status-text;
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
-                    rooms: root.rooms;
+                    rooms: root.sidebar-rooms;
+                    has-rooms: root.rooms.length > 0;
+                    unread-only <=> root.unread-only;
+                    filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;
                     dismiss => {

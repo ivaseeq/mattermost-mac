@@ -8,8 +8,8 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 
 | Verification level | Applicable | Implementation present | Earlier observation | Partial | Open | Candidate pass |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Implementation | 278 | 66 | 0 | 44 | 168 | 0 |
-| UI | 272 | 67 | 0 | 37 | 168 | 0 |
+| Implementation | 278 | 67 | 0 | 44 | 167 | 0 |
+| UI | 272 | 68 | 0 | 37 | 167 | 0 |
 | Server | 264 | 0 | 36 | 30 | 198 | 0 |
 | Package | 278 | 0 | 16 | 29 | 233 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
@@ -45,6 +45,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 
 - `session` · Login, verification and supported workspace inputs. See main.rs and the local-state session module for credential handling. [Source](../ui/login.slint)
 - `nav` · Workspace controls, route and timeline callbacks. Controller and workspace modules own selection and paging. [Source](../ui/app.slint)
+- `sidebar-unread` · Two standalone Rust tests on Apple Silicon macOS passed for keeping the selected room once across unread count changes, hiding the read room after leaving, and intersecting both modes with prefix search. The All and Unread controls are wired in both sidebar layouts and reset to All at an account boundary. Native keyboard, accessibility, server and package checks remain open. [Source](../src/sidebar_filter.rs)
 - `send` · Controller, native composer, local-state and outbox behaviors, including accepted-send fault injection. The relay here simulates delivery. [Source](../src/controller_send_test.rs)
 - `sync` · Session-scoped refresh, WebSocket invalidation, receipt ordering, access checks and request fencing. [Source](../src/controller.rs)
 - `actions` · Search, saved and original routing with post_actions.rs. See thread_inbox, conversation and reactions modules for the associated actions. [Source](../ui/post_actions.slint)

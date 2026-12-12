@@ -110,10 +110,12 @@ export component WorkspaceSidebar inherits Rectangle {
     in property <string> selected-room;
     in property <string> selected-team;
     in property <[RoomRow]> rooms;
+    in property <bool> has-rooms;
     in property <[TeamRow]> teams;
     in property <bool> busy;
     in property <bool> narrow;
-    private property <string> filter;
+    in-out property <string> filter;
+    in-out property <bool> unread-only;
     callback select-room(string);
     callback select-team(string);
     callback dismiss();
@@ -216,6 +218,28 @@ export component WorkspaceSidebar inherits Rectangle {
             }
         }
 
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton {
+                text: "All";
+                a11y-label: "All conversations";
+                on-dark: true;
+                checkable: true;
+                selected: !root.unread-only;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; }
+            }
+            ActionButton {
+                text: "Unread";
+                a11y-label: "Unread conversations";
+                on-dark: true;
+                checkable: true;
+                selected: root.unread-only;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = true; }
+            }
+        }
+
         Rectangle {
             height: 34px;
             border-radius: 6px;
@@ -266,7 +290,9 @@ export component WorkspaceSidebar inherits Rectangle {
         }
 
         if root.rooms.length == 0 : Text {
-            text: root.busy ? "Loading conversations…" : "No conversations available.";
+            text: root.has-rooms
+                ? (root.filter != "" ? "No matching conversations." : "No unread conversations.")
+                : (root.busy ? "Loading conversations…" : "No conversations available.");
             color: Paper.light-muted;
             font-size: 13px;
             wrap: word-wrap;
@@ -276,8 +302,6 @@ export component WorkspaceSidebar inherits Rectangle {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             for room in root.rooms : RoomItem {
-                visible: root.filter == "" || room.name.to-lowercase().starts-with(root.filter.to-lowercase());
-                height: self.visible ? Paper.room-row-height : 0px;
                 width: list.visible-width;
                 room: room;
                 selected: room.id == root.selected-room;
