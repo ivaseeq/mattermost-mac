@@ -1125,6 +1125,128 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+    fn rolling_live_page_follows_latest_after_switch_and_preserves_reading_position() {
+        use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
+        use slint::{LogicalPosition, platform::WindowEvent};
+        use std::time::Duration;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+        ui.on_find_post_row(find_post_row);
+        let state = Ui::default();
+        let navigation = Navigation::default();
+        let visibility = Visibility::default();
+        let view = state.clone();
+        ui.on_save_reading_position(move |room, offset| {
+            view.lock().unwrap().positions.insert(room.into(), offset);
+        });
+        let view = state.clone();
+        ui.on_restore_reading_position(move |room| {
+            view.lock()
+                .unwrap()
+                .positions
+                .get(room.as_str())
+                .copied()
+                .unwrap_or_default()
+        });
+        let view = state.clone();
+        ui.on_remember_reading_anchor(move |room, anchor| {
+            view.lock().unwrap().remember_anchor(room.into(), anchor);
+        });
+        let view = state.clone();
+        ui.on_recall_reading_anchor(move |room| view.lock().unwrap().recall_anchor(room.as_str()));
+        ui.window().set_size(slint::PhysicalSize::new(1180, 790));
+        ui.show().unwrap();
+
+        let rendered = |id: &str| {
+            ElementHandle::find_by_accessible_label(&ui, id)
+                .next()
+                .is_some()
+        };
+        let page = |room: &str, start: usize| {
+            (start..start + 60)
+                .map(|index| {
+                    let label = format!("{room} message {index}");
+                    let mut row = post(&label);
+                    row.author = "Fixture".into();
+                    row.body = label;
+                    row
+                })
+                .collect()
+        };
+        let show = |room: &str, start: usize, intent| {
+            let mut snap = Snapshot {
+                epoch: 1,
+                intent,
+                signed_in: true,
+                history_visible: true,
+                history_label: "Load older posts".into(),
+                history_can_load: true,
+                error: "Signed in for this session. The sign-in could not be saved.".into(),
+                channel: room.into(),
+                posts: page(room, start),
+                ..Snapshot::default()
+            };
+            snap.selection.room(Some(room.into()));
+            navigation.store(intent, std::sync::atomic::Ordering::Release);
+            render(&ui, &state, &navigation, &visibility, snap);
+            for _ in 0..12 {
+                mock_elapsed_time(Duration::from_millis(35));
+                let _ = ui.get_channel_reading_offset();
+            }
+        };
+
+        show("A", 0, 1);
+        show("B", 0, 2);
+        assert!(ui.get_channel_readable());
+        assert!(rendered("B message 59"));
+        show("B", 1, 2);
+        assert_eq!(ui.get_posts().row_data(59).unwrap().id, "B message 60");
+        assert!(
+            ui.get_channel_readable(),
+            "a live rolling page must stay at the bottom"
+        );
+        assert!(
+            rendered("B message 60"),
+            "the new tail must be mounted without leaving B"
+        );
+        assert!(!rendered("A message 59"));
+
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(850., 570.),
+            delta_x: 0.,
+            delta_y: 1200.,
+        });
+        for _ in 0..12 {
+            mock_elapsed_time(Duration::from_millis(35));
+            let _ = ui.get_channel_reading_offset();
+        }
+        let anchor = state.lock().unwrap().recall_anchor("B");
+        assert!(
+            !anchor.post_id.is_empty(),
+            "the scroll must store an older post anchor"
+        );
+        assert!(rendered(anchor.post_id.as_str()));
+        show("B", 2, 2);
+        assert!(!ui.get_channel_readable());
+        assert!(!rendered("B message 61"));
+        assert!(
+            rendered(anchor.post_id.as_str()),
+            "the same older post stays mounted"
+        );
+        show("A", 0, 3);
+        assert!(
+            ui.get_channel_readable(),
+            "B's saved reading position must not affect A"
+        );
+        assert!(rendered("A message 59"));
+        assert!(!rendered(anchor.post_id.as_str()));
+    }
+
+    #[test]
     fn reading_anchor_follows_post_identity_after_prepend_and_isolates_thread_and_room() {
         let mut state = UiState::default();
         state.view.selection.room(Some("room".into()));
