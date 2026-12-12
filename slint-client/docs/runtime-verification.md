@@ -879,3 +879,27 @@ On 12 December 2026, the controller regression ran on Linux x86_64 with Rust 1.9
 In Mattermost v12.0.1, the upload records the uploader and original channel. The uploader can still read file info after losing membership, subject to additional server policy. The post operation can change a file's channel when it binds the ID and can omit IDs it could not bind. Postroom checks membership, file identity, uploader, original channel, deletion and prior use, and confirms a reply's root in the same channel. It checks again before submitting a restored ID. The server can consume an upload between GET and POST, so a confirmed post missing an expected attachment is surfaced as such and is reconciled without another POST. [Upload initialization](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/file.go#L769-L779), [file info handler](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/file.go#L841-L874), [file binding](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/store/sqlstore/file_info_store.go#L405-L419), [post attachment handling](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/post.go#L580-L597).
 
 The private versioned ID records sit beside the existing drafts and outbox. Earlier binaries can still read those drafts and pending sends and do not display the new records. The run used a source archive with a mock server and produced no package. Live Postroom acceptance, native UI and package verification remain open.
+
+## Current session logout on Mattermost 12.0.3
+
+On 12 December 2026 the independent Linux x86_64 runner reported one passing
+`logout_live` test using [mm-client](../crates/mm-client/src/lib.rs) from
+`456258d646eb66b05913db6fb10bd83936def0de`. The external driver changed only
+its expected server version from 12.0.1 to 12.0.3. The disposable loopback
+fixture used a checksum-verified Mattermost Team Edition 12.0.3 archive
+and PostgreSQL 17.12 without Docker. The runner stopped the fixture and
+removed 4.5 GiB of temporary files.
+
+| Operation for one synthetic member | Independent REST observation |
+| --- | --- |
+| Supply an existing session token through the token login path | One session. Retain its ID for comparison. |
+| Sign in separately with a password | Two distinct sessions including the original. |
+| Request logout on the supplied token | Client refuses. Both IDs remain. |
+| Resume the password session with its known origin and sign out | One session remains with exactly the original ID. The closed token returns 401 on the user lookup and the supplied token returns 200. |
+
+The same source previously passed seven filtered synthetic logout tests on
+Linux with Rust 1.99.1. The runner reported 86 passed and 8 ignored in the
+workspace run. These counts are separate from the live test. The supplied
+credential was a synthetic login token. Actual PAT and OAuth issuance,
+other server versions, native credential persistence, desktop UI and package
+transitions remain unverified by this test. See the [planned Mac checks](macos-session-acceptance.md).

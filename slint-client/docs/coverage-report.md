@@ -10,7 +10,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Implementation | 278 | 69 | 0 | 43 | 166 | 0 |
 | UI | 272 | 67 | 0 | 39 | 166 | 0 |
-| Server | 264 | 0 | 36 | 31 | 197 | 0 |
+| Server | 264 | 0 | 37 | 31 | 196 | 0 |
 | Package | 278 | 0 | 16 | 29 | 233 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
 
@@ -105,4 +105,5 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `channel-favorites-ui` · Linux x86_64 Slint headless check verified keyboard and pointer activation and a single channel in Favorites. Native OS, compact layout, and combined client and server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)
 - `channel-favorites-stock` · Stock Mattermost 12.0.1 with an ordinary member, two separate sessions, independent REST readback and a private channel. Server order, custom category, account and team boundaries, and denial after membership loss were checked. Web live refresh and custom-server acceptance remain open. [Source](runtime-verification.md#personal-channel-favorites)
 - `draft-attachment-recovery` · Linux synthetic checks verified isolated recovery of the same unsent ID, explicit delivery, access loss, retryable failure and durable cleanup. Live Postroom and package checks remain open. [Source](runtime-verification.md#recovery-of-uploaded-draft-attachments)
-- `session-logout` · Explicit sign-out clears local data independently and reports the result on the sign-in screen. Only credentials from users/login carry server logout provenance across restarts. Synthetic logout_ tests added, execution and live session verification pending. [Source](../src/controller.rs)
+- `session-logout` · Explicit sign-out clears local data independently and reports the result on the sign-in screen. Only credentials from users/login carry server logout provenance across restarts. Seven synthetic logout tests passed on Linux. Native UI acceptance remains open. [Source](../src/controller.rs)
+- `session-logout-live` · Linux mm-client API check on Mattermost Team Edition 12.0.3. Session counts 1 → 2 → 2 → 1. Original ID retained and original token returned 200. Closed token returned 401. [Source](runtime-verification.md#current-session-logout-on-mattermost-1203)

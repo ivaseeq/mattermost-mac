@@ -5,7 +5,7 @@ F01.mfa	Complete and retry a TOTP challenge	Reject bad code, retry or start over
 F01.resume	Restore a remembered session	Restart in the same identity with its OS-stored secret; show session-only behavior if the store is unavailable.	reference,swift	present:session	present:session	open	open	open
 F01.expire	Recover after session expiry	A 401 stops authenticated work, prompts once and preserves the affected account's unsent text.	reference,swift	partial:session	partial:session	open	open	open
 F01.reauth	Reauthenticate after a password change	Resume the original route and drafts only with the expected account.	reference	open	open	open	open	open
-F01.sign-out	Sign out and erase account data	Invalidate the session, remove OS credentials and cached data, leave other accounts intact.	reference,swift	partial:session-logout	present:session-logout	open	partial:mac	open
+F01.sign-out	Sign out and erase account data	Invalidate the session, remove OS credentials and cached data, leave other accounts intact.	reference,swift	partial:session-logout	present:session-logout	observed:session-logout-live	partial:mac	open
 F01.tls-prefix	Use a server with an installation prefix	Sign in and reuse the canonical origin and prefix for REST, events and file paths without forwarding secrets to another origin.	reference	present:session	present:session	open	open	open
 F02.team	Switch teams	Select the correct team directory and handle an empty team and late earlier responses.	reference	present:nav	present:nav	open	open	open
 F02.public-room	Read a joined public channel	Title, posts, draft and unread marker follow the selected channel ID.	reference	present:nav	present:nav	observed:server	observed:mac	open
