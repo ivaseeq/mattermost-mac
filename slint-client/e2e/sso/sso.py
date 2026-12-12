@@ -154,11 +154,13 @@ def probe(site, provider_origin):
         "code": query["code"][0], "state": "invalid-fixture-state",
     })))
     status, headers, body = request(session, tampered)
+    assert status == 400, f"invalid callback returned HTTP {status}"
     assert "server_token=" not in headers.get("Location", "") and b"server_token=" not in body
     print(f"tampered state: no desktop token (HTTP {status})")
     session, _, url, _ = begin()
     # Provider code exists, but the callback arrives in a browser without the Mattermost cookie.
     status, headers, body = request(browser(), url)
+    assert status == 400, f"invalid callback returned HTTP {status}"
     assert "server_token=" not in headers.get("Location", "") and b"server_token=" not in body
     print(f"missing browser correlation cookie: no desktop token (HTTP {status})")
 

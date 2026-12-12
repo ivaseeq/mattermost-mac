@@ -3,7 +3,13 @@ set -euo pipefail
 
 mode="${1:-desktop}"
 case "$mode" in desktop|public) ;; *) echo "Usage: $0 [desktop|public]" >&2; exit 2 ;; esac
-[[ $# -le 1 ]] || exit 2
+if [[ $# -gt 1 ]]; then
+    [[ $# == 2 && "$mode" == public && "$2" == /* && -f "$2" && -x "$2" ]] || {
+        echo "Usage: $0 public /absolute/path/to/sso_fixture" >&2
+        exit 2
+    }
+fi
+python3 -c 'import sys; sys.exit(0 if __debug__ else "Enable Python assertions for the SSO fixture")'
 cd "$(dirname "$0")"
 docker_endpoint="${DOCKER_HOST:-$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')}"
 if [[ "$docker_endpoint" != unix://* ]]; then
@@ -30,7 +36,7 @@ compose=(docker compose --project-name "$project" --file compose.yaml)
 trap '"${compose[@]}" down --volumes --remove-orphans' EXIT
 "${compose[@]}" up -d
 if [[ "$mode" == public ]]; then
-    python3 -B public_pkce.py
+    python3 -Bu public_pkce.py "${@:2}"
 else
     python3 -B sso.py probe
 fi

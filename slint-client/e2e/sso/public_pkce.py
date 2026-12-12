@@ -6,6 +6,8 @@ import http.server
 import json
 import os
 import secrets
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -26,6 +28,14 @@ class Transaction:
     expires: float = field(default_factory=lambda: time.monotonic() + 60)
     active: bool = True
     code: str | None = None
+
+    def authorization(self, client, callback):
+        digest = hashlib.sha256(self.verifier.encode("ascii")).digest()
+        return {
+            "client_id": client, "redirect_uri": callback, "response_type": "code",
+            "state": self.state, "code_challenge_method": "S256",
+            "code_challenge": base64.urlsafe_b64encode(digest).decode().rstrip("="),
+        }
 
     def receive(self, query):
         if not self.active or time.monotonic() >= self.expires:
@@ -60,7 +70,7 @@ def listener():
             elif current[0] is None:
                 self.send_response(410)
             else:
-                self.send_response(current[0].receive(urllib.parse.parse_qs(uri.query)))
+                self.send_response(current[0].receive(urllib.parse.parse_qs(uri.query, keep_blank_values=True)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
 
@@ -129,7 +139,7 @@ def token_request(endpoint, args):
         return response.status, json.loads(response.read(1024 * 1024))
 
 
-def probe(site, provider_origin):
+def probe(site, provider_origin, client_probe=None):
     agent, identity, admin = bootstrap_browser(site, provider_origin)
     status, _, data = request(browser(), site + "/.well-known/oauth-authorization-server")
     metadata = json.loads(data)
@@ -142,19 +152,16 @@ def probe(site, provider_origin):
     with listener() as (callback, active), listener() as (other_port, _):
         status, _, data = request(browser(), site + "/api/v4/oauth/apps", {
             "name": "Postroom public fixture", "homepage": site, "callback_urls": [callback],
-            "is_trusted": True, "is_public": True,
+            "is_trusted": False, "is_public": True,
         }, bearer=admin)
         assert status == 201, f"fixture administrator registration returned HTTP {status}"
         application = json.loads(data)
         client = application["id"]
-        assert application.get("client_secret", "") == ""
+        assert not application["is_trusted"] and not application.get("client_secret")
+        assert application["callback_urls"] == [callback]
 
         attempt = Transaction(site)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(attempt.verifier.encode("ascii")).digest()).decode().rstrip("=")
-        params = {
-            "client_id": client, "redirect_uri": callback, "response_type": "code",
-            "state": attempt.state, "code_challenge": challenge, "code_challenge_method": "S256",
-        }
+        params = attempt.authorization(client, callback)
         for variant in (dict(params, redirect_uri=other_port),
                         {k: v for k, v in params.items() if not k.startswith("code_challenge")},
                         dict(params, code_challenge_method="plain")):
@@ -165,20 +172,22 @@ def probe(site, provider_origin):
         print("public authorization: unregistered port, missing challenge and plain PKCE rejected")
 
         status, headers, _ = request(agent, add_query(auth, params))
-        assert status == 302, f"PKCE authorization returned HTTP {status}"
-        target, query = redirect(headers, callback)
+        assert status == 200 and headers.get_content_type() == "text/html" and not headers.get("Location")
+        # Simulate the authorization page's Allow action with the fixture user's session.
+        status, _, data = request(browser(), auth, params, bearer=admin)
+        assert status == 200, f"fixture consent returned HTTP {status}"
+        target, query = redirect({"Location": json.loads(data)["redirect"]}, callback)
+        print("consent: untrusted public client received HTML, simulated Allow returned a redirect")
         assert query["state"] == [attempt.state]
-        assert query.get("iss", [site]) == [site]
+        assert "iss" not in query, "Reassess issuer support for this pinned server"
         active[0] = attempt
 
-        invalid = {
-            **query,
-            "state": ["wrong-state"],
-        }
-        assert request(browser(), callback + "?" + urllib.parse.urlencode(invalid, doseq=True))[0] == 400
-        wrong_issuer = {**query, "iss": ["unexpected-issuer"]}
-        assert request(browser(), callback + "?" + urllib.parse.urlencode(wrong_issuer, doseq=True))[0] == 400
-        assert attempt.code is None and attempt.active
+        # Mattermost Web's denial redirect lacks state. Never correlate it by guesswork.
+        for invalid in ({"error": ["access_denied"]}, {**query, "state": ["wrong-state"]},
+                        {**query, "state": [attempt.state, ""]}, {**query, "iss": ["unexpected-issuer"]}):
+            target_url = callback + "?" + urllib.parse.urlencode(invalid, doseq=True)
+            assert request(browser(), target_url)[0] == 400
+            assert attempt.code is None and attempt.active
 
         # Exercise a closed/cancelled and timed-out receiver without ever
         # putting an authorization code through a token exchange for them.
@@ -189,7 +198,7 @@ def probe(site, provider_origin):
         active[0] = attempt
         assert request(browser(), target)[0] == 200 and attempt.code
         assert request(browser(), target)[0] == 410
-        print("loopback receiver: wrong state/issuer, expired/cancelled receiver and callback replay rejected")
+        print("loopback receiver: missing, duplicate or wrong state, wrong issuer, expiry, cancellation and replay rejected")
 
         token_args = {
             "client_id": client, "redirect_uri": callback, "grant_type": "authorization_code",
@@ -203,12 +212,46 @@ def probe(site, provider_origin):
         status, result = token_request(exchange, token_args)
         assert status == 200 and result.get("access_token")
         assert not result.get("refresh_token")
-        status, _, user = request(browser(), site + "/api/v4/users/me", bearer=result["access_token"])
+        first_token = result["access_token"]
+        status, _, user = request(browser(), site + "/api/v4/users/me", bearer=first_token)
         assert status == 200 and json.loads(user)["id"] == identity
+        assert result["expires_in"] > 0 and result["token_type"].lower() == "bearer"
+        status, _, teams = request(browser(), site + "/api/v4/users/me/teams", bearer=first_token)
+        assert status == 200 and isinstance(json.loads(teams), list)
         status, result = token_request(exchange, token_args)
         assert status == 400 and "access_token" not in result
         print("token exchange: correct S256 authenticates the synthetic account; code reuse rejected")
 
+        def app_sessions():
+            status, _, data = request(browser(), site + "/api/v4/users/me/sessions", bearer=admin)
+            assert status == 200, f"session list returned HTTP {status}"
+            return [row["id"] for row in json.loads(data)
+                    if row["is_oauth"] and row["props"].get("oauth_app_id") == client]
+
+        sessions = app_sessions()
+        assert len(sessions) == 1
+        print("session: OAuth bearer reads /users/me and /users/me/teams, one matching OAuth session")
+
+        if client_probe:
+            grant = {"port": urllib.parse.urlsplit(site).port, "user_id": identity, "access_token": first_token}
+            subprocess.run([client_probe], input=json.dumps(grant).encode(), env={}, timeout=60, check=True)
+            assert app_sessions() == sessions
+
+        # A new authorization with independent state and S256 proof, same registered app.
+        again = Transaction(site)
+        active[0] = again
+        repeat = again.authorization(client, callback)
+        repeat["prompt"] = "consent"
+        status, headers, _ = request(agent, add_query(auth, repeat))
+        assert status == 302, f"repeat authorization returned HTTP {status}"
+        target, _ = redirect(headers, callback)
+        assert request(browser(), target)[0] == 200 and again.code and again.code != attempt.code
+        status, second = token_request(exchange, dict(token_args, code=again.code, code_verifier=again.verifier))
+        assert status == 200 and not second.get("refresh_token")
+        assert secrets.compare_digest(first_token, second["access_token"]) and app_sessions() == sessions
+        print("consent: prompt=consent still returned 302, same bearer and OAuth session")
+
 
 if __name__ == "__main__":
-    probe(loopback(os.environ["POSTROOM_SSO_SITE_PORT"]), loopback(os.environ["POSTROOM_SSO_PROVIDER_PORT"]))
+    probe(loopback(os.environ["POSTROOM_SSO_SITE_PORT"]), loopback(os.environ["POSTROOM_SSO_PROVIDER_PORT"]),
+          sys.argv[1] if len(sys.argv) == 2 else None)
