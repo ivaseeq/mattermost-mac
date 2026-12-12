@@ -227,6 +227,40 @@ timeout handling. Compiling the test target exposed a type inference
 error in the earlier cross-account fixture. The compile repair was
 included in this build. The delayed-response test itself was not run.
 
+### Retry after credential cleanup fails
+
+On 13 December 2026 (Moscow), the controller regression at
+`8a05ab879d37fe21d1765d5a30214be2a5ebe363` passed on Apple Silicon
+with a fake credential store and synthetic loopback HTTP. The store
+denied deletion during sign-out and during a subsequent password
+login. The controller dropped A's live credential and view, cleared
+A's local draft and received successful server logout. The attempted
+login stayed signed out and opened no HTTP connection while credential
+deletion failed. Once the fake store allowed deletion, another click
+attempt in the same controller removed the old entry and issued a
+fresh password POST without an Authorization header. Only the new
+token entered the client slot. B's existing draft survived.
+
+The same run passed the denied-resume regression and six existing logout
+tests. It used the production Rust controller and transport in a temporary
+controller-only Cargo harness, with UI-generated types replaced by their
+data shape and no real Keychain access. The pruned dependency lock used
+only records from the unchanged workspace lock. The packaged ZIP was
+retained without rebuilding.
+
+In the earlier macOS fixture, the temporary HOME independently produced
+OSStatus `-25307` (no default keychain). The ordinary and
+CFFIXED_USER_HOME-only controls in that earlier probe could create, read
+and delete their synthetic item. `-25300` means the item is absent.
+[Apple Security Framework result codes](https://developer.apple.com/documentation/security/security-framework-result-codes)
+explain the distinction. The native sign-in guard treats access failure
+as a pending cleanup, and a later login retries with a fresh credential
+store handle. The mock does not establish native recovery from a
+persistent Keychain failure or from a signature change. Native
+same-process sign-out and re-login needs a disposable macOS credential
+store that is available for the test. Signed cross-build Keychain
+continuity is a separate release criterion.
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
