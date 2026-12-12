@@ -54,6 +54,12 @@ python3 integration/fixture.py down postroom-e2e "$scratch/fixture.env"
 
 Keep the JSON receipt and synthetic screenshot in scratch space. Remove the private fixture credentials and close the port forward.
 
+## Native VoiceOver and IME
+
+Use the [focused acceptance inputs](macos-voiceover-ime.md) for a scrollable
+VoiceOver Inbox fixture and real IME candidate confirmation in the two
+editors and Search.
+
 ## Matched idle-memory comparison
 
 Use a newly seeded scenario for all runs. Do not run the send/reply scenario on
