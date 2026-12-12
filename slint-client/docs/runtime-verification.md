@@ -677,6 +677,50 @@ a platform-verified HTTPS link dedicated to Postroom with a distinct path
 per issuer. Check it in a system browser alongside official Desktop before
 connecting it to the login UI. No fixed-port fallback or automatic registration.
 
+### SSO redirect registration boundary with DCR disabled
+
+On 13 December 2026 (Moscow), the [same stock Mattermost 12.0.1 and
+GitLab-shaped fixture](../e2e/sso/compose.yaml) ran from Postroom
+`220a613dc14ff4ce1cc4d7ca7a527e547b58b4b8`. Synthetic browser requests
+bootstrapped its first user. The fixture's standard configuration has
+OAuth provider enabled and Dynamic Client Registration (DCR) disabled.
+Its metadata returned HTTP 200 without a registration endpoint. DCR
+returned HTTP 400 `unsupported_operation`. The administrator's ordinary
+public-client registration also rejected a private-use URI with HTTP 400.
+
+An ordinary public-client registration with an HTTPS callback on a
+reserved `.invalid` hostname returned HTTP 201. The authorization
+endpoint rejected the same URL with a changed path with HTTP 400 and
+no redirect. The registered path reached HTTP 200 consent. The probe
+stopped there, with no authorization response delivered to that hostname.
+No domain or OS handler was provisioned. The fixture was removed.
+
+The [official registration guide](https://docs.mattermost.com/developers/integrate/apps/authentication/oauth2)
+lists HTTP and HTTPS for ordinary registration. The [12.0.1 validator](https://github.com/mattermost/mattermost/blob/v12.0.1/server/public/model/oauth.go)
+allows private-use schemes only through DCR. Its full-string redirect
+comparison also appears in the [12.1.1 stable tag](https://github.com/mattermost/mattermost/blob/v12.1.1/server/public/model/oauth.go)
+and the [12.2.0 tag](https://github.com/mattermost/mattermost/blob/v12.2.0/server/public/model/oauth.go).
+Those newer tags were inspected at source level. The loopback exact-port
+result from the [previous fixture](#public-oauth--pkce-does-not-currently-solve-the-native-callback)
+still conflicts with the variable-port requirement of
+[RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3)
+and [RFC 9700 §4.1.3](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.1.3).
+[Official Desktop's browser landing](https://github.com/mattermost/mattermost/blob/v12.0.1/webapp/channels/src/components/desktop_auth_token.tsx)
+selects Mattermost's own URI scheme.
+
+Postroom's [sign-in action](../src/main.rs#L406) opens the workspace in
+the browser and handles URL errors. The application has no SSO return path.
+The HTTPS registration result establishes server acceptance of a URL.
+A platform-verified HTTPS return would require a domain controlled by
+Postroom, verified app association and approved public-client registration
+for the target server. Alternatively, the upstream loopback path needs a
+verified server policy that supports an ephemeral port. Enabling anonymous
+DCR or sharing Desktop's scheme changes the approved deployment and
+callback assumptions. The live probe exercised registration and consent
+routing only. The earlier wrong-state, replay and API session results
+remain separate [fixture and transport evidence](#public-client-consent-and-session-reuse).
+D02.sso-return and E06.oauth retain partial server coverage.
+
 ### Current Linux x86-64 archive and X11 startup
 
 A clean export of `4fdb63b` was built with Rust 1.99.1
