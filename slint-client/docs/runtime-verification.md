@@ -161,6 +161,30 @@ The targeted invocation from the Slint workspace is:
 cargo test --locked --offline -p postroom --bin postroom controller::send_tests::delayed_history_from_an_old_account_cannot_replace_the_current_account -- --exact
 ```
 
+### Native account switch blocked at Sign out
+
+On 13 December 2026 (Moscow), a re-signed isolated copy of the saved
+`307cfbc` ARM64 ZIP ran on macOS 27.0.1 against stock loopback
+Mattermost Team 12.0.1 build 39742891057. ZIP SHA-256:
+`65a9b271f98eab84f2a7f6ff87e6a899efffa2b548531862b4ec863cd1e86de9`.
+Isolated executable SHA-256: `b8f6f2dfc064c9263d4e2a2ba60e80d7ede6f7f247eeda755aac2c5ad3561633`. No app rebuild was run.
+
+B seeded two drafts. A signed in and wrote distinct drafts for the same
+channel and thread. In two attempts the loopback relay captured HTTP 200
+with the exact old post ID and held it. Workspace → Sign out dismissed the
+menu, but A and its editors remained visible. In the first attempt the
+client closed the held connection after 7.34 seconds while A was still
+selected. Its cause was not established. The second connection ended with
+fixture teardown. The relay forwarded neither delayed response and saw no
+new channel-view request from A after the attempted switch. A direct
+control using the pointer, with no proxy or held request, also left A
+signed in. The test window and fixture were removed.
+
+The run stopped at the sign-out action. It did not open B after the
+attempted switch or deliver an old response to B. Cross-account draft
+and timeline isolation and the current-account receipt after a switch
+are still unverified. The test at `d590c41` was not executed.
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
