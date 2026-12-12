@@ -185,6 +185,48 @@ attempted switch or deliver an old response to B. Cross-account draft
 and timeline isolation and the current-account receipt after a switch
 are still unverified. The test at `d590c41` was not executed.
 
+### Workspace menu sign-out on Apple Silicon
+
+On 13 December 2026 (Moscow), a real pointer press on Workspace →
+Sign out closed the popup on preview `307cfbc` while A's private channel
+and thread remained visible. A loopback relay recorded the two
+authentication requests and no POST to the logout endpoint. The block
+occurred before server logout. The fix at `4a3ee3c` invokes the sign-out
+callback before dismissing the popup. It leaves controller, session and
+storage policy unchanged.
+
+The one corrected ARM64 ZIP built from
+`57113d0ff16d7c072b558dc5c4f574a4ecb5716c` had SHA-256
+`f3da0c0d72959d387171780aa7cb729a31c79989d02b75889f91530fc169a15e`.
+The re-signed isolated executable SHA-256 was
+`af791d0c70a471fccb6301ae27305dd061051b2deadb885bfe6144dff6a16d34`.
+Both copies used the same private bundle, credential namespace and data
+directory, on macOS 27.0.1 and stock loopback Mattermost Team 12.0.1
+build 39742891057. The same native pointer action on the fixed copy
+opened the login form and removed A's private timeline, thread and both
+editors. The relay witnessed exactly one POST for A's current login.
+Mattermost returned 200, the old bearer returned 401 on an independent
+read, and the separate observer sessions for A and B remained valid.
+
+The private HOME allowed session-only login. The login form reported
+local cleanup failure after the successful server logout. A's scoped
+draft files had been removed by policy, but the subsequent login in the
+same process made no authentication request. After reopening the same
+test copy with the same profile, B opened its own workspace, restored
+both byte-identical drafts in their editors, and saw its exact shared
+reply. A's private channel and messages were absent from B's UI and
+B's direct server request for the private channel returned 403.
+Independent reads confirmed that no draft from either account was posted.
+The test did not change access to the real Keychain. Fresh-process
+isolation is verified here. An uninterrupted sign-out → new account
+login with an available isolated credential store remains open.
+
+A headless Slint regression verified one sign-out callback and popup
+dismissal. Six controller logout tests passed, including offline and
+timeout handling. Compiling the test target exposed a type inference
+error in the earlier cross-account fixture. The compile repair was
+included in this build. The delayed-response test itself was not run.
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
