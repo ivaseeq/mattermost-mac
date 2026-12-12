@@ -143,6 +143,24 @@ This covers a same-account channel and thread transition at the
 controller and HTTP boundary. It does not exercise a cross-account
 late response, native editor or focus, or real Mattermost readback.
 
+The follow-up cross-account regression is present at `d590c41b1b3f9bc7ab46c5e55060df5c122cbd67`.
+It uses two authenticated synthetic identities on the same loopback
+origin, deliberately reuses the same channel and thread IDs and opens
+separate temporary draft stores. It holds both old history responses
+until the current account has rendered its own controller snapshot.
+The assertions compare the exact channel posts, thread replies, both
+drafts and the bearer attached to the only channel-view POST. The
+retired request lane is kept for the test so that controller completion
+is exercised independently of production cancellation.
+
+Runtime status for the cross-account test is pending. The prior
+same-account Linux result above remains the current executed coverage.
+The targeted invocation from the Slint workspace is:
+
+```sh
+cargo test --locked --offline -p postroom --bin postroom controller::send_tests::delayed_history_from_an_old_account_cannot_replace_the_current_account -- --exact
+```
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
