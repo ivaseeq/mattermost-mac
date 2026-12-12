@@ -1463,11 +1463,19 @@ async fn logout_invalid_acknowledgement_is_unconfirmed() {
 // Keep the fixture local to the task that drives the controller.
 pub(super) mod credentials {
     use local_state::{Error, LocalState, Result, SavedSession};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+
+    pub(super) struct Deletion {
+        pub(super) available: Cell<bool>,
+        pub(super) old_entry: Cell<bool>,
+    }
+
+    pub(super) const NEXT_USER: &str = "next-isolated-user";
 
     tokio::task_local! {
         pub(super) static PROFILE: std::path::PathBuf;
         pub(super) static CALLS: RefCell<Vec<&'static str>>;
+        pub(super) static DELETION: Deletion;
     }
 
     pub(crate) fn load_session() -> Result<Option<SavedSession>> {
@@ -1476,19 +1484,149 @@ pub(super) mod credentials {
     }
 
     pub(crate) fn save_session(_: &str, user: &str, _: &str, login: bool) -> Result<()> {
-        assert_eq!(user, super::USER);
+        let expected = DELETION.try_with(|_| NEXT_USER).unwrap_or(super::USER);
+        assert_eq!(user, expected);
         assert!(login);
         CALLS.with(|calls| calls.borrow_mut().push("write denied"));
         Err(Error::CredentialStoreAccessFailed)
     }
 
     pub(crate) fn forget_session() -> Result<()> {
-        panic!("credential deletion was not requested")
+        DELETION.with(|state| {
+            if !state.available.get() {
+                CALLS.with(|calls| calls.borrow_mut().push("delete denied"));
+                return Err(Error::CredentialStoreAccessFailed);
+            }
+            state.old_entry.set(false);
+            CALLS.with(|calls| calls.borrow_mut().push("deleted old entry"));
+            Ok(())
+        })
     }
 
     pub(crate) fn open_account(server: &str, user: &str) -> Result<LocalState> {
         PROFILE.with(|dir| LocalState::open_at(dir, server, user))
     }
+}
+
+#[tokio::test]
+async fn sign_out_retries_failed_credential_cleanup_before_accepting_a_new_login() {
+    use credentials::{CALLS, DELETION, Deletion, NEXT_USER, PROFILE};
+    use std::cell::Cell;
+
+    let (server, previous) = logout_fixture(true).await;
+    let site = previous.server().to_owned();
+    let profile = tempfile::tempdir().unwrap();
+    let open = |user| LocalState::open_at(profile.path(), &site, user).unwrap();
+    let mut old = open(USER);
+    old.set_draft(ROOM, None, "old draft").unwrap();
+    open(NEXT_USER).set_draft(ROOM, None, "next draft").unwrap();
+    let mut controller = Controller {
+        client: Some(previous.clone()),
+        store: Some(old),
+        ..Controller::default()
+    };
+    *controller.slot.lock().unwrap() = Some((previous, 0));
+    controller.workspace.select_room(Some(ROOM.into()));
+    controller.workspace.posts = vec![tests::history_post("old-post", 1, ROOM)];
+    controller.ensure_editors();
+    assert_eq!(controller.snapshot().draft.text, "old draft");
+
+    let password_login = || Command::Login {
+        server: site.clone(),
+        login: "next".into(),
+        secret: "next-fixture-password".into(),
+    };
+    let exercise = async {
+        controller.command(Command::SignOut(0));
+        let waiting = controller.snapshot();
+        assert!(!waiting.signed_in && waiting.posts.is_empty() && waiting.draft.text.is_empty());
+        assert!(controller.slot.lock().unwrap().is_none());
+        assert!(controller.clear_saved_session && controller.retired.is_none());
+        assert!(DELETION.with(|state| state.old_entry.get()));
+
+        let (mut logout, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        let (headers, _) = request_with_headers(&mut logout).await;
+        assert!(headers.starts_with("POST /chat/api/v4/users/logout "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer login-session")
+        );
+        json_reply(logout, json!({"status": "OK"})).await;
+        finish_logout(&mut controller).await;
+        assert_eq!(controller.snapshot().status, "Server confirmed sign-out.");
+
+        controller.command(password_login());
+        let blocked = controller.snapshot();
+        assert!(!blocked.signed_in && !blocked.busy);
+        assert!(blocked.error.contains("cleanup failed"));
+        assert!(controller.jobs.is_empty() && controller.clear_saved_session);
+        assert!(DELETION.with(|state| state.old_entry.get()));
+        assert!(
+            timeout(Duration::from_millis(100), server.accept())
+                .await
+                .is_err()
+        );
+
+        DELETION.with(|state| state.available.set(true));
+        controller.command(password_login());
+        assert!(!controller.clear_saved_session);
+        assert!(!DELETION.with(|state| state.old_entry.get()));
+        let (mut login, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        let (headers, body) = request_with_headers(&mut login).await;
+        assert!(headers.starts_with("POST /chat/api/v4/users/login "));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["login_id"],
+            "next"
+        );
+        let body = json!({"id": NEXT_USER, "username": "next"}).to_string();
+        login.write_all(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nToken: new-login-session\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ).as_bytes()).await.unwrap();
+        drop(login);
+        finish(&mut controller).await;
+        let view = controller.snapshot();
+        assert!(view.signed_in);
+        assert_eq!(view.account, "next");
+        assert!(view.posts.is_empty());
+        assert!(!view.error.contains("cleanup failed"));
+        assert_eq!(
+            controller.slot.lock().unwrap().as_ref().unwrap().0.token(),
+            "new-login-session"
+        );
+        controller.workspace.select_room(Some(ROOM.into()));
+        controller.ensure_editors();
+        assert_eq!(controller.snapshot().draft.text, "next draft");
+        assert_eq!(open(USER).draft(ROOM, None), "");
+        CALLS.with(|calls| {
+            assert_eq!(
+                &*calls.borrow(),
+                &[
+                    "delete denied",
+                    "delete denied",
+                    "deleted old entry",
+                    "write denied"
+                ]
+            )
+        });
+    };
+    PROFILE
+        .scope(
+            profile.path().to_owned(),
+            CALLS.scope(
+                Default::default(),
+                DELETION.scope(
+                    Deletion {
+                        available: Cell::new(false),
+                        old_entry: Cell::new(true),
+                    },
+                    exercise,
+                ),
+            ),
+        )
+        .await;
 }
 
 #[tokio::test]
