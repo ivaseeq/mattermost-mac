@@ -1473,3 +1473,54 @@ post with the newer draft text. This supplies the editor readback
 missing from the [preceding relaunch run](#apple-silicon-pending-send-recovery-after-relaunch).
 The isolated app, relay, profile, credentials file, and server
 resources were removed. The original ZIP was preserved.
+
+
+### Visibility after switching between two loaded channels
+
+On 12 December 2026 (Moscow), the native test used Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The re-signed isolated executable SHA-256 was
+`1421485150ff41e41b7fca02d87463970e2686bcf2fbdf4c43b660c82d2bb6a2`.
+It ran on macOS 27.0.1 arm64 with a private profile, session-only login
+and two synthetic members of stock loopback Mattermost Team Edition
+12.0.1 build 39742891057.
+
+The [pilot audit](#audit-of-the-active-pilot-ax-timeouts) found 16 unexplained
+misses at B +1 s and 16 at A +17 s. The focused run reproduced the shared
+transition, switching between the two 120-entry seeded channels and sending
+a unique short marker one second later. The driver confirmed the intended
+channel heading and the latest existing server marker inside the scoped
+timeline before sending. It held the route unchanged and used a 1180 × 790 pt
+window. Actual dispatch was 1.04–1.10 s after the native switch action.
+This run omitted thread and Inbox interaction from the mixed pilot and used
+shorter message bodies. It checked the visible prior tail rather than the
+internal follow-latest flag.
+
+Three B and three A observations used one Mach clock for the switch, peer
+HTTP result, relayed posted event, first app history response containing the
+same ID, and scoped AX. From peer dispatch, HTTP 201 arrived in 31–51 ms,
+the WebSocket event in 28–45 ms and history in 161–976 ms. Independent
+REST readback matched all six exact IDs with no duplicates. All six markers
+were absent from the scoped AX window at 1.5 s. Independent OCR from only
+the test window found none on the immediate captures (1.61–1.70 s from
+dispatch) or the later captures (2.51–2.77 s). Direct image inspection of
+one B capture confirmed it still showed the previous marker and no newer
+row. The next switch back exposed the preceding marker in each of the four
+cases with a subsequent same-channel visit in this run.
+
+One follow-up B sample again received the WebSocket event and history well
+before the AX deadline and had no matching visible text. A PID-targeted
+wheel event failed to reveal the marker in three seconds. The driver did
+not establish that the event moved the viewport to the new end, so this
+control cannot distinguish an offscreen row from a stale applied/rendered
+view. It does not establish a scroll defect. The six alternating
+observations establish a visibility delay in this controlled workload.
+They rule out slow arrival at the proxy and a miss limited to AX for those
+samples. They do not assign a cause to all 33 pilot misses. A remaining
+diagnostic boundary is the timestamped applied post model and its
+relationship to the visible viewport on receipt.
+
+Both native test processes closed. The app copy, profile, relay, fixture
+and temporary build products were removed. Exact synthetic receipts,
+time traces and test-window captures were retained locally.
