@@ -5,6 +5,7 @@ import { Paper } from "theme.slint";
 export component SignInScreen inherits Rectangle {
     in property <bool> busy;
     in property <string> error-text;
+    in property <string> status-text;
     in property <bool> mfa-required;
     in-out property <string> browser-error;
     in-out property <string> server-address;
@@ -206,6 +207,13 @@ export component SignInScreen inherits Rectangle {
                     accepted => { root.submit(); }
                     init => { if root.mfa-required { self.take-focus(); } }
                 }
+                if !root.busy && root.status-text != "" : Text {
+                    text: root.status-text;
+                    color: Paper.ink;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
                 if root.error-text != "" : Text {
                     text: root.error-text;
                     color: Paper.ember;
@@ -216,7 +224,7 @@ export component SignInScreen inherits Rectangle {
 
                 ActionButton {
                     text: root.mfa-required ? (root.busy ? "Verifying…" : "Verify and sign in")
-                        : (root.busy ? "Connecting…" : "Sign in");
+                        : (root.busy ? root.status-text : "Sign in");
                     a11y-label: root.mfa-required ? "Verify and sign in" : "Sign in";
                     height: 43px;
                     emphasized: true;

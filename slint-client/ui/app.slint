@@ -280,6 +280,7 @@ export component Postroom inherits Window {
             visible: !root.signed-in;
             busy: root.busy;
             error-text: root.error-text;
+            status-text: root.status-text;
             mfa-required: root.mfa-required;
             browser-error <=> root.browser-sign-in-error;
             server-address <=> root.server-address;

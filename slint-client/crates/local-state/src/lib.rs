@@ -10,7 +10,7 @@ mod session;
 
 pub use drafts::LocalState;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
-pub use session::{forget_session, load_session, save_session};
+pub use session::{SavedSession, forget_session, load_session, save_session};
 
 use std::{fmt, io};
 

@@ -319,6 +319,7 @@ struct Controller {
     storage_failed: bool,
     retired: Option<LocalState>,
     clear_saved_session: bool,
+    logout: Option<tokio::task::JoinHandle<bool>>,
     io_errors: mpsc::UnboundedSender<u64>,
     workspace: Workspace,
     epoch: u64,
@@ -379,6 +380,7 @@ impl Default for Controller {
             storage_failed: false,
             retired: None,
             clear_saved_session: false,
+            logout: None,
             io_errors: mpsc::unbounded_channel().0,
             workspace: Workspace::default(),
             epoch: 0,
@@ -455,8 +457,18 @@ pub(crate) async fn run(
     loop {
         let changed = tokio::select! {
             command = commands.recv() => match command {
-                None | Some(Command::Shutdown) => break,
+                None | Some(Command::Shutdown) => {
+                    // A quick quit after explicit sign-out must not cancel its bounded request.
+                    if let Some(job) = controller.logout.take() {
+                        let _ = job.await;
+                    }
+                    break
+                },
                 Some(command) => { controller.command(command); true }
+            },
+            result = async { controller.logout.as_mut().unwrap().await }, if controller.logout.is_some() => {
+                controller.complete_logout(result.unwrap_or(false));
+                true
             },
             job = controller.jobs.join_next(), if !controller.jobs.is_empty() => {
                 if let Some(Ok(job)) = job { controller.complete(job); }
@@ -491,11 +503,22 @@ pub(crate) async fn run(
 impl Controller {
     fn command(&mut self, command: Command) {
         match command {
-            Command::Resume => match load_session() {
-                Ok(Some((server, token))) => {
+            Command::Resume if self.logout.is_none() => match load_session() {
+                Ok(Some(saved)) => {
                     let epoch = self.begin_auth("Restoring session…");
                     self.jobs.spawn(async move {
-                        Job::Auth(epoch, Client::resume(&server, &token).await, false, None)
+                        Job::Auth(
+                            epoch,
+                            Client::resume_saved(
+                                &saved.server,
+                                &saved.token,
+                                &saved.user_id,
+                                saved.login_session,
+                            )
+                            .await,
+                            false,
+                            None,
+                        )
                     });
                 }
                 Ok(None) => {}
@@ -508,7 +531,7 @@ impl Controller {
                 login,
                 secret,
             } if self.client.is_none() && !self.auth_busy && self.mfa_attempt.is_none() => {
-                if !self.finish_sign_out() {
+                if !self.finish_sign_out(forget_session) {
                     return;
                 }
                 let epoch = self.begin_auth("Signing in…");
@@ -618,12 +641,7 @@ impl Controller {
                 self.tick();
                 self.reconcile();
             }
-            Command::SignOut(epoch) if epoch == self.epoch => {
-                self.retired = self.store.take();
-                self.clear_saved_session = true;
-                self.reset();
-                self.finish_sign_out();
-            }
+            Command::SignOut(epoch) if self.current(epoch) => self.sign_out(forget_session),
             _ => {}
         }
     }
@@ -695,7 +713,37 @@ impl Controller {
         self.delivery_errors.clear();
     }
 
-    fn finish_sign_out(&mut self) -> bool {
+    fn sign_out(&mut self, forget: impl FnOnce() -> local_state::Result<()>) {
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        self.retired = self.store.take();
+        self.clear_saved_session = true;
+        self.reset();
+        self.finish_sign_out(forget);
+        if client.is_login_session() {
+            self.auth_busy = true;
+            self.status = "Signing out on the server…".into();
+            self.logout = Some(tokio::spawn(async move {
+                client.logout_current_login().await.is_ok()
+            }));
+        } else {
+            self.status = "Local sign-out only. The server token was left unchanged.".into();
+        }
+    }
+
+    fn complete_logout(&mut self, confirmed: bool) {
+        self.logout = None;
+        self.auth_busy = false;
+        self.status = if confirmed {
+            "Server confirmed sign-out."
+        } else {
+            "Couldn’t confirm sign-out. The server session may still be active."
+        }
+        .into();
+    }
+
+    fn finish_sign_out(&mut self, forget: impl FnOnce() -> local_state::Result<()>) -> bool {
         let retained = self
             .retired
             .as_mut()
@@ -703,7 +751,7 @@ impl Controller {
         if !retained {
             self.retired = None;
         }
-        if self.clear_saved_session && forget_session().is_ok() {
+        if self.clear_saved_session && forget().is_ok() {
             self.clear_saved_session = false;
         }
         if retained || self.clear_saved_session {
@@ -731,8 +779,13 @@ impl Controller {
                     Ok(client) => {
                         self.mfa_attempt = None;
                         if remember
-                            && save_session(client.server(), &client.me().id, client.token())
-                                .is_err()
+                            && save_session(
+                                client.server(),
+                                &client.me().id,
+                                client.token(),
+                                client.is_login_session(),
+                            )
+                            .is_err()
                         {
                             self.storage_error =
                                 "Signed in for this session. The sign-in could not be saved."

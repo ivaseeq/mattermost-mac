@@ -11,6 +11,11 @@ const ROOM: &str = "test-room";
 const USER: &str = "isolated-user";
 
 async fn request(stream: &mut TcpStream) -> (String, String) {
+    let (headers, body) = request_with_headers(stream).await;
+    (headers.lines().next().unwrap().to_owned(), body)
+}
+
+async fn request_with_headers(stream: &mut TcpStream) -> (String, String) {
     let mut buffer = Vec::new();
     loop {
         let mut bytes = [0; 1024];
@@ -31,7 +36,7 @@ async fn request(stream: &mut TcpStream) -> (String, String) {
             .unwrap_or(0);
         if buffer.len() >= end + 4 + length {
             return (
-                headers.lines().next().unwrap().to_owned(),
+                headers.to_owned(),
                 String::from_utf8(buffer[end + 4..end + 4 + length].to_vec()).unwrap(),
             );
         }
@@ -888,4 +893,175 @@ async fn stale_draft_file_verification_cannot_restore_removed_or_revoked_reply()
         assert!(open().pending_sends().unwrap().is_empty());
         timeout(WAIT, fixture).await.unwrap().unwrap();
     }
+}
+
+async fn finish_logout(controller: &mut Controller) {
+    let result = timeout(WAIT, controller.logout.as_mut().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    controller.complete_logout(result);
+}
+
+async fn logout_fixture(password: bool) -> (TcpListener, Client) {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/chat", server.local_addr().unwrap());
+    let (login, secret, verb) = if password {
+        (
+            "fixture",
+            "synthetic-password",
+            "POST /chat/api/v4/users/login ",
+        )
+    } else {
+        ("", "borrowed-token", "GET /chat/api/v4/users/me ")
+    };
+    let serve = async {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(request(&mut conn).await.0.starts_with(verb));
+        let body = json!({"id":USER, "username":"fixture"}).to_string();
+        conn.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nToken: login-session\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    };
+    let ((), client) = tokio::join!(serve, Client::login(&url, login, secret));
+    (server, client.unwrap())
+}
+
+fn logout_locally(client: Client) -> Controller {
+    let temp = tempfile::tempdir().unwrap();
+    let url = client.server().to_owned();
+    let open = |id| LocalState::open_at(temp.path(), &url, id).unwrap();
+    let mut store = open(USER);
+    store.set_draft(ROOM, None, "remove").unwrap();
+    open("other").set_draft(ROOM, None, "retain").unwrap();
+    let mut controller = Controller {
+        client: Some(client),
+        store: Some(store),
+        ..Controller::default()
+    };
+    let mut forgotten = false;
+    controller.sign_out(|| {
+        forgotten = true;
+        Ok(())
+    });
+    assert!(forgotten && !controller.clear_saved_session);
+    assert!(!controller.snapshot().signed_in);
+    assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "");
+    assert_eq!(open("other").draft(ROOM, None), "retain");
+    controller
+}
+
+#[tokio::test]
+async fn logout_restored_password_session_only() {
+    let (server, original) = logout_fixture(true).await;
+    assert!(original.is_login_session());
+    let serve = async {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/users/me ")
+        );
+        json_reply(conn, json!({"id":USER,"username":"fixture"})).await;
+    };
+    let ((), restored) = tokio::join!(
+        serve,
+        Client::resume_saved(
+            original.server(),
+            original.token(),
+            USER,
+            original.is_login_session()
+        )
+    );
+    let mut controller = logout_locally(restored.unwrap());
+    let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+    let (headers, body) = request_with_headers(&mut conn).await;
+    assert!(headers.starts_with("POST /chat/api/v4/users/logout "));
+    assert!(
+        headers
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("authorization: Bearer login-session"))
+    );
+    assert!(body.is_empty());
+    json_reply(conn, json!({"status":"OK"})).await;
+    finish_logout(&mut controller).await;
+    assert_eq!(controller.snapshot().status, "Server confirmed sign-out.");
+    assert!(!controller.snapshot().busy);
+    assert!(controller.jobs.is_empty());
+}
+
+#[tokio::test]
+async fn logout_offline_does_not_block_cleanup() {
+    let (server, client) = logout_fixture(true).await;
+    drop(server);
+    let mut controller = logout_locally(client);
+    finish_logout(&mut controller).await;
+    assert!(controller.snapshot().status.contains("may still be active"));
+    assert!(!controller.snapshot().busy);
+}
+
+#[tokio::test]
+async fn logout_timeout_preserves_local_failure() {
+    let (server, client) = logout_fixture(true).await;
+    let mut controller = Controller {
+        client: Some(client),
+        ..Controller::default()
+    };
+    controller.sign_out(|| Err(local_state::Error::CredentialStoreUnavailable));
+    let (_stalled, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+    finish_logout(&mut controller).await;
+    assert!(controller.snapshot().error.contains("cleanup failed"));
+    assert!(controller.snapshot().status.contains("may still be active"));
+    assert!(!controller.snapshot().busy);
+}
+
+#[tokio::test]
+async fn logout_borrowed_token_never_posts() {
+    let (server, client) = logout_fixture(false).await;
+    assert!(!client.is_login_session());
+    assert!(client.logout_current_login().await.is_err());
+    let controller = logout_locally(client);
+    assert!(controller.logout.is_none());
+    assert!(controller.snapshot().status.contains("left unchanged"));
+    assert!(controller.jobs.is_empty());
+    assert!(
+        timeout(Duration::from_millis(100), server.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn logout_mismatched_saved_identity_is_rejected() {
+    let (server, client) = logout_fixture(true).await;
+    let serve = async {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/users/me ")
+        );
+        json_reply(conn, json!({"id":"other","username":"fixture"})).await;
+    };
+    let ((), result) = tokio::join!(
+        serve,
+        Client::resume_saved(client.server(), client.token(), USER, true)
+    );
+    assert!(matches!(result, Err(Error::InvalidResponse)));
+}
+
+#[tokio::test]
+async fn logout_invalid_acknowledgement_is_unconfirmed() {
+    let (server, client) = logout_fixture(true).await;
+    let mut controller = logout_locally(client);
+    let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+    assert!(
+        request(&mut conn)
+            .await
+            .0
+            .starts_with("POST /chat/api/v4/users/logout ")
+    );
+    json_reply(conn, json!({"status":"failed"})).await;
+    finish_logout(&mut controller).await;
+    assert!(controller.snapshot().status.contains("may still be active"));
 }

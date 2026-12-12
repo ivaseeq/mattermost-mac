@@ -169,6 +169,7 @@ pub struct Client {
     server: Url,
     token: Arc<str>,
     authorization: HeaderValue,
+    login_session: bool,
     me: Arc<Me>,
     profiles: Arc<RwLock<Profiles>>,
 }
@@ -234,7 +235,7 @@ impl Client {
         .await?;
         let token = login_token(response.headers()).ok_or(Error::MissingToken)?;
         let me = body(response).await?;
-        Self::authenticated(http, server, token, me)
+        Self::authenticated(http, server, token, me, true)
     }
 
     pub async fn resume(server: &str, token: &str) -> Result<Self> {
@@ -248,7 +249,52 @@ impl Client {
                 .send()
                 .await,
         )?;
-        Self::authenticated(http, server, token.to_owned(), body(response).await?)
+        Self::authenticated(http, server, token.to_owned(), body(response).await?, false)
+    }
+
+    /// Only the OS credential written after users/login carries this provenance.
+    pub async fn resume_saved(
+        server: &str,
+        token: &str,
+        user_id: &str,
+        login_session: bool,
+    ) -> Result<Self> {
+        let mut client = Self::resume(server, token).await?;
+        if client.me.id != user_id {
+            return Err(Error::InvalidResponse);
+        }
+        client.login_session = login_session;
+        Ok(client)
+    }
+
+    pub fn is_login_session(&self) -> bool {
+        self.login_session
+    }
+
+    /// Explicit sign-out only. Mattermost can revoke OAuth access on this route.
+    pub async fn logout_current_login(&self) -> Result<()> {
+        if !self.login_session {
+            return Err(Error::InvalidInput(
+                "This token was not issued by Postroom login.",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            status: String,
+        }
+        let response = checked(
+            self.request(Method::POST, &["users", "logout"])?
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await,
+        )?;
+        // v12.0.1 ReturnStatusOK writes 200, while OpenAPI specifies 201.
+        if !matches!(response.status(), StatusCode::OK | StatusCode::CREATED)
+            || body::<Reply>(response).await?.status != "OK"
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(())
     }
 
     fn transport(server: &Url) -> Result<reqwest::Client> {
@@ -264,7 +310,13 @@ impl Client {
         builder.build().map_err(|_| Error::Transport)
     }
 
-    fn authenticated(http: reqwest::Client, server: Url, token: String, me: Me) -> Result<Self> {
+    fn authenticated(
+        http: reqwest::Client,
+        server: Url,
+        token: String,
+        me: Me,
+        login_session: bool,
+    ) -> Result<Self> {
         if me.id.is_empty() || me.username.is_empty() {
             return Err(Error::InvalidResponse);
         }
@@ -278,6 +330,7 @@ impl Client {
             server,
             token: token.into(),
             authorization,
+            login_session,
             me: Arc::new(me),
             profiles,
         })

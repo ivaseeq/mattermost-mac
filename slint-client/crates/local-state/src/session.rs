@@ -1,15 +1,27 @@
 use crate::{Error, Result};
 
+pub struct SavedSession {
+    pub server: String,
+    pub user_id: String,
+    pub token: String,
+    pub login_session: bool,
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use native::{forget_session, load_session, save_session};
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub fn save_session(_server: &str, _user_id: &str, _token: &str) -> Result<()> {
+pub fn save_session(
+    _server: &str,
+    _user_id: &str,
+    _token: &str,
+    _login_session: bool,
+) -> Result<()> {
     Err(Error::CredentialStoreUnavailable)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub fn load_session() -> Result<Option<(String, String)>> {
+pub fn load_session() -> Result<Option<SavedSession>> {
     Err(Error::CredentialStoreUnavailable)
 }
 
@@ -35,6 +47,9 @@ mod native {
         server: S,
         user_id: S,
         token: S,
+        // Older records could contain a borrowed token. Never guess its origin.
+        #[serde(default)]
+        login_session: bool,
     }
 
     impl<S: AsRef<str>> SessionRecord<S> {
@@ -49,11 +64,17 @@ mod native {
     }
 
     /// Remember the last authenticated session as one replaceable OS credential.
-    pub fn save_session(server: &str, user_id: &str, token: &str) -> Result<()> {
+    pub fn save_session(
+        server: &str,
+        user_id: &str,
+        token: &str,
+        login_session: bool,
+    ) -> Result<()> {
         let record = SessionRecord {
             server,
             user_id,
             token,
+            login_session,
         };
         if !record.valid() {
             return Err(Error::InvalidSessionRecord);
@@ -61,9 +82,9 @@ mod native {
         with_resume_entry(|entry| save(entry, &record))
     }
 
-    /// Return the stored server URL and token. Store access errors and invalid
+    /// Return the stored session and its origin. Store access errors and invalid
     /// records are reported separately from a credential that does not exist.
-    pub fn load_session() -> Result<Option<(String, String)>> {
+    pub fn load_session() -> Result<Option<SavedSession>> {
         with_resume_entry(load)
     }
 
@@ -107,7 +128,7 @@ mod native {
         entry.set_secret(&secret).map_err(store_error)
     }
 
-    fn load(entry: &Entry) -> Result<Option<(String, String)>> {
+    fn load(entry: &Entry) -> Result<Option<SavedSession>> {
         let secret = match entry.get_secret() {
             Ok(secret) => Zeroizing::new(secret),
             Err(KeyringError::NoEntry) => return Ok(None),
@@ -116,14 +137,19 @@ mod native {
         decode(&secret).map(Some)
     }
 
-    fn decode(secret: &[u8]) -> Result<(String, String)> {
+    fn decode(secret: &[u8]) -> Result<SavedSession> {
         let mut record: SessionRecord<String> =
             serde_json::from_slice(secret).map_err(|_| Error::InvalidSessionRecord)?;
         if !record.valid() {
             record.token.zeroize();
             return Err(Error::InvalidSessionRecord);
         }
-        Ok((record.server, record.token))
+        Ok(SavedSession {
+            server: record.server,
+            user_id: record.user_id,
+            token: record.token,
+            login_session: record.login_session,
+        })
     }
 
     fn forget(entry: &Entry) -> Result<()> {
@@ -151,9 +177,24 @@ mod native {
         use super::*;
 
         #[test]
+        fn logout_legacy_credentials_are_local_only() {
+            let old = br#"{"server":"https://fixture.example","user_id":"one","token":"fixture"}"#;
+            assert!(!decode(old).unwrap().login_session);
+            let record = SessionRecord {
+                server: "https://fixture.example",
+                user_id: "one",
+                token: "fixture",
+                login_session: true,
+            };
+            let saved = decode(&serde_json::to_vec(&record).unwrap()).unwrap();
+            assert!(saved.login_session);
+            assert_eq!(saved.user_id, "one");
+        }
+
+        #[test]
         fn invalid_record_diagnostics_do_not_contain_secret() {
             let data = br#"{"server":"https://fixture.example","user_id":"","token":"sensitive-fixture-marker"}"#;
-            let error = decode(data).unwrap_err();
+            let error = decode(data).err().unwrap();
             assert!(matches!(error, Error::InvalidSessionRecord));
             assert!(!format!("{error:?} {error}").contains("sensitive-fixture-marker"));
             assert!(matches!(decode(b""), Err(Error::InvalidSessionRecord)));
@@ -162,15 +203,15 @@ mod native {
         #[test]
         fn empty_fields_are_rejected_without_accessing_the_credential_store() {
             assert!(matches!(
-                save_session("", "user", "token"),
+                save_session("", "user", "token", false),
                 Err(Error::InvalidSessionRecord)
             ));
             assert!(matches!(
-                save_session("https://fixture.example", "user", " "),
+                save_session("https://fixture.example", "user", " ", false),
                 Err(Error::InvalidSessionRecord)
             ));
             assert!(matches!(
-                save_session("https://fixture.example", "user", "token\n"),
+                save_session("https://fixture.example", "user", "token\n", false),
                 Err(Error::InvalidSessionRecord)
             ));
         }
@@ -200,25 +241,32 @@ mod native {
                 server: "https://fixture.example/chat",
                 user_id: "one",
                 token: "synthetic-token-for-account-one",
+                login_session: true,
             };
             save(&create()?, &first)?;
-            let Some((server, token)) = load(&create()?)? else {
+            let Some(saved) = load(&create()?)? else {
                 panic!("the first credential could not be read");
             };
-            assert_eq!(server, first.server);
-            assert!(token == first.token, "the first token must match");
+            assert_eq!(saved.server, first.server);
+            assert_eq!(saved.login_session, first.login_session);
+            assert!(saved.token == first.token, "the first token must match");
 
             let second = SessionRecord {
                 server: "http://127.0.0.1:8065/other",
                 user_id: "two",
                 token: "synthetic-token-for-account-two",
+                login_session: false,
             };
             save(&create()?, &second)?;
-            let Some((server, token)) = load(&create()?)? else {
+            let Some(saved) = load(&create()?)? else {
                 panic!("the replacement credential could not be read");
             };
-            assert_eq!(server, second.server);
-            assert!(token == second.token, "the replacement token must match");
+            assert_eq!(saved.server, second.server);
+            assert_eq!(saved.login_session, second.login_session);
+            assert!(
+                saved.token == second.token,
+                "the replacement token must match"
+            );
 
             forget(&create()?)?;
             forget(&create()?)?;
