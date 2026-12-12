@@ -188,6 +188,70 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
+    fn sidebar_unread_filter_keeps_the_read_room_until_leaving() {
+        use crate::RoomRow;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.on_filter_rooms(crate::filter_rooms);
+        let weak = ui.as_weak();
+        ui.on_select_room(move |id| weak.unwrap().set_selected_room(id));
+
+        let room = |name: &str, unread| RoomRow {
+            id: name.into(),
+            name: name.into(),
+            unread,
+            ..RoomRow::default()
+        };
+        let rooms = Rc::new(VecModel::from(vec![
+            room("Engineering", 1),
+            room("Support", 2),
+        ]));
+        ui.set_rooms(ModelRc::from(rooms.clone()));
+        ui.set_selected_room("Engineering".into());
+        ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        mock_elapsed_time(Duration::from_millis(32));
+
+        let count_rows = |name| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(|item| item.accessible_role() == Some(AccessibleRole::ListItem))
+                .count()
+        };
+        let click = |name, role| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .find(|item| item.accessible_role() == Some(role))
+                .unwrap()
+                .mock_single_click(PointerEventButton::Left);
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+
+        click("All conversations", AccessibleRole::Button);
+        press(&ui, "\t");
+        press(&ui, "\n");
+        assert!(ui.get_unread_only());
+
+        rooms.set_row_data(0, room("Engineering", 0));
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(count_rows("Engineering"), 1);
+
+        click("Support", AccessibleRole::ListItem);
+        assert_eq!(ui.get_selected_room(), "Support");
+        assert_eq!(count_rows("Engineering"), 0);
+
+        click("Unread conversations", AccessibleRole::Button);
+        press(&ui, "\u{19}"); // Backtab
+        press(&ui, " ");
+        assert!(!ui.get_unread_only());
+        assert_eq!(count_rows("Engineering"), 1);
+    }
+
+    #[test]
     fn members_panel_only_exposes_actions_granted_for_the_target() {
         use crate::controller::channel_directory::Panel;
         use mm_client::{Me, RosterMember};

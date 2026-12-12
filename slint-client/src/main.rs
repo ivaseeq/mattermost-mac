@@ -202,18 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rich_body::wire(&ui);
     ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
     ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
-    ui.on_filter_rooms(|rooms, unread_only, selected, query| {
-        ModelRc::new(FilterModel::new(rooms, move |room: &RoomRow| {
-            sidebar_filter::matches_room(
-                &room.id,
-                &room.name,
-                room.unread,
-                unread_only,
-                &selected,
-                &query,
-            )
-        }))
-    });
+    ui.on_filter_rooms(filter_rooms);
     ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
     ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
 
@@ -999,6 +988,24 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
     for added in new.iter().skip(old.len()) {
         model.push(row(added));
     }
+}
+
+fn filter_rooms(
+    rooms: ModelRc<RoomRow>,
+    unread_only: bool,
+    selected: slint::SharedString,
+    query: slint::SharedString,
+) -> ModelRc<RoomRow> {
+    ModelRc::new(FilterModel::new(rooms, move |room: &RoomRow| {
+        sidebar_filter::matches_room(
+            &room.id,
+            &room.name,
+            room.unread,
+            unread_only,
+            &selected,
+            &query,
+        )
+    }))
 }
 
 fn find_post_row(rows: ModelRc<PostRow>, id: slint::SharedString) -> i32 {
