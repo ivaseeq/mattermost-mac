@@ -1084,3 +1084,40 @@ credentials file, temporary copy, containers, database volume and network
 were removed. This covers pointer activation, exact root selection and
 independent receipts on this artifact. Paging, keyboard triage and newer
 replies arriving during Mark read were outside this run.
+
+
+## Apple Silicon Check delivery after a committed send
+
+On 12 December 2026, the native macOS 27.0.1 arm64 run used Postroom
+`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The re-signed executable in the test copy had SHA-256
+`cea2e438bd86dfd5b8bc956ba0329f3297ff0875d9438f15eb6ac1ba2d0365eb`
+and used unique bundle, app data and credential namespaces. The fixture was
+stock loopback Mattermost Team Edition 12.0.1 build 39742891057 with two
+synthetic members. The existing [Swift AX driver](../e2e/macos.swift) was
+adapted temporarily for the native workflow.
+
+The client reached the fixture through a loopback relay. The relay passed the
+first `POST /api/v4/posts` body to the real server, read its HTTP 201 response
+headers, then closed the client connection without sending any response bytes.
+The relay left other REST requests and WebSocket traffic available. Independent
+server reads from the other member went directly to the fixture.
+
+1. After Send, the app displayed the delivery-unconfirmed status and
+   **Check delivery**. The peer read exactly one matching server post.
+2. The author entered a different draft and clicked **Check delivery**. The
+   relay recorded the recovery history GET (`per_page=60`) and just one POST
+   for message creation over the entire run. Postroom restored **Send** and
+   kept the newer text in the editor.
+3. The peer read back the same single post ID. The newer draft was absent
+   from the server history and stayed in the editor after switching channels.
+   The final relay counts were one message POST and three target history GETs.
+
+An initial run used the fixture's default channel for its GET counter. The
+passing run used a fresh seeded conversation and its actual channel ID. The
+test completed native sign-out and verified absence of the synthetic credential.
+The profile, patched copy, relay, containers, database volume and network
+were removed. This run confirms same-session recovery through the native
+control. Recovery after app restart remains covered separately by the
+[controller test evidence](#accepted-send-lost-response).

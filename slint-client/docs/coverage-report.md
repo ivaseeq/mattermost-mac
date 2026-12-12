@@ -11,7 +11,7 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 | Implementation | 278 | 69 | 0 | 43 | 166 | 0 |
 | UI | 272 | 67 | 0 | 39 | 166 | 0 |
 | Server | 264 | 0 | 37 | 31 | 196 | 0 |
-| Package | 278 | 0 | 17 | 31 | 230 | 0 |
+| Package | 278 | 0 | 17 | 32 | 229 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
 
 | Group | Actions | Verified at every applicable level |
@@ -111,3 +111,4 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `totp-apple-silicon` · Stock Mattermost 12.0.1 on loopback with a genuinely enrolled synthetic account. Native challenge rejected a wrong code without a new session and accepted a fresh retry. Isolated re-signed Apple Silicon copy only. [Source](runtime-verification.md#enrolled-totp-retry-on-apple-silicon)
 - `search-navigation-macos` · Native search result opens the exact reply in its original channel. Different-origin link rejected inline. [Source](runtime-verification.md#apple-silicon-message-search-and-exact-thread-navigation)
 - `two-threads-macos` · Compact native Inbox with two similar threads. Opening preserves both unread counts. Explicit Mark read clears only the selected thread in UI and REST. [Source](runtime-verification.md#apple-silicon-inbox-with-two-unread-followed-threads)
+- `check-delivery-macos` · Packaged native same-session recovery after real HTTP 201 was suppressed. GET reconciled one message, and the newer draft survived. [Source](runtime-verification.md#apple-silicon-check-delivery-after-a-committed-send)
