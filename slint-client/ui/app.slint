@@ -458,25 +458,30 @@ export component Postroom inherits Window {
                                     }
                                 }
                             }
-                            Rectangle {
+                            workspace-actions := Rectangle {
+                                property <bool> showing-notifications: false;
                                 width: 92px;
                                 height: 34px;
                                 workspace-menu-button := ActionButton {
                                     width: parent.width;
                                     text: "Workspace";
                                     a11y-label: "Workspace menu";
-                                    clicked => { workspace-menu.show(); }
+                                    clicked => {
+                                        workspace-actions.showing-notifications = false;
+                                        workspace-menu.show();
+                                    }
                                 }
                                 workspace-menu := PopupWindow {
-                                    width: 220px;
-                                    height: (root.account-label == "" ? 94px : 122px)
+                                    width: 270px;
+                                    height: workspace-actions.showing-notifications ? 338px
+                                        : (root.account-label == "" ? 94px : 122px)
                                         + (root.supports-notifications ? 41px : 0px)
                                         + (root.condensed-toolbar ? 41px : 0px)
                                         + (root.selected-room == "" ? 0px : 41px) + 41px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
-                                    Rectangle {
+                                    if !workspace-actions.showing-notifications : Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         background: Paper.surface;
@@ -540,10 +545,7 @@ export component Postroom inherits Window {
                                                 }
                                                 if root.supports-notifications : ActionButton {
                                                     text: "Notifications…";
-                                                    clicked => {
-                                                        workspace-menu.close();
-                                                        notification-settings.show();
-                                                    }
+                                                    clicked => { workspace-actions.showing-notifications = true; }
                                                 }
                                                 ActionButton {
                                                     text: "Sign out";
@@ -556,14 +558,9 @@ export component Postroom inherits Window {
                                             }
                                         }
                                     }
-                                }
-                                notification-settings := PopupWindow {
-                                    x: parent.width - self.width;
-                                    y: parent.height + 5px;
-                                    width: 270px;
-                                    height: 338px;
-                                    close-policy: close-on-click-outside;
-                                    NotificationSettings {
+                                    if workspace-actions.showing-notifications : NotificationSettings {
+                                        width: parent.width;
+                                        height: parent.height;
                                         action: root.notification-action;
                                         status: root.notification-status;
                                         pending: root.notification-pending;
@@ -576,7 +573,7 @@ export component Postroom inherits Window {
                                             root.change-notification-option(option, value);
                                         }
                                         close => {
-                                            notification-settings.close();
+                                            workspace-menu.close();
                                             workspace-menu-button.take-focus();
                                         }
                                     }

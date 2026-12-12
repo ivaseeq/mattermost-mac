@@ -538,6 +538,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered notification controls"]
+    fn workspace_menu_opens_notification_settings() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1180, 790));
+        ui.set_signed_in(true);
+        ui.set_supports_notifications(true);
+        labels(&ui, &Session::default());
+        ui.show().unwrap();
+
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("Missing button {label}"))
+        };
+        mock_elapsed_time(Duration::from_millis(32));
+        button("Workspace menu").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        button("Notifications…").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+
+        let toggles = Rc::new(RefCell::new(0));
+        let called = toggles.clone();
+        ui.on_toggle_notifications(move || *called.borrow_mut() += 1);
+        button("Enable alerts").mock_single_click(PointerEventButton::Left);
+        assert_eq!(*toggles.borrow(), 1);
+        button("Done").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Enable alerts").count(),
+            0
+        );
+    }
+
+    #[test]
     fn mock_center_rejects_denied_and_stale_alerts_and_consumes_click_once() {
         let mut gate = Session {
             epoch: Some(1),
