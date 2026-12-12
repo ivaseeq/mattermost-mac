@@ -1589,3 +1589,66 @@ test driver had not first established the scrolled viewport.
 This confirms the focused channel-switch regression and one scrolled
 reading position on Apple Silicon. Overall mixed-pilot behavior, production
 signing and other platforms were outside the run.
+
+### Mixed native pilot on the corrected Apple Silicon preview
+
+On 13 December 2026 (Moscow), the same verified arm64 ZIP from
+`fa1fb5126271e26a035720dfdfc9be3727dd7a27` ran without a rebuild. Its
+SHA-256 was `3022a4c60eb0983173d6a501f9ec043d007fc64170a355c502c0bfbc4b7e91b2`.
+The re-signed copy with private state and credential namespaces had
+executable SHA-256
+`91c8c15e8048bd0cd43981649e66527acf4ff56f9459b5cc3cbaf4f6f0afb7cc`.
+The Mac17,3 ran macOS 27.0.1 (26A434) on AC power with 16 GiB.
+The stock loopback Mattermost Team 12.0.1 fixture used two synthetic
+members, 120 seeded rows per channel and a followed thread with one seed
+reply. The short root was placed at the end of B before warmup.
+
+The same 20-second schedule as the [original pilot](#apple-silicon-active-responsiveness-pilot)
+ran 16 cycles, 320 seconds of work and 339.944 seconds from launch
+request to last measurement. There were 32 channel switches, 16 thread
+opens and 16 closes, with no navigation timeouts, peer errors or skips.
+Independent direct REST readback matched the exact author, destination,
+body and ID for all 160 posts, including 64 thread replies. There were no
+missing or duplicate server markers. The relay saw the exact IDs on WS.
+
+Live-tail admission required the previous tail row to intersect the correct
+timeline viewport and no observed route change during the 1.5-second window.
+The driver correlated the marker with the mounted AX post row identifier
+and its bounds. AX observes the mounted row and geometry. Direct internal
+model state, the follow-latest flag and paint timing were unavailable.
+
+| Context | Sent | Exact AX row in the viewport within 1.5 s |
+| --- | ---: | ---: |
+| Live tail in the intended view for the whole window | 81 | 81 |
+| Window crossed a navigation action | 63 | 54 |
+| B in fixed historical context without a navigation action | 16 | 7 |
+
+All 18 misses occurred at B +13 or +15 after closing the followed thread,
+in cycles 8–16. B +15 also crossed a channel switch. The live-tail group
+had dispatch-to-AX median 496 ms, p95 549 ms and maximum 554 ms.
+Acknowledgement-to-AX p95 was 471 ms. The relay saw the post ID in the
+designated channel-history or thread response within 1.5 seconds for
+77 of 81 live-tail observations. In the other four the exact AX row and
+WS event were already present when a later designated response contained
+the ID. The relay did not inspect every endpoint.
+
+At the B +1 and A +17 schedule points, the previous pilot saw 0/32
+markers by whole-window AX and the corrected run saw 32/32 by scoped AX.
+At thread +5, +7 and +9 both pilots saw 48/48. Their observed
+dispatch-to-AX p95 values were 1,163 ms in the original and 552 ms in the
+corrected run. The original records have no per-post viewport witness.
+
+| Active workload measurement | Original `456258d` | Corrected `fa1fb51` |
+| --- | ---: | ---: |
+| Physical footprint median / peak, MiB | 178.06 / 179.52 | 181.39 / 182.14 |
+| Root RSS median / peak, MiB | 127.78 / 136.56 | 115.48 / 137.70 |
+| App tree mean CPU, % of one core | 33.45 | 19.20 |
+
+Each run sampled 161 footprint values, 160 CPU intervals and 33 RSS
+values. The corrected run added a loopback relay with one HTTP request
+per connection and scoped AX queries. Successful early observations also
+reduce repeated AX polling. These single-run comparisons do not isolate
+the patch's effect on CPU, memory or latency. No matched Desktop arm, long
+soak or release threshold was tested. Both ZIPs and local measurement
+records were preserved. The test window, profile, relay and fixture were
+closed and removed.
