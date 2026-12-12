@@ -1,18 +1,19 @@
 //! UserNotifications bridge. Objective-C callbacks only send scalar results;
-//! they don't touch Slint, or carry any account or message metadata.
+//! they do not access Slint or routing data.
 use block2::{DynBlock, RcBlock};
-use mm_client::NotificationInbox;
+use mm_client::{NotificationInbox, PreparedNotification};
 use objc2::{
-    AnyThread, DefinedClass, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
     rc::Retained,
     runtime::{Bool, ProtocolObject},
 };
+use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
-    UNUserNotificationCenterDelegate,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSetting, UNNotificationSettings,
+    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -32,10 +33,14 @@ define_class!(
     unsafe impl UNUserNotificationCenterDelegate for Delegate {
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present(
-            &self, _: &UNUserNotificationCenter, _: &UNNotification,
+            &self, _: &UNUserNotificationCenter, notification: &UNNotification,
             completion: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>
         ) {
-            completion.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List,));
+            let mut options = UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List;
+            if notification.request().content().sound().is_some() {
+                options |= UNNotificationPresentationOptions::Sound;
+            }
+            completion.call((options,));
         }
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
@@ -79,23 +84,52 @@ impl Center {
 
     pub fn ask(&self, serial: u64) {
         let out = self.events.clone();
+        let center = self.center.clone();
         let callback = RcBlock::new(move |allowed: Bool, error: *mut NSError| {
-            let _ = out.send(Response::Permission(
-                serial,
-                allowed.as_bool() && error.is_null(),
-            ));
+            if allowed.as_bool() && error.is_null() {
+                Self::read_permission(&center, out.clone(), serial, true);
+            } else {
+                let _ = out.send(Response::Permission(serial, true, false));
+            }
         });
         self.center
             .requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert,
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
                 &callback,
             );
     }
 
-    pub fn show(&self, serial: u64, key: Uuid) {
-        let (_, title) = NotificationInbox::copy();
+    pub fn check(&self, serial: u64) {
+        Self::read_permission(&self.center, self.events.clone(), serial, false);
+    }
+
+    fn read_permission(
+        center: &UNUserNotificationCenter,
+        out: mpsc::UnboundedSender<Response>,
+        serial: u64,
+        requested: bool,
+    ) {
+        let callback = RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+            // The framework supplies a non-null argument valid for this call.
+            let settings = unsafe { settings.as_ref() };
+            let allowed = settings.authorizationStatus() == UNAuthorizationStatus::Authorized
+                && settings.alertSetting() == UNNotificationSetting::Enabled;
+            let _ = out.send(Response::Permission(serial, requested, allowed));
+        });
+        center.getNotificationSettingsWithCompletionHandler(&callback);
+    }
+
+    pub fn show(&self, serial: u64, alert: PreparedNotification) {
+        let key = alert.key;
+        let (application, generic) = NotificationInbox::copy();
         let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(title));
+        content.setTitle(&NSString::from_str(application));
+        content.setBody(&NSString::from_str(
+            alert.preview.as_deref().unwrap_or(generic),
+        ));
+        if alert.sound {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&key.to_string()),
             &content,
@@ -107,6 +141,28 @@ impl Center {
         });
         self.center
             .addNotificationRequest_withCompletionHandler(&request, Some(&callback));
+    }
+
+    pub fn badge(&self, count: u64) {
+        if let Some(main) = MainThreadMarker::new() {
+            let label = match count {
+                0 => None,
+                1..=999 => Some(NSString::from_str(&count.to_string())),
+                _ => Some(NSString::from_str("999+")),
+            };
+            NSApplication::sharedApplication(main)
+                .dockTile()
+                .setBadgeLabel(label.as_deref());
+        }
+    }
+
+    pub fn bounce(&self) {
+        if let Some(main) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(main);
+            if !app.isActive() {
+                app.requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+            }
+        }
     }
 
     pub fn clear(&self) {

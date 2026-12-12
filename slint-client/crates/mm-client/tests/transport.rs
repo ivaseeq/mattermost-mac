@@ -133,3 +133,63 @@ async fn viewing_a_collapsed_channel_does_not_mark_followed_threads_read() {
     client.mark_read("fixture-channel").await.unwrap();
     handler.await.unwrap();
 }
+
+#[tokio::test]
+async fn composer_lookups_keep_scope_and_use_safe_server_names() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}/installation", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for (expected, payload) in [
+            ("/users/me", r#"{"id":"me","username":"tester"}"#),
+            (
+                "/users/autocomplete?name=ma+ri&limit=6&in_team=team&in_channel=room",
+                r#"{"users":[{"username":"maria","first_name":"Maria"}],"in_channel":null,
+                     "out_of_channel":[{"username":"maria"},{"username":"marius"},{"username":"gone","delete_at":1}]}"#,
+            ),
+            (
+                "/teams/team/channels/autocomplete?name=gen",
+                r#"[{"id":"1","name":"general","display_name":"General","type":"O","team_id":"team"},
+                     {"id":"2","name":"archived","display_name":"Archived","type":"O","team_id":"team","delete_at":1},
+                     {"id":"3","name":"other-team","display_name":"Other team","type":"O","team_id":"elsewhere"}]"#,
+            ),
+            (
+                "/emoji/autocomplete?name=ship",
+                r#"[{"name":"ship-it"},{"name":"ship it"}]"#,
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let headers = request(&mut stream).await;
+            assert!(
+                headers.starts_with(&format!("GET /installation/api/v4{expected} HTTP/1.1\r\n"))
+            );
+            assert!(
+                headers
+                    .to_lowercase()
+                    .contains("authorization: bearer fixture-token\r\n")
+            );
+            respond(&mut stream, "200 OK", "", payload).await;
+        }
+    });
+
+    let client = Client::resume(&site, "fixture-token").await.unwrap();
+    let users = client
+        .complete_users("team", "room", "ma ri")
+        .await
+        .unwrap();
+    assert_eq!(
+        users
+            .iter()
+            .map(|user| user.name.as_str())
+            .collect::<Vec<_>>(),
+        ["maria", "marius"]
+    );
+    assert_eq!(users[0].detail, "Maria");
+    let channels = client.complete_channels("team", "gen").await.unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].name, "general");
+    assert_eq!(
+        client.complete_custom_emoji("ship").await.unwrap(),
+        ["ship-it"]
+    );
+    server.await.unwrap();
+}

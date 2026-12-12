@@ -56,6 +56,125 @@ async fn finish(controller: &mut Controller) {
 }
 
 #[tokio::test]
+async fn reconnect_ignores_late_history_and_preserves_explicit_unread() {
+    use super::tests::history_post;
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (mut conn, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
+        json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, _) = request(&mut conn).await;
+        assert!(line.starts_with(&format!(
+            "POST /api/v4/users/{USER}/posts/cached/set_unread "
+        )));
+        json_reply(conn, json!({"status": "OK"})).await;
+
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, body) = request(&mut conn).await;
+        assert!(line.starts_with("POST /api/v4/channels/members/me/view "));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["channel_id"],
+            ROOM
+        );
+        json_reply(conn, json!({"status": "OK"})).await;
+    });
+    let mut controller = Controller {
+        client: Some(Client::resume(&addr, "fixture-token").await.unwrap()),
+        live_online: true,
+        connected: true,
+        ..Controller::default()
+    };
+    controller.workspace.select_room(Some(ROOM.into()));
+    let selection = controller.workspace.selection.clone();
+    controller.view_ready = Some(selection.clone());
+    controller.workspace.posts = vec![history_post("cached", 1, ROOM)];
+    let history = |generation, posts| Job::View {
+        epoch: 0,
+        intent: 0,
+        generation,
+        revision: 0,
+        selection: selection.clone(),
+        posts,
+        replies: None,
+    };
+    let sample = |controller: &Controller, post: &str| {
+        let now = Instant::now();
+        *controller.visibility.lock().unwrap() = Some(VisibleRoom {
+            epoch: 0,
+            intent: 0,
+            selection: selection.clone(),
+            latest_post: post.into(),
+            since: now - READ_DWELL,
+            sampled: now,
+        });
+        now
+    };
+
+    let now = sample(&controller, "cached");
+    controller.maybe_mark_read(now);
+    assert!(controller.receipt_job.is_some());
+    // The single-thread runtime hasn't polled the receipt task yet.
+    let before = controller.view_generation.load(Ordering::Acquire);
+    controller.live_event(Some(LiveEvent::Disconnected));
+    let offline = controller.view_generation.load(Ordering::Acquire);
+    controller.live_event(Some(LiveEvent::Disconnected));
+    assert_eq!(controller.view_generation.load(Ordering::Acquire), offline);
+    controller.complete(history(
+        offline,
+        Ok((vec![history_post("cached", 1, ROOM)], false)),
+    ));
+    assert_eq!(controller.view_ready.as_ref(), Some(&selection));
+    controller.live_event(Some(LiveEvent::Connected));
+    let reconnected = controller.view_generation.load(Ordering::Acquire);
+    sample(&controller, "cached");
+    finish(&mut controller).await;
+    assert!(controller.mark_read.is_none());
+
+    for generation in [before, offline] {
+        controller.complete(history(
+            generation,
+            Ok((vec![history_post("late", 2, ROOM)], false)),
+        ));
+        assert!(controller.view_ready.is_none());
+        assert_eq!(controller.workspace.posts[0].id, "cached");
+    }
+    controller.complete(history(
+        reconnected,
+        Err(Error::InvalidInput("fixture backfill failed")),
+    ));
+    let now = sample(&controller, "cached");
+    controller.maybe_mark_read(now);
+    assert!(controller.receipt_job.is_none());
+
+    // The user's explicit mutation can run during backfill, and a successful
+    // fetch must leave the explicit unread marker in force for this visit.
+    controller.request_unread(ROOM.into(), "cached".into());
+    finish(&mut controller).await;
+    controller.complete(history(
+        reconnected,
+        Ok((vec![history_post("fresh", 3, ROOM)], false)),
+    ));
+    assert_eq!(controller.view_ready.as_ref(), Some(&selection));
+    let now = sample(&controller, "fresh");
+    controller.maybe_mark_read(now);
+    assert!(controller.receipt_job.is_none());
+
+    controller.read_order.observe_room(Some("another-room"));
+    controller.maybe_mark_read(now);
+    finish(&mut controller).await;
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or_draft_loss() {
     timeout(WAIT * 2, async {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();

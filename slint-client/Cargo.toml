@@ -16,12 +16,14 @@ members = ["crates/mm-client", "crates/local-state"]
 resolver = "3"
 
 [dependencies]
+emojis = "=0.9.1"
+i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 local-state = { path = "crates/local-state" }
 mm-client = { path = "crates/mm-client" }
 pulldown-cmark = { version = "0.13", default-features = false }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-18"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-18", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 url = "2"
 webbrowser = "1"
@@ -36,9 +38,9 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSString", "NSURL"] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNNotificationSettings", "UNNotificationSound"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -1,0 +1,438 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+import { DeliveryState } from "models.slint";
+import { FileRow, FileList, AttachFileButton } from "media.slint";
+
+export struct ComposerToken {
+    marker: string,
+    query: string,
+    start: int,
+    end: int,
+}
+
+export struct ComposerChoice {
+    label: string,
+    detail: string,
+    value: string,
+}
+
+export struct ComposerEdit {
+    start: int,
+    end: int,
+    replacement: string,
+    anchor: int,
+    cursor: int,
+}
+
+export struct ComposerResults {
+    request: int,
+    choices: [ComposerChoice],
+}
+
+export global ComposerTools {
+    pure callback token(string, int, int) -> ComposerToken;
+    pure callback completion(string, ComposerToken, string, bool) -> ComposerEdit;
+    pure callback format(string, int, int, string) -> ComposerEdit;
+    callback replace-selection(string);
+    callback search(string, string, bool) -> int;
+    callback cancel(bool);
+    in property <ComposerResults> channel;
+    in property <ComposerResults> reply;
+}
+
+export component Composer inherits Rectangle {
+    in property <DeliveryState> delivery;
+    in property <string> destination;
+    callback check-delivery(string);
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    in property <bool> reply;
+    in property <bool> uploading;
+    in property <[FileRow]> files;
+    callback submit(string);
+    callback edited(string);
+    callback attach();
+    callback remove-file(string);
+
+    private property <bool> composing: input.preedit-text != "";
+    private property <bool> formatting;
+    private property <bool> emoji-picker;
+    private property <{ text: string, destination: string, anchor: int, cursor: int }> saved-selection;
+    private property <bool> applying;
+    private property <bool> held-confirmation;
+    private property <ComposerToken> token: root.emoji-picker
+        ? { marker: ":", start: input.anchor-position-byte-offset, end: input.cursor-position-byte-offset }
+        : ComposerTools.token(root.text, input.cursor-position-byte-offset, input.anchor-position-byte-offset);
+    private property <string> lookup-key: root.enabled && input.has-focus && !root.composing
+        && !root.applying && root.token.marker != ""
+        ? root.destination + (root.emoji-picker ? "/picker/" : "/token/")
+            + "\{root.token.marker}\{root.token.query}/\{root.token.start}/\{root.token.end}"
+        : "";
+    private property <string> dismissed-key;
+    private property <string> requested-key;
+    private property <int> request;
+    private property <int> selected;
+    private property <ComposerResults> results: root.reply ? ComposerTools.reply : ComposerTools.channel;
+    private property <bool> suggestions-open: root.lookup-key != ""
+        && root.lookup-key == root.requested-key && root.lookup-key != root.dismissed-key
+        && root.request != 0 && root.request == root.results.request && root.results.choices.length > 0;
+
+    changed lookup-key => {
+        root.selected = 0;
+        root.requested-key = root.lookup-key;
+        if root.lookup-key != "" && root.lookup-key != root.dismissed-key {
+            root.request = ComposerTools.search(root.token.marker, root.token.query, root.reply);
+        } else {
+            root.request = 0;
+            ComposerTools.cancel(root.reply);
+        }
+    }
+    changed destination => {
+        root.dismissed-key = "";
+        root.emoji-picker = false;
+    }
+
+    min-height: compose-layout.min-height;
+    preferred-height: max(92px, compose-layout.min-height);
+    max-height: root.preferred-height;
+    vertical-stretch: 0;
+    background: Paper.surface;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Paper.focus : Paper.field-line;
+    border-radius: 9px;
+    forward-focus: input;
+    z: 1;
+
+    public function take-focus() { input.focus(); }
+
+    function dismiss() {
+        root.dismissed-key = root.lookup-key;
+        root.emoji-picker = false;
+        root.request = 0;
+        ComposerTools.cancel(root.reply);
+    }
+
+    function apply(edit: ComposerEdit) {
+        if !root.enabled || root.composing || edit.replacement == "" { return; }
+        root.applying = true;
+        root.dismiss();
+        input.focus();
+        input.set-selection-offsets(edit.start, edit.end);
+        ComposerTools.replace-selection(edit.replacement);
+        input.set-selection-offsets(edit.anchor, edit.cursor);
+        root.applying = false;
+        root.dismissed-key = root.lookup-key;
+    }
+
+    function choose(index: int) {
+        if root.suggestions-open && index >= 0 && index < root.results.choices.length {
+            root.apply(ComposerTools.completion(root.text, root.token, root.results.choices[index].value, root.emoji-picker));
+        }
+    }
+
+    function remember-selection() {
+        if input.has-focus {
+            root.saved-selection = {
+                text: root.text, destination: root.destination,
+                anchor: input.anchor-position-byte-offset, cursor: input.cursor-position-byte-offset,
+            };
+        }
+    }
+
+    // TextInput collapses the selection on focus-out, including a Tab or a
+    // click on a toolbar button. Restore only a selection from this draft.
+    function focus-selection() {
+        if input.has-focus { return; }
+        let saved = root.saved-selection;
+        input.focus();
+        if saved.destination == root.destination && saved.text == root.text {
+            input.set-selection-offsets(saved.anchor, saved.cursor);
+        }
+    }
+
+    function format(action: string) {
+        if !root.enabled || root.composing { return; }
+        root.focus-selection();
+        root.apply(ComposerTools.format(root.text, input.cursor-position-byte-offset, input.anchor-position-byte-offset, action));
+    }
+
+    function send() {
+        if !root.enabled || root.delivery.busy || root.composing { return; }
+        root.dismiss();
+        if root.delivery.attempt != "" {
+            root.check-delivery(root.delivery.attempt);
+        } else if !root.uploading && (root.text != "" || root.files.length > 0) {
+            root.submit(root.text);
+        }
+    }
+
+    compose-layout := VerticalLayout {
+        padding-top: 9px;
+        padding-bottom: 8px;
+        padding-left: 11px;
+        padding-right: 9px;
+        spacing: 5px;
+        editor := ScrollView {
+            vertical-stretch: 1;
+            min-height: 36px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height + 3px);
+
+            if root.text == "" && !root.composing : Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 20px;
+                text: root.reply ? "Reply to this thread…" : "Write a message…";
+                color: Paper.muted;
+                font-size: 14px;
+            }
+            input := TextInput {
+                width: editor.visible-width;
+                height: editor.content-height;
+                single-line: false;
+                wrap: word-wrap;
+                color: Paper.ink;
+                font-size: 14px;
+                enabled: root.enabled;
+                accessible-label: root.reply ? "Reply message" : "Message";
+                selection-background-color: Paper.forest-raised;
+                selection-foreground-color: Paper.light;
+                edited => {
+                    root.emoji-picker = false;
+                    root.remember-selection();
+                    root.edited(root.text);
+                }
+                changed anchor-position-byte-offset => { root.remember-selection(); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.emoji-picker = false;
+                        root.held-confirmation = false;
+                    }
+                }
+                key-pressed(event) => {
+                    if root.composing {
+                        // The platform receives physical IME keys first. Any key that
+                        // reaches this editor while marked text remains must not route
+                        // to the composer or the window's Escape handler.
+                        if event.text == Key.Return || event.text == Key.Tab || event.text == Key.Backtab
+                            || event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow
+                            || event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                            if event.text == Key.Return || event.text == Key.Tab {
+                                root.held-confirmation = true;
+                            }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    if root.held-confirmation && event.repeat && (event.text == Key.Return || event.text == Key.Tab) {
+                        return accept;
+                    }
+                    if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
+                        if event.text == Key.Escape && root.lookup-key != "" && root.lookup-key != root.dismissed-key {
+                            root.dismiss();
+                            return accept;
+                        }
+                        if root.suggestions-open {
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                root.selected = clamp(root.selected + (event.text == Key.UpArrow ? -1 : 1),
+                                    0, root.results.choices.length - 1);
+                                return accept;
+                            }
+                            if event.text == Key.Return || event.text == Key.Tab {
+                                if !event.repeat {
+                                    root.held-confirmation = true;
+                                    root.choose(root.selected);
+                                }
+                                return accept;
+                            }
+                        }
+                    }
+                    if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
+                        if event.text == Key.Return {
+                            if !event.repeat { root.send(); }
+                            return accept;
+                        }
+                        if event.text == "b" || event.text == "i" || event.text == "k" {
+                            if !event.repeat {
+                                root.format(event.text == "b" ? "bold" : event.text == "i" ? "italic" : "link");
+                            }
+                            return accept;
+                        }
+                    }
+                    reject
+                }
+                key-released(event) => {
+                    if event.text == Key.Return || event.text == Key.Tab {
+                        root.held-confirmation = false;
+                    }
+                    reject
+                }
+                cursor-position-changed(pos) => {
+                    root.remember-selection();
+                    if pos.y + 19px > editor.visible-height - editor.content-y {
+                        editor.content-y = min(0px, editor.visible-height - pos.y - 19px);
+                    } else if pos.y < -editor.content-y {
+                        editor.content-y = -pos.y;
+                    }
+                }
+            }
+        }
+        if root.files.length > 0 : FileList {
+            files: root.files;
+            removable: true;
+            activate(id) => { root.remove-file(id); }
+        }
+        if root.formatting : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                for command in [
+                    { action: "bold", title: "Bold" }, { action: "italic", title: "Italic" },
+                    { action: "strike", title: "Strike" }, { action: "link", title: "Link" },
+                ] : ActionButton {
+                    text: command.title;
+                    height: 27px;
+                    horizontal-padding: 8px;
+                    enabled: root.enabled && !root.composing;
+                    clicked => { root.format(command.action); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                for command in [
+                    { action: "inline-code", title: "Code", label: "Code" }, { action: "code-block", title: "Code block", label: "Code block" },
+                    { action: "quote", title: "Quote", label: "Quote" }, { action: "bullet", title: "List", label: "List" },
+                    { action: "numbered", title: "1.", label: "Numbered list" },
+                ] : ActionButton {
+                    text: command.title;
+                    a11y-label: command.label == "" ? command.title : command.label;
+                    height: 27px;
+                    horizontal-padding: 8px;
+                    enabled: root.enabled && !root.composing;
+                    clicked => { root.format(command.action); }
+                }
+            }
+        }
+        if root.uploading : Text {
+            text: "Uploading…";
+            color: Paper.muted;
+            font-size: 12px;
+            accessible-live-region: polite;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            AttachFileButton {
+                a11y-label: root.reply ? "Attach file to reply" : "Attach file";
+                height: 30px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.uploading && root.files.length < 5;
+                activated => { root.attach(); }
+            }
+            ActionButton {
+                text: "Aa";
+                a11y-label: root.formatting ? "Hide Markdown formatting" : "Show Markdown formatting";
+                height: 30px;
+                horizontal-padding: 9px;
+                horizontal-stretch: 0;
+                selected: root.formatting;
+                enabled: root.enabled && !root.composing;
+                clicked => { root.formatting = !root.formatting; }
+            }
+            ActionButton {
+                text: "☺";
+                a11y-label: "Choose emoji";
+                height: 30px;
+                horizontal-padding: 9px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.composing;
+                clicked => {
+                    if root.emoji-picker { root.dismiss(); }
+                    else {
+                        root.dismissed-key = "";
+                        root.emoji-picker = true;
+                    }
+                    root.focus-selection();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                text: root.delivery.busy ? "Waiting for delivery…"
+                    : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
+                emphasized: true;
+                height: 30px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.delivery.busy && !root.composing
+                    && (root.delivery.attempt != "" || (!root.uploading && (root.text != "" || root.files.length > 0)));
+                clicked => { root.send(); }
+            }
+        }
+    }
+
+    if root.suggestions-open : Rectangle {
+        x: 0px;
+        y: -self.height - 4px;
+        width: min(360px, parent.width);
+        height: rows.preferred-height;
+        background: Paper.surface;
+        border-color: Paper.line;
+        border-width: 1px;
+        border-radius: 8px;
+        accessible-role: list;
+        accessible-label: "Composer suggestions";
+
+        rows := VerticalLayout {
+            padding: 4px;
+            if root.emoji-picker : Text {
+                text: "Type :name to find more emoji";
+                color: Paper.muted;
+                font-size: 12px;
+                height: 24px;
+                vertical-alignment: center;
+            }
+            for choice[index] in root.results.choices : Rectangle {
+                height: 28px;
+                border-radius: 5px;
+                background: root.selected == index || pointer.has-hover ? Paper.soft : transparent;
+                border-width: root.selected == index ? 1px : 0px;
+                border-color: Paper.focus;
+                accessible-role: list-item;
+                accessible-item-selectable: true;
+                accessible-item-selected: root.selected == index;
+                accessible-label: choice.detail == "" ? choice.label : choice.label + ", " + choice.detail;
+                accessible-action-default => { root.choose(index); }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: choice.label;
+                        color: Paper.ink;
+                        font-size: 13px;
+                        font-weight: 650;
+                        max-width: root.width * 0.55;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: choice.detail;
+                        color: Paper.muted;
+                        font-size: 12px;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+                pointer := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.choose(index); }
+                }
+            }
+        }
+    }
+}

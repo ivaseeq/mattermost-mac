@@ -99,6 +99,56 @@ reads the synthetic user's server counter. It checks the marker is still
 present with the room open, then navigates away and back and verifies a new
 read receipt clears it. It signs out as in the main scenario.
 
+## Automatic channel read on X11
+
+Use the [private Xvfb and accessibility setup](#linux-x11-at-spi-keyboard-acceptance)
+with Openbox and `xterm`. Load a disposable fixture environment with a
+`127.0.0.1` URL and sign into Postroom with account A in a wide window.
+Seed a fresh pair of conversations for each run and leave both visible
+in the channel list.
+
+```sh
+python3 slint-client/e2e/seed.py > "$scratch/unread-scenario.json"
+POSTROOM_ATSPI_FIXTURE=1 python3 slint-client/e2e/linux-atspi.py \
+  --unread "$scratch/unread-scenario.json"
+```
+
+The driver sets native focus to a small control window, posts from account
+B and waits for Postroom to display the post. It checks account A's server
+counter across multiple refresh ticks. It then checks refocus in the same
+channel, followed by refocus with an immediate switch to the other channel.
+The old channel remains unread until revisited. An independent session for
+account A then marks the latest post unread. The marker persists while the
+same visit continues and clears on return, even when the intervening
+channel was never read. Quit Postroom and tear down the guest and fixture
+after the test.
+
+### Hold channel history during reconnect
+
+Use the same X11 setup. Start the loopback relay before signing in and give
+Postroom the relay origin from `relay.port`. Keep `MM_TEST_URL` pointed at
+the fixture itself for the seed and the two accounts' server checks.
+
+```sh
+upstream_port=${MM_TEST_URL##*:}
+python3 slint-client/e2e/loopback_gate.py "$upstream_port" "$scratch/relay.port" \
+  "$scratch/relay.outage" --hold-history "$scratch/relay.hold-history"
+```
+
+In the private X11 session, sign into Postroom through the relay, seed fresh
+channels and run the unread driver with the relay's outage marker.
+
+```sh
+python3 slint-client/e2e/seed.py > "$scratch/reconnect-scenario.json"
+POSTROOM_ATSPI_FIXTURE=1 python3 slint-client/e2e/linux-atspi.py \
+  --unread "$scratch/reconnect-scenario.json" --reconnect-outage "$scratch/relay.outage"
+```
+
+The driver leaves a new peer post unread in the cached timeline and delivers
+another peer post while the connection is down. It focuses Postroom and
+checks that the server count stays at two until the held history returns,
+then clears after Postroom displays the missed post. Stop the relay when finished.
+
 ## Follow a thread from another channel
 
 Seed a fresh scenario and set `MM_TEST_THREADS_ONLY=1`. The synthetic peer first
@@ -174,6 +224,12 @@ Silicon archives with distinct versions and their shipped checksum files:
 slint-client/scripts/install-smoke-macos "$BASELINE_ZIP" "$CANDIDATE_ZIP" "$scratch/selection"
 ```
 
+For a baseline built before the bundled emoji data, pass `--legacy-baseline`
+before the archive paths. That selects the original exact bundle inventory
+only for the baseline. The candidate must contain all current license files.
+Set `POSTROOM_MISE_BIN` to an absolute path to a disposable mise executable
+when testing outside the normal tool installation.
+
 Pass a new scratch directory. The script creates private mise caches, data,
 state and config there, with no inherited settings. It verifies both inputs,
 installs the baseline, appends bytes only to a scratch copy of the candidate
@@ -211,6 +267,32 @@ compatibility, not cross-build Keychain resume or migration of prior Swift-app d
 
 ## Login with a synthetic authenticator challenge
 
+### Mattermost-verified TOTP
+
+For a code validated by Mattermost itself, provision a **new** disposable
+fixture with voluntary MFA enabled. Account A is enrolled during setup and
+account B remains the synthetic peer.
+
+```sh
+MM_TEST_SERVER_IMAGE="$CUSTOM_MATTERMOST_IMAGE" \
+  python3 integration/fixture.py up postroom-totp "$scratch/fixture.env" --totp
+. "$scratch/fixture.env"
+python3 slint-client/e2e/seed.py > "$scratch/scenario.json"
+"$scratch/postroom-e2e" "$APP_BUNDLE" "$scratch/scenario.json" "$scratch/totp.png"
+```
+
+Use a fresh Compose project suffix for each run. For a remote fixture, set
+`MM_TEST_URL` to the direct loopback tunnel on the Mac, then seed and run
+through that address. Provisioning selects `MM_TEST_TOTP_ONLY=1` and writes the
+synthetic authenticator key to the private environment file. Keep that file
+with fixture credentials and remove it when tearing down the Compose project.
+The driver checks that Mattermost rejects an incorrect code, waits for a new
+30-second period after enrollment, then submits a valid code in the same
+challenge. It opens the seeded channel and signs out. Keep the fixture host
+and test Mac clocks synchronized.
+
+### Simulated challenge
+
 Use an existing disposable loopback Mattermost fixture and seed a fresh
 scenario. Start `python3 slint-client/e2e/mfa_gate.py FIXTURE_PORT READY_FILE`;
 it writes a new port after binding to loopback. Point `MM_TEST_URL` at that
@@ -218,7 +300,7 @@ new port and run the macOS driver with `MM_TEST_MFA_ONLY=1`. The dedicated
 relay simulates only the first password requests, using the pinned API error
 IDs and a synthetic code. The fixture itself validates the password and serves
 the workspace. The driver checks that invalid browser URLs stay in-app,
-the code field receives focus, Wrong code and Start over work, the password
+the code field receives focus, a wrong code is rejected, Start over works, the password
 is cleared on cancellation, and a valid code leads to the fixture's channel.
 No live identity provider or browser cookies are used. End the relay after
 the scenario completes.
@@ -276,10 +358,30 @@ post that was outside the initial 60. Stop the relay after the scenario.
 
 ## Integrated checks without an interactive macOS session
 
+On the designated Linux test host, run `slint-client/scripts/test-live` to
+reproduce the CI server contract job. It requires Docker Compose, Python 3 and
+the Rust toolchain pinned in [the workflow](../../.github/workflows/slint.yml).
+Each run creates a new loopback-only Compose project with stock Mattermost
+and PostgreSQL pinned by digest, seeds separate functional and history
+channels plus the third account and second team used by the directory
+contract. It enables custom emoji for the composer contract and starts a
+separate server with a genuinely enrolled synthetic TOTP account. Both
+fixtures and credentials are removed on exit. The test output reports
+names and result counts. On the isolated test host, set
+`MM_TEST_SERVER_IMAGE` to an approved custom image digest to run the same
+contracts against that server build.
+
+The package jobs verify the checksums and platform-specific archive contents.
+The macOS verifier checks the exact bundle inventory before extraction and
+compares the shipped license files with the checkout. Linux additionally
+opens the packaged executable on a temporary X11 display.
+
 Use an already provisioned disposable loopback fixture as described above;
 these checks mutate only synthetic channels. Seed the history and functional
 scenarios separately so that send or attachment tests cannot change the
-pagination fixture. Keep `scenario.json` files in scratch space.
+pagination fixture. Provision the fixture with `--channel-directory` and
+set `MM_SERVICESETTINGS_ENABLECUSTOMEMOJI=true` in its startup command.
+Keep `scenario.json` files in scratch space.
 
 ```sh
 . "$scratch/fixture.env"
@@ -290,7 +392,7 @@ export MM_TEST_CHANNEL="$(python3 -c 'import json,sys; print(json.load(open(sys.
 cd slint-client
 cargo fmt --all --check
 cargo test --release --locked --workspace
-cargo test --release --locked -p mm-client --tests -- --ignored --test-threads=1
+cargo test --release --locked -p mm-client --tests -- --ignored --test-threads=1 --skip enrolled_totp_accepts_only_a_current_code
 SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delayed_preview_cannot_shift -- --ignored
 SLINT_EMIT_DEBUG_INFO=1 cargo test --release --locked delivery_recovery_uses_check_action
 ```
@@ -495,6 +597,22 @@ For the compact-toolbar variant, resize the signed-in guest window to
 and verifies Escape restores **Inbox**; it checks that Tab can then move
 to the channel composer. The synthetic team should have no followed
 threads so that the two expected panel controls are deterministic.
+
+### Native message menu and editor
+
+Use the private X11 session above, with the packaged client signed in as
+synthetic account A. Open a fresh channel from `seed.py`, with one post by
+each account visible. Source the fixture environment in that same session.
+
+```sh
+POSTROOM_ATSPI_FIXTURE=1 python3 slint-client/e2e/linux-atspi.py --message-menu
+```
+
+The driver uses Tab and Return to replace the author's message menu with
+the edit pane, then verifies Escape restores the opener. The peer's menu
+offers neither Edit nor Delete. The driver cancels the edit without
+changing fixture data. The live server contracts and private-channel
+revocation scenario cover server authorization and stale results.
 
 ### Linux Wayland packaged startup
 

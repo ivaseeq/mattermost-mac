@@ -1,3 +1,4 @@
+use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 
 use reqwest::{Method, StatusCode};
@@ -312,12 +313,29 @@ impl Client {
             .collect();
         self.resolve_profiles(records.iter().map(|post| post.user_id.as_str()))
             .await;
+        let joined = self.authorized_result_rooms(&records).await?;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         let posts = records
             .into_iter()
+            .filter(|post| joined.contains(&post.channel_id))
             .map(|post| post.to_post(&profiles))
             .collect();
         Ok(ActionPage { posts, has_more })
+    }
+
+    async fn authorized_result_rooms(&self, posts: &[RawPost]) -> Result<HashSet<String>> {
+        let rooms: HashSet<_> = posts.iter().map(|post| post.channel_id.clone()).collect();
+        stream::iter(rooms.into_iter().map(|room| async move {
+            match self.require_membership(&room).await {
+                Ok(()) => Ok(Some(room)),
+                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }))
+        .buffer_unordered(8)
+        .try_filter_map(|room| async { Ok(room) })
+        .try_collect()
+        .await
     }
 }
 

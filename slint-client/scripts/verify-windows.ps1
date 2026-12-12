@@ -52,6 +52,7 @@ $ExpectedFiles = @{
     'Postroom/postroom.exe' = $Executable
     'Postroom/LICENSE' = (Join-Path $ClientDir '../LICENSE')
     "Postroom/$SlintLicense" = (Join-Path $ClientDir "licenses/$SlintLicense")
+    "Postroom/emojis.txt" = (Join-Path $ClientDir "licenses/emojis.txt")
 }
 $Zip = [IO.Compression.ZipFile]::OpenRead($Path)
 try {

@@ -2,24 +2,26 @@ import { ListView } from "std-widgets.slint";
 import { Paper } from "theme.slint";
 import { ActionButton } from "controls.slint";
 import { RoomRow, TeamRow } from "models.slint";
+import { ChannelDirectory } from "channel_directory.slint";
 
 component RoomItem inherits Rectangle {
     in property <RoomRow> room;
     in property <bool> selected;
     callback clicked();
 
-    height: 42px;
+    height: Paper.room-row-height;
     border-radius: 6px;
-    background: root.selected || pointer.has-hover ? Paper.forest-raised : Paper.forest;
-    border-color: keys.has-focus ? Paper.apricot : transparent;
-    border-width: keys.has-focus ? 1px : 0px;
+    background: root.selected ? Paper.forest-selected
+        : pointer.has-hover ? Paper.forest-raised : Paper.forest;
+    border-color: keys.has-focus ? Paper.forest-focus : transparent;
+    border-width: keys.has-focus ? 2px : 0px;
     forward-focus: keys;
 
     if root.selected : Rectangle {
-        x: 0px;
+        x: 4px;
         width: 3px;
         height: 18px;
-        y: 12px;
+        y: (parent.height - self.height) / 2;
         border-radius: 1px;
         background: Paper.apricot;
     }
@@ -87,7 +89,7 @@ component RoomItem inherits Rectangle {
                     text: root.room.unread > 99 ? "99+" : "\{root.room.unread}";
                     font-size: 11px;
                     font-weight: 700;
-                    color: Paper.ink;
+                    color: Paper.badge-ink;
                     vertical-alignment: center;
                     horizontal-alignment: center;
                 }
@@ -118,12 +120,19 @@ export component WorkspaceSidebar inherits Rectangle {
 
     background: Paper.forest;
 
+    Rectangle {
+        x: parent.width - self.width;
+        width: 1px;
+        height: parent.height;
+        background: Paper.forest-line;
+    }
+
     VerticalLayout {
         padding-top: 20px;
         padding-left: 12px;
         padding-right: 12px;
         padding-bottom: 14px;
-        spacing: 13px;
+        spacing: 10px;
 
         HorizontalLayout {
             padding-left: 4px;
@@ -186,47 +195,73 @@ export component WorkspaceSidebar inherits Rectangle {
             }
         }
 
-        if root.teams.length <= 1 && root.team-label != "" : Text {
-            text: root.team-label;
-            color: Paper.light-muted;
-            font-size: 13px;
-            overflow: elide;
+        if root.teams.length <= 1 && root.team-label != "" : HorizontalLayout {
+            padding-left: 4px;
+            Text {
+                text: root.team-label;
+                color: Paper.light-muted;
+                font-size: 13px;
+                overflow: elide;
+            }
         }
         Rectangle { height: 1px; background: Paper.forest-line; }
 
-        Text {
-            text: "Conversations";
-            color: Paper.light-muted;
-            font-size: 12px;
-            font-weight: 650;
+        HorizontalLayout {
+            padding-left: 4px;
+            Text {
+                text: "Conversations";
+                color: Paper.light-muted;
+                font-size: 12px;
+                font-weight: 650;
+            }
         }
 
         Rectangle {
             height: 34px;
             border-radius: 6px;
-            border-width: 1px;
-            border-color: channel-search.has-focus ? Paper.apricot : Paper.forest-line;
+            border-width: channel-search.has-focus ? 2px : 1px;
+            border-color: channel-search.has-focus ? Paper.forest-focus : Paper.forest-field-line;
             background: Paper.forest-raised;
             if root.filter == "" : Text {
-                x: 9px;
+                x: 10px;
+                width: parent.width - 20px;
                 height: parent.height;
                 text: "Find a conversation";
                 vertical-alignment: center;
-                font-size: 12px;
+                font-size: 13px;
                 color: Paper.light-muted;
+                overflow: elide;
             }
             channel-search := TextInput {
-                x: 9px;
-                width: parent.width - 18px;
+                x: 10px;
+                width: parent.width - 20px;
                 height: parent.height;
                 text <=> root.filter;
                 single-line: true;
                 vertical-alignment: center;
                 color: Paper.light;
                 selection-background-color: Paper.light-muted;
-                selection-foreground-color: Paper.ink;
-                font-size: 12px;
+                selection-foreground-color: Paper.badge-ink;
+                font-size: 13px;
                 accessible-label: "Channel search";
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton {
+                text: "Browse";
+                a11y-label: "Browse channels";
+                on-dark: true;
+                enabled: root.selected-team != "";
+                horizontal-stretch: 1;
+                clicked => { ChannelDirectory.show("browse"); }
+            }
+            ActionButton {
+                text: "New message";
+                on-dark: true;
+                horizontal-stretch: 1;
+                clicked => { ChannelDirectory.show("people"); }
             }
         }
 
@@ -242,7 +277,7 @@ export component WorkspaceSidebar inherits Rectangle {
             horizontal-scrollbar-policy: always-off;
             for room in root.rooms : RoomItem {
                 visible: root.filter == "" || room.name.to-lowercase().starts-with(root.filter.to-lowercase());
-                height: self.visible ? 42px : 0px;
+                height: self.visible ? Paper.room-row-height : 0px;
                 width: list.visible-width;
                 room: room;
                 selected: room.id == root.selected-room;

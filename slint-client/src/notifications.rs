@@ -1,6 +1,15 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use mm_client::{DirectPostEvent, NotificationInbox};
+use mm_client::{
+    MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,
+    PreparedNotification,
+};
 use slint::{ComponentHandle, Timer, TimerMode};
 use tokio::{
     runtime::Handle,
@@ -26,32 +35,39 @@ impl Center {
         None
     }
     fn ask(&self, _: u64) {}
-    fn show(&self, _: u64, _: Uuid) {}
+    fn check(&self, _: u64) {}
+    fn show(&self, _: u64, _: PreparedNotification) {}
     fn clear(&self) {}
     fn remove(&self, _: Uuid) {}
+    fn badge(&self, _: u64) {}
+    fn bounce(&self) {}
 }
 
 trait Presenter {
-    fn deliver(&self, serial: u64, key: Uuid);
+    fn deliver(&self, serial: u64, alert: PreparedNotification);
     fn discard(&self, key: Uuid);
 }
 
 impl Presenter for Center {
-    fn deliver(&self, serial: u64, key: Uuid) {
-        self.show(serial, key);
+    fn deliver(&self, serial: u64, alert: PreparedNotification) {
+        self.show(serial, alert);
     }
     fn discard(&self, key: Uuid) {
         self.remove(key);
     }
 }
 
-#[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Response {
-    Permission(u64, bool),
-    Prepared(u64, String, Option<Uuid>),
+    Permission(u64, bool, bool),
+    Prepared(
+        u64,
+        NotificationEvent,
+        Option<(PreparedNotification, String)>,
+    ),
     Shown(u64, Uuid, bool),
     Open(Uuid),
-    Route(u64, u64, Option<String>),
+    Badge(u64, u64),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -63,13 +79,30 @@ enum Consent {
     Denied,
 }
 
+struct Route {
+    key: Uuid,
+    post: String,
+    expires: Instant,
+}
+
 #[derive(Default)]
 struct Session {
     epoch: Option<u64>,
+    membership: u64,
+    posts: u64,
     serial: u64,
     consent: Consent,
+    preview: bool,
+    sound: bool,
+    bounce: bool,
+    dock: bool,
     inbox: Option<Arc<Mutex<NotificationInbox>>>,
     prepare: Option<AbortHandle>,
+    routes: VecDeque<Route>,
+    next_permission: Option<Instant>,
+    next_badge: Option<Instant>,
+    badge_job: Option<AbortHandle>,
+    badge: u64,
 }
 
 impl Session {
@@ -77,39 +110,102 @@ impl Session {
         self.serial == serial && self.consent == Consent::Allowed
     }
 
-    fn authorization(&mut self, serial: u64, allowed: bool) -> bool {
-        if self.serial != serial || self.consent != Consent::Requesting {
+    fn authorization(&mut self, serial: u64, requested: bool, allowed: bool) -> bool {
+        if self.serial != serial {
             return false;
         }
-        self.consent = if allowed {
-            Consent::Allowed
-        } else {
-            Consent::Denied
-        };
+        if requested && self.consent == Consent::Requesting {
+            self.consent = if allowed {
+                Consent::Allowed
+            } else {
+                Consent::Denied
+            };
+            return true;
+        }
+        if !requested && self.consent == Consent::Allowed && !allowed {
+            self.consent = Consent::Denied;
+            return true;
+        }
+        false
+    }
+
+    fn present(
+        &mut self,
+        center: &impl Presenter,
+        serial: u64,
+        alert: PreparedNotification,
+        post: String,
+        is_focused: bool,
+    ) {
+        if !self.accepts(serial) || is_focused {
+            return;
+        }
+        if self.routes.len() == MAX_NOTIFICATIONS
+            && let Some(route) = self.routes.pop_front()
+        {
+            center.discard(route.key);
+        }
+        self.routes.push_back(Route {
+            key: alert.key,
+            post,
+            expires: Instant::now() + NOTIFICATION_LIFETIME,
+        });
+        center.deliver(serial, alert);
+    }
+
+    fn take(&mut self, center: &impl Presenter, key: Uuid) -> Option<String> {
+        center.discard(key);
+        if self.consent != Consent::Allowed {
+            return None;
+        }
+        let index = self.routes.iter().position(|route| route.key == key)?;
+        let route = self.routes.remove(index)?;
+        (Instant::now() < route.expires).then_some(route.post)
+    }
+
+    fn did_present(
+        &mut self,
+        center: &impl Presenter,
+        serial: u64,
+        key: Uuid,
+        success: bool,
+    ) -> bool {
+        let known = self.routes.iter().any(|route| route.key == key);
+        if !self.accepts(serial) || !success || !known {
+            self.routes.retain(|route| route.key != key);
+            center.discard(key);
+            return false;
+        }
         true
     }
 
-    fn present(&self, center: &impl Presenter, serial: u64, key: Uuid, is_focused: bool) {
-        if self.accepts(serial) && !is_focused {
-            center.deliver(serial, key);
+    fn expire(&mut self, center: &impl Presenter) {
+        let now = Instant::now();
+        while self
+            .routes
+            .front()
+            .is_some_and(|route| route.expires <= now)
+        {
+            if let Some(route) = self.routes.pop_front() {
+                center.discard(route.key);
+            }
         }
     }
 
-    fn did_present(&self, center: &impl Presenter, serial: u64, key: Uuid, success: bool) {
-        // An asynchronous add can complete after logout/off.
-        if !self.accepts(serial) || !success {
-            center.discard(key);
-        }
-    }
-
-    fn reset(&mut self, epoch: Option<u64>) {
+    fn invalidate(&mut self, center: &Center) {
         if let Some(task) = self.prepare.take() {
             task.abort();
         }
+        if let Some(task) = self.badge_job.take() {
+            task.abort();
+        }
         self.serial = self.serial.wrapping_add(1);
-        self.epoch = epoch;
-        self.consent = Consent::Off;
-        self.inbox = None;
+        self.routes.clear();
+        self.next_badge = None;
+        self.next_permission = None;
+        self.badge = 0;
+        center.badge(0);
+        center.clear();
     }
 }
 
@@ -122,48 +218,74 @@ pub struct Alerts {
 impl Alerts {
     pub fn shutdown(&self) {
         self.timer.stop();
-        self.session.borrow_mut().reset(None);
         if let Some(center) = &self.center {
-            center.clear();
+            self.session.borrow_mut().invalidate(center);
         }
     }
 }
 
-fn labels(window: &Postroom, consent: Consent) {
-    let (action, description) = match consent {
-        Consent::Off => ("Enable direct message alerts", "Off · No message previews"),
+fn labels(window: &Postroom, session: &Session) {
+    let (action, description) = match session.consent {
+        Consent::Off => ("Enable alerts", "Off for this sign-in"),
         Consent::Requesting => (
             "Requesting permission…",
-            "macOS will ask whether to allow alerts",
+            "Check the macOS permission prompt",
         ),
-        Consent::Allowed => (
-            "Disable direct message alerts",
-            "On for this session · No previews",
-        ),
-        Consent::Denied => (
-            "Enable direct message alerts",
-            "Not allowed in macOS Notifications",
-        ),
+        Consent::Allowed => ("Disable alerts", "On for this sign-in"),
+        Consent::Denied => ("Enable alerts", "Check System Settings → Notifications"),
     };
     window.set_notification_action(action.into());
     window.set_notification_status(description.into());
+    window.set_notification_pending(session.consent == Consent::Requesting);
+    window.set_notification_preview(session.preview);
+    window.set_notification_sound(session.sound);
+    window.set_notification_bounce(session.bounce);
+    window.set_notification_dock(session.dock);
 }
 
-fn focus_room(window: &Postroom, state: &Ui) -> Option<String> {
-    if native_unobscured() && window.get_channel_readable() {
-        state.lock().unwrap().view.selection.room.clone()
-    } else {
-        None
+fn focused(window: &Postroom, state: &Ui, event: &NotificationEvent, epoch: u64) -> bool {
+    if !native_unobscured() {
+        return false;
     }
+    let state = state.lock().unwrap();
+    state.view.epoch == epoch
+        && state.view.selection.room.as_deref() == Some(event.room())
+        && match event.root() {
+            Some(root) => {
+                window.get_notification_thread_readable()
+                    && state.view.selection.root.as_deref() == Some(root)
+            }
+            None => window.get_channel_readable(),
+        }
 }
 
-fn sync(window: &Postroom, slot: &ClientSlot, session: &mut Session, center: &Center) {
+fn sync(window: &Postroom, state: &Ui, slot: &ClientSlot, session: &mut Session, center: &Center) {
     let epoch = slot.lock().unwrap().as_ref().map(|(_, epoch)| *epoch);
+    let (membership, posts) = {
+        let state = state.lock().unwrap();
+        (state.view.membership_revision, state.view.post_revision)
+    };
     if epoch != session.epoch {
-        session.reset(epoch);
-        center.clear();
-        labels(window, Consent::Off);
+        session.invalidate(center);
+        let serial = session.serial;
+        *session = Session {
+            epoch,
+            membership,
+            posts,
+            serial,
+            ..Default::default()
+        };
+        labels(window, session);
+    } else if session.membership != membership || (session.preview && session.posts != posts) {
+        session.invalidate(center);
+        session.membership = membership;
+        session.posts = posts;
+        if session.consent == Consent::Requesting {
+            session.consent = Consent::Off;
+            labels(window, session);
+        }
     }
+    session.posts = posts;
 }
 
 pub fn wire(
@@ -173,7 +295,7 @@ pub fn wire(
     commands: &Sender,
     navigation: &Navigation,
     runtime: Handle,
-    mut events: mpsc::Receiver<(u64, DirectPostEvent)>,
+    mut events: mpsc::Receiver<(u64, u64, NotificationEvent)>,
 ) -> Alerts {
     let (out, mut responses) = mpsc::unbounded_channel();
     let session = Rc::new(RefCell::new(Session::default()));
@@ -186,11 +308,14 @@ pub fn wire(
             center,
         };
     };
+    native.clear();
+    native.badge(0);
     window.set_supports_notifications(true);
-    labels(window, Consent::Off);
+    labels(window, &session.borrow());
     window.on_toggle_notifications({
-        let (window, slot, session, native) = (
+        let (window, state, slot, session, native) = (
             window.as_weak(),
+            state.clone(),
             slot.clone(),
             session.clone(),
             native.clone(),
@@ -200,24 +325,57 @@ pub fn wire(
                 return;
             };
             let mut session = session.borrow_mut();
-            sync(&window, &slot, &mut session, &native);
-            let Some(epoch) = session.epoch else {
+            sync(&window, &state, &slot, &mut session, &native);
+            if session.epoch.is_none() || session.consent == Consent::Requesting {
+                return;
+            }
+            if session.consent == Consent::Allowed {
+                session.invalidate(&native);
+                session.consent = Consent::Off;
+            } else {
+                session.invalidate(&native);
+                session.consent = Consent::Requesting;
+                native.ask(session.serial);
+            }
+            labels(&window, &session);
+        }
+    });
+    window.on_change_notification_option({
+        let (window, state, slot, session, native) = (
+            window.as_weak(),
+            state.clone(),
+            slot.clone(),
+            session.clone(),
+            native.clone(),
+        );
+        move |option, value| {
+            let Some(window) = window.upgrade() else {
                 return;
             };
-            match session.consent {
-                Consent::Requesting => {}
-                Consent::Allowed => {
-                    session.reset(Some(epoch));
-                    native.clear();
-                    labels(&window, session.consent);
-                }
-                _ => {
-                    session.serial = session.serial.wrapping_add(1);
-                    session.consent = Consent::Requesting;
-                    labels(&window, session.consent);
-                    native.ask(session.serial);
-                }
+            let mut session = session.borrow_mut();
+            sync(&window, &state, &slot, &mut session, &native);
+            if session.epoch.is_none() || session.consent == Consent::Requesting {
+                return;
             }
+            match option.as_str() {
+                "preview" => {
+                    session.preview = value;
+                    // Revoke all routes and remove old OS copies immediately.
+                    session.invalidate(&native);
+                }
+                "sound" => session.sound = value,
+                "bounce" => session.bounce = value,
+                "dock" => {
+                    session.dock = value;
+                    session.next_badge = None;
+                    if !value {
+                        session.badge = 0;
+                        native.badge(0);
+                    }
+                }
+                _ => return,
+            }
+            labels(&window, &session);
         }
     });
     let (window, state, slot, commands, navigation, current) = (
@@ -233,98 +391,121 @@ pub fn wire(
             return;
         };
         let mut session = current.borrow_mut();
-        sync(&window, &slot, &mut session, &native);
+        sync(&window, &state, &slot, &mut session, &native);
+        let client = slot
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(_, epoch)| Some(*epoch) == session.epoch);
+        session.expire(&*native);
         while let Ok(response) = responses.try_recv() {
             match response {
-                Response::Permission(serial, allowed) => {
-                    if session.authorization(serial, allowed) {
-                        if allowed
-                            && let Some((client, epoch)) = slot.lock().unwrap().as_ref()
-                            && Some(*epoch) == session.epoch
-                        {
-                            let mut inbox = NotificationInbox::new(client);
-                            inbox.set_enabled(true);
-                            session.inbox = Some(Arc::new(Mutex::new(inbox)));
+                Response::Permission(serial, requested, allowed) => {
+                    if session.authorization(serial, requested, allowed) {
+                        if allowed && let Some((client, _)) = &client {
+                            if session.inbox.is_none() {
+                                let mut inbox = NotificationInbox::new(client);
+                                inbox.set_enabled(true);
+                                session.inbox = Some(Arc::new(Mutex::new(inbox)));
+                            }
+                            while events.try_recv().is_ok() {}
+                        } else {
+                            session.invalidate(&native);
                         }
-                        labels(&window, session.consent);
+                        labels(&window, &session);
                     }
                 }
-                Response::Prepared(serial, room, key) => {
-                    if session.accepts(serial) {
-                        session.prepare = None;
-                        if let Some(key) = key {
-                            session.present(
-                                &*native,
-                                serial,
-                                key,
-                                focus_room(&window, &state).as_deref() == Some(room.as_str()),
-                            );
-                        }
+                Response::Prepared(serial, event, result) if session.accepts(serial) => {
+                    session.prepare = None;
+                    if let (Some((mut alert, post)), Some((_, epoch))) = (result, &client) {
+                        alert.sound &= session.sound;
+                        session.present(
+                            &*native,
+                            serial,
+                            alert,
+                            post,
+                            focused(&window, &state, &event, *epoch),
+                        );
                     }
                 }
                 Response::Shown(serial, key, success) => {
-                    session.did_present(&*native, serial, key, success);
-                }
-                Response::Open(key) => {
-                    if let Some(inbox) = session.inbox.clone()
-                        && let Some((client, epoch)) = slot.lock().unwrap().clone()
-                        && Some(epoch) == session.epoch
-                    {
-                        let serial = session.serial;
-                        let intent = navigation.load(std::sync::atomic::Ordering::Acquire);
-                        let out = out.clone();
-                        runtime.spawn(async move {
-                            let post = inbox.lock().await.take(&client, key);
-                            let _ = out.send(Response::Route(serial, intent, post));
-                        });
+                    if session.did_present(&*native, serial, key, success) && session.bounce {
+                        native.bounce();
                     }
                 }
-                Response::Route(serial, intent, post) => {
-                    if session.accepts(serial)
-                        && intent == navigation.load(std::sync::atomic::Ordering::Acquire)
-                        && let (Some(epoch), Some(post)) = (session.epoch, post)
-                        && slot
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|(_, observed)| *observed == epoch)
+                Response::Open(key) => {
+                    if let Some(post) = session.take(&*native, key)
+                        && let Some((_, epoch)) = &client
                     {
+                        // Change navigation intent immediately. The receipt path
+                        // rejects the previous view while the route is in flight.
                         let _ = commands.send(Command::OpenOriginal(
-                            epoch,
+                            *epoch,
                             next_navigation(&navigation),
                             post,
                             false,
                         ));
                     }
                 }
+                Response::Badge(serial, badge) if session.serial == serial => {
+                    session.badge_job = None;
+                    if session.dock && badge != session.badge {
+                        native.badge(badge);
+                        session.badge = badge;
+                    }
+                }
+                _ => {}
             }
+        }
+
+        let now = Instant::now();
+        if session.consent == Consent::Allowed
+            && session.next_permission.is_none_or(|next| next <= now)
+        {
+            session.next_permission = Some(now + Duration::from_secs(2));
+            native.check(session.serial);
+        }
+        if session.dock
+            && session.badge_job.is_none()
+            && session.next_badge.is_none_or(|next| next <= now)
+            && let Some((client, _)) = &client
+        {
+            let (client, out, serial) = (client.clone(), out.clone(), session.serial);
+            session.next_badge = Some(now + Duration::from_secs(8));
+            session.badge_job = Some(
+                runtime
+                    .spawn(async move {
+                        let count = client.notification_badge().await.unwrap_or(0);
+                        let _ = out.send(Response::Badge(serial, count));
+                    })
+                    .abort_handle(),
+            );
         }
         if session.consent != Consent::Allowed {
             while events.try_recv().is_ok() {}
         } else if session.prepare.is_none()
-            && let Ok((event_epoch, event)) = events.try_recv()
+            && let Ok((event_epoch, membership, event)) = events.try_recv()
             && let Some(inbox) = session.inbox.clone()
-            && let Some((client, epoch)) = slot.lock().unwrap().clone()
+            && let Some((client, epoch)) = client
             && event_epoch == epoch
-            && Some(epoch) == session.epoch
+            && membership == session.membership
         {
-            let (serial, room, visible, out) = (
-                session.serial,
-                event.room().to_owned(),
-                focus_room(&window, &state),
-                out.clone(),
-            );
+            let (serial, preview, out) = (session.serial, session.preview, out.clone());
+            let visible = focused(&window, &state, &event, epoch).then(|| event.room().to_owned());
             session.prepare = Some(
                 runtime
                     .spawn(async move {
-                        let key = inbox
-                            .lock()
-                            .await
-                            .prepare(&client, &event, visible.as_deref())
-                            .await
-                            .ok()
-                            .flatten();
-                        let _ = out.send(Response::Prepared(serial, room, key));
+                        let mut inbox = inbox.lock().await;
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            inbox.prepare(&client, &event, visible.as_deref(), preview),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|alert| inbox.take(&client, alert.key).map(|post| (alert, post)));
+                        let _ = out.send(Response::Prepared(serial, event, result));
                     })
                     .abort_handle(),
             );
@@ -348,8 +529,8 @@ mod tests {
     }
 
     impl Presenter for MockCenter {
-        fn deliver(&self, _: u64, key: Uuid) {
-            self.delivered.borrow_mut().push(key);
+        fn deliver(&self, _: u64, alert: PreparedNotification) {
+            self.delivered.borrow_mut().push(alert.key);
         }
         fn discard(&self, key: Uuid) {
             self.removed.borrow_mut().push(key);
@@ -357,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn mock_center_cannot_enable_denied_or_stale_login() {
+    fn mock_center_rejects_denied_and_stale_alerts_and_consumes_click_once() {
         let mut gate = Session {
             epoch: Some(1),
             serial: 7,
@@ -366,23 +547,27 @@ mod tests {
         };
         let center = MockCenter::default();
         let key = Uuid::new_v4();
-        assert!(gate.authorization(7, false));
-        gate.present(&center, 7, key, false);
-        assert!(center.delivered.borrow().is_empty());
-        assert!(!gate.accepts(7));
-        assert!(!gate.authorization(7, true));
+        let alert = || PreparedNotification {
+            key,
+            sound: false,
+            preview: None,
+        };
+        assert!(gate.authorization(7, true, false));
+        gate.present(&center, 7, alert(), "post".into(), false);
+        assert!(!gate.authorization(7, true, true));
         gate.serial = 8;
         gate.consent = Consent::Requesting;
-        assert!(gate.authorization(8, true));
-        assert!(gate.accepts(8));
-        gate.present(&center, 8, key, true);
+        assert!(gate.authorization(8, true, true));
+        gate.present(&center, 8, alert(), "post".into(), true);
         assert!(center.delivered.borrow().is_empty());
-        gate.present(&center, 8, key, false);
+        gate.present(&center, 8, alert(), "post".into(), false);
         assert_eq!(&*center.delivered.borrow(), &[key]);
-        gate.reset(Some(2));
-        gate.did_present(&center, 8, key, true);
-        assert_eq!(&*center.removed.borrow(), &[key]);
-        assert!(!gate.accepts(8));
-        assert!(!gate.authorization(8, true));
+        assert_eq!(gate.take(&center, key).as_deref(), Some("post"));
+        assert!(gate.take(&center, key).is_none());
+        gate.present(&center, 8, alert(), "post".into(), false);
+        assert!(gate.authorization(8, false, false));
+        assert!(gate.take(&center, key).is_none());
+        assert!(!gate.did_present(&center, 8, key, true));
+        assert_eq!(center.removed.borrow().len(), 4);
     }
 }

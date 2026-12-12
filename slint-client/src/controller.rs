@@ -1,3 +1,5 @@
+pub(crate) mod channel_directory;
+
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter};
 use chrono::{DateTime, Local};
@@ -40,6 +42,7 @@ pub(crate) type Visibility = Arc<Mutex<Option<VisibleRoom>>>;
 #[derive(Clone)]
 pub(crate) struct VisibleRoom {
     pub epoch: u64,
+    pub intent: u64,
     pub selection: Selection,
     pub latest_post: String,
     pub since: Instant,
@@ -47,12 +50,34 @@ pub(crate) struct VisibleRoom {
 }
 
 impl VisibleRoom {
-    fn ready(&self, epoch: u64, selection: &Selection, latest_post: &str, now: Instant) -> bool {
+    pub(crate) fn matches(
+        &self,
+        epoch: u64,
+        intent: u64,
+        selection: &Selection,
+        latest_post: &str,
+    ) -> bool {
         self.epoch == epoch
+            && self.intent == intent
             && &self.selection == selection
             && self.latest_post == latest_post
+    }
+
+    pub(crate) fn fresh(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.sampled) <= VISIBILITY_FRESHNESS
+    }
+
+    fn ready(
+        &self,
+        epoch: u64,
+        intent: u64,
+        selection: &Selection,
+        latest_post: &str,
+        now: Instant,
+    ) -> bool {
+        self.matches(epoch, intent, selection, latest_post)
             && now.saturating_duration_since(self.since) >= READ_DWELL
-            && now.saturating_duration_since(self.sampled) <= VISIBILITY_FRESHNESS
+            && self.fresh(now)
     }
 }
 
@@ -62,8 +87,8 @@ pub(crate) enum Command {
         server: String,
         login: String,
         secret: String,
-        verification: String,
     },
+    Verify(u64, String),
     CancelVerification(u64),
     SelectTeam(u64, u64, String),
     SelectRoom(u64, u64, String),
@@ -71,6 +96,8 @@ pub(crate) enum Command {
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
     MarkUnread(u64, String, String),
+    Channel(u64, u64, channel_directory::Action),
+    PostChanged(u64, crate::post_actions::ConfirmedChange),
     PickAttachment(u64, Destination, PathBuf),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
@@ -103,6 +130,9 @@ pub(crate) struct PostLine {
     pub initials: String,
     pub replies: i32,
     pub mine: bool,
+    pub pinned: bool,
+    pub edited: bool,
+    pub system: bool,
     pub files: Vec<FileInfo>,
     pub reactions: Vec<ReactionCount>,
 }
@@ -112,6 +142,9 @@ pub(crate) struct Snapshot {
     pub epoch: u64,
     pub intent: u64,
     pub thread_revision: u64,
+    pub post_revision: u64,
+    pub membership_revision: u64,
+    pub post_access_online: bool,
     pub history_visible: bool,
     pub history_loading: bool,
     pub history_label: String,
@@ -123,6 +156,7 @@ pub(crate) struct Snapshot {
     pub server: String,
     pub team: String,
     pub channel: String,
+    pub channel_panel: channel_directory::Panel,
     pub status: String,
     pub error: String,
     pub selection: Selection,
@@ -150,22 +184,31 @@ struct Directory {
 }
 
 enum Job {
-    Auth(u64, Result<Client>, bool),
+    Channel(channel_directory::Completion),
+    Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
     Directory(u64, u64, Result<Directory>),
-    View(
-        u64,
-        u64,
-        Selection,
-        Result<(Vec<Post>, bool)>,
-        Option<Result<Vec<Post>>>,
-    ),
+    View {
+        epoch: u64,
+        intent: u64,
+        generation: u64,
+        revision: u64,
+        selection: Selection,
+        posts: Result<(Vec<Post>, bool)>,
+        replies: Option<Result<Vec<Post>>>,
+    },
     Older(u64, u64, u64, Selection, String, usize, Result<Vec<Post>>),
     Read(u64, Result<()>),
     Unread(u64, String, Result<()>),
-    Original(u64, u64, Result<Box<(Directory, OpenOriginal)>>),
+    Original(u64, u64, u64, Result<Box<(Directory, OpenOriginal)>>),
     Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
     Download(u64, u64, Selection, std::result::Result<(), FileError>),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
+}
+
+struct SignInAttempt {
+    server: String,
+    login: String,
+    secret: String,
 }
 
 #[derive(Default)]
@@ -271,9 +314,12 @@ struct Controller {
     epoch: u64,
     jobs: JoinSet<Job>,
     live: Option<mpsc::Receiver<LiveEvent>>,
-    notification_events: Option<mpsc::Sender<(u64, mm_client::DirectPostEvent)>>,
+    notification_events: Option<mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>>,
+    live_online: bool,
     connected: bool,
     thread_revision: u64,
+    post_revision: u64,
+    membership_revision: u64,
     active_context: Option<String>,
     open_job: Option<AbortHandle>,
     slot: ClientSlot,
@@ -282,15 +328,18 @@ struct Controller {
     visibility: Visibility,
     attachments: HashMap<Destination, Vec<FileInfo>>,
     uploads: HashSet<Destination>,
+    view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
     receipt_job: Option<AbortHandle>,
     read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
-    mfa_required: bool,
+    mfa_attempt: Option<Arc<SignInAttempt>>,
     directory_id: u64,
+    channels: channel_directory::State,
     directory_job: Option<AbortHandle>,
     view_job: Option<AbortHandle>,
+    view_revision: u64,
     history: History,
     next_directory: Instant,
     next_view: Instant,
@@ -320,8 +369,11 @@ impl Default for Controller {
             jobs: JoinSet::new(),
             live: None,
             notification_events: None,
+            live_online: false,
             connected: false,
             thread_revision: 0,
+            post_revision: 0,
+            membership_revision: 0,
             active_context: None,
             open_job: None,
             slot: ClientSlot::default(),
@@ -330,15 +382,18 @@ impl Default for Controller {
             visibility: Visibility::default(),
             attachments: HashMap::new(),
             uploads: HashSet::new(),
+            view_generation: Arc::default(),
             view_ready: None,
             receipt_job: None,
             read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
-            mfa_required: false,
+            mfa_attempt: None,
             directory_id: 0,
+            channels: channel_directory::State::default(),
             directory_job: None,
             view_job: None,
+            view_revision: 0,
             history: History::default(),
             next_directory: Instant::now(),
             next_view: Instant::now(),
@@ -361,7 +416,7 @@ pub(crate) async fn run(
     slot: ClientSlot,
     navigation: Navigation,
     visibility: Visibility,
-    notification_events: mpsc::Sender<(u64, mm_client::DirectPostEvent)>,
+    notification_events: mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>,
 ) {
     let (io_errors, mut failed_saves) = mpsc::unbounded_channel();
     let mut controller = Controller {
@@ -400,6 +455,7 @@ pub(crate) async fn run(
             _ = timer.tick() => { controller.tick(); false }
         };
         if changed {
+            controller.close_channel_panel_if_moved();
             let view = controller.snapshot();
             if last.as_ref() != Some(&view) {
                 publish(view.clone());
@@ -416,7 +472,7 @@ impl Controller {
                 Ok(Some((server, token))) => {
                     let epoch = self.begin_auth("Restoring session…");
                     self.jobs.spawn(async move {
-                        Job::Auth(epoch, Client::resume(&server, &token).await, false)
+                        Job::Auth(epoch, Client::resume(&server, &token).await, false, None)
                     });
                 }
                 Ok(None) => {}
@@ -428,27 +484,44 @@ impl Controller {
                 server,
                 login,
                 secret,
-                verification,
-            } if self.client.is_none() && !self.auth_busy => {
-                if !verification.is_empty() && !self.mfa_required {
-                    return;
-                }
+            } if self.client.is_none() && !self.auth_busy && self.mfa_attempt.is_none() => {
                 if !self.finish_sign_out() {
                     return;
                 }
                 let epoch = self.begin_auth("Signing in…");
-                let verifying = !verification.is_empty();
-                self.mfa_required = verifying;
                 self.jobs.spawn(async move {
-                    let result = if verifying {
-                        Client::login_with_mfa(&server, &login, &secret, &verification).await
-                    } else {
-                        Client::login(&server, &login, &secret).await
-                    };
-                    Job::Auth(epoch, result, true)
+                    let result = Client::login(&server, &login, &secret).await;
+                    let attempt = (!login.is_empty()
+                        && matches!(result, Err(Error::MfaRequired(_))))
+                    .then_some(SignInAttempt {
+                        server,
+                        login,
+                        secret,
+                    });
+                    Job::Auth(epoch, result, true, attempt)
                 });
             }
-            Command::CancelVerification(epoch) if self.epoch == epoch && self.client.is_none() => {
+            Command::Verify(epoch, code) if self.epoch == epoch && !self.auth_busy => {
+                let Some(attempt) = self.mfa_attempt.clone() else {
+                    return;
+                };
+                self.auth_busy = true;
+                self.error.clear();
+                self.status = "Verifying code…".into();
+                self.jobs.spawn(async move {
+                    let result = Client::login_with_mfa(
+                        &attempt.server,
+                        &attempt.login,
+                        &attempt.secret,
+                        &code,
+                    )
+                    .await;
+                    Job::Auth(epoch, result, true, None)
+                });
+            }
+            Command::CancelVerification(epoch)
+                if self.epoch == epoch && !self.auth_busy && self.mfa_attempt.is_some() =>
+            {
                 self.reset();
             }
             Command::SelectTeam(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
@@ -470,6 +543,10 @@ impl Controller {
             }
             Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
                 self.open_original(intent, id, thread)
+            }
+            Command::Channel(epoch, intent, action) => self.channel_action(epoch, intent, action),
+            Command::PostChanged(epoch, change) if self.current(epoch) => {
+                self.apply_post_change(change);
             }
             Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
                 self.request_unread(room, post);
@@ -556,12 +633,14 @@ impl Controller {
         self.writer = None;
         self.storage_failed = false;
         self.auth_busy = false;
-        self.mfa_required = false;
+        self.mfa_attempt = None;
+        self.live_online = false;
         self.connected = false;
         self.active_context = None;
         self.open_job = None;
         self.receipt_job = None;
         self.read_order = ReadOrder::default();
+        self.view_generation.fetch_add(1, Ordering::AcqRel);
         self.view_ready = None;
         self.attachments.clear();
         self.uploads.clear();
@@ -569,6 +648,7 @@ impl Controller {
         *self.slot.lock().unwrap() = None;
         *self.visibility.lock().unwrap() = None;
         self.directory_job = None;
+        self.channels = channel_directory::State::default();
         self.view_job = None;
         self.history.reset(None);
         self.directory_dirty = false;
@@ -612,11 +692,12 @@ impl Controller {
 
     fn complete(&mut self, job: Job) {
         match job {
-            Job::Auth(epoch, result, remember) if self.epoch == epoch => {
+            Job::Channel(completion) => self.complete_channel(completion),
+            Job::Auth(epoch, result, remember, attempt) if self.epoch == epoch => {
                 self.auth_busy = false;
                 match result {
                     Ok(client) => {
-                        self.mfa_required = false;
+                        self.mfa_attempt = None;
                         if remember
                             && save_session(client.server(), &client.me().id, client.token())
                                 .is_err()
@@ -659,12 +740,18 @@ impl Controller {
                     }
                     Err(error) => {
                         self.status.clear();
-                        if remember
-                            && matches!(error, Error::MfaRequired(_) | Error::MfaCodeRejected(_))
+                        if let Some(attempt) = attempt {
+                            self.mfa_attempt = Some(Arc::new(attempt));
+                            return;
+                        }
+                        if !matches!(
+                            error,
+                            Error::MfaCodeRejected(_) | Error::InvalidInput(_) | Error::Transport
+                        ) && !matches!(status(error), Some(408 | 429 | 500..=599))
                         {
-                            self.mfa_required = true;
-                            self.error = error.to_string();
-                        } else if !remember && status(error) == Some(401) {
+                            self.mfa_attempt = None;
+                        }
+                        if !remember && status(error) == Some(401) {
                             self.expired();
                         } else {
                             self.error = error.to_string();
@@ -683,8 +770,18 @@ impl Controller {
                     }
                 }
             }
-            Job::View(epoch, intent, selection, posts, replies)
-                if self.current(epoch) && self.workspace.selection.matches(&selection) =>
+            Job::View {
+                epoch,
+                intent,
+                generation,
+                revision,
+                selection,
+                posts,
+                replies,
+            } if self.current(epoch)
+                && generation == self.view_generation.load(Ordering::Acquire)
+                && revision == self.view_revision
+                && self.workspace.selection.matches(&selection) =>
             {
                 self.view_job = None;
                 if navigation_is_current(&self.navigation, intent) {
@@ -750,10 +847,15 @@ impl Controller {
                     }
                 }
             }
-            Job::Original(epoch, intent, result)
+            Job::Original(epoch, membership, intent, result)
                 if self.current(epoch) && self.navigation.load(Ordering::Acquire) == intent =>
             {
                 self.open_job = None;
+                if membership != self.membership_revision {
+                    self.intent = intent;
+                    self.error = "Access changed while opening the message. Try again.".into();
+                    return;
+                }
                 match result {
                     Ok(result) => {
                         self.intent = intent;
@@ -817,11 +919,14 @@ impl Controller {
     fn live_event(&mut self, event: Option<LiveEvent>) -> bool {
         match event {
             Some(LiveEvent::Connected) => {
+                self.membership_revision = self.membership_revision.wrapping_add(1);
+                self.post_revision = self.post_revision.wrapping_add(1);
                 self.thread_revision = self.thread_revision.wrapping_add(1);
+                self.live_online = true;
                 self.connected = true;
                 self.status = "Connected".into();
                 self.directory_dirty = true;
-                self.view_dirty = true;
+                self.backfill_view();
                 self.reconcile();
                 true
             }
@@ -831,6 +936,32 @@ impl Controller {
                 }
                 self.connection_error();
                 self.view_dirty = true;
+                // The feed also emits Disconnected on failed handshake retries.
+                // Leave REST polling alone until the live connection changes again.
+                if std::mem::take(&mut self.live_online) {
+                    self.membership_revision = self.membership_revision.wrapping_add(1);
+                    self.backfill_view();
+                }
+                true
+            }
+            Some(LiveEvent::MembershipChanged(revoked_room)) => {
+                self.membership_revision = self.membership_revision.wrapping_add(1);
+                self.directory_id = self.directory_id.wrapping_add(1);
+                if let Some(job) = self.directory_job.take() {
+                    job.abort();
+                }
+                self.directory_dirty = true;
+                if let Some(room) = revoked_room {
+                    self.revoke_room(&room);
+                }
+                self.view_dirty = true;
+                true
+            }
+            Some(LiveEvent::PostChanged(room)) => {
+                self.post_revision = self.post_revision.wrapping_add(1);
+                if room.is_some() && room == self.workspace.selection.room {
+                    self.invalidate_mutated_view();
+                }
                 true
             }
             Some(LiveEvent::RoomsChanged) => {
@@ -851,9 +982,9 @@ impl Controller {
                 }
                 true
             }
-            Some(LiveEvent::DirectPost(event)) => {
+            Some(LiveEvent::Notification(event)) => {
                 if let Some(out) = &self.notification_events {
-                    let _ = out.try_send((self.epoch, event));
+                    let _ = out.try_send((self.epoch, self.membership_revision, event));
                 }
                 false
             }
@@ -865,13 +996,24 @@ impl Controller {
         self.status = "Reconnecting…".into();
     }
 
+    fn backfill_view(&mut self) {
+        // The old timeline can stay on screen while REST catches up. A result
+        // already queued before this transition cannot authorize a read.
+        self.view_generation.fetch_add(1, Ordering::AcqRel);
+        self.view_ready = None;
+        *self.visibility.lock().unwrap() = None;
+        if let Some(job) = self.view_job.take() {
+            job.abort();
+        }
+        self.view_dirty = true;
+    }
+
     fn tick(&mut self) {
         if self.client.is_none() {
             return;
         }
         let now = Instant::now();
-        self.read_order
-            .observe_room(self.workspace.selection.room.as_deref());
+        self.observe_read_room();
         self.maybe_mark_unread();
         self.maybe_mark_read(now);
         if self.directory_job.is_none() && (self.directory_dirty || now >= self.next_directory) {
@@ -960,10 +1102,15 @@ impl Controller {
             .into_iter()
             .filter(|room| !self.denied.contains_key(&room.id))
             .collect();
+        let mut membership_changed = false;
         for room in &self.workspace.rooms {
             if !rooms.iter().any(|joined| joined.id == room.id) {
                 self.workspace.known_rooms.remove(&room.id);
+                membership_changed = true;
             }
+        }
+        if membership_changed {
+            self.membership_revision = self.membership_revision.wrapping_add(1);
         }
         if self.workspace.install_rooms(rooms) || self.workspace.selection.room.is_none() {
             self.active_context = None;
@@ -1017,8 +1164,7 @@ impl Controller {
         }
         // A read already sent may still commit after aborting its local
         // future. Keep its task in the shared mutation lane until it resolves.
-        self.read_order
-            .observe_room(self.workspace.selection.room.as_deref());
+        self.observe_read_room();
         self.view_ready = None;
         self.root_post = None;
         self.ensure_editors();
@@ -1092,6 +1238,9 @@ impl Controller {
         };
         let intent = self.intent;
         let epoch = self.epoch;
+        let generation = self.view_generation.load(Ordering::Acquire);
+        self.view_revision = self.view_revision.wrapping_add(1);
+        let revision = self.view_revision;
         self.view_job = Some(self.jobs.spawn(async move {
             let (posts, replies) = tokio::join!(
                 async {
@@ -1111,7 +1260,15 @@ impl Controller {
                     }
                 }
             );
-            Job::View(epoch, intent, selection, posts, replies)
+            Job::View {
+                epoch,
+                intent,
+                generation,
+                revision,
+                selection,
+                posts,
+                replies,
+            }
         }));
     }
 
@@ -1130,18 +1287,7 @@ impl Controller {
                 match status(error) {
                     Some(401) => self.expired(),
                     Some(403 | 404) => {
-                        self.denied.insert(room.into(), selection.team);
-                        self.active_context = None;
-                        self.attachments.retain(|key, _| key.room != room);
-                        self.workspace.known_rooms.remove(room);
-                        self.workspace
-                            .rooms
-                            .retain(|candidate| candidate.id != room);
-                        self.workspace.select_room(
-                            self.workspace.rooms.first().map(|entry| entry.id.clone()),
-                        );
-                        self.read_error = "This conversation is no longer available.".into();
-                        self.restart_view();
+                        self.revoke_room(room);
                         self.directory_dirty = true;
                     }
                     _ => {
@@ -1208,6 +1354,63 @@ impl Controller {
         }
     }
 
+    fn revoke_room(&mut self, room: &str) {
+        self.workspace.known_rooms.remove(room);
+        self.workspace
+            .rooms
+            .retain(|candidate| candidate.id != room);
+        self.attachments.retain(|key, _| key.room != room);
+        if self.workspace.selection.room.as_deref() == Some(room) {
+            self.denied
+                .insert(room.into(), self.workspace.selection.team.clone());
+            self.active_context = None;
+            self.workspace
+                .select_room(self.workspace.rooms.first().map(|entry| entry.id.clone()));
+            self.read_error = "This conversation is no longer available.".into();
+            self.restart_view();
+        }
+    }
+
+    fn apply_post_change(&mut self, change: crate::post_actions::ConfirmedChange) {
+        if self.workspace.selection.room.as_deref() != Some(&change.room) {
+            return;
+        }
+        change.apply_to(&mut self.workspace.posts);
+        change.apply_to(&mut self.workspace.replies);
+        if let Some(parent) = &mut self.root_post {
+            change.update(parent);
+        }
+        if self
+            .workspace
+            .selection
+            .root
+            .as_deref()
+            .is_some_and(|root| change.removes(root))
+        {
+            self.workspace.select_thread(None);
+            self.root_post = None;
+        }
+        if self
+            .active_context
+            .as_deref()
+            .is_some_and(|anchor| change.removes(anchor))
+        {
+            self.active_context = None;
+        }
+        self.invalidate_mutated_view();
+    }
+
+    fn invalidate_mutated_view(&mut self) {
+        // An aborted read may already have queued a snapshot from before the mutation.
+        self.view_revision = self.view_revision.wrapping_add(1);
+        self.history.cancel();
+        if let Some(job) = self.view_job.take() {
+            job.abort();
+        }
+        self.view_dirty = true;
+        self.tick();
+    }
+
     fn request_unread(&mut self, room: String, post: String) {
         if self.workspace.selection.room.as_ref() != Some(&room)
             || !self
@@ -1242,6 +1445,19 @@ impl Controller {
         }));
     }
 
+    fn observe_read_room(&mut self) {
+        let room = self.workspace.selection.room.as_deref();
+        self.read_order.observe_room(room);
+        // Another client can mark the same post unread between visits.
+        if self
+            .mark_read
+            .as_ref()
+            .is_some_and(|(marked_room, _)| Some(marked_room.as_str()) != room)
+        {
+            self.mark_read = None;
+        }
+    }
+
     fn maybe_mark_read(&mut self, now: Instant) {
         let selection = &self.workspace.selection;
         let Some(room) = selection.room.clone() else {
@@ -1269,15 +1485,16 @@ impl Controller {
         let epoch = self.epoch;
         let visibility = self.visibility.clone();
         let navigation = self.navigation.clone();
+        let view_generation = self.view_generation.clone();
+        let generation = view_generation.load(Ordering::Acquire);
         let intent = self.intent;
         self.mark_read = Some(mark);
         self.receipt_job = Some(self.jobs.spawn(async move {
-            let ready = intent == navigation.load(Ordering::Acquire)
-                && visibility
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|view| view.ready(epoch, &selection, &latest, Instant::now()));
+            let ready =
+                visibility.lock().unwrap().as_ref().is_some_and(|view| {
+                    view.ready(epoch, intent, &selection, &latest, Instant::now())
+                }) && navigation_is_current(&navigation, intent)
+                    && generation == view_generation.load(Ordering::Acquire);
             let result = if ready {
                 client.mark_read(&room).await
             } else {
@@ -1294,7 +1511,7 @@ impl Controller {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|view| view.ready(self.epoch, selection, latest, now))
+            .is_some_and(|view| view.ready(self.epoch, self.intent, selection, latest, now))
     }
 
     fn open_original(&mut self, intent: u64, id: String, thread: bool) {
@@ -1309,6 +1526,7 @@ impl Controller {
         }
         let epoch = self.epoch;
         let current_team = self.workspace.selection.team.clone();
+        let membership = self.membership_revision;
         self.open_job = Some(self.jobs.spawn(async move {
             let result = async {
                 let original = if thread {
@@ -1346,7 +1564,7 @@ impl Controller {
                 )))
             }
             .await;
-            Job::Original(epoch, intent, result)
+            Job::Original(epoch, membership, intent, result)
         }));
     }
 
@@ -1367,8 +1585,7 @@ impl Controller {
         self.denied.remove(&room);
         self.workspace.select_room(Some(room.clone()));
         self.history.reset(Some(room.clone()));
-        self.read_order
-            .observe_room(self.workspace.selection.room.as_deref());
+        self.observe_read_room();
         self.workspace.posts = original
             .timeline
             .into_iter()
@@ -1868,7 +2085,11 @@ impl Controller {
         Snapshot {
             epoch: self.epoch,
             intent: self.intent,
+            channel_panel: self.channel_panel(),
             thread_revision: self.thread_revision,
+            post_revision: self.post_revision,
+            membership_revision: self.membership_revision,
+            post_access_online: self.live_online,
             history_visible: self.active_context.is_none()
                 && self.history.room == selection.room
                 && (self.workspace.posts.len() >= HISTORY_PAGE
@@ -1890,7 +2111,7 @@ impl Controller {
             .into(),
             signed_in: account.is_some(),
             busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
-            mfa_required: self.mfa_required,
+            mfa_required: self.mfa_attempt.is_some(),
             account: account.cloned().unwrap_or_default(),
             server: self
                 .client
@@ -1975,6 +2196,9 @@ fn post_line(post: &Post, user_id: &str) -> PostLine {
         initials,
         replies: post.reply_count.min(i32::MAX as u32) as i32,
         mine: post.user_id == user_id,
+        pinned: post.pinned,
+        edited: post.edited_at != 0,
+        system: post.system,
         files: post.files.clone(),
         reactions: post.reactions.clone(),
     }
@@ -2024,7 +2248,64 @@ mod tests {
 
     use super::*;
 
-    fn history_post(id: &str, timestamp: i64, room: &str) -> Post {
+    #[test]
+    fn restarting_verification_discards_the_pending_sign_in() {
+        let mut controller = Controller::default();
+        let epoch = controller.begin_auth("Signing in…");
+        let attempt = SignInAttempt {
+            server: "https://mattermost.example.com".into(),
+            login: "fixture-user".into(),
+            secret: "fixture-password".into(),
+        };
+        controller.mfa_attempt = Some(Arc::new(attempt));
+
+        controller.complete(Job::Auth(
+            epoch,
+            Err(Error::InvalidInput("Enter a six-digit verification code.")),
+            true,
+            None,
+        ));
+        assert!(controller.snapshot().mfa_required);
+
+        controller.command(Command::CancelVerification(epoch));
+        controller.command(Command::Verify(epoch, "123456".into()));
+        controller.complete(Job::Auth(epoch, Err(Error::Transport), true, None));
+
+        assert!(!controller.snapshot().mfa_required);
+        assert!(controller.jobs.is_empty());
+        assert!(controller.error.is_empty());
+    }
+
+    #[test]
+    fn verification_keeps_credentials_only_for_retryable_errors() {
+        let bad_request = "400".parse().unwrap();
+        let unauthorized = "401".parse().unwrap();
+        let rate_limited = "429".parse().unwrap();
+        for (error, retryable) in [
+            (Error::MfaCodeRejected(bad_request), true),
+            (Error::MfaCodeRejected(unauthorized), true),
+            (Error::Transport, true),
+            (Error::Http(rate_limited), true),
+            (Error::Http(bad_request), false),
+            (Error::Http(unauthorized), false),
+            (Error::MissingToken, false),
+        ] {
+            let mut controller = Controller::default();
+            let epoch = controller.begin_auth("Signing in…");
+            controller.mfa_attempt = Some(Arc::new(SignInAttempt {
+                server: "https://mattermost.example.com".into(),
+                login: "fixture-user".into(),
+                secret: "fixture-password".into(),
+            }));
+
+            controller.complete(Job::Auth(epoch, Err(error), true, None));
+
+            assert_eq!(controller.snapshot().mfa_required, retryable, "{error:?}");
+            assert!(!controller.snapshot().busy);
+        }
+    }
+
+    pub(super) fn history_post(id: &str, timestamp: i64, room: &str) -> Post {
         Post {
             id: id.into(),
             channel_id: room.into(),
@@ -2033,6 +2314,9 @@ mod tests {
             author: "writer".into(),
             body: id.into(),
             created_at: timestamp,
+            edited_at: 0,
+            pinned: false,
+            system: false,
             reply_count: 0,
             pending_id: String::new(),
             files: Vec::new(),
@@ -2088,30 +2372,52 @@ mod tests {
     }
 
     #[test]
+    fn automatic_receipt_cache_expires_on_leaving_the_room() {
+        let mut controller = Controller::default();
+        controller.workspace.select_room(Some("alpha".into()));
+        let original = ("alpha".to_owned(), "latest".to_owned());
+        controller.mark_read = Some(original.clone());
+
+        controller.workspace.select_thread(Some("thread".into()));
+        controller.observe_read_room();
+        assert_eq!(controller.mark_read.as_ref(), Some(&original));
+
+        controller.workspace.select_room(Some("beta".into()));
+        controller.observe_read_room();
+        controller.workspace.select_room(Some("alpha".into()));
+        controller.observe_read_room();
+        assert!(controller.mark_read.is_none());
+    }
+
+    #[test]
     fn read_requires_recent_continuous_visibility_of_the_exact_rendered_route() {
         let mut selection = Selection::default();
         selection.room(Some("channel".into()));
         let now = Instant::now();
         let mut visible = VisibleRoom {
             epoch: 7,
+            intent: 10,
             selection: selection.clone(),
             latest_post: "newest-rendered".into(),
             since: now - READ_DWELL,
             sampled: now,
         };
-        assert!(visible.ready(7, &selection, "newest-rendered", now));
-        assert!(!visible.ready(8, &selection, "newest-rendered", now));
-        assert!(!visible.ready(7, &selection, "received-but-not-rendered", now));
+        assert!(visible.ready(7, 10, &selection, "newest-rendered", now));
+        assert!(!visible.ready(8, 10, &selection, "newest-rendered", now));
+        // Returning to the same room still requires a sample from the new visit.
+        assert!(!visible.ready(7, 11, &selection, "newest-rendered", now));
+        assert!(!visible.ready(7, 10, &selection, "received-but-not-rendered", now));
         selection.thread(Some("thread".into()));
-        assert!(!visible.ready(7, &selection, "newest-rendered", now));
+        assert!(!visible.ready(7, 10, &selection, "newest-rendered", now));
         assert!(!visible.ready(
             7,
+            10,
             &visible.selection,
             "newest-rendered",
             now + VISIBILITY_FRESHNESS + Duration::from_millis(1)
         ));
         visible.since = now;
-        assert!(!visible.ready(7, &visible.selection, "newest-rendered", now));
+        assert!(!visible.ready(7, 10, &visible.selection, "newest-rendered", now));
     }
 
     #[test]

@@ -14,7 +14,7 @@ import contextlib
 import pathlib
 
 
-async def run(upstream, port_file, marker, history_faults=False):
+async def run(upstream, port_file, marker, history_faults=False, hold_history=None):
     connections = set()
     older_requests = 0
     observed = marker.with_suffix(".observed")
@@ -34,10 +34,15 @@ async def run(upstream, port_file, marker, history_faults=False):
         upstream_writer = None
         pipes = []
         try:
-            if history_faults:
+            if history_faults or hold_history is not None:
                 headers = await asyncio.wait_for(source.readuntil(b"\r\n\r\n"), timeout=10)
                 first = headers.split(b"\r\n", 1)[0]
-                if first.startswith(b"GET /api/v4/channels/") and b"/posts?" in first and b"before=" in first:
+                history = first.startswith(b"GET /api/v4/channels/") and b"/posts?" in first
+                if history and hold_history is not None and hold_history.exists():
+                    hold_history.with_suffix(".history-observed").touch()
+                    while hold_history.exists():
+                        await asyncio.sleep(0.05)
+                if history_faults and history and b"before=" in first:
                     older_requests += 1
                     if older_requests == 1:
                         client.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -51,7 +56,7 @@ async def run(upstream, port_file, marker, history_faults=False):
                               if not line.lower().startswith(b"connection:")]
                     headers = b"\r\n".join(fields + [b"Connection: close", b"", b""])
             target, upstream_writer = await asyncio.open_connection("127.0.0.1", upstream)
-            if history_faults:
+            if history_faults or hold_history is not None:
                 upstream_writer.write(headers)
                 await upstream_writer.drain()
             pipes = [
@@ -96,10 +101,13 @@ def main():
     parser.add_argument("outage_path", type=pathlib.Path)
     parser.add_argument("--history-fail-and-delay", action="store_true",
                         help="Fail the first before request and delay the second in the disposable fixture.")
+    parser.add_argument("--hold-history", type=pathlib.Path,
+                        help="Hold channel history requests while this marker exists.")
     args = parser.parse_args()
     if not 1024 <= args.upstream_port <= 65535:
         parser.error("Expected a nonprivileged disposable Mattermost loopback port.")
-    asyncio.run(run(args.upstream_port, args.ready_path, args.outage_path, args.history_fail_and_delay))
+    asyncio.run(run(args.upstream_port, args.ready_path, args.outage_path, args.history_fail_and_delay,
+                    args.hold_history))
 
 
 if __name__ == "__main__":

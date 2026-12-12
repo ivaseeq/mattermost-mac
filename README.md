@@ -4,7 +4,7 @@ Postroom is a Rust desktop client for Mattermost with an original Slint interfac
 
 ![Postroom channel with its thread open alongside the conversation](slint-client/docs/images/workspace.png)
 
-The preview shows the actual Slint components rendered with synthetic conversations. See the [compact window](slint-client/docs/images/compact.png) for the same controls at a smaller width.
+These previews use Postroom’s Slint components and synthetic conversations. See the [compact thread](slint-client/docs/images/compact.png) and the [dark workspace](slint-client/docs/images/workspace-dark.png).
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 

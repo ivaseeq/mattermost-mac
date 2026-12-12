@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+profile=current
+if [[ ${1:-} == --legacy-baseline ]]; then
+    profile=legacy
+    shift
+fi
 if [[ $# != 1 ]]; then
-    printf 'Usage: %s path/to/Postroom-VERSION-macos-arm64.zip\n' "$0" >&2
+    printf 'Usage: %s [--legacy-baseline] path/to/Postroom-VERSION-macos-arm64.zip\n' "$0" >&2
     exit 1
 fi
+client_dir=$(cd "$(dirname "$0")/.." && pwd)
 
 archive=$(basename "$1")
 if [[ ! $archive =~ ^Postroom-([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?-macos-arm64\.zip$ ]]; then
@@ -19,6 +25,43 @@ awk -v filename="$archive" '
     END { exit !(NR == 1 && valid) }
 ' "$archive.sha256"
 shasum -a 256 -c "$archive.sha256"
+# Check paths and types before ditto creates anything. Keep the payload list
+# explicit so local files and extra executables cannot ship in the bundle.
+python3 - "$archive" "$profile" <<'PY'
+from pathlib import PurePosixPath
+import stat
+import sys
+from zipfile import BadZipFile, ZipFile
+
+root = PurePosixPath("Postroom.app/Contents")
+files = {str(root / name) for name in (
+    "Info.plist",
+    "MacOS/postroom",
+    "Resources/LICENSE",
+    "Resources/LicenseRef-Slint-Royalty-free-2.0.md",
+    "Resources/Postroom.icns",
+    "_CodeSignature/CodeResources",
+)}
+if sys.argv[2] == "current":
+    files.add(str(root / "Resources/emojis.txt"))
+directories = {str(parent) + "/" for name in files
+               for parent in PurePosixPath(name).parents if parent.name}
+try:
+    with ZipFile(sys.argv[1]) as package:
+        seen = set()
+        for entry in package.infolist():
+            name = entry.filename
+            is_allowed = (name in directories and stat.S_ISDIR(entry.external_attr >> 16)
+                          or name in files and stat.S_ISREG(entry.external_attr >> 16))
+            if (not is_allowed or name in seen or name != entry.orig_filename
+                    or entry.flag_bits & 1):
+                raise ValueError("unexpected archive entry")
+            seen.add(name)
+        if not files <= seen:
+            raise ValueError("missing archive entry")
+except (BadZipFile, ValueError):
+    sys.exit("Unexpected macOS archive layout.")
+PY
 unzip -tq "$archive"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
@@ -26,7 +69,7 @@ ditto -x -k "$archive" "$scratch"
 
 app="$scratch/Postroom.app"
 plist="$app/Contents/Info.plist"
-plutil -lint "$plist"
+plutil -lint -s "$plist"
 test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = Postroom
 test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = io.github.ivaseeq.postroom
 test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = postroom
@@ -34,8 +77,12 @@ test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = APPL
 test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$short_version"
 test "$(plutil -extract CFBundleIconFile raw -o - "$plist")" = Postroom.icns
 test -s "$app/Contents/Resources/Postroom.icns"
-test -s "$app/Contents/Resources/LICENSE"
-test -s "$app/Contents/Resources/LicenseRef-Slint-Royalty-free-2.0.md"
+cmp -s "$client_dir/../LICENSE" "$app/Contents/Resources/LICENSE"
+cmp -s "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
+    "$app/Contents/Resources/LicenseRef-Slint-Royalty-free-2.0.md"
+if [[ "$profile" == current ]]; then
+    cmp -s "$client_dir/licenses/emojis.txt" "$app/Contents/Resources/emojis.txt"
+fi
 binary="$app/Contents/MacOS/postroom"
 test -x "$binary"
 test "$(lipo -archs "$binary")" = arm64
@@ -45,12 +92,12 @@ test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = "$minimum_o
 
 external_links=$(otool -L "$binary" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print $1 }')
 if [[ -n "$external_links" ]]; then
-    printf 'Unexpected dynamic dependencies:\n%s\n' "$external_links" >&2
+    printf '%s\n' 'Unexpected non-system dynamic dependency in the macOS executable.' >&2
     exit 1
 fi
 
-codesign --verify --deep --strict --verbose=2 "$app"
+codesign --verify --deep --strict "$app"
 signature=$(codesign -dvv "$app" 2>&1)
-grep -Fx 'Identifier=io.github.ivaseeq.postroom' <<< "$signature"
-grep -Fx 'Signature=adhoc' <<< "$signature"
+grep -Fxq 'Identifier=io.github.ivaseeq.postroom' <<< "$signature"
+grep -Fxq 'Signature=adhoc' <<< "$signature"
 printf 'Verified Postroom %s (arm64, deployment target macOS %s)\n' "$short_version" "$minimum_os"

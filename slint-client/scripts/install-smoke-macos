@@ -4,15 +4,21 @@
 set -euo pipefail
 umask 077
 
+baseline_profile=()
+if [[ ${1:-} == --legacy-baseline ]]; then
+    baseline_profile=(--legacy-baseline)
+    shift
+fi
 if [[ $# != 3 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    printf 'Usage on Apple Silicon: %s BASELINE.zip CANDIDATE.zip NEW_SCRATCH_PATH\n' "$0" >&2
+    printf 'Usage on Apple Silicon: %s [--legacy-baseline] BASELINE.zip CANDIDATE.zip NEW_SCRATCH_PATH\n' "$0" >&2
     exit 1
 fi
 self=$(cd "$(dirname "$0")" && pwd)
-mise_bin=$(command -v mise)
+mise_bin=${POSTROOM_MISE_BIN:-$(command -v mise)}
+[[ "$mise_bin" == /* && -x "$mise_bin" ]]
 baseline="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 candidate="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
-"$self/verify-macos" "$baseline"
+"$self/verify-macos" "${baseline_profile[@]+${baseline_profile[@]}}" "$baseline"
 "$self/verify-macos" "$candidate"
 mkdir "$3"
 prefix=$(cd "$3" && pwd)

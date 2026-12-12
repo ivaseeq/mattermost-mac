@@ -21,6 +21,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $ClientDir '../LICENSE') -Destination $Payload
     $SlintLicense = 'LicenseRef-Slint-Royalty-free-2.0.md'
     Copy-Item -LiteralPath (Join-Path $ClientDir "licenses/$SlintLicense") -Destination $Payload
+    Copy-Item -LiteralPath (Join-Path $ClientDir "licenses/emojis.txt") -Destination $Payload
 
     $Asset = "Postroom-$Version-windows-x64.zip"
     $Archive = Join-Path $Staging $Asset

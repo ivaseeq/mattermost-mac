@@ -583,15 +583,15 @@ async fn followed_thread_is_personal_across_two_channels_and_preserves_reply_con
 #[tokio::test]
 #[ignore = "requires disposable two-account Mattermost fixture"]
 async fn direct_notification_consent_mute_and_activation_are_scoped() {
-    use mm_client::{DirectPostEvent, LiveEvent, NotificationInbox};
+    use mm_client::{LiveEvent, NotificationEvent, NotificationInbox};
     use std::time::Duration;
     use tokio::sync::mpsc::Receiver;
     use uuid::Uuid;
 
-    async fn next_direct(events: &mut Receiver<LiveEvent>) -> DirectPostEvent {
+    async fn next_direct(events: &mut Receiver<LiveEvent>) -> NotificationEvent {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                if let LiveEvent::DirectPost(event) = events.recv().await.unwrap() {
+                if let LiveEvent::Notification(event) = events.recv().await.unwrap() {
                     return event;
                 }
             }
@@ -681,32 +681,62 @@ async fn direct_notification_consent_mute_and_activation_are_scoped() {
         let mut inbox = NotificationInbox::new(&b);
         posts.push((false, send(a.clone(), "before consent").await.id));
         let before = next_direct(&mut events).await;
-        assert!(inbox.prepare(&b, &before, None).await.unwrap().is_none());
-        inbox.set_enabled(true);
-        assert!(inbox.prepare(&b, &before, None).await.unwrap().is_none());
-        posts.push((true, send(b.clone(), "own").await.id));
-        let own = next_direct(&mut events).await;
-        assert!(inbox.prepare(&b, &own, None).await.unwrap().is_none());
-        posts.push((false, send(a.clone(), "focused").await.id));
-        let focused = next_direct(&mut events).await;
         assert!(
             inbox
-                .prepare(&b, &focused, Some(room))
+                .prepare(&b, &before, None, false)
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(inbox.prepare(&b, &focused, None).await.unwrap().is_none());
+        inbox.set_enabled(true);
+        assert!(
+            inbox
+                .prepare(&b, &before, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        posts.push((true, send(b.clone(), "own").await.id));
+        let own = next_direct(&mut events).await;
+        assert!(
+            inbox
+                .prepare(&b, &own, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        posts.push((false, send(a.clone(), "focused").await.id));
+        let focused = next_direct(&mut events).await;
+        assert!(
+            inbox
+                .prepare(&b, &focused, Some(room), false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            inbox
+                .prepare(&b, &focused, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         update("default", "mention").await;
         posts.push((false, send(a.clone(), "muted").await.id));
         let muted = next_direct(&mut events).await;
-        assert!(inbox.prepare(&b, &muted, None).await.unwrap().is_none());
+        assert!(
+            inbox
+                .prepare(&b, &muted, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         update("none", "all").await;
         posts.push((false, send(a.clone(), "channel desktop disabled").await.id));
         let desktop_none = next_direct(&mut events).await;
         assert!(
             inbox
-                .prepare(&b, &desktop_none, None)
+                .prepare(&b, &desktop_none, None, false)
                 .await
                 .unwrap()
                 .is_none()
@@ -715,18 +745,33 @@ async fn direct_notification_consent_mute_and_activation_are_scoped() {
         update_status("dnd").await;
         posts.push((false, send(a.clone(), "DND").await.id));
         let dnd = next_direct(&mut events).await;
-        assert!(inbox.prepare(&b, &dnd, None).await.unwrap().is_none());
+        assert!(
+            inbox
+                .prepare(&b, &dnd, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         update_status("online").await;
+        b.mark_read(room).await.unwrap();
+        let read_badge = b.notification_badge().await.unwrap();
         let delivered = send(a.clone(), "allowed").await;
         posts.push((false, delivered.id.clone()));
         let event = next_direct(&mut events).await;
         assert_eq!(event.room(), room);
         let opaque = inbox
-            .prepare(&b, &event, None)
+            .prepare(&b, &event, None, false)
             .await
             .unwrap()
-            .expect("notification");
-        assert!(inbox.prepare(&b, &event, None).await.unwrap().is_none());
+            .expect("notification")
+            .key;
+        assert!(
+            inbox
+                .prepare(&b, &event, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(inbox.open(&a, opaque).await.unwrap().is_none());
         assert!(inbox.open(&b, Uuid::new_v4()).await.unwrap().is_none());
         assert!(
@@ -740,9 +785,17 @@ async fn direct_notification_consent_mute_and_activation_are_scoped() {
         assert_eq!(target.post.id, delivered.id);
         assert_eq!(target.post.channel_id, room);
         assert!(inbox.open(&b, opaque).await.unwrap().is_none());
+        assert!(b.notification_badge().await.unwrap() > read_badge);
+        b.mark_read(room).await.unwrap();
+        assert_eq!(b.notification_badge().await.unwrap(), read_badge);
         posts.push((false, send(a.clone(), "withdraw consent").await.id));
         let later = next_direct(&mut events).await;
-        let pending = inbox.prepare(&b, &later, None).await.unwrap().unwrap();
+        let pending = inbox
+            .prepare(&b, &later, None, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .key;
         inbox.set_enabled(false);
         inbox.set_enabled(true);
         assert!(inbox.open(&b, pending).await.unwrap().is_none());
@@ -771,6 +824,470 @@ async fn direct_notification_consent_mute_and_activation_are_scoped() {
         )
         .await;
     }
+    if let Err(failure) = check {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable loopback Mattermost instance"]
+async fn edits_deletes_and_pins_converge_for_two_members() {
+    let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("Missing {key}"));
+    let base = Url::parse(&env("MM_TEST_URL")).expect("fixture URL");
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    let token_a = env("MM_TEST_TOKEN_A");
+    let a = Client::resume(base.as_str(), &token_a).await.unwrap();
+    let b = Client::resume(base.as_str(), &env("MM_TEST_TOKEN_B"))
+        .await
+        .unwrap();
+    let http = reqwest::Client::builder()
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .unwrap();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let room: Value = fixture_request(
+        &http,
+        &base,
+        &token_a,
+        Method::POST,
+        "channels",
+        Some(json!({
+            "name": format!("postroom-mutations-{nonce}"),
+            "display_name": "Postroom message mutations",
+            "team_id": env("MM_TEST_TEAM"),
+            "type": "P",
+        })),
+    )
+    .await;
+    let room = room["id"].as_str().unwrap();
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &token_a,
+        Method::POST,
+        &format!("channels/{room}/members"),
+        Some(json!({"user_id": b.me().id})),
+    )
+    .await;
+
+    let root = a
+        .send(room, None, "Mutation test root", &format!("root-{nonce}"))
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("original.txt");
+    std::fs::write(&path, "Synthetic attachment").unwrap();
+    let attached = a.upload_file(room, &path).await.unwrap();
+    let reply = a
+        .send_with_files(
+            room,
+            Some(&root.id),
+            "Original reply text",
+            &format!("reply-{nonce}"),
+            std::slice::from_ref(&attached.id),
+        )
+        .await
+        .unwrap();
+    a.verify_edit_target(room, &reply.id).await.unwrap();
+    assert_eq!(
+        b.verify_edit_target(room, &reply.id)
+            .await
+            .unwrap_err()
+            .status(),
+        Some(403)
+    );
+    assert_eq!(
+        a.verify_edit_target(&env("MM_TEST_CHANNEL"), &reply.id)
+            .await
+            .unwrap_err()
+            .status(),
+        Some(404)
+    );
+    assert_eq!(
+        a.edit_post(
+            &env("MM_TEST_CHANNEL"),
+            &reply.id,
+            &reply.body,
+            "Wrong channel"
+        )
+        .await
+        .unwrap_err()
+        .status(),
+        Some(404)
+    );
+    let peer_post = b
+        .send(room, None, "Peer edit target", &format!("peer-{nonce}"))
+        .await
+        .unwrap();
+    b.verify_edit_target(room, &peer_post.id).await.unwrap();
+    let denial = b
+        .edit_post(room, &reply.id, &reply.body, "Peer cannot edit")
+        .await
+        .unwrap_err();
+    assert_eq!(denial.status(), Some(403));
+    assert_eq!(
+        b.delete_post(room, &reply.id).await.unwrap_err().status(),
+        Some(403)
+    );
+    assert_eq!(
+        a.set_post_pinned(&env("MM_TEST_CHANNEL"), &reply.id, true)
+            .await
+            .unwrap_err()
+            .status(),
+        Some(404)
+    );
+
+    let mut events = a.subscribe();
+    let changed = |mut events: tokio::sync::mpsc::Receiver<mm_client::LiveEvent>| async move {
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                if matches!(
+                    events.recv().await.expect("live event"),
+                    mm_client::LiveEvent::PostChanged(Some(channel)) if channel == room
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("post change event");
+        events
+    };
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(8), events.recv())
+            .await
+            .unwrap(),
+        Some(mm_client::LiveEvent::Connected)
+    );
+    b.set_post_pinned(room, &reply.id, true).await.unwrap();
+    let events = changed(events).await;
+    let pins = a.pinned_posts(room).await.unwrap();
+    assert_eq!(
+        pins.iter().map(|post| &post.id).collect::<Vec<_>>(),
+        [&reply.id]
+    );
+    assert!(pins[0].pinned);
+    let original = b.open_original(&reply.id).await.unwrap();
+    assert_eq!(original.post.id, reply.id);
+    assert_eq!(original.post.root_id, root.id);
+    assert!(original.thread.iter().any(|post| post.id == reply.id));
+    b.set_post_saved(&reply.id, true).await.unwrap();
+
+    let updated = a
+        .edit_post(room, &reply.id, &reply.body, "Edited **reply**")
+        .await
+        .unwrap();
+    let events = changed(events).await;
+    assert_eq!(updated.root_id, root.id);
+    assert_eq!(updated.pending_id, reply.pending_id);
+    assert_eq!(updated.files[0].id, attached.id);
+    assert!(updated.pinned && updated.edited_at > 0);
+    assert_eq!(b.pinned_posts(room).await.unwrap()[0].body, updated.body);
+    assert!(
+        b.saved_posts(0)
+            .await
+            .unwrap()
+            .posts
+            .iter()
+            .any(|post| post.id == reply.id && post.body == updated.body)
+    );
+    assert!(
+        b.thread(&root.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|post| post.id == reply.id && post.body == updated.body)
+    );
+    assert!(matches!(
+        a.edit_post(room, &reply.id, &reply.body, "Overwrites newer text")
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+
+    b.set_post_pinned(room, &reply.id, false).await.unwrap();
+    let events = changed(events).await;
+    assert!(a.pinned_posts(room).await.unwrap().is_empty());
+    a.delete_post(room, &reply.id).await.unwrap();
+    let events = changed(events).await;
+    assert!(
+        !b.thread(&root.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|post| post.id == reply.id)
+    );
+    assert!(
+        !b.saved_posts(0)
+            .await
+            .unwrap()
+            .posts
+            .iter()
+            .any(|post| post.id == reply.id)
+    );
+    assert!(b.open_original(&reply.id).await.is_err());
+
+    a.set_post_pinned(room, &root.id, true).await.unwrap();
+    let events = changed(events).await;
+    let mut revoked = b.subscribe();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(8), revoked.recv())
+            .await
+            .unwrap(),
+        Some(mm_client::LiveEvent::Connected)
+    );
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &token_a,
+        Method::DELETE,
+        &format!("channels/{room}/members/{}", b.me().id),
+        None,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            if matches!(
+                revoked.recv().await.expect("live event"),
+                mm_client::LiveEvent::MembershipChanged(Some(channel)) if channel == room
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("membership revocation event");
+    assert!(b.verify_edit_target(room, &peer_post.id).await.is_err());
+    assert!(b.pinned_posts(room).await.is_err());
+    assert!(b.set_post_pinned(room, &root.id, false).await.is_err());
+    a.delete_post(room, &root.id).await.unwrap();
+    drop(changed(events).await);
+    assert!(a.pinned_posts(room).await.unwrap().is_empty());
+    assert!(
+        !a.posts(room)
+            .await
+            .unwrap()
+            .iter()
+            .any(|post| post.id == root.id)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable Mattermost fixture with collapsed threads enabled"]
+async fn notification_channel_policy_followed_reply_and_revoked_activation() {
+    use mm_client::{LiveEvent, NotificationEvent, NotificationInbox};
+    use std::time::Duration;
+    use tokio::sync::mpsc::Receiver;
+    use uuid::Uuid;
+
+    async fn next_alert(events: &mut Receiver<LiveEvent>, room: &str) -> NotificationEvent {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let LiveEvent::Notification(event) = events.recv().await.unwrap()
+                    && event.room() == room
+                {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("live post in notification fixture")
+    }
+
+    let var = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("Missing {key}"));
+    let base = Url::parse(&var("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    let (ta, tb, team) = (
+        var("MM_TEST_TOKEN_A"),
+        var("MM_TEST_TOKEN_B"),
+        var("MM_TEST_TEAM"),
+    );
+    let a = Client::resume(base.as_str(), &ta).await.unwrap();
+    let b = Client::resume(base.as_str(), &tb).await.unwrap();
+    assert_ne!(a.me().id, b.me().id);
+    let http = reqwest::Client::builder()
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .unwrap();
+    let channel: Value = fixture_request(
+        &http, &base, &ta, Method::POST, "channels",
+        Some(json!({"name": format!("alerts-{}", Uuid::new_v4().simple()), "display_name": "Synthetic alerts",
+            "team_id": team, "type": "P"})),
+    ).await;
+    let room = channel["id"].as_str().unwrap();
+    let members = format!("channels/{room}/members");
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &ta,
+        Method::POST,
+        &members,
+        Some(json!({"user_id": b.me().id})),
+    )
+    .await;
+    let member = format!("{members}/{}", b.me().id);
+    let settings = format!("{member}/notify_props");
+    let set = |desktop, sound| {
+        fixture_request::<Value>(
+            &http,
+            &base,
+            &tb,
+            Method::PUT,
+            &settings,
+            Some(json!({"desktop": desktop, "desktop_sound": sound, "mark_unread": "all"})),
+        )
+    };
+    let user_settings = format!("users/{}/patch", b.me().id);
+    let profile: Value = fixture_request(&http, &base, &tb, Method::GET, "users/me", None).await;
+    let original_props = profile["notify_props"].clone();
+    let mut keyword_props = original_props.clone();
+    let keyword = format!("alertkeyword{}", Uuid::new_v4().simple());
+    let previous_keys = original_props["mention_keys"].as_str().unwrap_or_default();
+    keyword_props["mention_keys"] = json!(format!("{previous_keys},{keyword}"));
+    let update_user_settings = |props| {
+        fixture_request::<Value>(
+            &http,
+            &base,
+            &tb,
+            Method::PUT,
+            &user_settings,
+            Some(json!({"notify_props": props})),
+        )
+    };
+    let mut events = b.subscribe();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), events.recv())
+            .await
+            .unwrap(),
+        Some(LiveEvent::Connected)
+    );
+    let mut inbox = NotificationInbox::new(&b);
+    inbox.set_enabled(true);
+
+    let send = |root: Option<String>, message: String| {
+        let sender = a.clone();
+        async move {
+            sender
+                .send(
+                    room,
+                    root.as_deref(),
+                    &message,
+                    &Uuid::new_v4().simple().to_string(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let check = std::panic::AssertUnwindSafe(async {
+        set("mention", "off").await;
+        b.mark_read(room).await.unwrap();
+        let start_badge = b.notification_badge().await.unwrap();
+        let root = send(None, "Synthetic root".into()).await;
+        let event = next_alert(&mut events, room).await;
+        assert!(
+            inbox
+                .prepare(&b, &event, None, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let count_after_root = b.notification_badge().await.unwrap();
+        send(None, format!("@{} test mention", b.me().username)).await;
+        let event = next_alert(&mut events, room).await;
+        let alert = inbox
+            .prepare(&b, &event, None, false)
+            .await
+            .unwrap()
+            .expect("mention");
+        assert!(!alert.sound && alert.preview.is_none());
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if b.notification_badge().await.unwrap() > start_badge {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "Dock count did not increase from {start_badge} (after root: {count_after_root})"
+            )
+        });
+
+        update_user_settings(keyword_props).await;
+        send(None, format!("Synthetic message with {keyword}")).await;
+        let event = next_alert(&mut events, room).await;
+        assert!(
+            inbox
+                .prepare(&b, &event, None, false)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // With all activity enabled for the channel, a followed thread emits
+        // the server's desktop follower signal and links to the reply.
+        set("all", "on").await;
+        send(
+            Some(root.id.clone()),
+            "Synthetic reply before following".into(),
+        )
+        .await;
+        next_alert(&mut events, room).await;
+        b.set_thread_following(&team, &root.id, true).await.unwrap();
+        let reply = send(Some(root.id.clone()), "Exact synthetic reply".into()).await;
+        let event = next_alert(&mut events, room).await;
+        assert_eq!(event.root(), Some(root.id.as_str()));
+        let alert = inbox
+            .prepare(&b, &event, None, true)
+            .await
+            .unwrap()
+            .expect("followed reply");
+        assert!(alert.sound);
+        assert_eq!(alert.preview.as_deref(), Some("Exact synthetic reply"));
+        let original = inbox.open(&b, alert.key).await.unwrap().unwrap();
+        assert_eq!(original.post.id, reply.id);
+        assert_eq!(original.post.root_id, root.id);
+
+        send(None, "Channel configured for all activity".into()).await;
+        let event = next_alert(&mut events, room).await;
+        let alert = inbox
+            .prepare(&b, &event, None, false)
+            .await
+            .unwrap()
+            .expect("channel activity");
+        let _: Value = fixture_request(&http, &base, &ta, Method::DELETE, &member, None).await;
+        assert!(matches!(
+            inbox.open(&b, alert.key).await,
+            Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+        ));
+        assert!(inbox.open(&b, alert.key).await.unwrap().is_none());
+    })
+    .catch_unwind()
+    .await;
+    update_user_settings(original_props).await;
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &ta,
+        Method::DELETE,
+        &format!("channels/{room}"),
+        None,
+    )
+    .await;
     if let Err(failure) = check {
         std::panic::resume_unwind(failure);
     }

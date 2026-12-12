@@ -9,7 +9,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
-use crate::{Client, DirectPostEvent, address};
+use crate::{Client, NotificationEvent, address};
 
 /// Invalidate the corresponding view and refresh it through the authenticated REST API.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,9 +17,11 @@ pub enum LiveEvent {
     Connected,
     Disconnected,
     RoomsChanged,
+    MembershipChanged(Option<String>),
+    PostChanged(Option<String>),
     ChannelChanged(String),
     ThreadChanged(String),
-    DirectPost(DirectPostEvent),
+    Notification(NotificationEvent),
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -74,7 +76,7 @@ impl Client {
                     match incoming {
                         Message::Text(text) => {
                             if let Ok(envelope) = serde_json::from_str::<Value>(&text) {
-                                for event in invalidations(&envelope) {
+                                for event in invalidations(&envelope, &self.me().id) {
                                     sender.send(event).await.ok()?;
                                 }
                             }
@@ -131,7 +133,7 @@ impl Client {
                     if envelope["event"] == "hello" {
                         return Some((socket, early));
                     }
-                    early.extend(invalidations(&envelope));
+                    early.extend(invalidations(&envelope, &self.me().id));
                     if early.len() > 64 {
                         return None;
                     }
@@ -149,7 +151,7 @@ fn nonempty(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
 }
 
-fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
+fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
     let data = &envelope["data"];
     let broadcast = &envelope["broadcast"];
     let channel = nonempty(&broadcast["channel_id"]).or_else(|| nonempty(&data["channel_id"]));
@@ -159,9 +161,9 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
                 .as_str()
                 .and_then(|text| serde_json::from_str::<Value>(text).ok());
             let mut events = Vec::with_capacity(2);
-            if let Some(id) =
-                channel.or_else(|| post.as_ref().and_then(|post| nonempty(&post["channel_id"])))
-            {
+            let room =
+                channel.or_else(|| post.as_ref().and_then(|post| nonempty(&post["channel_id"])));
+            if let Some(id) = room {
                 events.push(LiveEvent::ChannelChanged(id.to_owned()));
             }
             if let Some(post) = &post {
@@ -170,14 +172,18 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
                 }
             }
             if envelope["event"] == "posted"
-                && let Some(post) = post.as_ref().and_then(|post| {
-                    DirectPostEvent::from_post(post, nonempty(&data["channel_type"])?, channel)
-                })
+                && nonempty(&broadcast["user_id"]).is_none_or(|recipient| recipient == viewer)
+                && let Some(post) = post
+                    .as_ref()
+                    .and_then(|post| NotificationEvent::from_post(post, data, channel, viewer))
             {
-                events.push(LiveEvent::DirectPost(post));
+                events.push(LiveEvent::Notification(post));
             }
             if events.is_empty() {
                 events.push(LiveEvent::RoomsChanged);
+            }
+            if envelope["event"] != "posted" {
+                events.push(LiveEvent::PostChanged(room.map(str::to_owned)));
             }
             events
         }
@@ -201,10 +207,22 @@ fn invalidations(envelope: &Value) -> Vec<LiveEvent> {
                 .map(|id| vec![LiveEvent::ThreadChanged(id.to_owned())])
                 .unwrap_or_default()
         }
+        Some("user_removed" | "leave_team" | "channel_member_updated")
+            if nonempty(&broadcast["user_id"])
+                .or_else(|| nonempty(&data["user_id"]))
+                .is_none_or(|user| user == viewer) =>
+        {
+            let revoked_room = if envelope["event"] == "user_removed" {
+                channel.map(str::to_owned)
+            } else {
+                None
+            };
+            vec![LiveEvent::MembershipChanged(revoked_room)]
+        }
+        Some("channel_deleted") => vec![LiveEvent::MembershipChanged(channel.map(str::to_owned))],
         Some(
             "channel_created"
             | "channel_updated"
-            | "channel_deleted"
             | "user_added"
             | "user_removed"
             | "added_to_team"
@@ -232,20 +250,30 @@ mod tests {
             "data":{"post":r#"{"id":"reply","root_id":"root","channel_id":"room"}"#}
         });
         assert_eq!(
-            invalidations(&event),
+            invalidations(&event, "viewer"),
             [
                 LiveEvent::ChannelChanged("room".into()),
                 LiveEvent::ThreadChanged("root".into()),
             ]
         );
         assert_eq!(
-            invalidations(&json!({"event":"user_removed"})),
+            invalidations(
+                &json!({"event":"user_removed","broadcast":{"user_id":"viewer"},"data":{"channel_id":"room"}}),
+                "viewer",
+            ),
+            [LiveEvent::MembershipChanged(Some("room".into()))]
+        );
+        assert_eq!(
+            invalidations(
+                &json!({"event":"user_removed","data":{"user_id":"peer"}}),
+                "viewer"
+            ),
             [LiveEvent::RoomsChanged]
         );
         assert_eq!(
-            invalidations(&json!({"event":"multiple_channels_viewed"})),
+            invalidations(&json!({"event":"multiple_channels_viewed"}), "viewer"),
             [LiveEvent::RoomsChanged]
         );
-        assert!(invalidations(&json!({"event":"typing"})).is_empty());
+        assert!(invalidations(&json!({"event":"typing"}), "viewer").is_empty());
     }
 }

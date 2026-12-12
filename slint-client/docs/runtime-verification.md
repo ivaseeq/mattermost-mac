@@ -38,6 +38,62 @@ The native Mentions pane searches all teams using the signed-in user's direct us
 
 On the disposable 12.0.1 fixture, the backend test found a direct mention in a reply, skipped a neutral post and a broadcast-only post, and reopened the correct root and reply. The packaged Apple Silicon smoke clicked **Recent mentions**, then **Open original**; the reply from another channel appeared in the native thread, and sign-out cleared the test credential. Custom keys with punctuation, multiword keys, optional first-name keys and broadcast exclusion are covered at the query-construction level; enterprise index, group mentions, unread-only behavior and large result sets have not been verified.
 
+## Automatic channel read
+
+Postroom requires its own window to be focused and its channel timeline to
+be visible at the latest post before it can send an automatic read receipt.
+Focus and occlusion changes invalidate the reading sample immediately.
+The controller checks the rendered post and navigation intent again before
+starting the request. A new intent needs a fresh dwell even if it resolves
+to the same channel.
+
+The [native X11 scenario](../e2e/README.md#automatic-channel-read-on-x11)
+used Debian 12, Xvfb and Openbox with two synthetic accounts on an isolated Mattermost
+12.0.1. The `3af310a` build cleared the server counter while another window
+had focus. The fixed build kept it at one after rendering the peer post in
+the background, cleared it on refocus, and kept a second post unread in the
+old channel when switching immediately on refocus. It cleared that count on
+return to the old channel.
+
+Automatic receipts for the same latest post are deduplicated within a
+channel visit. Leaving the channel expires that cache. The X11 regression
+uses another session of the same account to mark the latest post unread,
+visits a different channel without reading it, and then returns. The
+`c3994ff` build left the first channel unread after return. With the fix
+the marker persists during the first visit and clears on return.
+
+Full occlusion is observable through Winit on macOS and X11. On Windows
+and Wayland, coverage is limited to focus and window visibility signals
+when a different window covers Postroom without taking focus.
+
+Mattermost's [channel view endpoint](https://github.com/mattermost/mattermost/blob/987e57120dca630dadbcd2638064ab66a02bb81e/server/channels/app/channel.go#L3794-L3812)
+applies to the whole channel. A dispatched request can complete after focus
+or navigation changes. A post that reaches the server after the last history
+response and before the receipt is applied can still be marked read.
+
+### Automatic read after reconnect
+
+Losing or restoring the live connection invalidates eligibility for automatic
+read until a history request started after that transition succeeds for the
+current channel. The cached timeline remains available while the request
+runs. Results and queued automatic receipts from earlier connections expire.
+REST polling can still restore eligibility during a WebSocket outage.
+Repeated failed WebSocket handshakes leave those REST requests in progress.
+The shared receipt lane still orders explicit Mark as Unread after any
+already-started receipt, and the explicit marker remains in force for the visit.
+
+- The [native X11 reconnect scenario](../e2e/README.md#hold-channel-history-during-reconnect)
+  restored the live connection with the history response still held. The
+  build with the focus fix alone cleared the channel early. The final build
+  held the server counter at two for three seconds while focused, displayed
+  the missed post after release and then cleared the counter.
+- The [controller mock](../src/controller_send_test.rs) covers late results
+  from before and during the outage, a failed fresh history request, a
+  receipt queued before the disconnect, and explicit unread across backfill.
+- The [server integration test](../crates/mm-client/tests/actions.rs) on
+  isolated Mattermost 12.0.1 verified that explicit Mark as Unread updates
+  only the caller's counter and that a later read clears it.
+
 ## Explicit channel unread
 
 A timeline post's **More → Mark as unread** uses Mattermost's [channel-from-post endpoint](https://github.com/mattermost/mattermost/blob/v12.0.1/api/v4/source/posts.yaml#L319-L363) for the current user. A single session-local mutation lane waits for an already-dispatched automatic read before the explicit unread, and prevents new automatic receipts until the user leaves that room. Refreshes, new messages and thread switches do not count as leaving. A later visit can mark the room read again. The app does not claim to order concurrent writes from another client or a response lost at the network boundary.
@@ -121,6 +177,66 @@ late-delivery paths were exercised with an in-process mock; the production
 Mattermost account or macOS notification settings were not accessed or changed.
 Actual OS delivery/click still needs an isolated allow run.
 
+### Policy-aware macOS alerts
+
+In a packaged session, **Workspace → Notifications** offers local alert consent,
+message previews, sound, Dock bounce and the Dock unread count. Each starts off
+at sign-in. The OS permission request follows an explicit click. Alert delivery
+uses UserNotifications and the macOS settings for this app. Optional Dock
+bounce uses AppKit independently of Focus. The sound toggle permits the
+system default sound when the current channel and user settings allow it.
+The Dock unread count aggregates Mattermost's team and direct-conversation
+buckets for the signed-in account, using the effective collapsed-thread mode.
+[Apple notification authorization](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications) · [Mattermost unread aggregation](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/team.go#L2006-L2066)
+
+Alert eligibility checks current membership, the active channel, user/channel
+notification preferences and user status. Mattermost computes mention and
+keyword recipients and which followed-thread users qualify for desktop
+alerts. Local checks suppress own, stale, replayed, silent and muted posts
+and alerts for the currently visible destination. The group DM recipient
+list includes implicit mentions for all members, so a group configured
+explicitly for mentions only is suppressed until explicit mention matching
+is available. Special post types and executable web notification hooks are
+outside this implementation.
+[Mattermost posted events](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/app/notification.go#L706-L747) · [Mattermost Web policy](https://github.com/mattermost/mattermost/blob/v12.0.1/webapp/channels/src/actions/notification_actions.tsx#L249-L420)
+
+Generic copy is the default. An opt-in preview gives macOS at most 160 plain
+text characters from the authenticated post read. Native requests carry a
+random key. On an ordinary click, the app consumes that key once, advances
+navigation intent and uses the same membership-checked exact-message route
+as pasted links. Logout, access changes, opt-out and observed OS permission
+revocation clear pending and delivered alerts. A running instance also
+expires notifications after 15 minutes. A cold instance discards old
+notifications and their keys. Multi-account delivery, offline delivery and
+additional banner actions remain open.
+
+On Linux x86_64 the notification mocks passed at
+a258a119db28b8932cf977302fa40847e65b997e. The two notification contracts at
+fb4287570d7fe8d599c60e9decb28715636ee76c passed on independent disposable
+fixtures: stock Mattermost 12.0.1 build 39742891057 and custom Mattermost
+12.0.1 build dev. Synthetic accounts created messages, changed channel
+desktop settings, set DND, followed a thread and removed private-channel
+membership. The member received eligible DM, mention, keyword, reply and
+channel events, opened the exact reply and received an access error after
+membership was removed. The unread aggregate increased with private-channel
+activity and with a DM, then cleared the DM contribution after a read.
+Tests ran on the app's authenticated REST and WebSocket clients without an
+app package.
+
+The combined workspace at 3e8619d passed 81 default tests on Linux
+with the channel-directory keyboard test excluded. The notification
+mocks passed. In the full run and by itself, the channel-directory
+test at 680px submitted q after Tab and Shift+Tab where the harness
+expected pq. The isolated baseline test at 586924c also failed, earlier
+in the sequence, when the first search submitted an empty query instead
+of p. Native keyboard focus in the notification settings remains open.
+
+Native acceptance still needs a disposable signed app run to observe
+allow and deny, revocation, audible delivery, Focus, occlusion, Dock changes
+and click ordering relative to read receipts. The isolated Apple Silicon
+type check compiled the UserNotifications and AppKit bridge without
+launching it. The macOS acceptance driver passed Swift syntax checking.
+
 ### Reconnect when a permalink target disappears
 
 The pinned [Mattermost post API](https://github.com/mattermost/mattermost/blob/v12.0.1/server/channels/api4/post.go)
@@ -200,6 +316,24 @@ covered the deterministic address policy and an inline rejection when trying
 to open a credential-bearing URL; no real browser login was opened. SSO-only
 workspaces still need the official app/browser, or an explicitly permitted
 personal access token.
+
+The [enrolled TOTP fixture](../e2e/README.md#mattermost-verified-totp) enables
+voluntary MFA on a new server and enrolls a synthetic user. On the isolated
+Mattermost 12.0.1 fixture, the login API requested a code for a valid password,
+rejected an incorrect code, and issued a session for a fresh valid code.
+`users/me` confirmed the enrolled synthetic identity before logout.
+
+The updated Linux x86-64 build ran in a disposable Debian 12 X11 session
+with AccessKit/AT-SPI and a private D-Bus session. A native keyboard run
+confirmed focus on the verification field, the error and restored focus
+after rejection, and Escape returning to a focused empty password field.
+In the next attempt, a wrong code followed by a fresh valid code opened the
+authenticated workspace without asking for the password again. Sign out
+returned to the sign-in form. The offline locked Rust workspace suite passed
+63 tests with 13 ignored, including checks for terminal and retryable TOTP
+errors, stale attempts and the Slint form's keyboard flow. The native macOS
+driver's enrolled-fixture mode was type-checked. An end-to-end run of the
+updated macOS bundle remains open.
 
 For a future Postroom SSO test, use an administrator-approved **public** client
 and a disposable provider-backed workspace first. Prefer pre-registration to

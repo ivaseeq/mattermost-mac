@@ -1,6 +1,7 @@
 use mm_client::{Client, Error};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use std::env;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -9,6 +10,38 @@ const VERIFICATION_REQUIRED: &str = "mfa.validate_token.authenticate.app_error";
 const BAD_CODE: &str = "api.user.check_user_mfa.bad_code.app_error";
 const PROBE: &str = "401 Unauthorized";
 const PASSWORD: &str = "fixture-password";
+
+#[tokio::test]
+#[ignore = "requires a disposable server with synthetic user A enrolled in TOTP"]
+async fn enrolled_totp_accepts_only_a_current_code() {
+    fn fixture_var(name: &str) -> String {
+        env::var(name).unwrap_or_else(|_| panic!("Configure fixture variable {name}"))
+    }
+
+    let base = fixture_var("MM_TEST_URL");
+    let origin = url::Url::parse(&base).expect("fixture URL");
+    assert_eq!(origin.scheme(), "http");
+    assert_eq!(origin.host_str(), Some("127.0.0.1"));
+    assert!(origin.path() == "/" && origin.username().is_empty() && origin.password().is_none());
+    let login = fixture_var("MM_TEST_USER_A");
+    let password = fixture_var("MM_TEST_PASSWORD_A");
+
+    assert!(matches!(
+        Client::login(&base, &login, &password).await,
+        Err(Error::MfaRequired(_))
+    ));
+    let invalid = fixture_var("MM_TEST_TOTP_INVALID_CODE");
+    assert!(matches!(
+        Client::login_with_mfa(&base, &login, &password, &invalid).await,
+        Err(Error::MfaCodeRejected(_))
+    ));
+    let current = fixture_var("MM_TEST_TOTP_CURRENT_CODE");
+    let session = Client::login_with_mfa(&base, &login, &password, &current)
+        .await
+        .expect("Mattermost did not accept the fresh code");
+    let confirmed = Client::resume(&base, session.token()).await.unwrap();
+    assert_eq!(confirmed.me().id, fixture_var("MM_TEST_USER_ID_A"));
+}
 
 async fn fixture() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

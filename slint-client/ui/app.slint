@@ -1,16 +1,20 @@
+import { NotificationSettings } from "notification_settings.slint";
+import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults } from "composer.slint";
 import { Paper } from "theme.slint";
 import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
-import { Composer, InlineNotice, MessageItem, MessageList, WaitingState } from "conversation.slint";
+import { ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
+import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
 import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
 import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
-import { PostActions, PostActionsPane } from "post_actions.slint";
+import { PostActions, PostActionsPane, MessageMutationPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow }
+export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDirectory, DirectoryRow }
 
 component SendRecovery inherits VerticalLayout {
     in property <DeliveryState> delivery;
@@ -113,7 +117,8 @@ export component Postroom inherits Window {
     in property <DeliveryState> channel-delivery;
     in property <DeliveryState> thread-delivery;
 
-    callback login(string, string, string, string);
+    callback login(string, string, string);
+    callback verify-code(string);
     callback cancel-verification();
     callback open-browser-sign-in(string);
     callback select-room(string);
@@ -121,6 +126,7 @@ export component Postroom inherits Window {
     callback send-post(string);
     callback open-thread(string);
     callback close-thread();
+    callback find-post-row([PostRow], string) -> int;
     callback send-reply(string);
     callback change-draft(string, bool);
     callback refresh();
@@ -128,7 +134,13 @@ export component Postroom inherits Window {
     in property <bool> supports-notifications;
     in property <string> notification-status;
     in property <string> notification-action;
+    in property <bool> notification-pending;
+    in property <bool> notification-preview;
+    in property <bool> notification-sound;
+    in property <bool> notification-bounce;
+    in property <bool> notification-dock;
     callback toggle-notifications();
+    callback change-notification-option(string, bool);
     callback save-reading-position(string, float);
     callback restore-reading-position(string) -> float;
     callback remember-reading-anchor(string, ReadingAnchor);
@@ -156,12 +168,17 @@ export component Postroom inherits Window {
         }
     }
     private property <string> thread-opener;
-    private property <int> thread-opener-index;
     private property <string> action-focus;
-    out property <bool> channel-readable: root.signed-in && !PostActions.visible && !ThreadInbox.visible && MediaPreview.file == ""
+    out property <bool> channel-readable: root.signed-in && ChannelDirectory.page == ""
+        && !PostActions.visible && PostActions.mutation-mode == ""
+        && !ThreadInbox.visible && MediaPreview.file == ""
         && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
+    out property <bool> notification-thread-readable: root.signed-in && root.thread-root != ""
+        && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
+        && !ThreadInbox.visible && MediaPreview.file == "" && !(root.compact && root.sidebar-open)
+        && thread-list.at-latest;
     out property <float> channel-reading-offset: timeline.reading-offset;
     out property <float> thread-reading-offset: thread-list.reading-offset;
 
@@ -178,6 +195,7 @@ export component Postroom inherits Window {
     }
 
     changed selected-room => {
+        PostActions.context-changed(true);
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         root.opened-post = { };
@@ -185,11 +203,12 @@ export component Postroom inherits Window {
     }
 
     changed thread-root => {
+        PostActions.context-changed(false);
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         ThreadInbox.context(root.selected-team, root.thread-root);
         if root.thread-root == "" && root.thread-opener != "" {
-            timeline.focus-post(root.thread-opener, root.thread-opener-index);
+            timeline.focus-post(root.thread-opener);
             root.thread-opener = "";
         }
     }
@@ -209,6 +228,8 @@ export component Postroom inherits Window {
     function close-modal() {
         if MediaPreview.file != "" {
             MediaPreview.close(true);
+        } else if PostActions.mutation-mode != "" {
+            PostActions.cancel-mutation();
         } else if ThreadInbox.visible {
             ThreadInbox.close();
         } else if PostActions.visible {
@@ -229,11 +250,15 @@ export component Postroom inherits Window {
         height: root.height;
         init => { if !root.signed-in { sign-in.take-focus(); } }
         key-pressed(event) => {
+            if !root.signed-in && root.mfa-required && !root.busy && event.text == Key.Escape {
+                sign-in.start-over();
+                return accept;
+            }
             if MediaPreview.file != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
                 return accept;
             }
             if root.signed-in && event.text == Key.Escape &&
-                (MediaPreview.file != "" || ThreadInbox.visible || PostActions.visible || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (MediaPreview.file != "" || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }
@@ -249,9 +274,8 @@ export component Postroom inherits Window {
             mfa-required: root.mfa-required;
             browser-error <=> root.browser-sign-in-error;
             server-address <=> root.server-address;
-            login(server, user, secret, verification) => {
-                root.login(server, user, secret, verification);
-            }
+            login(server, user, secret) => { root.login(server, user, secret); }
+            verify-code(code) => { root.verify-code(code); }
             cancel-verification => { root.cancel-verification(); }
             open-browser(server) => { root.open-browser-sign-in(server); }
         }
@@ -428,7 +452,10 @@ export component Postroom inherits Window {
                                 }
                                 workspace-menu := PopupWindow {
                                     width: 220px;
-                                    height: (root.account-label == "" ? 94px : 122px) + (root.supports-notifications ? 56px : 0px) + (root.condensed-toolbar ? 41px : 0px);
+                                    height: (root.account-label == "" ? 94px : 122px)
+                                        + (root.supports-notifications ? 41px : 0px)
+                                        + (root.condensed-toolbar ? 41px : 0px)
+                                        + (root.selected-room == "" ? 0px : 41px) + 41px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -460,11 +487,29 @@ export component Postroom inherits Window {
                                                     overflow: elide;
                                                 }
                                                 ActionButton {
+                                                    text: "Members";
+                                                    enabled: root.selected-room != "";
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        ChannelDirectory.show("members");
+                                                    }
+                                                }
+                                                ActionButton {
                                                     text: "Open Mattermost in browser";
                                                     init => { self.take-focus(); }
                                                     clicked => {
                                                         workspace-menu.close();
                                                         root.open-web-workspace();
+                                                    }
+                                                }
+                                                if root.selected-room != "" : ActionButton {
+                                                    text: "Pinned messages";
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        workspace-menu-button.take-focus();
+                                                        root.action-focus = "pinned";
+                                                        ThreadInbox.close();
+                                                        PostActions.show-pinned();
                                                     }
                                                 }
                                                 if root.condensed-toolbar : ActionButton {
@@ -477,15 +522,11 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 if root.supports-notifications : ActionButton {
-                                                    text: root.notification-action;
-                                                    enabled: root.notification-action != "Requesting permission…";
-                                                    clicked => { root.toggle-notifications(); }
-                                                }
-                                                if root.supports-notifications : Text {
-                                                    text: root.notification-status;
-                                                    color: Paper.muted;
-                                                    font-size: 11px;
-                                                    overflow: elide;
+                                                    text: "Notifications…";
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        notification-settings.show();
+                                                    }
                                                 }
                                                 ActionButton {
                                                     text: "Sign out";
@@ -496,6 +537,30 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                                notification-settings := PopupWindow {
+                                    x: parent.width - self.width;
+                                    y: parent.height + 5px;
+                                    width: 270px;
+                                    height: 338px;
+                                    close-policy: close-on-click-outside;
+                                    NotificationSettings {
+                                        action: root.notification-action;
+                                        status: root.notification-status;
+                                        pending: root.notification-pending;
+                                        preview: root.notification-preview;
+                                        sound: root.notification-sound;
+                                        bounce: root.notification-bounce;
+                                        dock: root.notification-dock;
+                                        toggle => { root.toggle-notifications(); }
+                                        change-option(option, value) => {
+                                            root.change-notification-option(option, value);
+                                        }
+                                        close => {
+                                            notification-settings.close();
+                                            workspace-menu-button.take-focus();
                                         }
                                     }
                                 }
@@ -511,6 +576,8 @@ export component Postroom inherits Window {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             visible: root.thread-root == "" || root.docked-thread;
+                            min-width: 0px;
+                            max-width: self.visible ? 10000px : 0px;
                             padding-top: 13px;
                             padding-left: 12px;
                             padding-right: 12px;
@@ -553,12 +620,12 @@ export component Postroom inherits Window {
                                 address: root.selected-room;
                                 messages: root.posts;
                                 threading: true;
-                                open-thread(row, index) => {
+                                open-thread(row) => {
                                     root.opened-post = row;
                                     root.thread-opener = row.id;
-                                    root.thread-opener-index = index;
                                     root.open-thread(row.id);
                                 }
+                                find-post-row(id) => { root.find-post-row(root.posts, id); }
                                 save-position(room, offset) => { root.save-reading-position(room, offset); }
                                 restore-position(room) => { root.restore-reading-position(room) }
                                 remember-anchor(room, anchor) => { root.remember-reading-anchor(room, anchor); }
@@ -571,6 +638,7 @@ export component Postroom inherits Window {
                             }
                             if root.selected-room != "" : Composer {
                                 text <=> root.draft;
+                                destination: root.selected-team + "/" + root.selected-room;
                                 delivery: root.channel-delivery;
                                 check-delivery(id) => { root.check-delivery(false, id); }
                                 files: root.draft-files;
@@ -623,29 +691,39 @@ export component Postroom inherits Window {
                                 }
                             }
                             Rectangle { height: 1px; background: Paper.line; }
-                            if root.parent-post.id != "" : Rectangle {
-                                height: root-preview.preferred-height + 12px;
+                            if root.parent-post.id != "" : root-post-preview := Rectangle {
+                                height: root-preview.preferred-height + 16px;
                                 background: Paper.soft;
                                 border-radius: 7px;
                                 root-preview := VerticalLayout {
                                     x: 9px;
-                                    y: 6px;
+                                    y: 8px;
                                     width: parent.width - 18px;
+                                    height: self.preferred-height;
                                     spacing: 3px;
-                                    Text {
-                                        text: root.parent-post.author + "  " + root.parent-post.time;
-                                        color: Paper.ink;
-                                        font-size: 12px;
-                                        font-weight: 650;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: root.parent-post.author + "  " + root.parent-post.time;
+                                            color: Paper.ink;
+                                            font-size: 12px;
+                                            font-weight: 650;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        MessageActionsButton { message: root.parent-post; }
                                     }
-                                    Text {
+                                    if root.parent-post.pinned || root.parent-post.edited : MessageIndicators {
+                                        message: root.parent-post;
+                                    }
+                                    root-preview-body := Text {
                                         text: root.parent-post.body;
                                         color: Paper.muted;
                                         font-size: 13px;
                                         wrap: word-wrap;
                                         overflow: elide;
-                                        max-height: 62px;
+                                        height: min(self.preferred-height, 64px);
                                     }
                                 }
                             }
@@ -671,6 +749,7 @@ export component Postroom inherits Window {
                             }
                             if root.thread-root != "" : Composer {
                                 text <=> root.reply-draft;
+                                destination: root.selected-team + "/" + root.selected-room + "/" + root.thread-root;
                                 delivery: root.thread-delivery;
                                 check-delivery(id) => { root.check-delivery(true, id); }
                                 files: root.reply-files;
@@ -712,7 +791,7 @@ export component Postroom inherits Window {
                 z: 3;
                 width: parent.width;
                 height: parent.height;
-                background: #152d2670;
+                background: Paper.scrim;
                 TouchArea {
                     clicked => {
                         root.sidebar-open = false;
@@ -720,6 +799,8 @@ export component Postroom inherits Window {
                     }
                 }
                 WorkspaceSidebar {
+                    x: 0px;
+                    y: 0px;
                     width: 282px;
                     height: parent.height;
                     narrow: true;
@@ -748,13 +829,45 @@ export component Postroom inherits Window {
                 z: 6;
                 width: parent.width;
                 height: parent.height;
-                background: #152d2670;
+                background: Paper.scrim;
                 TouchArea { clicked => { MediaPreview.close(true); } }
                 ImagePreview {
                     width: min(parent.width - 36px, 780px);
                     height: min(parent.height - 36px, 550px);
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
+                }
+            }
+
+            channel-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: channel-pane;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                ChannelDirectory.show("");
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        channel-pane := ChannelDirectoryPane {
+                            width: min(520px, parent.width - 28px);
+                            height: min(620px, parent.height - 28px);
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
                 }
             }
 
@@ -770,7 +883,7 @@ export component Postroom inherits Window {
                 Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    background: #152d2670;
+                    background: Paper.scrim;
                     FocusScope {
                         width: parent.width;
                         height: parent.height;
@@ -788,7 +901,12 @@ export component Postroom inherits Window {
                             width: min(440px, parent.width - 36px);
                             height: parent.height;
                         }
-                        if PostActions.visible && !ThreadInbox.visible : PostActionsPane {
+                        if PostActions.mutation-mode != "" : MessageMutationPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: PostActions.mutation-mode == "delete" ? 222px : parent.height;
+                        }
+                        if PostActions.visible && !ThreadInbox.visible && PostActions.mutation-mode == "" : PostActionsPane {
                             x: parent.width - self.width;
                             width: min(440px, parent.width - 36px);
                             height: parent.height;
@@ -799,8 +917,25 @@ export component Postroom inherits Window {
         }
     }
 
+    private property <bool> channel-panel-open: root.signed-in && ChannelDirectory.page != "";
+    private property <bool> member-panel;
+    changed channel-panel-open => {
+        if root.channel-panel-open {
+            root.member-panel = ChannelDirectory.page == "members";
+            if root.member-panel { root.sidebar-open = false; }
+            channel-overlay.show();
+        } else if channel-overlay.is-open {
+            channel-overlay.close();
+            if root.signed-in {
+                if root.member-panel { workspace-menu-button.take-focus(); }
+                else if root.compact { channels-button.take-focus(); root.sidebar-open = false; }
+                else { search-button.take-focus(); }
+            }
+        }
+    }
+
     property <string> active-inbox-overlay:
-        !root.signed-in ? "" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
+        !root.signed-in ? "" : PostActions.mutation-mode != "" ? "mutation" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
     private property <string> opened-inbox-overlay;
     changed active-inbox-overlay => {
         if root.active-inbox-overlay != "" {
@@ -812,7 +947,10 @@ export component Postroom inherits Window {
                 if root.opened-inbox-overlay == "threads" {
                     if root.condensed-toolbar { inbox-button.take-focus(); }
                     else { threads-button.take-focus(); }
-                } else if root.action-focus == "search" { search-button.take-focus(); }
+                } else if root.opened-inbox-overlay == "mutation" {
+                    // Popup restores the message action that opened it.
+                } else if root.action-focus == "pinned" { workspace-menu-button.take-focus(); }
+                else if root.action-focus == "search" { search-button.take-focus(); }
                 else if root.condensed-toolbar { inbox-button.take-focus(); }
                 else if root.action-focus == "saved" { saved-button.take-focus(); }
                 else if root.action-focus == "mentions" { mentions-button.take-focus(); }

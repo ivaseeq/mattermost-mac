@@ -1,19 +1,39 @@
+import { Palette } from "std-widgets.slint";
+
 export global Paper {
-    out property <color> canvas: #f8f5ed;
-    out property <color> surface: #fffdf7;
-    out property <color> ink: #1c3028;
-    out property <color> muted: #53635a;
-    out property <color> line: #ddd9cc;
-    out property <color> soft: #efebe1;
-    out property <color> forest: #18342b;
-    out property <color> forest-raised: #29483d;
-    out property <color> forest-line: #476256;
-    out property <color> light: #f8f1df;
-    out property <color> light-muted: #beccbd;
-    out property <color> ember: #a44226;
-    out property <color> ember-hover: #8d351c;
-    out property <color> ember-light: #f8e7dd;
-    out property <color> apricot: #f3aa78;
-    out property <color> focus: #396b58;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    out property <color> canvas: dark ? #191e1b : #faf8f2;
+    out property <color> surface: dark ? #232a25 : #fffdf8;
+    out property <color> ink: dark ? #f0eee4 : #202d27;
+    out property <color> muted: dark ? #b2beb5 : #526058;
+    out property <color> line: dark ? #414c44 : #ddd8ca;
+    out property <color> soft: dark ? #303a33 : #f0ece2;
+    out property <color> field-line: dark ? #66776b : #888c7f;
+
+    out property <color> forest: dark ? #12201a : #1b3229;
+    out property <color> forest-raised: dark ? #22352b : #2a463a;
+    out property <color> forest-selected: dark ? #314a3b : #365346;
+    out property <color> forest-line: dark ? #384d41 : #4a6255;
+    out property <color> forest-field-line: #6f897a;
+    out property <color> light: #fcf4e6;
+    out property <color> light-muted: #c3d0c6;
+    out property <color> apricot: #f3b486;
+    out property <color> badge-ink: #2a211b;
+
+    out property <color> primary: dark ? #f0b18c : #a44226;
+    out property <color> primary-hover: dark ? #f9c19e : #8d351c;
+    out property <color> primary-ink: dark ? #2e1a12 : #fffaf1;
+    out property <color> ember: dark ? #ffbf9e : #963a24;
+    out property <color> ember-light: dark ? #452b24 : #faeae0;
+    out property <color> focus: dark ? #a3dbbf : #27634e;
+    out property <color> forest-focus: #b3e5ca;
+    out property <color> link: dark ? #a9dbc4 : #28634f;
+
+    out property <color> avatar: dark ? #413a32 : #ede4d8;
+    out property <color> own-avatar: dark ? #354638 : #e1e8d9;
+    out property <color> avatar-ink: dark ? #efe8dc : #314137;
+    out property <color> scrim: dark ? #050a08a6 : #152d2670;
+    out property <length> room-row-height: 36px;
     out property <string> display-face: "Georgia";
 }

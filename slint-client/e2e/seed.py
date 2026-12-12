@@ -7,6 +7,10 @@ from urllib import request
 from urllib.parse import urlsplit
 
 
+CHANNEL_AUTHOR_POST = "The launch checklist is in this channel. Can you take the smoke tests?"
+CHANNEL_PEER_POST = "Yes. I'll run the smoke tests against our preview workspace this afternoon."
+
+
 class RejectRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -67,8 +71,8 @@ def main():
         channel = f"Coastal Launch · Release Readiness and Preview Review {suffix}"
     channel_id = create_room(f"coastal-launch-{suffix}", channel)
     alternate_id = create_room(f"design-notes-{suffix}", alternate)
-    first = post(channel_id, account, "The launch checklist is in this channel. Can you take the smoke tests?")
-    post(channel_id, peer, "Yes. I'll run the smoke tests against our preview workspace this afternoon.")
+    first = post(channel_id, account, CHANNEL_AUTHOR_POST)
+    post(channel_id, peer, CHANNEL_PEER_POST)
     post(alternate_id, peer, "The reading notes are ready. Keep follow-up questions in this channel.")
 
     older = os.environ.get("MM_TEST_OLDER_ONLY") == "1"

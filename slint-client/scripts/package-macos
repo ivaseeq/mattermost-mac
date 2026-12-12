@@ -25,7 +25,7 @@ app="$staging/Postroom.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$app/Contents/MacOS/postroom"
 cp "$client_dir/../LICENSE" "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
-    "$app/Contents/Resources/"
+    "$client_dir/licenses/emojis.txt" "$app/Contents/Resources/"
 iconset="$staging/Postroom.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do

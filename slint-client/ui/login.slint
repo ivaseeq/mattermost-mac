@@ -10,7 +10,8 @@ export component SignInScreen inherits Rectangle {
     in-out property <string> server-address;
     private property <bool> wide: root.width >= 880px;
     private property <bool> use-token;
-    callback login(string, string, string, string);
+    callback login(string, string, string);
+    callback verify-code(string);
     callback cancel-verification();
     callback open-browser(string);
     private property <string> verification;
@@ -25,6 +26,10 @@ export component SignInScreen inherits Rectangle {
         root.verification = "";
         root.browser-error = "";
     }
+    public function start-over() {
+        root.clear-secret();
+        root.cancel-verification();
+    }
     changed busy => {
         if !root.busy && root.mfa-required { code.take-focus(); }
     }
@@ -35,12 +40,14 @@ export component SignInScreen inherits Rectangle {
     }
 
     function submit() {
-        if !root.busy && server.value != "" && secret.value != ""
-            && (root.use-token || username.value != "")
-            && (!root.mfa-required || root.verification != "") {
-            root.login(server.value, root.use-token ? "" : username.value, secret.value,
-                root.mfa-required ? root.verification : "");
+        if root.busy { return; }
+        if root.mfa-required && root.verification != "" {
+            root.verify-code(root.verification);
             root.verification = "";
+        } else if !root.mfa-required && server.value != "" && secret.value != ""
+            && (root.use-token || username.value != "") {
+            root.login(server.value, root.use-token ? "" : username.value, secret.value);
+            secret.value = "";
         }
     }
 
@@ -119,14 +126,15 @@ export component SignInScreen inherits Rectangle {
                 VerticalLayout {
                     spacing: 6px;
                     Text {
-                        text: "Connect to your workspace";
+                        text: root.mfa-required ? "Verify your sign-in" : "Connect to your workspace";
                         wrap: word-wrap;
                         font-family: Paper.display-face;
                         font-size: 31px;
                         color: Paper.ink;
                     }
                     Text {
-                        text: "Sign in with your Mattermost account.";
+                        text: root.mfa-required ? "Enter the six-digit code from your authenticator app."
+                            : "Sign in with your Mattermost account.";
                         color: Paper.muted;
                         font-size: 14px;
                         wrap: word-wrap;
@@ -207,23 +215,20 @@ export component SignInScreen inherits Rectangle {
                 }
 
                 ActionButton {
-                    text: root.busy ? "Connecting…" : root.mfa-required ? "Verify and sign in" : "Sign in";
+                    text: root.mfa-required ? (root.busy ? "Verifying…" : "Verify and sign in")
+                        : (root.busy ? "Connecting…" : "Sign in");
                     a11y-label: root.mfa-required ? "Verify and sign in" : "Sign in";
                     height: 43px;
                     emphasized: true;
-                    enabled: !root.busy && server.value != "" && secret.value != "" &&
-                        (root.use-token || username.value != "")
-                        && (!root.mfa-required || root.verification != "");
+                    enabled: !root.busy && (root.mfa-required ? root.verification != "" :
+                        server.value != "" && secret.value != "" && (root.use-token || username.value != ""));
                     clicked => { root.submit(); }
                 }
 
                 if root.mfa-required : ActionButton {
                     text: "Start over";
                     enabled: !root.busy;
-                    clicked => {
-                        root.clear-secret();
-                        root.cancel-verification();
-                    }
+                    clicked => { root.start-over(); }
                 }
 
                 if !root.mfa-required : VerticalLayout {

@@ -1,3 +1,5 @@
+mod channel_directory;
+mod composer;
 mod controller;
 mod draft_io;
 #[cfg(target_os = "linux")]
@@ -8,12 +10,15 @@ mod post_actions;
 mod reactions;
 mod rich_body;
 mod thread_inbox;
+#[cfg(test)]
+mod timeline_focus_test;
 mod workspace;
 
 use controller::{ClientSlot, Command, Navigation, PostLine, Snapshot, Visibility, VisibleRoom};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -23,6 +28,67 @@ use tokio::{sync::mpsc, time::Instant};
 use workspace::{Destination, Draft};
 
 slint::include_modules!();
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+    use slint::{PhysicalSize, platform::WindowEvent};
+
+    #[test]
+    fn authenticator_retry_uses_only_the_code_and_escape_returns_to_an_empty_password() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(1180, 700));
+        ui.show().unwrap();
+        let logins = Rc::new(RefCell::new(Vec::new()));
+        let submitted = logins.clone();
+        ui.on_login(move |server, name, password| {
+            assert_eq!(server.as_str(), "https://mattermost.example.com");
+            assert_eq!(name.as_str(), "fixture-user");
+            submitted.borrow_mut().push(password.to_string());
+        });
+        let codes = Rc::new(RefCell::new(Vec::new()));
+        let submitted = codes.clone();
+        ui.on_verify_code(move |code| submitted.borrow_mut().push(code.to_string()));
+        let target = ui.as_weak();
+        ui.on_cancel_verification(move || target.unwrap().set_mfa_required(false));
+        let press = |key: &str| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+        };
+
+        press("https://mattermost.example.com");
+        press("\n");
+        press("fixture-user");
+        press("\n");
+        press("fixture-password");
+        press("\n");
+        assert_eq!(logins.borrow().as_slice(), ["fixture-password"]);
+
+        ui.set_mfa_required(true);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+        press("123456");
+        press("\n");
+        press("654321");
+        press("\n");
+        assert_eq!(codes.borrow().as_slice(), ["123456", "654321"]);
+        assert_eq!(logins.borrow().len(), 1);
+
+        press("\u{1b}");
+        assert!(!ui.get_mfa_required());
+        press("\n");
+        assert_eq!(logins.borrow().len(), 1);
+        press("replacement-password");
+        press("\n");
+        assert_eq!(
+            logins.borrow().as_slice(),
+            ["fixture-password", "replacement-password"]
+        );
+    }
+}
 
 thread_local! {
     static ADDONS: RefCell<Option<Addons>> = const { RefCell::new(None) };
@@ -148,8 +214,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let slot = slot.clone();
         move || slot.lock().unwrap().clone()
     };
-    let actions =
-        post_actions::wire_actions(&ui, runtime.handle().clone(), current_client.clone(), {
+    let actions = post_actions::wire_actions(
+        &ui,
+        runtime.handle().clone(),
+        current_client.clone(),
+        {
             let state = state.clone();
             let commands = commands.clone();
             let navigation = navigation.clone();
@@ -158,7 +227,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let intent = next_navigation(&navigation);
                 let _ = commands.send(Command::OpenOriginal(epoch, intent, id, false));
             }
-        });
+        },
+        {
+            let commands = commands.clone();
+            move |epoch, change| {
+                let _ = commands.send(Command::PostChanged(epoch, change));
+            }
+        },
+        {
+            let commands = commands.clone();
+            move |epoch, error| {
+                let _ = commands.send(Command::Notice(epoch, error));
+            }
+        },
+    );
     ui.global::<PostActions>().on_mark_unread({
         let (state, commands) = (state.clone(), commands.clone());
         move |post| {
@@ -214,6 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
         }
     });
+    composer::wire(&ui, runtime.handle().clone(), slot.clone(), state.clone());
     let reactions = reactions::wire_reactions(&ui, runtime.handle().clone(), current_client);
     ADDONS.with(|addons| {
         addons.replace(Some(Addons {
@@ -223,6 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
     });
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    channel_directory::wire(&ui, &state, &commands);
     #[cfg(target_os = "linux")]
     file_portal::wire(
         &ui,
@@ -289,15 +373,24 @@ fn wire_callbacks(
     navigation: &Navigation,
     visibility: &Visibility,
 ) {
+    ui.on_find_post_row(find_post_row);
     ui.on_login({
         let commands = commands.clone();
-        move |server, login, secret, verification| {
+        move |server, login, secret| {
             let _ = commands.send(Command::Login {
                 server: server.into(),
                 login: login.into(),
                 secret: secret.into(),
-                verification: verification.into(),
             });
+        }
+    });
+    ui.on_verify_code({
+        let (state, commands) = (state.clone(), commands.clone());
+        move |code| {
+            let _ = commands.send(Command::Verify(
+                state.lock().unwrap().view.epoch,
+                code.into(),
+            ));
         }
     });
     ui.on_cancel_verification({
@@ -566,6 +659,21 @@ fn wire_files(ui: &Postroom, state: &Ui, commands: &Sender, visibility: &Visibil
 }
 
 fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer {
+    let occluded = Rc::new(Cell::new(false));
+    ui.window().on_winit_window_event({
+        let (occluded, visibility) = (occluded.clone(), visibility.clone());
+        move |_, event| {
+            if let WindowEvent::Occluded(covered) = event {
+                occluded.set(*covered);
+            }
+            // Discard the sample even if focus or visibility returns before
+            // the next timer tick. The next sample must start a new dwell.
+            if matches!(event, WindowEvent::Focused(_) | WindowEvent::Occluded(_)) {
+                *visibility.lock().unwrap() = None;
+            }
+            EventResult::Propagate
+        }
+    });
     let timer = Timer::default();
     let weak = ui.as_weak();
     let (state, visibility) = (state.clone(), visibility.clone());
@@ -577,9 +685,14 @@ fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer
             *visible = None;
             return;
         }
-        let eligible = weak
-            .upgrade()
-            .is_some_and(|ui| channel_surface_visible(&ui) && native_unobscured());
+        let eligible = weak.upgrade().is_some_and(|ui| {
+            !occluded.get()
+                && ui.window().is_visible()
+                && !ui.window().is_minimized()
+                && ui.window().with_winit_window(|window| window.has_focus()) == Some(true)
+                && channel_surface_visible(&ui)
+                && native_unobscured()
+        });
         if !eligible || !state.view.signed_in || state.view.selection.room.is_none() {
             *visible = None;
             return;
@@ -592,15 +705,15 @@ fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer
         let selection = &state.view.selection;
         match visible.as_mut() {
             Some(sample)
-                if sample.epoch == state.view.epoch
-                    && &sample.selection == selection
-                    && &sample.latest_post == latest =>
+                if sample.matches(state.view.epoch, state.view.intent, selection, latest)
+                    && sample.fresh(now) =>
             {
                 sample.sampled = now
             }
             _ => {
                 *visible = Some(VisibleRoom {
                     epoch: state.view.epoch,
+                    intent: state.view.intent,
                     selection: selection.clone(),
                     latest_post: latest.clone(),
                     since: now,
@@ -649,9 +762,29 @@ fn render(
 ) {
     let mut current = state.lock().unwrap();
     let new_epoch = current.view.epoch != view.epoch;
-    if view.epoch < current.view.epoch
-        || (!new_epoch && view.intent != navigation.load(Ordering::Acquire))
-    {
+    if view.epoch < current.view.epoch {
+        return;
+    }
+    let membership_changed =
+        !new_epoch && current.view.membership_revision != view.membership_revision;
+    let editing_room_removed = !new_epoch
+        && current.view.selection.team == view.selection.team
+        && current
+            .view
+            .selection
+            .room
+            .as_ref()
+            .is_some_and(|selected| {
+                current.view.rooms.iter().any(|room| &room.id == selected)
+                    && !view.rooms.iter().any(|room| &room.id == selected)
+            });
+    if !new_epoch && view.intent != navigation.load(Ordering::Acquire) {
+        drop(current);
+        // A newer navigation does not supersede an access revocation.
+        if membership_changed || editing_room_removed {
+            ui.global::<PostActions>()
+                .invoke_membership_changed(editing_room_removed, view.post_access_online);
+        }
         return;
     }
     if new_epoch {
@@ -663,6 +796,15 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, view.clone());
     drop(current);
+    let room_removed = !new_epoch
+        && old
+            .rooms
+            .iter()
+            .any(|room| !view.rooms.iter().any(|candidate| candidate.id == room.id));
+    if membership_changed || room_removed {
+        ui.global::<PostActions>()
+            .invoke_membership_changed(editing_room_removed, view.post_access_online);
+    }
     let preview = ui.global::<MediaPreview>();
     let preview_file = preview.get_file();
     if !preview_file.is_empty()
@@ -674,7 +816,7 @@ fn render(
     {
         preview.invoke_close(false);
     }
-    if new_epoch || old.selection != view.selection {
+    if new_epoch || old.selection != view.selection || old.intent != view.intent {
         *visibility.lock().unwrap() = None;
     }
     if new_epoch {
@@ -688,6 +830,7 @@ fn render(
     }
 
     ui.set_signed_in(view.signed_in);
+    channel_directory::render(ui, &view, &old);
     ui.set_busy(view.busy);
     ui.set_history_visible(view.history_visible);
     ui.set_history_loading(view.history_loading);
@@ -767,6 +910,14 @@ fn render(
             }
         });
     }
+    if !new_epoch && !membership_changed && !room_removed && old.post_revision != view.post_revision
+    {
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.actions.invalidate_live();
+            }
+        });
+    }
     if !new_epoch && old.thread_revision != view.thread_revision {
         ADDONS.with(|addons| {
             if let Some(addons) = addons.borrow().as_ref() {
@@ -804,6 +955,9 @@ fn post_row(post: &PostLine) -> PostRow {
         initials: post.initials.as_str().into(),
         replies: post.replies,
         mine: post.mine,
+        pinned: post.pinned,
+        edited: post.edited,
+        system: post.system,
     }
 }
 
@@ -830,6 +984,13 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
     for added in new.iter().skip(old.len()) {
         model.push(row(added));
     }
+}
+
+fn find_post_row(rows: ModelRc<PostRow>, id: slint::SharedString) -> i32 {
+    rows.iter()
+        .position(|row| row.id == id)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
 }
 
 fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], switched: bool) {
@@ -893,6 +1054,9 @@ mod tests {
             initials: String::new(),
             replies: 0,
             mine: false,
+            pinned: false,
+            edited: false,
+            system: false,
             files: vec![],
             reactions: vec![],
         }

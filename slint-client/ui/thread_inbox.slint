@@ -1,3 +1,4 @@
+import { Paper } from "theme.slint";
 import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
 
@@ -31,7 +32,7 @@ export global ThreadInbox {
 }
 
 export component FollowedThreadsPane inherits Rectangle {
-    background: #fbf8ef;
+    background: Paper.canvas;
     private property <string> pending-focus;
     private property <int> next;
     function move-unread(from: int, direction: int) {
@@ -49,7 +50,7 @@ export component FollowedThreadsPane inherits Rectangle {
             alignment: space-between;
             Text {
                 text: "Followed threads";
-                color: #24342b;
+                color: Paper.ink;
                 font-size: 18px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -77,26 +78,26 @@ export component FollowedThreadsPane inherits Rectangle {
             running: true;
             triggered => { self.running = false; close-button.take-focus(); }
         }
-        if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: "Loading threads…"; color: #405049; }
+        if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: "Loading threads…"; color: Paper.muted; }
         if ThreadInbox.notice != "" : Text {
             text: ThreadInbox.notice;
-            color: #405049;
+            color: Paper.muted;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
         if ThreadInbox.error-text != "" : Text {
             text: ThreadInbox.error-text;
-            color: #8c3c23;
+            color: Paper.ember;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
         if ThreadInbox.rows.length == 0 && !ThreadInbox.busy && ThreadInbox.error-text == "" : Text {
             text: "No followed threads in this team.";
-            color: #405049;
+            color: Paper.muted;
         }
         if ThreadInbox.rows.length > 0 : Text {
             text: "↑ ↓ Jump between unread threads · Enter opens the focused action";
-            color: #405049;
+            color: Paper.muted;
             wrap: word-wrap;
         }
         rows := ListView {
@@ -112,7 +113,7 @@ export component FollowedThreadsPane inherits Rectangle {
                 init => { self.fulfill-focus(); }
                 changed requested => { self.fulfill-focus(); }
                 height: 111px;
-                background: #fffdf6;
+                background: Paper.surface;
                 VerticalBox {
                     padding: 8px;
                     spacing: 4px;
@@ -121,16 +122,16 @@ export component FollowedThreadsPane inherits Rectangle {
                         spacing: 8px;
                         Text {
                             text: result.room + " · " + result.author;
-                            color: #24342b;
+                            color: Paper.ink;
                             font-weight: 600;
                             horizontal-stretch: 1;
                             overflow: elide;
                         }
-                        Text { text: result.unread; color: #8c3c23; font-weight: 700; }
+                        Text { text: result.unread; color: Paper.ember; font-weight: 700; }
                     }
                     Text {
                         text: result.body;
-                        color: #24342b;
+                        color: Paper.ink;
                         vertical-stretch: 1;
                         wrap: word-wrap;
                         overflow: elide;

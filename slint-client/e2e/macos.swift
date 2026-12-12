@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
 import Foundation
 import Security
 
@@ -357,6 +358,55 @@ func until<Value>(_ description: String, seconds: Int = 20, pollMs: Int = 100, _
     throw E2EFailure("Timed out waiting for \(description).")
 }
 
+struct FixtureTOTP {
+    let key: SymmetricKey
+    let enrollmentStep: Int
+
+    init(environment: [String: String]) throws {
+        guard let encodedKey = environment["MM_TEST_TOTP_KEY"],
+              let keyBytes = Data(base64Encoded: encodedKey), keyBytes.count == 20,
+              let step = environment["MM_TEST_TOTP_ENROLLMENT_STEP"].flatMap(Int.init),
+              (1...Int(Date().timeIntervalSince1970 / 30) + 1).contains(step) else {
+            throw E2EFailure("Expected a synthetic TOTP account from integration/fixture.py up --totp.")
+        }
+        self.key = SymmetricKey(data: keyBytes)
+        self.enrollmentStep = step
+    }
+
+    func code(at step: Int) -> String {
+        var counter = UInt64(step).bigEndian
+        let digest = withUnsafeBytes(of: &counter) {
+            Array(HMAC<Insecure.SHA1>.authenticationCode(for: Data($0), using: key))
+        }
+        let offset = Int(digest[digest.count - 1] & 15)
+        let number = digest[offset..<offset + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } & 0x7fff_ffff
+        return String(format: "%06d", Int(number % 1_000_000))
+    }
+
+    @MainActor
+    func freshStep() async throws -> Int {
+        // Mattermost marks the enrollment step as used. Leave time for AX
+        // input and submission before the fresh code's 30-second period ends.
+        try await until("a fresh synthetic TOTP period", seconds: 55, pollMs: 250) {
+            let now = Int(Date().timeIntervalSince1970)
+            let step = now / 30
+            return step > enrollmentStep && now % 30 <= 10 ? step : nil
+        }
+    }
+
+    func rejectedCode() throws -> String {
+        let step = Int(Date().timeIntervalSince1970 / 30)
+        // Exclude the pinned server's neighboring periods and leave margin
+        // for a period boundary while entering the code.
+        let nearbyCodes = Set(((step - 4)...(step + 4)).map { code(at: $0) })
+        guard let wrong = (0...nearbyCodes.count).map({ String(format: "%06d", $0) })
+            .first(where: { !nearbyCodes.contains($0) }) else {
+            throw E2EFailure("Could not choose a distinct synthetic rejection code.")
+        }
+        return wrong
+    }
+}
+
 final class RejectRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -477,8 +527,17 @@ struct MacOSE2E {
         }
         let older = environment["MM_TEST_OLDER_ONLY"] == "1"
         let perf = environment["MM_TEST_LONG_ONLY"] == "1"
-        let mfa = environment["MM_TEST_MFA_ONLY"] == "1"
+        let realTotp = environment["MM_TEST_TOTP_ONLY"] == "1"
+        let relayMfa = environment["MM_TEST_MFA_ONLY"] == "1"
+        guard !(realTotp && relayMfa) else {
+            throw E2EFailure("Use a direct enrolled fixture or the MFA relay as separate scenarios.")
+        }
+        let totp = realTotp ? try FixtureTOTP(environment: environment) : nil
+        let mfa = relayMfa || realTotp
         let tokenOnly = environment["MM_TEST_TOKEN_ONLY"] == "1"
+        guard !(mfa && tokenOnly) else {
+            throw E2EFailure("Use the password and access-token scenarios in separate runs.")
+        }
         let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
         let peerBase: URL
         if reconnect {
@@ -587,20 +646,36 @@ struct MacOSE2E {
             _ = try await until("keyboard focus enters the challenged verification field") {
                 ui.isFocused(code) ? true : nil
             }
-            try await ui.fill(code, "111111", secret: true)
+            try await ui.fill(code, try totp?.rejectedCode() ?? "111111", secret: true)
             try ui.click(await ui.action(["Verify and sign in"]))
             _ = try await ui.wait("rejected MFA code error") {
                 $0.displays("Mattermost could not verify that code. Try a current code.")
             }
-            try ui.click(await ui.action(["Start over"]))
-            let password = try await ui.input(passwordNames)
-            _ = try await until("back to password with the earlier value cleared") {
-                ui.find({ $0.isInput && $0.named(labels) }) == nil
-                    && ((password.attribute(kAXValueAttribute) as String?) ?? "").isEmpty ? true : nil
+            if relayMfa {
+                try ui.click(await ui.action(["Start over"]))
+                let password = try await ui.input(passwordNames)
+                let server = try await ui.input(serverNames)
+                let username = try await ui.input(usernameNames)
+                let expectedUsername = try required("MM_TEST_USER_A")
+                _ = try await until("password focus and disabled sign-in after starting over") {
+                    ui.find({ $0.isInput && $0.named(labels) }) == nil
+                        && ui.find({ $0.named(["Sign in"]) && ui.isAction($0) }) == nil
+                        && ((password.attribute(kAXValueAttribute) as String?) ?? "").isEmpty
+                        && (server.attribute(kAXValueAttribute) as String?) == base.absoluteString
+                        && (username.attribute(kAXValueAttribute) as String?) == expectedUsername
+                        && ui.isFocused(password) ? true : nil
+                }
+                try await ui.fill(password, try required("MM_TEST_PASSWORD_A"), secret: true)
+                try ui.click(await ui.action(["Sign in"]))
             }
-            try await ui.fill(password, try required("MM_TEST_PASSWORD_A"), secret: true)
-            try ui.click(await ui.action(["Sign in"]))
-            try await ui.fill(ui.input(labels), "012345", secret: true)
+            let retryCode = try await ui.input(labels)
+            let verification: String
+            if let totp {
+                verification = totp.code(at: try await totp.freshStep())
+            } else {
+                verification = "012345"
+            }
+            try await ui.fill(retryCode, verification, secret: true)
             try ui.click(await ui.action(["Verify and sign in"]))
         }
         let search = try await ui.input(searchNames)
@@ -806,7 +881,11 @@ struct MacOSE2E {
             }
             try ui.screenshot(URL(fileURLWithPath: args[3]))
             try await signOut(ui: ui, running: running, serverNames: serverNames)
-            print("Native MFA challenged, rejected, canceled and verified; fixture workspace reached and signed out.")
+            if realTotp {
+                print("Mattermost-validated TOTP passed. The app retried after rejection, opened the fixture channel and signed out.")
+            } else {
+                print("Simulated MFA passed. The app handled rejection and cancellation, opened the fixture channel and signed out.")
+            }
             return
         }
         if tokenOnly {
@@ -826,16 +905,18 @@ struct MacOSE2E {
         let linkOnly = environment["MM_TEST_LINK_ONLY"] == "1"
         if isDisposablePermissionTest {
             try ui.click(await ui.action(["Workspace menu"]))
-            _ = try await ui.wait("no previews and off by default") { $0.displays("Off · No message previews") }
-            try ui.click(await ui.action(["Enable direct message alerts"]))
+            try ui.click(await ui.action(["Notifications…"]))
+            _ = try await ui.wait("no previews and off by default") { $0.displays("Off for this sign-in") && $0.displays("Message previews off") }
+            try ui.click(await ui.action(["Enable alerts"]))
             let expected = notificationPermission == "allow"
-                ? "On for this session · No previews" : "Not allowed in macOS Notifications"
+                ? "On for this sign-in" : "Check System Settings → Notifications"
             FileHandle.standardOutput.write(Data("Awaiting the disposable application's macOS permission decision.\n".utf8))
             _ = try await ui.wait("macOS notification permission reflected in Postroom", seconds: 60) { $0.displays(expected) }
             if notificationPermission == "allow" {
-                try ui.click(await ui.action(["Disable direct message alerts"]))
-                _ = try await ui.wait("local alert withdrawal") { $0.displays("Off · No message previews") }
+                try ui.click(await ui.action(["Disable alerts"]))
+                _ = try await ui.wait("local alert withdrawal") { $0.displays("Off for this sign-in") }
             }
+            try ui.click(await ui.action(["Done"]))
             try await signOut(ui: ui, running: running, serverNames: serverNames)
             print("Disposable macOS permission decision was reflected; signed out.")
             return

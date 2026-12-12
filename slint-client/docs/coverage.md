@@ -1,6 +1,39 @@
-# Postroom workflow coverage and acceptance
+# Postroom workflow coverage
 
-Postroom is a native Mattermost messenger. The initial contract covers sign-in, joined conversations, a native timeline and thread pane, plain-text posting and replies, refresh, read-state updates, and local drafts. The matrix below records the reference evidence and the work needed for a daily-use client. A workflow earns a Postroom pass when the built application completes it against the documented fixture.
+Postroom's release target is a full Mattermost Desktop replacement. The [action matrix](coverage-matrix.tsv) records individual user tasks, acceptance criteria and distinct verification levels across all 23 reference groups. The [generated report](coverage-report.md) summarizes the historical local integration checkpoint `23c07ba`. [Product contract](../../docs/product.md), [release gates](../../docs/roadmap.md#release-gates).
+
+F01–F10 cover Web and conversation workflows, D01–D06 cover the desktop shell, and E01–E07 cover enterprise, integration and plugin scenarios. Stable IDs use the reference group and an action slug. Priority affects sequencing. All applicable actions remain release criteria. A feature gated by policy, license, plugin or role needs enabled and denied or absent cases. Use stock and custom test deployments as applicable. Prior Swift behavior, archive work and upstream observations inform acceptance. [Reference groups](reference-inventory.md), [Swift client](../../SWIFT-CLIENT.md), [archive audit](../../docs/legacy-migration.md).
+
+## Verification levels
+
+| Column | Evidence required for a candidate pass |
+| --- | --- |
+| Implementation | Complete behavior in the normal client path with account scoping and failure handling as specified by the action. |
+| UI | Complete task through the relevant Slint/native surface with focus and accessibility appropriate to the action. Record real interaction and distinguish toolkit-level checks. |
+| Server | Successful/denied outcomes as applicable on the matching live synthetic server and role, with peer or REST readback where needed. |
+| Package | Complete action through the tested artifact on each applicable platform, scoped to the relevant OS integration and server configurations. A verified ZIP or launch covers only its own artifact gate. |
+| Review | Independent assessment of the action and its failure cases with findings resolved on the same candidate. |
+
+`open` records an outstanding level. `present:<id>` records working code or a wired UI at the baseline. `observed:<id>` records a historical or limited verification, and `partial:<id>` records incomplete or simulated evidence. `pass:<id>` represents verification for the complete level on the candidate revision. `na:<reason>` is reserved for genuinely inapplicable UI or server levels. Unavailable fixtures, platform gaps or denied configurations stay open until verified. The matrix sources are documented in the [evidence registry](coverage-evidence.tsv) and linked from the [report](coverage-report.md#evidence-cited-in-the-matrix).
+
+An action contributes to the numerator only when every applicable level is `pass` for the same candidate. The denominator is every action. Conditional workflows require both positive and policy-denied or absent evidence where applicable. Browser access can pass the distinct handoff scenario. The in-client workflow retains its own gate. The historical observations below and in the [runtime log](runtime-verification.md) retain their original scope, including OS, fixture and package limits.
+
+## Maintaining the matrix
+
+The automatic channel-read guard samples the focused Postroom window and the
+latest rendered message for the active route. Reconnect requires a fresh
+successful history response before automatic reads resume. Explicit Mark as
+Unread stays active for the current visit. The packaged X11 checks are scoped
+to their verified builds. [Automatic channel read](runtime-verification.md#automatic-channel-read).
+
+Edit `coverage-matrix.tsv` and add source records to `coverage-evidence.tsv` as needed. Use one row per observable action or closely coupled action pair, and cite the group baseline via `reference` plus any Swift or archive regression sources. Specify the result that would verify the action. For a pass, record the action, exact client revision, artifact digest and OS if applicable, server build and configuration, role, setup, UI result, server outcome and cleanup in durable evidence. Record independent review separately. When the candidate changes, review the applicability of previous results before updating the report revision. Use Python 3.10+.
+
+```sh
+python3 slint-client/docs/validate_coverage.py --write
+python3 slint-client/docs/validate_coverage.py --check
+```
+
+Use `--revision <commit>` consistently with both commands when assessing a new candidate. Running the validator with no mode prints the report without writing it. The checks cover the 23 groups, stable unique IDs, required cells, valid level states, evidence links and candidate revision, legacy references and report freshness. Passing the validator establishes documentation integrity. Candidate workflow evidence comes from the checks above.
 
 ## Reference and fixture
 
@@ -14,39 +47,6 @@ A read-only check on 11 December 2026 confirmed the following settings. The ordi
 | Messages, threads and drafts | Collapsed threads set to always on. Server synchronized drafts allowed. Files enabled with a 100 MiB limit, public links disabled. Slash commands and incoming/outgoing webhook capabilities enabled. | Measure channel and thread unread separately. Treat local draft restoration and web/native synchronization as separate workflows. Test downloads using an authenticated channel member. The webhook flags establish capability; configured integrations and deliveries require their own evidence. |
 | Extensions | Calls 1.12.5 and Playbooks 2.12.1 active and present in the web manifest for an ordinary participant. Agents installed and inactive. | Keep product-level extensions capability-gated. An inactive or absent plugin must have a clear state. |
 | Calls policy | Calls in test mode with `DefaultEnabled=false`. In the reference channel, an ordinary user's Start call action showed the administrator-only prompt. Ringing, recording, transcription and live captions disabled. | This fixture verifies the restricted state. It cannot certify ordinary-user start, media permissions, or two-party transport. Use a separately configured Calls fixture for those cases. |
-
-## Release coverage
-
-The matrix below defines acceptance goals rather than reporting the current build.
-Some original gaps listed here now have working slices. See
-[latest integrated evidence and remaining blockers](runtime-verification.md#latest-integrated-readiness);
-an API or component test does not by itself pass the packaged desktop workflow.
-
-| Priority and user task | Contract or scope gap | Observable acceptance |
-| --- | --- | --- |
-| **Core · Start and continue a session** | Password/token entry and resume belong to `crates/mm-client/`, `crates/local-state/` and the controller. A workspace list, account switching and browser SSO need separate designs. | Sign in as an ordinary user on the synthetic server. On restart, restore the same identity, or present explicit session-only behavior if the credential store is unavailable. On a 401, stop authenticated work and preserve account-scoped unsent text. With a second URL, verify no cross-origin credential forwarding or access to another account's drafts. |
-| **Core · Read, switch, and return to a conversation** | Team and room data, native rows, and selection are in the contract. The base UI has a team label and a flat room list. Team selection is an additive interface under integration. Navigation history, categories, favorites, mutes and discovery remain separate work. | Open a real joined channel and DM. Switch rapidly between them while responses complete out of order. The selected channel, rows, unread marker and draft always agree. Open a long history, paginate or receive updates while reading above the bottom, and keep the visible post and offset stable. Cover an empty team and removal from a private channel. |
-| **Core · Send a message and reply** | Plain-text channel and thread editors are in the contract. The thread pane can open a root; followed threads, inbox, timelines with CRT semantics, receipts within a thread, edit/delete and forwarding need explicit scope. | Two ordinary users exchange a root and reply. Verify the reply retains its `root_id` on the server and appears in the right pane. Under forced CRT, compare channel rows and counts with Web for the same posts. Switch threads during a pending send, and inject a lost acknowledgement. The send stays associated with the original destination, and retries either reconcile the existing post or make uncertainty clear before another send. |
-| **Core · Recover an unfinished message** | `draft(room, root)` and `set_draft` provide local persistence. A Drafts index and server sync are additions. | Write separate channel and thread drafts, close and reopen the app, and recover both. Change the draft during an in-flight send. A confirmed response clears the version that was sent and preserves intervening edits. Verify empty untouched editors never create a draft. |
-| **P0 · Stay current and keep unread state trustworthy** | The base contract has refresh and channel `mark_read`. A live subscription and reconnect backfill are additive backend/controller work. Explicit mark unread, thread receipts, system notifications and notification preferences need separate state and APIs. | Compare server counters during refresh, reconnect and desktop focus changes. A hidden, covered or inactive window leaves unread intact. A later response from the previous room cannot change the selected room or mark it read. Keep unread after deliberate Mark as Unread. A notification opens its target before focus can clear anything. |
-| **P1 · Find a decision, file, or mention** | Message search, Saved and Open Original have a separate additive interface under integration. File search, Pins and Recent Mentions remain separate work. Keep a shared selection path from results to the original. | With two accounts, find an old reply and file by a known term plus a channel or date filter. Open the exact original in its channel or thread with the result visible. Show another user's shared pin and hide their private saves. Cover pagination, deleted posts, revoked private channels, mention keys with punctuation and the server's search indexing delay. |
-| **P1 · Use expressive messages and files** | `PostRow.body` carries plain text. Rich message rendering, username/channel completion, the emoji picker, reactions, upload, and preview/download need structured message data and explicit UI. | Round-trip bold, inline code, fenced whitespace, links and Unicode between Web and native. Complete a mention while the OS input method has active composition. Attach a UTF‑8 file, confirm the other user retrieves the same SHA-256, and cover cancellation and failed writes. Add and remove one reaction, observing each event from the other account. |
-| **P1 · Navigate without the mouse** | Existing callbacks define actions. Focus management between sidebar, message list, composer and thread editor is a UI responsibility. | Move among rooms, thread and channel editors, message actions and dialogs with keyboard and VoiceOver. Escape restores the expected focus. IME confirmation cannot send a message or jump to a different chat. Show busy, empty, permission-denied and retry states in a narrow window. |
-| **P2 · Use external workflows** | Base contract allows an explicit browser action for unsupported extensions. Calls has independent signaling, media permissions and device lifecycle. Plugin-specific screens require a per-plugin surface. | From an authorized conversation, open the correct instance, channel or named extension in the browser. Keep the native draft and selection after returning. A disabled or denied feature stays unavailable with the reason when known. File, Calls and Playbooks capabilities reflect the account and server state. |
-
-## Independent implementation packages
-
-Proposed locations describe ownership boundaries under `slint-client/`. Shared types and callbacks in `ui/app.slint` should be changed with their owners.
-
-| Package | Owns | Exit criterion |
-| --- | --- | --- |
-| Core window and session | `ui/app.slint`, controller, `crates/mm-client/`, `crates/local-state/` | Core workflows pass with a packaged build, two isolated accounts and a real fixture. Server responses, visible post IDs and stored drafts match. |
-| Live state and reading | Event and paging modules in `crates/mm-client/`; controller reconciliation; timeline and thread read signals in `ui/` | Deterministic tests reproduce reorder, reconnect, request cancellation, uncertain send, revoked membership and a covered window. A native-window test checks persisted counts and visible anchors. If polling ships first, record its interval, staleness, backoff and request volume. |
-| Composer, rendering and attachments | UI composer/timeline components; formatting, media and post endpoints in `crates/mm-client/` | The native window completes the Web reference corpus above. File reads and writes are interruptible and scoped to the selected workspace. Keyboard and ordinary system dialogs work through the actual distribution build. |
-| Navigation and retrieval | Sidebar and history in `ui/`; message search and Saved in `ui/post_actions.slint`, `src/post_actions.rs` and `crates/mm-client/src/actions.rs`; later activity screens in `ui/` | Favorites and order synchronize on a second client. Search, Saved and Threads share route behavior with deep links. Old results and revoked rooms cannot overwrite a current selection. |
-| Integrations and identity | Capability discovery in `crates/mm-client/`; optional feature-specific adapters; OS browser action and account-specific policy in the controller | Show accurate absent, disabled, available and denied states. Exercise a configured extension and a genuine supported IdP in separate test runs. Keep core chat usable when extensions fail or require a browser. |
-
-For performance acceptance, use a generated workspace with 100 channels, a deep history and an active thread. Record cold open, warm-switch p50/p95, input-to-render latency under incoming messages, idle CPU, request volume, and physical footprint before and after repeated switches on the same machine and display. Record page size and cache limits alongside the measurements. Add focused cases for scrolling up during a live burst and receiving an image whose final height changes after initial layout. Compare against a stated baseline and include a longer desktop soak before claiming stable memory or energy use.
 
 ## Retaining Calls and plugins
 

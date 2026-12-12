@@ -1,0 +1,398 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export struct DirectoryRow {
+    id: string,
+    name: string,
+    detail: string,
+    action: string,
+    can-remove: bool,
+    can-change-role: bool,
+    admin: bool,
+}
+
+export global ChannelDirectory {
+    in property <string> page;
+    in property <string> context-name;
+    in property <string> error;
+    in property <string> notice;
+    in property <bool> loading;
+    in property <bool> saving;
+    in property <bool> more;
+    in property <bool> can-add;
+    in property <bool> can-leave;
+    in property <[DirectoryRow]> rows;
+    in property <[DirectoryRow]> peers;
+
+    callback show(string);
+    callback search(string);
+    callback action(string, string);
+    callback create(string, string, bool);
+}
+
+component DirectoryItem inherits Rectangle {
+    in property <DirectoryRow> item;
+    in property <bool> enabled;
+    in property <bool> selected;
+    callback activate();
+    height: 55px;
+    border-radius: 7px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Paper.focus : selected ? Paper.ember : Paper.line;
+    background: selected || pointer.has-hover ? Paper.soft : Paper.surface;
+    forward-focus: keys;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: Paper.ink;
+                font-size: 14px;
+                font-weight: 650;
+                overflow: elide;
+            }
+            if root.item.detail != "" : Text {
+                text: root.item.detail;
+                color: Paper.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.item.action;
+            color: root.enabled ? Paper.ember : Paper.muted;
+            vertical-alignment: center;
+            font-size: 12px;
+            font-weight: 650;
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        accessible-role: list-item;
+        accessible-label: root.item.name;
+        accessible-description: root.item.detail + " " + root.item.action;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.selected;
+        accessible-action-default => { if root.enabled { root.activate(); } }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.activate();
+                return accept;
+            }
+            reject
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { keys.focus(); root.activate(); }
+    }
+}
+
+export component ChannelDirectoryPane inherits Rectangle {
+    private property <string> mode: ChannelDirectory.page;
+    private property <string> query;
+    private property <string> submitted;
+    private property <string> display-name;
+    private property <string> address;
+    private property <bool> private-channel;
+    private property <DirectoryRow> selected-member;
+    private property <string> confirm;
+    private property <bool> working: ChannelDirectory.loading || ChannelDirectory.saving;
+
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: 12px;
+    forward-focus: close-button;
+
+    changed mode => {
+        root.query = "";
+        root.submitted = "";
+        root.display-name = "";
+        root.address = "";
+        root.private-channel = false;
+        root.selected-member = { };
+        root.confirm = "";
+    }
+    changed working => {
+        if root.working { root.selected-member = { }; root.confirm = ""; }
+    }
+
+    function search() {
+        if !ChannelDirectory.saving {
+            root.submitted = root.query;
+            root.confirm = "";
+            root.selected-member = { };
+            ChannelDirectory.search(root.query);
+        }
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: root.mode == "create" ? "Create a channel"
+                        : root.mode == "members" ? "Members"
+                        : root.mode == "add" ? "Add members"
+                        : root.mode == "people" ? "New message" : "Browse channels";
+                    color: Paper.ink;
+                    font-family: Paper.display-face;
+                    font-size: 25px;
+                }
+                if ChannelDirectory.context-name != "" : Text {
+                    text: ChannelDirectory.context-name;
+                    color: Paper.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+            close-button := ActionButton {
+                text: "Close";
+                a11y-label: "Close channel panel";
+                clicked => { ChannelDirectory.show(""); }
+            }
+        }
+
+        if ChannelDirectory.error != "" || ChannelDirectory.notice != "" : Text {
+            text: ChannelDirectory.error != "" ? ChannelDirectory.error : ChannelDirectory.notice;
+            color: ChannelDirectory.error != "" ? Paper.ember : Paper.ink;
+            wrap: word-wrap;
+            font-size: 13px;
+            accessible-live-region: polite;
+        }
+
+        if root.mode == "create" : VerticalLayout {
+            spacing: 10px;
+            display-field := Field {
+                label: "Display name";
+                value <=> root.display-name;
+                enabled: !ChannelDirectory.saving;
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.running = false; display-field.take-focus(); }
+            }
+            Field {
+                label: "Channel URL name";
+                hint: "Optional if generated from the display name";
+                value <=> root.address;
+                enabled: !ChannelDirectory.saving;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: "Public";
+                    selected: !root.private-channel;
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { root.private-channel = false; }
+                }
+                ActionButton {
+                    text: "Private";
+                    selected: root.private-channel;
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { root.private-channel = true; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Text {
+                text: root.private-channel ? "Only invited members can access this channel."
+                    : "People on this team can find and join this channel.";
+                wrap: word-wrap;
+                color: Paper.muted;
+                font-size: 13px;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: "Back";
+                    clicked => { ChannelDirectory.show("browse"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ActionButton {
+                    text: ChannelDirectory.saving ? "Creating…" : "Create channel";
+                    emphasized: true;
+                    enabled: root.display-name != "" && !ChannelDirectory.saving;
+                    clicked => { ChannelDirectory.create(root.display-name, root.address, root.private-channel); }
+                }
+            }
+        }
+
+        if root.mode != "create" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            search-field := Field {
+                label: root.mode == "browse" ? "Search public channels" : "Search people";
+                hint: root.mode == "browse" ? "Channel name" : "Name or username";
+                value <=> root.query;
+                enabled: !ChannelDirectory.saving;
+                accepted => { root.search(); }
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.running = false; search-field.take-focus(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: "Search";
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { root.search(); }
+                }
+                if root.submitted != "" || root.query != "" : ActionButton {
+                    text: "Clear";
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { root.query = ""; root.search(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.mode == "browse" : ActionButton {
+                    text: "New channel";
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { ChannelDirectory.show("create"); }
+                }
+                if root.mode == "members" && ChannelDirectory.can-add : ActionButton {
+                    text: "Add members";
+                    enabled: !ChannelDirectory.saving;
+                    clicked => { ChannelDirectory.show("add"); }
+                }
+            }
+            if root.mode == "people" && ChannelDirectory.peers.length > 0 : VerticalLayout {
+                spacing: 4px;
+                Text { text: "Selected · \{ChannelDirectory.peers.length} of 7"; color: Paper.ink; font-size: 13px; }
+                picked := ListView {
+                    height: min(75px, ChannelDirectory.peers.length * 37px);
+                    horizontal-scrollbar-policy: always-off;
+                    for person in ChannelDirectory.peers : ActionButton {
+                        width: picked.visible-width;
+                        height: 37px;
+                        text: "Remove \{person.name}";
+                        enabled: !ChannelDirectory.saving;
+                        clicked => { ChannelDirectory.action("peer", person.id); }
+                    }
+                }
+            }
+            if root.working || ChannelDirectory.rows.length == 0 : Text {
+                text: ChannelDirectory.saving ? "Saving…" : ChannelDirectory.loading ? "Loading…"
+                    : ChannelDirectory.error != "" ? ""
+                    : (root.mode == "add" || root.mode == "people") && root.submitted == ""
+                        ? "Search by name to find people."
+                    : root.submitted != "" ? "No matches found."
+                    : root.mode == "members" ? "No members found." : "No public channels found.";
+                color: Paper.muted;
+                wrap: word-wrap;
+                font-size: 13px;
+                accessible-live-region: polite;
+            }
+            listing := ListView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                for item in ChannelDirectory.rows : DirectoryItem {
+                    width: listing.visible-width;
+                    item: item;
+                    enabled: !root.working
+                        && (root.mode != "members" || item.can-remove || item.can-change-role)
+                        && (root.mode != "people" || ChannelDirectory.peers.length < 7 || item.action == "Selected");
+                    selected: item.id == root.selected-member.id || item.action == "Selected";
+                    activate => {
+                        if root.mode == "members" {
+                            root.confirm = "";
+                            root.selected-member = item;
+                        } else {
+                            ChannelDirectory.action(root.mode == "people" ? "peer"
+                                : root.mode == "add" ? "add" : "open", item.id);
+                        }
+                    }
+                }
+            }
+
+            if root.confirm != "" : VerticalLayout {
+                spacing: 5px;
+                Text {
+                    text: root.confirm == "leave" ? "Leave \{ChannelDirectory.context-name}?"
+                        : "Remove \{root.selected-member.name} from this channel?";
+                    wrap: word-wrap;
+                    color: Paper.ink;
+                    font-size: 14px;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: "Cancel";
+                        clicked => { root.confirm = ""; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton {
+                        text: root.confirm == "leave" ? "Confirm leave" : "Confirm removal";
+                        enabled: !root.working;
+                        emphasized: true;
+                        clicked => {
+                            ChannelDirectory.action(root.confirm, root.selected-member.id);
+                            root.confirm = "";
+                        }
+                    }
+                }
+            }
+            if root.confirm == "" && root.selected-member.id != "" : HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.selected-member.name;
+                    color: Paper.ink;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.selected-member.can-change-role : ActionButton {
+                    text: root.selected-member.admin ? "Remove admin role" : "Make admin";
+                    enabled: !root.working;
+                    clicked => { ChannelDirectory.action(root.selected-member.admin ? "remove-admin" : "make-admin", root.selected-member.id); }
+                }
+                if root.selected-member.can-remove : ActionButton {
+                    text: "Remove member";
+                    enabled: !root.working;
+                    clicked => { root.confirm = "remove"; }
+                }
+            }
+
+            if root.confirm == "" : HorizontalLayout {
+                spacing: 8px;
+                if root.mode == "add" : ActionButton {
+                    text: "Back to members";
+                    clicked => { ChannelDirectory.show("members"); }
+                }
+                if root.mode == "members" && ChannelDirectory.can-leave : ActionButton {
+                    text: "Leave channel";
+                    enabled: !root.working;
+                    clicked => { root.confirm = "leave"; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if ChannelDirectory.more : ActionButton {
+                    text: "Load more";
+                    enabled: !root.working;
+                    clicked => { ChannelDirectory.action("more", ""); }
+                }
+                if root.mode == "people" : ActionButton {
+                    text: ChannelDirectory.peers.length > 1 ? "Start group message" : "Start direct message";
+                    enabled: !root.working && ChannelDirectory.peers.length > 0;
+                    emphasized: true;
+                    clicked => { ChannelDirectory.action("start", ""); }
+                }
+            }
+        }
+    }
+}

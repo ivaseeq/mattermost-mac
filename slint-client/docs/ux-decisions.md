@@ -48,3 +48,47 @@ Matched measurements in the signed Apple Silicon before/after packages
 Reviewed all six screenshots. The compact fixture title still uses an ellipsis
 when necessary, but retains the useful leading subject. The keyboard and
 individual-action checks are part of the packaged layout driver.
+
+### Keep both editors readable across appearances
+
+Postroom follows Slint's platform palette. Its evergreen sidebar uses a
+separate selection background, marker and keyboard focus outline. On compact
+windows the channel drawer opens against the left edge. The reading
+surface uses distinct colors for links, warnings and primary actions, with
+foreground colors paired to each appearance. Conversation rows are 36 logical
+pixels high. The formatting toolbar keeps its two rows of labeled commands
+compact in the docked reply editor. The composer keeps Attach, formatting and
+emoji together, with Send or Send reply aligned at the other end.
+
+[Palette](../ui/theme.slint) · [Sidebar](../ui/sidebar.slint) · [Composer](../ui/composer.slint)
+
+Compared the Slint software renders at baseline `586924c` and source
+revision `a848e10` on Linux x86-64 at 1×. The fixture used local synthetic
+conversations, Cyrillic and Latin text, a link, a code block, unread counts and
+drafts for the channel and its thread. It forced each toolkit palette through
+the same window. No Mattermost server or account participated.
+
+| Window width, logical px | Observed in the fixture |
+| --- | --- |
+| 640 and 670 | The formatting controls and Send fit. The channel drawer at 670 aligns with the left edge and the Tab step from channel search to Browse shows a separate focus outline. |
+| 920 | The header has room for Search, Inbox and Workspace alongside the channel title. |
+| 1110 and 1180 | The second formatting row in the docked reply editor ended 11 px beyond Send reply at baseline. On the updated source it ends 3 px inside that edge in both appearances. The More labels are visible on the replies. |
+
+The visual fixture executables had these SHA-256 digests.
+
+- `586924c` · `02deffac592a477c6ac3c6f3d5597c38d405b19af2cfcbb3569bf0dddb73a2e5`
+- `a848e10` · `5b513e11f513073623e0a58d4b82c9ef37d6ec64d429172728422571cc34ead2`
+- `9e7bd73` · `de72abaa01a3c2e2909c3b41f047d14ca782e0a69a7a8cfd58dfc369cfa3c3d4`
+
+The final thread preview retains 8 logical px below the text region. At 670 px
+the reply list fills the reading pane. At 1180 px it stays alongside the
+channel. In both appearances and at both widths, the long fixture shows an
+ellipsis in the preview, keeps both reply rows visible below the card, and
+routes Send reply to the synthetic reply callback.
+
+The Linux toolkit test for channel directory keyboard search expected `p`
+and received an empty query on both the baseline and the design run.
+Appearance changes delivered by the macOS system, VoiceOver and editing at
+2× still require a native run.
+
+[Wide](images/workspace.png) · [Compact](images/compact.png) · [Dark](images/workspace-dark.png)

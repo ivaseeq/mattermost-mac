@@ -1,11 +1,11 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
-import { PostRow, ReadingAnchor, DeliveryState } from "models.slint";
+import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
 import { RichBody } from "rich_body.slint";
 import { PostReactions, Reactions, ReactionState } from "reactions.slint";
-import { FileRow, FileList, AttachFileButton } from "media.slint";
+import { FileList } from "media.slint";
 
 export component InlineNotice inherits Rectangle {
     in property <string> message;
@@ -69,6 +69,135 @@ export component WaitingState inherits VerticalLayout {
     }
 }
 
+export component MessageActionsButton inherits Rectangle {
+    in property <PostRow> message;
+    in property <bool> threading;
+    private property <int> access-revision: PostActions.access-revision;
+
+    changed access-revision => {
+        if post-menu.is-open {
+            post-menu.close();
+        }
+    }
+
+    width: 54px;
+    height: 26px;
+    more-button := ActionButton {
+        width: parent.width;
+        height: parent.height;
+        text: "More";
+        a11y-label: "More message actions by " + root.message.author;
+        quiet: true;
+        clicked => { post-menu.show(); }
+    }
+    post-menu := PopupWindow {
+        x: parent.width - self.width;
+        y: parent.height + 3px;
+        width: 310px;
+        height: min(332px, post-options.preferred-height + 16px);
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: Paper.surface;
+            border-width: 1px;
+            border-color: Paper.line;
+            border-radius: 8px;
+
+            FocusScope {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        post-menu.close();
+                        more-button.take-focus();
+                        return accept;
+                    }
+                    reject
+                }
+                ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, post-options.preferred-height + 16px);
+                    post-options := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: self.preferred-height;
+                        spacing: 6px;
+                        ActionButton {
+                            text: "Save message";
+                            quiet: true;
+                            init => { self.take-focus(); }
+                            clicked => {
+                                PostActions.save-post(root.message.id);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        if root.threading : ActionButton {
+                            text: "Mark as unread";
+                            quiet: true;
+                            clicked => {
+                                PostActions.mark-unread(root.message.id);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        if root.message.mine && !root.message.system : ActionButton {
+                            text: "Edit message";
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                let message = root.message;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostActions.edit-message(message);
+                            }
+                        }
+                        if root.message.mine && !root.message.system : ActionButton {
+                            text: "Delete message…";
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                let message = root.message;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostActions.delete-message(message);
+                            }
+                        }
+                        if !root.message.system : ActionButton {
+                            text: root.message.pinned ? "Unpin from conversation" : "Pin to conversation";
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                PostActions.pin-message(root.message.id, !root.message.pinned);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        PostReactions { post-id: root.message.id; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MessageIndicators inherits Text {
+    in property <PostRow> message;
+    text: (root.message.pinned ? "Pinned" : "") +
+        (root.message.pinned && root.message.edited ? " · " : "") +
+        (root.message.edited ? "Edited" : "");
+    color: Paper.muted;
+    font-size: 11px;
+}
+
 export component MessageItem inherits Rectangle {
     in property <PostRow> message;
     in property <bool> threading;
@@ -120,10 +249,10 @@ export component MessageItem inherits Rectangle {
             height: 31px;
             y: 3px;
             border-radius: 9px;
-            background: root.message.mine ? #dedfc5 : #e7dfd2;
+            background: root.message.mine ? Paper.own-avatar : Paper.avatar;
             Text {
                 text: root.message.initials;
-                color: Paper.forest;
+                color: Paper.avatar-ink;
                 font-size: 10px;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -159,7 +288,7 @@ export component MessageItem inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 thread-action := ActionButton {
-                    visible: root.threading;
+                    collapsed: !root.threading;
                     enabled: root.threading;
                     text: root.message.replies == 0 ? "Reply"
                         : root.message.replies == 1 ? "1 reply" : "\{root.message.replies} replies";
@@ -168,85 +297,15 @@ export component MessageItem inherits Rectangle {
                     height: 24px;
                     clicked => { root.open-thread(root.message); }
                 }
-                if root.allow-save : Rectangle {
-                    width: 54px;
-                    height: 26px;
-                    more-button := ActionButton {
-                        width: parent.width;
-                        height: parent.height;
-                        text: "More";
-                        a11y-label: "More message actions by " + root.message.author;
-                        quiet: true;
-                        clicked => { post-menu.show(); }
-                    }
-                    post-menu := PopupWindow {
-                        x: parent.width - self.width;
-                        y: parent.height + 3px;
-                        width: 310px;
-                        height: min(332px, post-options.preferred-height + 16px);
-                        close-policy: close-on-click-outside;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            background: Paper.surface;
-                            border-width: 1px;
-                            border-color: Paper.line;
-                            border-radius: 8px;
-
-                            FocusScope {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width;
-                                height: parent.height;
-                                key-pressed(event) => {
-                                    if event.text == Key.Escape {
-                                        post-menu.close();
-                                        more-button.take-focus();
-                                        return accept;
-                                    }
-                                    reject
-                                }
-                                ScrollView {
-                                    horizontal-scrollbar-policy: always-off;
-                                    content-width: self.visible-width;
-                                    content-height: max(self.visible-height, post-options.preferred-height + 16px);
-                                    post-options := VerticalLayout {
-                                        x: 8px;
-                                        y: 8px;
-                                        width: parent.width - 16px;
-                                        height: self.preferred-height;
-                                        spacing: 6px;
-                                        ActionButton {
-                                            text: "Save message";
-                                            quiet: true;
-                                            init => { self.take-focus(); }
-                                            clicked => {
-                                                PostActions.save-post(root.message.id);
-                                                post-menu.close();
-                                                more-button.take-focus();
-                                            }
-                                        }
-                                        if root.threading : ActionButton {
-                                            text: "Mark as unread";
-                                            quiet: true;
-                                            clicked => {
-                                                PostActions.mark-unread(root.message.id);
-                                                post-menu.close();
-                                                more-button.take-focus();
-                                            }
-                                        }
-                                        PostReactions { post-id: root.message.id; }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if root.allow-save : MessageActionsButton {
+                    message: root.message;
+                    threading: root.threading;
                 }
             }
 
+            if root.message.pinned || root.message.edited : MessageIndicators {
+                message: root.message;
+            }
             if root.message.body != "" : RichBody {
                 blocks: root.message.formatted;
             }
@@ -284,7 +343,8 @@ export component MessageList inherits Rectangle {
     in property <bool> threading;
     in property <bool> allow-save: true;
 
-    callback open-thread(PostRow, int);
+    callback open-thread(PostRow);
+    callback find-post-row(string) -> int;
     callback download-file(string);
     callback save-position(string, float);
     callback restore-position(string) -> float;
@@ -309,16 +369,17 @@ export component MessageList inherits Rectangle {
     private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
     private property <int> focus-epoch;
     private property <string> focus-id;
-    private property <int> focus-index;
+    private property <string> pending-focus-id;
+    private property <string> focus-address;
 
-    public function focus-post(id: string, index: int) {
-        root.focus-id = id;
-        root.focus-index = index;
-        root.focus-epoch += 1;
+    public function focus-post(id: string) {
+        root.pending-focus-id = id;
+        root.focus-address = root.address;
         focus-timer.start();
     }
 
     changed address => {
+        root.focus-id = "";
         root.cancel-measurements();
         root.saved-offset = root.address == "" ? 0 : root.restore-position(root.address);
         root.anchor = root.address == "" ? { } : root.recall-anchor(root.address);
@@ -460,12 +521,18 @@ export component MessageList inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            if root.message-count > 0 {
-                let index = clamp(root.focus-index, 0, root.message-count - 1);
-                root.focus-id = root.messages[index].id;
-                list.ensure-row-visible(index, ScrollBehavior.instant);
-                root.focus-epoch += 1;
-            }
+            let id = root.pending-focus-id;
+            root.pending-focus-id = "";
+            if id == "" || root.address != root.focus-address { return; }
+            // History may have changed while the thread was open. Resolve the
+            // opener against the current model before mounting its row.
+            let index = root.find-post-row(id);
+            if index < 0 || index >= root.message-count || root.messages[index].id != id { return; }
+            restore-timer.running = false;
+            root.cancel-measurements();
+            list.ensure-row-visible(index, ScrollBehavior.instant);
+            root.focus-id = id;
+            root.focus-epoch += 1;
         }
     }
 
@@ -498,128 +565,10 @@ export component MessageList inherits Rectangle {
             focus-request: post.id == root.focus-id ? root.focus-epoch : 0;
             measure-request: root.measure-epoch;
             viewport-top: list.absolute-position.y;
-            focused => { focus-timer.running = false; }
+            focused => { root.focus-id = ""; }
             measured(relative-top, row-height) => { root.consider-row(post.id, index, relative-top, row-height); }
-            open-thread(row) => { root.open-thread(row, index); }
+            open-thread(row) => { root.open-thread(row); }
             download-file(id) => { root.download-file(id); }
-        }
-    }
-}
-
-export component Composer inherits Rectangle {
-    in property <DeliveryState> delivery;
-    callback check-delivery(string);
-    in-out property <string> text <=> input.text;
-    in property <bool> enabled: true;
-    in property <bool> reply;
-    in property <bool> uploading;
-    in property <[FileRow]> files;
-    callback submit(string);
-    callback edited(string);
-    callback attach();
-    callback remove-file(string);
-
-    min-height: compose-layout.min-height;
-    preferred-height: max(92px, compose-layout.min-height);
-    max-height: root.preferred-height;
-    vertical-stretch: 0;
-    background: Paper.surface;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Paper.focus : Paper.line;
-    border-radius: 9px;
-    forward-focus: input;
-
-    public function take-focus() { input.focus(); }
-
-    function send() {
-        if !root.enabled || root.delivery.busy { return; }
-        if root.delivery.attempt != "" {
-            root.check-delivery(root.delivery.attempt);
-        } else if !root.uploading && (root.text != "" || root.files.length > 0) {
-            root.submit(root.text);
-        }
-    }
-
-    compose-layout := VerticalLayout {
-        padding-top: 9px;
-        padding-bottom: 8px;
-        padding-left: 11px;
-        padding-right: 9px;
-        spacing: 5px;
-        editor := ScrollView {
-            vertical-stretch: 1;
-            min-height: 36px;
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, input.preferred-height + 3px);
-
-            if root.text == "" : Text {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: 20px;
-                text: root.reply ? "Reply to this thread…" : "Write a message…";
-                color: Paper.muted;
-                font-size: 14px;
-            }
-            input := TextInput {
-                width: editor.visible-width;
-                height: editor.content-height;
-                single-line: false;
-                wrap: word-wrap;
-                color: Paper.ink;
-                font-size: 14px;
-                enabled: root.enabled;
-                accessible-label: root.reply ? "Reply message" : "Message";
-                selection-background-color: Paper.forest-raised;
-                selection-foreground-color: Paper.light;
-                edited => { root.edited(root.text); }
-                key-pressed(event) => {
-                    if event.text == Key.Return && event.modifiers.control && !event.modifiers.alt &&
-                        !event.modifiers.shift && !event.modifiers.meta {
-                        if !event.repeat { root.send(); }
-                        return accept;
-                    }
-                    reject
-                }
-                cursor-position-changed(pos) => {
-                    if pos.y + 19px > editor.visible-height - editor.content-y {
-                        editor.content-y = min(0px, editor.visible-height - pos.y - 19px);
-                    } else if pos.y < -editor.content-y {
-                        editor.content-y = -pos.y;
-                    }
-                }
-            }
-        }
-        if root.files.length > 0 : FileList {
-            files: root.files;
-            removable: true;
-            activate(id) => { root.remove-file(id); }
-        }
-        HorizontalLayout {
-            spacing: 7px;
-            AttachFileButton {
-                a11y-label: root.reply ? "Attach file to reply" : "Attach file";
-                enabled: root.enabled && !root.uploading && root.files.length < 5;
-                activated => { root.attach(); }
-            }
-            if root.uploading : Text {
-                text: "Uploading…";
-                color: Paper.muted;
-                font-size: 12px;
-                vertical-alignment: center;
-                accessible-live-region: polite;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            ActionButton {
-                text: root.delivery.busy ? "Waiting for delivery…"
-                    : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
-                emphasized: true;
-                height: 30px;
-                enabled: root.enabled && !root.delivery.busy
-                    && (root.delivery.attempt != "" || (!root.uploading && (root.text != "" || root.files.length > 0)));
-                clicked => { root.send(); }
-            }
         }
     }
 }

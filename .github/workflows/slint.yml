@@ -3,9 +3,9 @@ name: Postroom desktop
 on:
   push:
     branches: [main]
-    paths: ['slint-client/**', '.github/workflows/slint.yml', 'LICENSE']
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
   pull_request:
-    paths: ['slint-client/**', '.github/workflows/slint.yml', 'LICENSE']
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,7 @@ env:
 
 jobs:
   package:
+    needs: live-linux
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -77,7 +78,24 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
 
+  live-linux:
+    name: Disposable Mattermost contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run server contract tests
+        run: slint-client/scripts/test-live
+
   package-linux:
+    needs: live-linux
     name: Linux x86-64 portable archive
     runs-on: ubuntu-24.04
     timeout-minutes: 35

@@ -1,0 +1,295 @@
+use crate::controller::{
+    Command, Snapshot,
+    channel_directory::{Action, Page},
+};
+use crate::{ChannelDirectory, DirectoryRow, Postroom, Sender, Ui};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
+    let send = {
+        let (state, commands) = (state.clone(), commands.clone());
+        move |action| {
+            let view = &state.lock().unwrap().view;
+            let _ = commands.send(Command::Channel(view.epoch, view.intent, action));
+        }
+    };
+    let panel = ui.global::<ChannelDirectory>();
+    panel.on_show({
+        let send = send.clone();
+        move |page| {
+            let page = match page.as_str() {
+                "browse" => Page::Browse,
+                "create" => Page::Create,
+                "people" => Page::People,
+                "members" => Page::Members,
+                "add" => Page::Add,
+                _ => Page::Closed,
+            };
+            send(Action::Show(page));
+        }
+    });
+    panel.on_search({
+        let send = send.clone();
+        move |query| send(Action::Search(query.into()))
+    });
+    panel.on_create({
+        let send = send.clone();
+        move |name, url, private| send(Action::Create(name.into(), url.into(), private))
+    });
+    panel.on_action(move |action, id| {
+        let action = match action.as_str() {
+            "open" => Action::Open(id.into()),
+            "peer" => Action::TogglePeer(id.into()),
+            "add" => Action::Add(id.into()),
+            "remove" => Action::Remove(id.into()),
+            "make-admin" => Action::Admin(id.into(), true),
+            "remove-admin" => Action::Admin(id.into(), false),
+            "more" => Action::More,
+            "start" => Action::Start,
+            "leave" => Action::Leave,
+            _ => return,
+        };
+        send(action);
+    });
+}
+
+pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
+    let panel = &view.channel_panel;
+    // Browse actions depend on the latest joined-room list as well as the query.
+    if panel == &old.channel_panel && (panel.page != Page::Browse || view.rooms == old.rooms) {
+        return;
+    }
+    let target = ui.global::<ChannelDirectory>();
+    let rows: Vec<_> = match panel.page {
+        Page::Browse => panel
+            .rooms
+            .iter()
+            .map(|room| {
+                let joined = view.rooms.iter().any(|entry| entry.id == room.id);
+                DirectoryRow {
+                    id: room.id.as_str().into(),
+                    name: room.name.as_str().into(),
+                    detail: room.detail.as_str().into(),
+                    action: if joined { "Open" } else { "Join" }.into(),
+                    ..DirectoryRow::default()
+                }
+            })
+            .collect(),
+        Page::Members => panel
+            .members
+            .iter()
+            .map(|member| {
+                let mine = member.user.username == view.account;
+                let can_remove = !mine && panel.permissions.can_remove(member);
+                let can_change_role = !mine && !member.guest && panel.permissions.manage_roles;
+                DirectoryRow {
+                    id: member.user.id.as_str().into(),
+                    name: format!("@{}", member.user.username).into(),
+                    detail: if member.admin {
+                        "Channel admin"
+                    } else if member.guest {
+                        "Guest"
+                    } else {
+                        "Member"
+                    }
+                    .into(),
+                    action: if mine {
+                        "You"
+                    } else if can_remove || can_change_role {
+                        "Manage"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                    can_remove,
+                    can_change_role,
+                    admin: member.admin,
+                }
+            })
+            .collect(),
+        Page::People | Page::Add => panel
+            .people
+            .iter()
+            .map(|person| {
+                let action = if panel.page == Page::Add {
+                    "Add"
+                } else if panel.peers.iter().any(|peer| peer.id == person.id) {
+                    "Selected"
+                } else {
+                    "Select"
+                };
+                DirectoryRow {
+                    id: person.id.as_str().into(),
+                    name: format!("@{}", person.username).into(),
+                    action: action.into(),
+                    ..DirectoryRow::default()
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let peers: Vec<_> = panel
+        .peers
+        .iter()
+        .map(|person| DirectoryRow {
+            id: person.id.as_str().into(),
+            name: format!("@{}", person.username).into(),
+            ..DirectoryRow::default()
+        })
+        .collect();
+    update_rows(target.get_rows(), rows, |model| target.set_rows(model));
+    update_rows(target.get_peers(), peers, |model| target.set_peers(model));
+    target.set_context_name(panel.title.as_str().into());
+    target.set_loading(panel.loading);
+    target.set_saving(panel.saving);
+    target.set_more(panel.more);
+    target.set_can_add(panel.permissions.manage_members);
+    target.set_can_leave(panel.can_leave);
+    target.set_error(panel.error.as_str().into());
+    target.set_notice(panel.notice.as_str().into());
+    target.set_page(
+        match panel.page {
+            Page::Closed => "",
+            Page::Browse => "browse",
+            Page::Create => "create",
+            Page::Members => "members",
+            Page::Add => "add",
+            Page::People => "people",
+        }
+        .into(),
+    );
+}
+
+fn update_rows(
+    model: ModelRc<DirectoryRow>,
+    rows: Vec<DirectoryRow>,
+    install: impl FnOnce(ModelRc<DirectoryRow>),
+) {
+    if model.as_any().is::<VecModel<DirectoryRow>>() {
+        let before: Vec<_> = model.iter().collect();
+        crate::update_rows(model, &before, &rows, Clone::clone);
+    } else {
+        install(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::WindowEvent;
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    fn press(ui: &Postroom, key: &str) {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+    }
+
+    #[test]
+    fn members_panel_only_exposes_actions_granted_for_the_target() {
+        use crate::controller::channel_directory::Panel;
+        use mm_client::{Me, RosterMember};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let ordinary = Snapshot {
+            account: "fixture".into(),
+            channel_panel: Panel {
+                page: Page::Members,
+                can_leave: true,
+                members: ["fixture", "colleague"]
+                    .into_iter()
+                    .map(|name| RosterMember {
+                        user: Me {
+                            id: name.into(),
+                            username: name.into(),
+                        },
+                        admin: false,
+                        guest: false,
+                        bot: false,
+                    })
+                    .collect(),
+                ..Panel::default()
+            },
+            ..Snapshot::default()
+        };
+        render(&ui, &ordinary, &Snapshot::default());
+        let target = ui.global::<ChannelDirectory>();
+        assert!(target.get_can_leave());
+        assert!(!target.get_can_add());
+        let colleague = target.get_rows().row_data(1).unwrap();
+        assert!(!colleague.can_remove && !colleague.can_change_role);
+        assert!(colleague.action.is_empty());
+
+        let mut role_manager = ordinary.clone();
+        role_manager.channel_panel.permissions.manage_roles = true;
+        render(&ui, &role_manager, &ordinary);
+        let self_row = target.get_rows().row_data(0).unwrap();
+        assert!(!self_row.can_remove && !self_row.can_change_role);
+        let colleague = target.get_rows().row_data(1).unwrap();
+        assert!(!colleague.can_remove && colleague.can_change_role);
+        assert!(!target.get_can_add());
+
+        let mut membership_manager = ordinary.clone();
+        membership_manager.channel_panel.permissions.manage_members = true;
+        render(&ui, &membership_manager, &role_manager);
+        let colleague = target.get_rows().row_data(1).unwrap();
+        assert!(colleague.can_remove && !colleague.can_change_role);
+        assert!(target.get_can_add());
+    }
+
+    #[test]
+    fn keyboard_search_and_escape_work_in_compact_and_wide_windows() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_team("fixture-team".into());
+        ui.set_selected_room("fixture-room".into());
+        let directory = ui.global::<ChannelDirectory>();
+        let weak = ui.as_weak();
+        directory.on_show(move |page| weak.unwrap().global::<ChannelDirectory>().set_page(page));
+
+        let term = Rc::new(RefCell::new(String::new()));
+        let observed = term.clone();
+        directory.on_search(move |query| *observed.borrow_mut() = query.into());
+
+        for width in [680, 1180] {
+            ui.window().set_size(slint::PhysicalSize::new(width, 570));
+            term.borrow_mut().clear();
+            directory.invoke_show("browse".into());
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+            assert_eq!(directory.get_page(), "browse");
+            assert!(!ui.get_channel_readable());
+
+            press(&ui, "p");
+            press(&ui, "\n");
+            assert_eq!(term.borrow().as_str(), "p", "window width {width}");
+            // Verify the keyboard can leave and return to the search field.
+            press(&ui, "\t");
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: "\u{10}".into(),
+            });
+            press(&ui, "\t");
+            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                text: "\u{10}".into(),
+            });
+            press(&ui, "\u{f72b}"); // End, after refocus selects the existing query.
+            press(&ui, "q");
+            press(&ui, "\n");
+            assert_eq!(term.borrow().as_str(), "pq", "window width {width}");
+            assert!(
+                ui.get_draft().is_empty(),
+                "Tab entered the channel composer"
+            );
+            press(&ui, "\u{1b}");
+            assert_eq!(directory.get_page(), "");
+        }
+        ui.hide().unwrap();
+    }
+}

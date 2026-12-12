@@ -9,22 +9,24 @@ export component ActionButton inherits Rectangle {
     in property <bool> selected;
     in property <bool> quiet;
     in property <bool> collapsed;
+    in property <length> horizontal-padding: 12px;
     callback clicked();
     callback vertical-navigation(int) -> bool;
 
     height: 34px;
     visible: !root.collapsed;
-    min-width: root.collapsed ? 0px : caption.preferred-width + 24px;
+    min-width: root.collapsed ? 0px : caption.preferred-width + 2 * root.horizontal-padding;
     preferred-width: root.min-width;
     border-radius: 7px;
     border-width: keys.has-focus ? 2px : 1px;
-    border-color: keys.has-focus ? (root.on-dark ? Paper.apricot : Paper.focus)
+    border-color: keys.has-focus ? (root.emphasized ? Paper.primary-ink : root.on-dark ? Paper.forest-focus : Paper.focus)
         : root.emphasized || root.quiet ? transparent
         : root.on-dark ? Paper.forest-line
         : root.selected ? Paper.focus : Paper.line;
     background: !root.enabled ? (root.on-dark ? Paper.forest : Paper.soft)
-        : root.emphasized ? (pointer.has-hover ? Paper.ember-hover : Paper.ember)
-        : root.on-dark ? (pointer.has-hover || root.selected ? Paper.forest-raised : Paper.forest)
+        : root.emphasized ? (pointer.has-hover ? Paper.primary-hover : Paper.primary)
+        : root.on-dark ? (root.selected ? Paper.forest-selected
+            : pointer.has-hover ? Paper.forest-raised : Paper.forest)
         : pointer.has-hover || root.selected ? Paper.soft : root.quiet ? transparent : Paper.surface;
     forward-focus: keys;
 
@@ -54,11 +56,13 @@ export component ActionButton inherits Rectangle {
         width: parent.width;
         height: parent.height;
         color: !root.enabled ? (root.on-dark ? Paper.light-muted : Paper.muted)
-            : root.emphasized || root.on-dark ? Paper.light : Paper.ink;
+            : root.emphasized ? Paper.primary-ink
+            : root.on-dark ? Paper.light : Paper.ink;
         font-size: 12px;
         font-weight: 650;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
         text: root.text;
     }
 
@@ -93,7 +97,7 @@ export component Field inherits VerticalLayout {
         border-radius: 7px;
         background: Paper.surface;
         border-width: edit.has-focus ? 2px : 1px;
-        border-color: edit.has-focus ? Paper.focus : Paper.line;
+        border-color: edit.has-focus ? Paper.focus : Paper.field-line;
 
         if root.value == "" : Text {
             x: 12px;

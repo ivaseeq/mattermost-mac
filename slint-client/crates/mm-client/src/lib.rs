@@ -2,17 +2,27 @@
 
 mod actions;
 mod address;
+mod channels;
+mod composer;
 mod files;
 mod live;
+mod message_mutations;
 mod mfa;
 mod notifications;
 mod reactions;
 mod threads;
 
 pub use actions::{ActionPage, OpenOriginal};
+pub use channels::{
+    ChannelMemberPermissions, ChannelPage, ChannelVisibility, RosterMember, RosterPage,
+};
+pub use composer::CompletionName;
 pub use files::{FileError, FileInfo, MAX_POST_FILES};
 pub use live::LiveEvent;
-pub use notifications::{DirectPostEvent, NotificationInbox};
+pub use notifications::{
+    MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,
+    PreparedNotification,
+};
 pub use reactions::ReactionCount;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode, redirect};
@@ -138,6 +148,9 @@ pub struct Post {
     pub author: String,
     pub body: String,
     pub created_at: i64,
+    pub edited_at: i64,
+    pub pinned: bool,
+    pub system: bool,
     pub reply_count: u32,
     pub pending_id: String,
     pub files: Vec<FileInfo>,
@@ -341,39 +354,13 @@ impl Client {
         let mut rooms: Vec<_> = channels
             .into_iter()
             .map(|row| {
-                let direct = row.direct();
                 let unread = members
                     .get(row.id.as_str())
                     .map_or(0, |member| member.unread(&row));
                 let peer = row
                     .peer(self.me().id.as_str())
-                    .and_then(|id| profiles.names.get(id));
-                let name = if let Some(peer) = peer {
-                    format!("@{peer}")
-                } else if !row.display_name.is_empty() {
-                    row.display_name
-                } else if row.kind == "D" {
-                    "Direct message".into()
-                } else if row.kind == "G" {
-                    "Group message".into()
-                } else {
-                    row.name
-                };
-                let detail = if !row.purpose.is_empty() {
-                    row.purpose
-                } else if row.kind == "P" {
-                    "Private channel".into()
-                } else {
-                    String::new()
-                };
-                Room {
-                    id: row.id,
-                    name,
-                    detail,
-                    direct,
-                    unread,
-                    team_id: row.team_id,
-                }
+                    .and_then(|id| profiles.names.get(id).map(String::as_str));
+                row.into_room(peer, unread)
             })
             .collect();
         rooms.sort_unstable_by(|left, right| {
@@ -641,6 +628,8 @@ struct RawChannel {
     #[serde(default)]
     delete_at: i64,
     #[serde(default)]
+    group_constrained: Option<bool>,
+    #[serde(default)]
     total_msg_count: u64,
     total_msg_count_root: Option<u64>,
 }
@@ -649,6 +638,36 @@ impl RawChannel {
     fn direct(&self) -> bool {
         matches!(self.kind.as_str(), "D" | "G")
     }
+    fn into_room(self, peer: Option<&str>, unread: u32) -> Room {
+        let direct = self.direct();
+        let name = if let Some(peer) = peer {
+            format!("@{peer}")
+        } else if !self.display_name.is_empty() {
+            self.display_name
+        } else {
+            match self.kind.as_str() {
+                "D" => "Direct message".into(),
+                "G" => "Group message".into(),
+                _ => self.name,
+            }
+        };
+        let detail = if !self.purpose.is_empty() {
+            self.purpose
+        } else if self.kind == "P" {
+            "Private channel".into()
+        } else {
+            String::new()
+        };
+        Room {
+            id: self.id,
+            name,
+            detail,
+            direct,
+            unread,
+            team_id: self.team_id,
+        }
+    }
+
     fn peer(&self, me: &str) -> Option<&str> {
         if self.kind != "D" {
             return None;
@@ -714,6 +733,12 @@ struct RawPost {
     message: String,
     create_at: i64,
     #[serde(default)]
+    edit_at: i64,
+    #[serde(default)]
+    is_pinned: bool,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
     delete_at: i64,
     #[serde(default)]
     reply_count: u32,
@@ -759,6 +784,9 @@ impl RawPost {
             author,
             body: self.message,
             created_at: self.create_at,
+            edited_at: self.edit_at,
+            pinned: self.is_pinned,
+            system: self.kind.starts_with("system_"),
             reply_count: self.reply_count,
             pending_id,
             files: files::post_files(self.file_ids, file_metadata),
