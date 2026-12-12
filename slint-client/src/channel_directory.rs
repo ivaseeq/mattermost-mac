@@ -319,6 +319,99 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
+    fn sidebar_unread_favorites_keep_keyboard_focus_on_the_selected_room() {
+        use crate::controller::RoomLine;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.on_filter_rooms(crate::filter_rooms);
+        let mut view = Snapshot {
+            rooms: ["B", "C", "A"]
+                .into_iter()
+                .map(|id| RoomLine {
+                    id: id.into(),
+                    name: id.into(),
+                    detail: String::new(),
+                    unread: 1,
+                    direct: false,
+                })
+                .collect(),
+            favorites: vec!["A".into()],
+            ..Snapshot::default()
+        };
+        ui.set_rooms(ModelRc::new(VecModel::from(crate::sidebar_rows(&view))));
+        ui.set_selected_team("team".into());
+        ui.set_selected_room("A".into());
+        ui.set_can_favorite(true);
+        ui.set_selected_favorite(true);
+
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        ui.on_select_room({
+            let selected = selected.clone();
+            move |id| selected.borrow_mut().push(id)
+        });
+        ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        mock_elapsed_time(Duration::from_millis(32));
+
+        let elements = |name, role| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(move |item| item.accessible_role() == Some(role))
+                .collect::<Vec<_>>()
+        };
+        elements("Unread conversations", AccessibleRole::Button)[0]
+            .mock_single_click(PointerEventButton::Left);
+        assert!(ui.get_unread_only());
+
+        let before = crate::sidebar_rows(&view);
+        view.rooms
+            .iter_mut()
+            .find(|room| room.id == "A")
+            .unwrap()
+            .unread = 0;
+        crate::update_rows(
+            ui.get_rooms(),
+            &before,
+            &crate::sidebar_rows(&view),
+            Clone::clone,
+        );
+        mock_elapsed_time(Duration::from_millis(32));
+
+        let a = elements("A", AccessibleRole::ListItem);
+        let b = elements("B", AccessibleRole::ListItem);
+        let c = elements("C", AccessibleRole::ListItem);
+        assert_eq!([a.len(), b.len(), c.len()], [1, 1, 1]);
+        assert_eq!(elements("Favorites", AccessibleRole::Text).len(), 1);
+        assert!(a[0].absolute_position().y < b[0].absolute_position().y);
+        assert!(b[0].absolute_position().y < c[0].absolute_position().y);
+
+        a[0].mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(&*selected.borrow(), &["A"]);
+        press(&ui, "\t");
+        press(&ui, "\n");
+        assert_eq!(&*selected.borrow(), &["A", "B"]);
+
+        // The real callback sends the navigation intent to the controller, then
+        // the UI applies the selected room when its updated snapshot arrives.
+        ui.set_selected_room("B".into());
+        ui.set_selected_favorite(false);
+        mock_elapsed_time(Duration::from_millis(64));
+        assert!(elements("A", AccessibleRole::ListItem).is_empty());
+        assert!(elements("Favorites", AccessibleRole::Text).is_empty());
+        assert_eq!(elements("B", AccessibleRole::ListItem).len(), 1);
+        assert_eq!(elements("C", AccessibleRole::ListItem).len(), 1);
+
+        press(&ui, "\n");
+        assert_eq!(&*selected.borrow(), &["A", "B", "B"]);
+    }
+
+    #[test]
     fn members_panel_only_exposes_actions_granted_for_the_target() {
         use crate::controller::channel_directory::Panel;
         use mm_client::{Me, RosterMember};
