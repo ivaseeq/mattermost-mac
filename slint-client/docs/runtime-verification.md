@@ -1395,3 +1395,50 @@ within that same authorized test window. Treat an early route change as a
 separate incomplete observation. This separates a late event/response from
 timely data with a late or missing visible row, and a visible row missed by
 AX. No native run was repeated for this audit.
+
+
+### Fixed direct-conversation visibility diagnostic
+
+On 12 December 2026 (Moscow), one fixed-DM run used the stored Apple Silicon
+Postroom `456258d646eb66b05913db6fb10bd83936def0de` ZIP, SHA-256
+`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+The isolated re-signed executable SHA-256 was
+`657272a798cac75d9071ec00865f11ccf69ea2ae82a87111cae2c5442bba5970`.
+The app ran on macOS 27.0.1 arm64 with a private application home and
+session-only login. Two synthetic accounts used stock loopback Mattermost
+Team Edition 12.0.1 build 39742891057.
+
+The setup attempt used the bare username for the direct-conversation row.
+It stopped before sending any measured message. The measured attempt
+used the native `@username` label. It opened the fresh DM at the bottom
+with one seeded post and left it foreground without navigating or opening
+a thread. The peer sent eight unique markers with at least three seconds
+between trials. A loopback relay forwarded the WebSocket and HTTP streams
+and recorded only the synthetic marker, post ID and time for the
+`posted` event and the history response containing that ID. Both
+observations used the same Mach clock as the peer and UI driver. HTTP
+requests took separate connections through the relay. The driver checked
+each marker in the AX tree with a frame intersecting the test window.
+A capture of that window alone followed each AX success or timeout,
+and local OCR independently checked for the exact marker. The capture
+was sampled after AX, so its end time is an upper observation bound on
+painted visibility and does not establish the first frame.
+
+| Stage from peer POST dispatch | Count | Min / median / max (ms) |
+| --- | ---: | ---: |
+| Peer HTTP 201 | 8 | 43.88 / 72.50 / 393.11 |
+| Relayed WebSocket posted | 8 | 40.67 / 58.31 / 382.75 |
+| Relayed DM history contains post ID | 8 | 419.01 / 646.04 / 768.63 |
+| AX marker inside test window | 8 | 458.12 / 693.62 / 925.76 |
+| Completed window capture with OCR match | 8 | 590.37 / 807.41 / 1047.46 |
+
+The median from WebSocket observation to history response was 598.23 ms.
+The median from history response to AX observation was 62.99 ms. Independent
+REST readback matched all eight IDs and found eight single instances.
+There were no AX timeouts, OCR misses, duplicates or relay diagnostic
+errors. The measured phase lasted 56 s, with one longer gap during
+the first window capture and OCR setup. The diagnostic does not reproduce
+the mixed-workload misses, assign a root cause to them or measure the
+performance of an uninstrumented session. The test app closed and its
+isolated profile, relay and fixture were removed. Raw receipts and window
+captures were preserved locally.
