@@ -951,11 +951,20 @@ mod tests {
                 muted: true,
                 ..ChannelDetails::default()
             };
+            directory.set_context_name(details.name.clone());
             directory.set_info(details.clone());
             directory.set_page("info".into());
             tick();
             assert_eq!(focus_label(), close);
             let close_button = item(close, AccessibleRole::Button);
+            assert!(close_button.size().width <= 112.0, "{lang} close button");
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, &details.name)
+                    .filter(|item| item.accessible_role() == Some(AccessibleRole::Text))
+                    .count(),
+                1,
+                "{lang} duplicate channel name"
+            );
             let close_pos = close_button.absolute_position();
             let name = item("Fixture channel", AccessibleRole::Text);
             let name_y = name.absolute_position().y;

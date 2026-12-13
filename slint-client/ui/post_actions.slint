@@ -2,7 +2,7 @@ import { Feedback } from "feedback.slint";
 import { ActionButton } from "controls.slint";
 import { PostRow } from "models.slint";
 import { Paper } from "theme.slint";
-import { Button, HorizontalBox, LineEdit, ListView, TextEdit, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, ListView, TextEdit, VerticalBox } from "std-widgets.slint";
 
 export struct ActionRow {
     id: string,
@@ -108,13 +108,65 @@ export component PostActionsPane inherits Rectangle {
         if !PostActions.pinned-mode && !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            input := LineEdit {
-                text <=> PostActions.query;
-                placeholder-text: PostActions.link-mode ? @tr("Paste a Mattermost message link") : @tr("Search messages");
-                accessible-label: PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
+            field := Rectangle {
+                height: 34px;
+                min-width: 100px;
                 horizontal-stretch: 1;
-                accepted(text) => { PostActions.submit-search(text); }
-                edited(text) => { PostActions.search-edited(text); }
+                border-radius: Paper.pixel-radius;
+                border-width: input.has-focus ? 2px : 1px;
+                border-color: input.has-focus ? Paper.focus : Paper.field-line;
+                background: Paper.surface;
+                forward-focus: input;
+                property <string> hint: PostActions.link-mode ? @tr("Paste a Mattermost message link") : @tr("Search messages");
+                property <bool> can-clear: PostActions.query != "" && input.preedit-text == "";
+                if PostActions.query == "" && input.preedit-text == "" : Text {
+                    text: field.hint;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    color: Paper.muted;
+                    font-size: 14px;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    x: 10px;
+                    width: parent.width - (field.can-clear ? 46px : 20px);
+                    height: parent.height;
+                    single-line: true;
+                    vertical-alignment: center;
+                    font-size: 14px;
+                    text <=> PostActions.query;
+                    color: Paper.ink;
+                    selection-background-color: Paper.forest-raised;
+                    selection-foreground-color: Paper.light;
+                    accessible-label: PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
+                    accessible-placeholder-text: field.hint;
+                    key-pressed(event) => {
+                        if self.preedit-text != "" && (event.text == Key.Return || event.text == Key.Escape) {
+                            return accept;
+                        }
+                        reject
+                    }
+                    accepted => { if self.preedit-text == "" { PostActions.submit-search(self.text); } }
+                    edited => { PostActions.search-edited(self.text); }
+                }
+                if field.can-clear : ActionButton {
+                    x: parent.width - 34px;
+                    y: 2px;
+                    height: 30px;
+                    width: 32px;
+                    horizontal-padding: 4px;
+                    quiet: true;
+                    text: "×";
+                    a11y-label: @tr("Clear search field");
+                    clicked => {
+                        input.focus();
+                        PostActions.query = "";
+                        PostActions.search-edited("");
+                    }
+                }
             }
             Timer {
                 interval: 1ms;
@@ -195,6 +247,7 @@ export component PostActionsPane inherits Rectangle {
             for result in PostActions.rows : entry := Rectangle {
                 height: root.result-height;
                 background: Paper.surface;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Paper.line; }
                 property <bool> requested: root.pending-focus == result.id
                     && PostActions.return-focus-id == result.id;
                 function fulfill-focus() {
@@ -242,9 +295,9 @@ export component PostActionsPane inherits Rectangle {
                                 PostActions.open-result(result.id);
                             }
                         }
-                        if PostActions.pinned-mode : Button {
+                        if PostActions.pinned-mode : ActionButton {
                             text: @tr("Unpin");
-                            accessible-label: @tr("Unpin message by {}", result.author);
+                            a11y-label: @tr("Unpin message by {}", result.author);
                             enabled: !PostActions.mutating;
                             clicked => { PostActions.pin-message(result.id, false); }
                         }
@@ -258,7 +311,7 @@ export component PostActionsPane inherits Rectangle {
                 }
             }
         }
-        if PostActions.pinned-mode : Button {
+        if PostActions.pinned-mode : ActionButton {
             text: @tr("Refresh pinned messages");
             enabled: !PostActions.busy;
             clicked => { PostActions.reload(); }
@@ -295,7 +348,7 @@ export component PostActionsPane inherits Rectangle {
                 }
             }
         }
-        if !root.search-mode && PostActions.has-more : Button {
+        if !root.search-mode && PostActions.has-more : ActionButton {
             text: @tr("Load more");
             enabled: !PostActions.busy && !PostActions.saving;
             clicked => { PostActions.load-more(); }

@@ -191,7 +191,8 @@ export component ChannelDirectoryPane inherits Rectangle {
                     font-family: Paper.display-face;
                     font-size: 25px;
                 }
-                if ChannelDirectory.context-name != "" : Text {
+                if ChannelDirectory.context-name != "" && !(root.mode == "info"
+                    && ChannelDirectory.info.ready && ChannelDirectory.context-name == ChannelDirectory.info.name) : Text {
                     text: ChannelDirectory.context-name;
                     color: Paper.muted;
                     font-size: 13px;
@@ -200,6 +201,7 @@ export component ChannelDirectoryPane inherits Rectangle {
             }
             close-button := ActionButton {
                 text: @tr("Close");
+                horizontal-stretch: 0;
                 a11y-label: @tr("Close channel panel");
                 clicked => { ChannelDirectory.show(""); }
             }

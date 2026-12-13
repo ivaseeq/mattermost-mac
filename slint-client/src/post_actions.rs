@@ -1189,6 +1189,109 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the search field and clear action"]
+    fn clearing_the_search_field_retires_results_and_returns_focus_in_both_modes() {
+        use crate::{AppearanceSettings, PostActions, Postroom};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::{ComponentHandle, Model, platform::WindowEvent};
+        use std::{cell::RefCell, rc::Rc, time::Duration};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_room("current".into());
+        ui.set_draft("keep me".into());
+        let actions = super::wire_actions(
+            &ui,
+            runtime.handle().clone(),
+            || None,
+            |_| panic!("no result should open"),
+            |_, _| {},
+            |_, _| {},
+        );
+        let panel = ui.global::<PostActions>();
+        let submits = Rc::new(RefCell::new(Vec::new()));
+        let log = submits.clone();
+        panel.on_submit_search(move |text| log.borrow_mut().push(text.to_string()));
+        let button = |name: &str| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+        };
+        let frame = || mock_elapsed_time(Duration::from_millis(32));
+        let key = |text: &str| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+            frame();
+        };
+        for (lang, theme, clear, link) in [
+            ("en", "light", "Clear search field", "Open a message link"),
+            (
+                "ru",
+                "dark",
+                "Очистить поле поиска",
+                "Перейти по ссылке на сообщение",
+            ),
+        ] {
+            slint::select_bundled_translation(lang).unwrap();
+            ui.global::<AppearanceSettings>().set_theme(theme.into());
+            panel.set_visible(true);
+            frame();
+            frame();
+            assert!(button(clear).is_none());
+            for ch in ["ш", "а", "г"] {
+                key(ch);
+            }
+            assert_eq!(panel.get_query(), "шаг");
+            actions.state.borrow_mut().query = Some(Query::Search("шаг".into()));
+            actions
+                .state
+                .borrow_mut()
+                .accept(search_fixture_page(&["old"], true), None, 0, 0);
+            actions.render(&ui);
+            frame();
+            assert_eq!(panel.get_rows().row_count(), 1);
+            let request = actions.state.borrow().request;
+            button(clear)
+                .expect("clear action")
+                .invoke_accessible_default_action();
+            frame();
+            assert!(panel.get_query().is_empty());
+            assert!(button(clear).is_none());
+            assert_eq!(panel.get_rows().row_count(), 0);
+            assert!(!actions.state.borrow().accepts_read(request));
+            key("z");
+            key("\n");
+            assert_eq!(submits.take(), ["z"]);
+            button(link).unwrap().invoke_accessible_default_action();
+            frame();
+            assert!(panel.get_link_mode());
+            assert!(panel.get_query().is_empty());
+            key("a");
+            button(clear)
+                .unwrap()
+                .mock_single_click(slint::platform::PointerEventButton::Left);
+            frame();
+            assert!(panel.get_query().is_empty());
+            key("b");
+            key("\n");
+            assert_eq!(submits.take(), ["b"]);
+            assert_eq!(ui.get_draft(), "keep me");
+            panel.invoke_toggle_link_mode();
+            panel.invoke_close();
+            frame();
+        }
+        slint::select_bundled_translation("en").unwrap();
+        ui.hide().unwrap();
+    }
+
+    #[test]
     fn search_tab_wrap_does_not_edit_the_composer() {
         use crate::{PostActions, Postroom};
         use i_slint_backend_testing::{init_no_event_loop, mock_elapsed_time};

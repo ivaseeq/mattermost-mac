@@ -193,6 +193,9 @@ msgstr "Выбрать эмодзи"
 msgid "Clear"
 msgstr "Очистить"
 
+msgid "Clear search field"
+msgstr "Очистить поле поиска"
+
 msgid "Close"
 msgstr "Закрыть"
 
