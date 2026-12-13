@@ -1,6 +1,6 @@
 use crate::{Postroom, RoomRow, controller::Snapshot};
 use i_slint_core::{items::TextInput, window::WindowInner};
-use slint::{ComponentHandle, FilterModel, ModelRc, SharedString};
+use slint::{ComponentHandle, FilterModel, Model, ModelRc, SharedString};
 
 fn filter(rooms: ModelRc<RoomRow>, query: SharedString) -> ModelRc<RoomRow> {
     let query = query.trim().to_lowercase();
@@ -22,6 +22,13 @@ pub(super) fn is_current(view: &Snapshot, intent: u64, id: &str) -> bool {
 pub(super) fn wire(ui: &Postroom) {
     ui.set_quick_switch_captures_shortcut(cfg!(target_os = "macos"));
     ui.on_filter_quick_rooms(filter);
+    ui.on_find_quick_room(|rooms, id| {
+        rooms
+            .iter()
+            .position(|room| room.id == id)
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1)
+    });
     let weak = ui.as_weak();
     ui.on_quick_switch_shortcut_allowed(move || {
         // Slint has no declarative preedit property for another component's focused item.

@@ -6,6 +6,7 @@ import { Paper } from "theme.slint";
 export component QuickSwitch inherits Rectangle {
     in property <[RoomRow]> rooms;
     pure callback filter([RoomRow], string) -> [RoomRow];
+    pure callback find-room([RoomRow], string) -> int;
     callback choose(string);
     callback dismiss();
     private property <[RoomRow]> results: root.filter(root.rooms, query.text);
@@ -24,9 +25,20 @@ export component QuickSwitch inherits Rectangle {
         root.highlighted-id = index < root.results.length ? root.results[index].id : "";
     }
 
+    // A live reorder can move the selected conversation without changing
+    // the number of results. Resolve the visible ID before a keyboard action.
+    function current-row() -> int {
+        if root.highlighted-id == "" { return -1; }
+        if root.highlighted < root.results.length && root.results[root.highlighted].id == root.highlighted-id {
+            return root.highlighted;
+        }
+        return root.find-room(root.results, root.highlighted-id);
+    }
+
     function move-highlight(delta: int) {
         if root.results.length == 0 { return; }
-        root.highlight(clamp(root.highlighted + delta, 0, root.results.length - 1));
+        let current = root.current-row();
+        root.highlight(clamp(current < 0 ? root.highlighted : current + delta, 0, root.results.length - 1));
         matches.ensure-row-visible(root.highlighted, ScrollBehavior.instant);
     }
 
@@ -122,8 +134,7 @@ export component QuickSwitch inherits Rectangle {
                                 return accept;
                             }
                             if event.text == Key.Return {
-                                if !event.repeat && root.highlighted < root.results.length
-                                    && root.results[root.highlighted].id == root.highlighted-id {
+                                if !event.repeat && root.current-row() >= 0 {
                                     root.choose(root.highlighted-id);
                                 }
                                 return accept;

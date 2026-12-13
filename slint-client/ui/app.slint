@@ -164,6 +164,7 @@ export component Postroom inherits Window {
     callback open-web-workspace();
     in property <bool> quick-switch-captures-shortcut;
     pure callback filter-quick-rooms([RoomRow], string) -> [RoomRow];
+    pure callback find-quick-room([RoomRow], string) -> int;
     callback quick-switch-shortcut-allowed() -> bool;
     callback quick-switch-current(string) -> bool;
 
@@ -960,6 +961,7 @@ export component Postroom inherits Window {
                     height: parent.height;
                     rooms: root.rooms;
                     filter(rooms, query) => { root.filter-quick-rooms(rooms, query) }
+                    find-room(rooms, id) => { root.find-quick-room(rooms, id) }
                     dismiss => { root.close-quick-switch(); }
                     choose(id) => {
                         if id != "" && root.quick-switch-current(id) {
