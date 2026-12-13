@@ -963,6 +963,10 @@ fn render(
                     .any(|room| view.denied_rooms.contains_key(&room.id))));
     if pending_navigation && !redact {
         drop(current);
+        let preview = ui.global::<MediaPreview>();
+        if !preview.get_file().is_empty() {
+            preview.invoke_close(false);
+        }
         // A newer navigation does not supersede an access revocation.
         if membership_changed || editing_room_removed {
             #[cfg(target_os = "macos")]
@@ -970,7 +974,6 @@ fn render(
             composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
             drafts_panel::invalidate_access(ui);
-            ui.global::<MediaPreview>().invoke_close(false);
             // Do not refresh against a route that has already been superseded.
             // Retire the visible list and its queued page before returning.
             ADDONS.with(|addons| {

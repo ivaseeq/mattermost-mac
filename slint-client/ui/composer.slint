@@ -362,6 +362,8 @@ export component Composer inherits Rectangle {
         if root.files.length > 0 : FileList {
             files: root.files;
             removable: true;
+            draft-reply: root.reply;
+            preview-enabled: root.enabled && root.delivery.attempt == "" && !root.delivery.busy;
             activate(id) => { root.remove-file(id); }
         }
         if root.formatting : VerticalLayout {

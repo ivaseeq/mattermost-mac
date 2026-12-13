@@ -12,6 +12,7 @@ export struct FileRow {
 export global MediaPreview {
     in-out property <string> file;
     in-out property <string> post;
+    in-out property <string> draft-source;
     in-out property <string> name;
     in-out property <string> state;
     in-out property <image> pixels;
@@ -20,6 +21,7 @@ export global MediaPreview {
     in-out property <int> count;
     in-out property <bool> can-save;
     callback open(string);
+    callback open-draft(string, bool);
     callback close(bool);
     callback step(int);
     callback selected-for-save() -> string;
@@ -124,20 +126,20 @@ export component ImagePreview inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 6px;
-                ActionButton {
+                if MediaPreview.draft-source == "" : ActionButton {
                     text: @tr("Previous");
                     a11y-label: @tr("Previous image");
                     horizontal-padding: 7px;
                     enabled: MediaPreview.position > 1;
                     clicked => { MediaPreview.step(-1); }
                 }
-                Text {
+                if MediaPreview.draft-source == "" : Text {
                     text: @tr("{} of {}", MediaPreview.position, MediaPreview.count);
                     color: Paper.muted;
                     vertical-alignment: center;
                     accessible-live-region: polite;
                 }
-                ActionButton {
+                if MediaPreview.draft-source == "" : ActionButton {
                     text: @tr("Next");
                     a11y-label: @tr("Next image");
                     horizontal-padding: 7px;
@@ -169,7 +171,7 @@ export component ImagePreview inherits Rectangle {
                     enabled: root.ready && root.zoom < 3;
                     clicked => { root.zoom += 0.5; }
                 }
-                ActionButton {
+                if MediaPreview.draft-source == "" : ActionButton {
                     text: @tr("Save file");
                     a11y-label: @tr("Save selected image");
                     horizontal-padding: 7px;
@@ -193,6 +195,9 @@ export component AttachFileButton inherits ActionButton {
 export component FileList inherits VerticalLayout {
     in property <[FileRow]> files;
     in property <bool> removable;
+    in property <bool> draft-reply;
+    in property <bool> preview-enabled: true;
+    private property <string> draft-source: root.draft-reply ? "reply" : "channel";
     callback activate(string);
 
     spacing: 4px;
@@ -217,19 +222,37 @@ export component FileList inherits VerticalLayout {
                 overflow: elide;
             }
         }
-        if !root.removable && file.previewable : ActionButton {
-            property <bool> restoring: MediaPreview.return-focus == file.id;
+        if file.previewable : ActionButton {
+            property <string> focus-key: !root.removable ? file.id
+                : root.draft-source + ":" + file.id;
+            property <bool> restoring: MediaPreview.return-focus == self.focus-key;
             changed restoring => {
                 if self.restoring { self.take-focus(); MediaPreview.return-focus = ""; }
             }
             text: @tr("Preview");
             a11y-label: @tr("Preview image {}", file.name);
-            clicked => { MediaPreview.open(file.id); }
+            horizontal-padding: 8px;
+            horizontal-stretch: 0;
+            max-width: self.min-width;
+            enabled: root.preview-enabled;
+            clicked => {
+                if root.removable { MediaPreview.open-draft(file.id, root.draft-reply); }
+                else { MediaPreview.open(file.id); }
+            }
         }
         ActionButton {
             text: root.removable ? @tr("Remove") : @tr("Save file");
             a11y-label: root.removable ? @tr("Remove attachment {}", file.name) : @tr("Save attachment {}", file.name);
-            clicked => { root.activate(file.id); }
+            horizontal-padding: 8px;
+            horizontal-stretch: 0;
+            max-width: self.min-width;
+            clicked => {
+                if root.removable && MediaPreview.draft-source == root.draft-source
+                    && MediaPreview.file == file.id {
+                    MediaPreview.close(false);
+                }
+                root.activate(file.id);
+            }
         }
     }
 }

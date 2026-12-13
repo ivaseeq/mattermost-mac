@@ -1,4 +1,4 @@
-use super::{previewable, raster};
+use super::{draft_preview, previewable, raster};
 use crate::{
     MediaPreview, Postroom, Ui,
     controller::{ClientSlot, Navigation, PostLine, Snapshot},
@@ -60,13 +60,48 @@ fn adjacent(position: usize, count: usize, step: i32) -> Option<usize> {
 }
 
 #[derive(Clone)]
+enum Origin {
+    Post(String),
+    Draft(bool),
+}
+
+impl Origin {
+    fn focus_key(&self, id: &str) -> String {
+        match self {
+            Self::Post(_) => id.into(),
+            Self::Draft(reply) => format!("{}:{id}", draft_source(*reply)),
+        }
+    }
+}
+
+fn draft_source(reply: bool) -> &'static str {
+    if reply { "reply" } else { "channel" }
+}
+
+fn draft_image<'a>(view: &'a Snapshot, reply: bool, id: &str) -> Option<&'a FileInfo> {
+    let room = view.selection.room.as_ref()?;
+    if view.denied_rooms.contains_key(room) || (reply && view.selection.root.is_none()) {
+        return None;
+    }
+    let (files, delivery) = if reply {
+        (&view.reply_files, &view.thread_delivery)
+    } else {
+        (&view.draft_files, &view.channel_delivery)
+    };
+    if delivery.busy || !delivery.attempt.is_empty() {
+        return None;
+    }
+    draft_preview::image(files, id)
+}
+
+#[derive(Clone)]
 struct Gallery {
     epoch: u64,
     intent: u64,
     membership: u64,
     selection: Selection,
-    post: String,
-    opener: SharedString,
+    origin: Origin,
+    opener: String,
 }
 
 impl Gallery {
@@ -77,17 +112,15 @@ impl Gallery {
             && self.intent == intent
             && self.membership == view.membership_revision
             && self.selection == view.selection
-            && self
-                .selection
-                .room
-                .as_deref()
-                .is_some_and(|id| view.rooms.iter().any(|room| room.id == id))
+            && self.selection.room.as_deref().is_some_and(|id| {
+                !view.denied_rooms.contains_key(id) && view.rooms.iter().any(|room| room.id == id)
+            })
     }
 }
 
 type Pixels = (u32, u32, Vec<u8>);
 
-enum Load {
+pub(super) enum Load {
     AccessLost,
     Missing,
     Available(Option<Pixels>),
@@ -148,6 +181,8 @@ pub(crate) fn wire_preview(
     let work = preview.clone();
     global.on_open(move |id| work.open(id));
     let work = preview.clone();
+    global.on_open_draft(move |id, reply| work.open_draft(id, reply));
+    let work = preview.clone();
     global.on_close(move |restore| work.close(restore));
     let work = preview.clone();
     global.on_step(move |step| work.step(step));
@@ -158,6 +193,13 @@ pub(crate) fn sync_preview(ui: &Postroom, view: &Snapshot) {
     let preview = ui.global::<MediaPreview>();
     let file = preview.get_file();
     if file.is_empty() {
+        return;
+    }
+    let draft = preview.get_draft_source();
+    if !draft.is_empty() {
+        if draft_image(view, draft == "reply", file.as_str()).is_none() {
+            preview.invoke_close(false);
+        }
         return;
     }
     let post = preview.get_post();
@@ -206,13 +248,13 @@ impl Preview {
             intent: view.intent,
             membership: view.membership_revision,
             selection: view.selection.clone(),
-            post,
-            opener: id.clone(),
+            origin: Origin::Post(post.clone()),
+            opener: id.to_string(),
         };
         let Some((view, client)) = self.current(&gallery) else {
             return;
         };
-        let Some(files) = images(&view, &gallery.post) else {
+        let Some(files) = images(&view, &post) else {
             return;
         };
         let Some(index) = position(&files, id.as_str()) else {
@@ -222,9 +264,37 @@ impl Preview {
         self.load(&ui, gallery, client, id, index, files.len());
     }
 
+    fn open_draft(self: &Rc<Self>, id: SharedString, reply: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !ui.global::<MediaPreview>().get_file().is_empty() {
+            return;
+        }
+        let view = self.view.lock().unwrap().view.clone();
+        let origin = Origin::Draft(reply);
+        let gallery = Gallery {
+            epoch: view.epoch,
+            intent: view.intent,
+            membership: view.membership_revision,
+            selection: view.selection.clone(),
+            opener: origin.focus_key(id.as_str()),
+            origin,
+        };
+        let Some((view, client)) = self.current(&gallery) else {
+            return;
+        };
+        if draft_image(&view, reply, id.as_str()).is_none() {
+            return;
+        }
+        ui.global::<MediaPreview>().set_return_focus("".into());
+        self.load(&ui, gallery, client, id, 0, 1);
+    }
+
     fn step(self: &Rc<Self>, step: i32) {
         let Some(ui) = self.ui.upgrade() else { return };
         let Some(gallery) = self.state.borrow().gallery.clone() else {
+            return;
+        };
+        let Origin::Post(post) = &gallery.origin else {
             return;
         };
         let Some((view, client)) = self.current(&gallery) else {
@@ -232,7 +302,7 @@ impl Preview {
             return;
         };
         let id = ui.global::<MediaPreview>().get_file();
-        let Some(files) = images(&view, &gallery.post) else {
+        let Some(files) = images(&view, post) else {
             self.close(false);
             return;
         };
@@ -261,13 +331,15 @@ impl Preview {
         let Some(gallery) = self.state.borrow().gallery.clone() else {
             return "".into();
         };
+        let Origin::Post(post) = &gallery.origin else {
+            return "".into();
+        };
         let id = preview.get_file();
         if !preview.get_can_save() {
             return "".into();
         }
         let visible = self.current(&gallery).is_some_and(|(view, _)| {
-            images(&view, &gallery.post)
-                .is_some_and(|files| position(&files, id.as_str()).is_some())
+            images(&view, post).is_some_and(|files| position(&files, id.as_str()).is_some())
         });
         if visible {
             id
@@ -287,9 +359,11 @@ impl Preview {
         drop(state);
         if let Some(ui) = self.ui.upgrade() {
             let preview = ui.global::<MediaPreview>();
-            let opener = gallery.map_or_else(|| preview.get_file(), |gallery| gallery.opener);
+            let opener =
+                gallery.map_or_else(|| preview.get_file(), |gallery| gallery.opener.into());
             preview.set_file("".into());
             preview.set_post("".into());
+            preview.set_draft_source("".into());
             preview.set_name("".into());
             preview.set_pixels(slint::Image::default());
             preview.set_state("".into());
@@ -317,7 +391,16 @@ impl Preview {
         preview.set_name("".into());
         preview.set_pixels(slint::Image::default());
         preview.set_state("loading".into());
-        preview.set_post(gallery.post.as_str().into());
+        match &gallery.origin {
+            Origin::Post(post) => {
+                preview.set_draft_source("".into());
+                preview.set_post(post.as_str().into());
+            }
+            Origin::Draft(reply) => {
+                preview.set_draft_source(draft_source(*reply).into());
+                preview.set_post("".into());
+            }
+        }
         preview.set_position(index as i32 + 1);
         preview.set_count(count as i32);
         preview.set_file(id.clone());
@@ -326,13 +409,38 @@ impl Preview {
         if let Some(task) = state.pending.take() {
             task.abort();
         }
-        state.gallery = Some(gallery);
+        state.gallery = Some(gallery.clone());
         let ticket = state.request.replace(id.clone());
         let decoder = self.decoder.clone();
         let file = id.to_string();
+        let view = self.view.clone();
+        let slot = self.slot.clone();
+        let navigation = self.navigation.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         state.pending = Some(self.runtime.spawn(async move {
-            let result = load_pixels(client, &room, &file, decoder).await;
+            let result = match gallery.origin {
+                Origin::Post(_) => load_pixels(client, &room, &file, decoder).await,
+                Origin::Draft(reply) => {
+                    let root = reply.then_some(gallery.selection.root.as_deref()).flatten();
+                    let user = client.me().id.clone();
+                    let server = client.server().to_owned();
+                    let current = || {
+                        let view = view.lock().unwrap().view.clone();
+                        gallery.matches(&view, navigation.load(Ordering::Acquire))
+                            && draft_image(&view, reply, &file).is_some()
+                            && slot
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_some_and(|(client, epoch)| {
+                                    *epoch == gallery.epoch
+                                        && client.me().id == user
+                                        && client.server() == server
+                                })
+                    };
+                    draft_preview::load(client, &room, root, file.clone(), decoder, current).await
+                }
+            };
             let _ = tx.send(result);
         }));
         let work = self.clone();
@@ -359,11 +467,15 @@ impl Preview {
             self.close(false);
             return;
         };
-        let Some(files) = images(&view, &gallery.post) else {
-            self.close(false);
-            return;
+        let info = match &gallery.origin {
+            Origin::Post(post) => posts(&view).find(|row| &row.id == post).and_then(|row| {
+                row.files
+                    .iter()
+                    .find(|file| file.id == id.as_str() && previewable(file))
+            }),
+            Origin::Draft(reply) => draft_image(&view, *reply, id.as_str()),
         };
-        let Some(index) = position(&files, id.as_str()) else {
+        let Some(info) = info else {
             self.close(false);
             return;
         };
@@ -371,8 +483,8 @@ impl Preview {
             Load::AccessLost => self.close(false),
             Load::Missing => preview.set_state("error".into()),
             Load::Available(decoded) => {
-                preview.set_name(files[index].name.as_str().into());
-                preview.set_can_save(true);
+                preview.set_name(info.name.as_str().into());
+                preview.set_can_save(matches!(gallery.origin, Origin::Post(_)));
                 if let Some((width, height, bytes)) = decoded {
                     let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                         &bytes, width, height,
@@ -523,8 +635,8 @@ mod tests {
             intent: 7,
             membership: 11,
             selection: view.selection.clone(),
-            post: "post".into(),
-            opener: first,
+            origin: Origin::Post("post".into()),
+            opener: first.to_string(),
         };
         assert!(gallery.matches(&view, 7));
         assert!(!gallery.matches(&view, 8)); // A newer navigation is pending.
@@ -541,9 +653,47 @@ mod tests {
         revoked.rooms.clear();
         assert!(!gallery.matches(&revoked, 7));
         view.posts[0].files.clear();
+        assert_eq!(position(&images(&view, "post").unwrap(), "first"), None);
+    }
+
+    #[test]
+    fn a_draft_preview_uses_only_its_editor_and_its_own_focus_key() {
+        let mut view = Snapshot {
+            draft_files: vec![file("same", "image/png"), file("neighbour", "image/jpeg")],
+            reply_files: vec![file("same", "image/jpeg"), file("reply", "image/png")],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("room".into()));
+        view.selection.thread(Some("thread".into()));
         assert_eq!(
-            position(&images(&view, &gallery.post).unwrap(), "first"),
-            None
+            draft_image(&view, false, "same")
+                .unwrap()
+                .mime_type
+                .as_deref(),
+            Some("image/png")
         );
+        assert_eq!(
+            draft_image(&view, true, "same")
+                .unwrap()
+                .mime_type
+                .as_deref(),
+            Some("image/jpeg")
+        );
+        assert!(draft_image(&view, true, "neighbour").is_none());
+        assert!(draft_image(&view, false, "reply").is_none());
+        assert_ne!(
+            Origin::Draft(false).focus_key("same"),
+            Origin::Draft(true).focus_key("same")
+        );
+        assert_ne!(
+            Origin::Draft(true).focus_key("same"),
+            Origin::Post("post".into()).focus_key("same")
+        );
+        view.draft_files.remove(0);
+        assert!(draft_image(&view, false, "same").is_none());
+        assert!(draft_image(&view, false, "neighbour").is_some());
+        assert!(draft_image(&view, true, "same").is_some());
+        view.thread_delivery.busy = true;
+        assert!(draft_image(&view, true, "same").is_none());
     }
 }

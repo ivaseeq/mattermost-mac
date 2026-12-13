@@ -1,3 +1,4 @@
+mod draft_preview;
 mod gallery;
 mod paste;
 #[cfg(test)]
@@ -411,6 +412,99 @@ mod tests {
             4,
             "Escape must restore the AX-activated attachment"
         );
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 to identify rendered gallery controls"]
+    fn compact_reply_preview_restores_focus_and_drops_the_removed_image() {
+        use crate::controller::Snapshot;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::{cell::Cell, time::Duration};
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 760));
+        ui.set_signed_in(true);
+        ui.set_selected_room("fixture".into());
+        ui.set_thread_root("root".into());
+        let selected = FileInfo {
+            id: "selected".into(),
+            name: "a very long image name ".repeat(8) + ".png",
+            size: None,
+            mime_type: Some("image/png".into()),
+        };
+        let neighbour = FileInfo {
+            id: "neighbour".into(),
+            name: "neighbour.jpg".into(),
+            size: None,
+            mime_type: Some("image/jpeg".into()),
+        };
+        ui.set_reply_files(rows(&[selected.clone(), neighbour.clone()]));
+        ui.show().unwrap();
+
+        let opens = Rc::new(Cell::new(0));
+        let opened = opens.clone();
+        let weak = ui.as_weak();
+        let preview = ui.global::<MediaPreview>();
+        preview.on_open_draft(move |id, reply| {
+            assert!(reply);
+            assert_eq!(id, "selected");
+            opened.set(opened.get() + 1);
+            let ui = weak.unwrap();
+            let preview = ui.global::<MediaPreview>();
+            preview.set_draft_source("reply".into());
+            preview.set_pixels(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+                3, 2,
+            )));
+            preview.set_state("ready".into());
+            preview.set_file(id);
+        });
+        let weak = ui.as_weak();
+        preview.on_close(move |restore| {
+            let ui = weak.unwrap();
+            let preview = ui.global::<MediaPreview>();
+            preview.set_file("".into());
+            preview.set_pixels(slint::Image::default());
+            if restore {
+                preview.set_return_focus("reply:selected".into());
+            }
+        });
+        let button = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let press = |key: &str| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        mock_elapsed_time(Duration::from_millis(32));
+        let remove = button(&format!("Remove attachment {}", selected.name));
+        assert!(remove.absolute_position().x + remove.size().width <= 640.0);
+        button(&format!("Preview image {}", selected.name))
+            .mock_single_click(PointerEventButton::Left);
+        assert_eq!(preview.get_pixels().size().width, 3);
+        press("\u{1b}");
+        press("\n");
+        assert_eq!(opens.get(), 2);
+
+        let mut view = Snapshot {
+            reply_files: vec![neighbour.clone()],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("fixture".into()));
+        view.selection.thread(Some("root".into()));
+        sync_preview(&ui, &view);
+        ui.set_reply_files(rows(&[neighbour]));
+        mock_elapsed_time(Duration::from_millis(32));
+        assert_eq!(preview.get_pixels().size().width, 0);
+        assert!(preview.get_file().is_empty());
+        button("Remove attachment neighbour.jpg");
     }
 
     #[test]
