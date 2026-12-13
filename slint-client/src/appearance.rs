@@ -1,0 +1,257 @@
+use crate::{AppearanceSettings, Postroom};
+use local_state::{AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme};
+use slint::ComponentHandle;
+use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
+
+fn selection(
+    mut settings: AppearancePreferences,
+    group: &str,
+    key: &str,
+) -> Option<AppearancePreferences> {
+    match (group, key) {
+        ("theme", "system") => settings.theme = Theme::System,
+        ("theme", "light") => settings.theme = Theme::Light,
+        ("theme", "dark") => settings.theme = Theme::Dark,
+        ("density", "comfortable") => settings.density = Density::Comfortable,
+        ("density", "compact") => settings.density = Density::Compact,
+        ("message-size", "small") => settings.message_size = MessageSize::Small,
+        ("message-size", "default") => settings.message_size = MessageSize::Default,
+        ("message-size", "large") => settings.message_size = MessageSize::Large,
+        ("language", "system") => settings.language = Language::System,
+        ("language", "english") => settings.language = Language::English,
+        ("language", "russian") => settings.language = Language::Russian,
+        _ => return None,
+    }
+    Some(settings)
+}
+
+const GROUPS: [&str; 4] = ["theme", "density", "message-size", "language"];
+
+fn read(ui: &Postroom) -> AppearancePreferences {
+    let settings = ui.global::<AppearanceSettings>();
+    let mut current = AppearancePreferences::default();
+    let keys = [
+        settings.get_theme(),
+        settings.get_density(),
+        settings.get_message_size(),
+        settings.get_language(),
+    ];
+    for (group, key) in GROUPS.into_iter().zip(keys) {
+        current = selection(current, group, key.as_str()).unwrap_or(current);
+    }
+    current
+}
+
+fn language_code(language: Language, locale: Option<&str>) -> &'static str {
+    if language == Language::Russian
+        || (language == Language::System
+            && locale
+                .and_then(|value| value.split(['-', '_', '.', '@']).next())
+                .is_some_and(|code| code.eq_ignore_ascii_case("ru")))
+    {
+        "ru"
+    } else {
+        "en"
+    }
+}
+
+fn apply(ui: &Postroom, preferences: AppearancePreferences) {
+    let settings = ui.global::<AppearanceSettings>();
+    settings.set_theme(
+        match preferences.theme {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+        .into(),
+    );
+    settings.set_density(
+        match preferences.density {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        }
+        .into(),
+    );
+    settings.set_message_size(
+        match preferences.message_size {
+            MessageSize::Small => "small",
+            MessageSize::Default => "default",
+            MessageSize::Large => "large",
+        }
+        .into(),
+    );
+    settings.set_language(
+        match preferences.language {
+            Language::System => "system",
+            Language::English => "english",
+            Language::Russian => "russian",
+        }
+        .into(),
+    );
+
+    // Slint's empty language picks the bundle default, not the OS language.
+    let locale = (preferences.language == Language::System)
+        .then(sys_locale::get_locale)
+        .flatten();
+    let code = language_code(preferences.language, locale.as_deref());
+    let unavailable = slint::select_bundled_translation(code).is_err() && code == "ru";
+    if unavailable {
+        let _ = slint::select_bundled_translation("en");
+    }
+    settings.set_language_unavailable(unavailable);
+}
+
+fn bind_choices(ui: &Postroom, persist: impl Fn(AppearancePreferences) + 'static) {
+    let weak = ui.as_weak();
+    ui.global::<AppearanceSettings>()
+        .on_select(move |group, key| {
+            let Some(ui) = weak.upgrade() else { return };
+            let settings = ui.global::<AppearanceSettings>();
+            if !settings.get_ready() {
+                return;
+            }
+            let previous = read(&ui);
+            let Some(updated) = selection(previous, group.as_str(), key.as_str()) else {
+                return;
+            };
+            // Also reevaluate System after a locale change and allow retrying a failed write.
+            apply(&ui, updated);
+            if updated != previous || settings.get_load_failed() || settings.get_save_failed() {
+                persist(updated);
+            }
+        });
+}
+
+pub(super) fn wire(ui: &Postroom, runtime: &Handle) -> JoinHandle<()> {
+    // Only the latest complete snapshot is queued. One writer commits it
+    // before starting another write, even when choices change quickly.
+    let (sender, mut receiver) = watch::channel(None::<AppearancePreferences>);
+    bind_choices(ui, move |preferences| {
+        let _ = sender.send(Some(preferences));
+    });
+    let weak = ui.as_weak();
+    runtime.spawn(async move {
+        let (store, loaded) = tokio::task::spawn_blocking(|| {
+            let store = AppearanceStore::profile();
+            let loaded = store.as_ref().and_then(|store| store.load().ok());
+            (store, loaded)
+        })
+        .await
+        .unwrap_or((None, None));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            apply(&ui, loaded.unwrap_or_default());
+            let settings = ui.global::<AppearanceSettings>();
+            settings.set_load_failed(loaded.is_none());
+            settings.set_ready(true);
+        });
+
+        while receiver.changed().await.is_ok() {
+            let Some(preferences) = *receiver.borrow_and_update() else {
+                continue;
+            };
+            let store = store.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                store.is_some_and(|store| store.save(preferences).is_ok())
+            })
+            .await
+            .unwrap_or(false);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let settings = ui.global::<AppearanceSettings>();
+                settings.set_save_failed(!saved);
+                if saved {
+                    settings.set_load_failed(false);
+                }
+            });
+        }
+    })
+}
+
+pub(super) fn close_writer(ui: &Postroom) {
+    // Drop the sender so shutdown can wait for the last chosen snapshot.
+    ui.global::<AppearanceSettings>().on_select(|_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Paper;
+    use slint::{
+        PhysicalSize,
+        platform::{Key, WindowEvent},
+    };
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    #[test]
+    fn system_language_is_resolved_separately_from_explicit_selection() {
+        assert_eq!(language_code(Language::System, Some("ru_RU.UTF-8")), "ru");
+        assert_eq!(language_code(Language::English, Some("ru-RU")), "en");
+        assert_eq!(language_code(Language::Russian, Some("en-US")), "ru");
+        assert_eq!(language_code(Language::System, Some("de-DE")), "en");
+        assert_eq!(language_code(Language::System, None), "en");
+    }
+
+    #[test]
+    fn appearance_choices_apply_and_escape_preserves_the_session_at_both_widths() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        let settings = ui.global::<AppearanceSettings>();
+        let paper = ui.global::<Paper>();
+        let written = Rc::new(Cell::new(AppearancePreferences::default()));
+        let observed = written.clone();
+        bind_choices(&ui, move |value| observed.set(value));
+        settings.set_ready(true);
+        ui.set_server_address("https://fixture.example.org".into());
+
+        for (width, height) in [(640, 500), (1180, 790)] {
+            ui.window().set_size(PhysicalSize::new(width, height));
+            ui.set_signed_in(width > 640);
+            ui.set_selected_room("fixture-room".into());
+            ui.set_thread_root("fixture-thread".into());
+            ui.set_draft("channel draft".into());
+            ui.set_reply_draft("thread draft".into());
+            // Changing sessions dismisses open panels. Let that transition finish
+            // before initiating the next user action.
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+            ui.invoke_open_appearance();
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+            assert!(
+                ui.get_appearance_open(),
+                "appearance did not open at {width}"
+            );
+
+            settings.invoke_select("theme".into(), "dark".into());
+            settings.invoke_select("density".into(), "compact".into());
+            settings.invoke_select("message-size".into(), "large".into());
+            settings.invoke_select("language".into(), "russian".into());
+            assert!(paper.get_dark());
+            assert!(paper.get_compact_timeline());
+            assert_eq!(paper.get_message_font_size(), 18.0);
+            assert_eq!(written.get().language, Language::Russian);
+            assert!(!settings.get_language_unavailable());
+
+            settings.invoke_select("theme".into(), "light".into());
+            assert!(!paper.get_dark());
+            settings.invoke_select("theme".into(), "system".into());
+            settings.invoke_select("density".into(), "comfortable".into());
+            settings.invoke_select("message-size".into(), "default".into());
+            settings.invoke_select("language".into(), "system".into());
+            assert_eq!(written.get(), AppearancePreferences::default());
+            assert_eq!(paper.get_message_font_size(), 15.0);
+
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Escape.into(),
+            });
+            assert!(!ui.get_appearance_open());
+            assert_eq!(ui.get_server_address(), "https://fixture.example.org");
+            assert_eq!(ui.get_selected_room(), "fixture-room");
+            assert_eq!(ui.get_thread_root(), "fixture-thread");
+            assert_eq!(ui.get_draft(), "channel draft");
+            assert_eq!(ui.get_reply_draft(), "thread draft");
+        }
+        ui.hide().unwrap();
+    }
+}

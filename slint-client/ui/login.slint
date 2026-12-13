@@ -18,6 +18,7 @@ export component SignInScreen inherits Rectangle {
     callback verify-code(string);
     callback cancel-verification();
     callback open-browser(string);
+    callback open-appearance();
     private property <string> verification;
     changed server-address => { root.browser-error = ""; }
     changed visible => {
@@ -30,6 +31,7 @@ export component SignInScreen inherits Rectangle {
         if root.mfa-required { code.take-focus(); }
         else { server.take-focus(); }
     }
+    public function take-appearance-focus() { appearance-button.take-focus(); }
     public function clear-secret() {
         secret.value = "";
         root.verification = "";
@@ -135,20 +137,26 @@ export component SignInScreen inherits Rectangle {
                     height: self.preferred-height;
                     spacing: root.short-window ? 10px : 14px;
 
-                    if !root.wide : HorizontalLayout {
-                        alignment: start;
+                    HorizontalLayout {
+                        height: root.wide ? 34px : 40px;
                         spacing: 10px;
-                        Image {
+                        if !root.wide : Image {
                             source: @image-url("assets/pixel-envelope.png");
                             width: 40px;
                             height: 40px;
                             image-rendering: pixelated;
                             accessible-role: none;
                         }
-                        PostalWordmark {
+                        if !root.wide : PostalWordmark {
                             ink: Paper.ink;
                             width: 98px;
                             height: 40px;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        appearance-button := ActionButton {
+                            text: @tr("Appearance…");
+                            enabled: !root.busy;
+                            clicked => { root.open-appearance(); }
                         }
                     }
 

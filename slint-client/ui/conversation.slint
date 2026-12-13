@@ -1,6 +1,6 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
-import { Paper } from "theme.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
 import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
 import { RichBody } from "rich_body.slint";
@@ -291,7 +291,8 @@ export component MessageItem inherits Rectangle {
         }
     }
 
-    height: max(58px, post-content.preferred-height + 15px);
+    height: max(Paper.compact-timeline ? 45px : 58px,
+        post-content.preferred-height + (Paper.compact-timeline ? 10px : 15px));
 
     content := Rectangle {
         width: min(parent.width - 24px, 718px);
@@ -324,7 +325,7 @@ export component MessageItem inherits Rectangle {
             x: 42px;
             width: parent.width - 42px;
             height: self.preferred-height;
-            spacing: 5px;
+            spacing: Paper.compact-timeline ? 3px : 5px;
 
             HorizontalLayout {
                 height: 26px;
@@ -431,6 +432,8 @@ export component MessageList inherits Rectangle {
     private property <float> measured-anchor-y;
     private property <int> correction-round;
     private property <int> message-count: root.messages.length;
+    private property <string> appearance-layout: AppearanceSettings.density + "/"
+        + AppearanceSettings.message-size + "/" + AppearanceSettings.language;
     private property <string> latest-post-id: root.message-count > 0
         ? root.messages[root.message-count - 1].id : "";
     private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
@@ -458,6 +461,10 @@ export component MessageList inherits Rectangle {
     changed latest-post-id => { if root.follow-latest { root.schedule-restore(); } }
     changed messages => { root.schedule-restore(); }
     changed viewport-end => { if root.follow-latest { root.schedule-restore(); } }
+    changed appearance-layout => {
+        root.cancel-measurements();
+        root.schedule-restore();
+    }
 
     function schedule-restore() {
         if root.message-count > 0 && !capture-timer.running && !root.capturing && !root.correcting {

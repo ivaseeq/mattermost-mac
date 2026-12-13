@@ -4,11 +4,13 @@
 //! the UI thread. The server argument must be the authenticated client's
 //! canonical server URL, including any installation path.
 
+mod appearance;
 mod draft_index;
 mod drafts;
 mod outbox;
 mod session;
 
+pub use appearance::{AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme};
 pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry};
 pub use drafts::LocalState;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};

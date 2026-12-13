@@ -1,3 +1,4 @@
+mod appearance;
 mod channel_directory;
 mod composer;
 mod controller;
@@ -202,6 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let ui = Postroom::new()?;
+    let appearance_writer = appearance::wire(&ui, runtime.handle());
     rich_body::wire(&ui);
     ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
     ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
@@ -362,10 +364,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let _ = commands.send(Command::Resume);
     let result = ui.run();
+    appearance::close_writer(&ui);
     reader.stop();
     alerts.shutdown();
     let _ = commands.send(Command::Shutdown);
     runtime.block_on(worker)?;
+    runtime.block_on(appearance_writer)?;
     ADDONS.with(|addons| addons.take());
     result?;
     Ok(())

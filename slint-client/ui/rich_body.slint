@@ -12,17 +12,17 @@ export struct BodyBlock {
 
 export component RichBody inherits VerticalLayout {
     in property <[BodyBlock]> blocks;
-    spacing: 6px;
+    spacing: Paper.compact-timeline ? 4px : 6px;
 
     for block in root.blocks : Rectangle {
         border-radius: 5px;
         background: block.code ? Paper.soft : transparent;
 
         VerticalLayout {
-            padding: block.code ? 8px : 0px;
+            padding: block.code ? (Paper.compact-timeline ? 5px : 8px) : 0px;
             StyledText {
                 text: block.text;
-                default-font-size: block.code ? 14px : 15px;
+                default-font-size: Paper.message-font-size - (block.code ? 1px : 0px);
                 default-font-family: block.code ? "Menlo" : "";
                 default-color: Paper.ink;
                 link-color: Paper.link;

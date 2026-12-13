@@ -1,6 +1,7 @@
 import { NotificationSettings } from "notification_settings.slint";
 import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults } from "composer.slint";
-import { Paper } from "theme.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
+import { AppearancePane } from "appearance.slint";
 import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
@@ -18,6 +19,7 @@ import { BodyBlock, PostLinks } from "rich_body.slint";
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDirectory, DirectoryRow }
 export { Drafts, DraftRow }
+export { AppearanceSettings, Paper }
 
 component SendRecovery inherits VerticalLayout {
     in property <DeliveryState> delivery;
@@ -187,21 +189,24 @@ export component Postroom inherits Window {
     }
     private property <string> thread-opener;
     private property <string> action-focus;
+    out property <bool> appearance-open: appearance-overlay.is-open;
     out property <bool> channel-readable: root.signed-in && ChannelDirectory.page == ""
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
-        && !(root.compact && root.sidebar-open)
+        && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
     out property <bool> notification-thread-readable: root.signed-in && root.thread-root != ""
         && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
-        && !(root.compact && root.sidebar-open)
+        && !root.appearance-open && !(root.compact && root.sidebar-open)
         && thread-list.at-latest;
     out property <float> channel-reading-offset: timeline.reading-offset;
     out property <float> thread-reading-offset: thread-list.reading-offset;
 
     changed signed-in => {
+        root.appearance-requested = false;
+        if root.appearance-open { appearance-overlay.close(); }
         root.file-chooser-feedback = "";
         if !root.signed-in && MediaPreview.file != "" { MediaPreview.close(false); }
         if root.signed-in {
@@ -260,9 +265,28 @@ export component Postroom inherits Window {
         if quick-switch-overlay.is-open { quick-switch-overlay.close(); }
     }
 
+    private property <bool> appearance-requested;
+    changed appearance-requested => {
+        if root.appearance-requested {
+            root.appearance-requested = false;
+            workspace-menu-button.take-focus();
+            root.open-appearance();
+        }
+    }
+
+    public function open-appearance() {
+        if !root.appearance-open { appearance-overlay.show(); }
+    }
+
+    function close-appearance() {
+        appearance-overlay.close();
+        if root.signed-in { workspace-menu-button.take-focus(); }
+        else { sign-in.take-appearance-focus(); }
+    }
+
     function open-quick-switch() -> bool {
         if !root.signed-in || root.busy || root.selected-team == "" || quick-switch-overlay.is-open
-            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || MediaPreview.file != ""
+            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || MediaPreview.file != "" || root.appearance-open
             || !root.quick-switch-current("") {
             return false;
         }
@@ -309,6 +333,10 @@ export component Postroom inherits Window {
             reject
         }
         key-pressed(event) => {
+            if root.appearance-open && event.text == Key.Escape {
+                if !event.repeat { root.close-appearance(); }
+                return accept;
+            }
             if !root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
             if !root.signed-in && root.mfa-required && !root.busy && event.text == Key.Escape {
                 sign-in.start-over();
@@ -339,6 +367,41 @@ export component Postroom inherits Window {
             verify-code(code) => { root.verify-code(code); }
             cancel-verification => { root.cancel-verification(); }
             open-browser(server) => { root.open-browser-sign-in(server); }
+            open-appearance => { root.open-appearance(); }
+        }
+
+        appearance-overlay := PopupWindow {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            close-policy: no-auto-close;
+            forward-focus: appearance-pane;
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: Paper.scrim;
+                FocusScope {
+                    width: parent.width;
+                    height: parent.height;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            if !event.repeat { root.close-appearance(); }
+                            return accept;
+                        }
+                        reject
+                    }
+                    TouchArea { clicked => { root.close-appearance(); } }
+                    appearance-pane := AppearancePane {
+                        width: min(444px, parent.width - 28px);
+                        height: min(self.content-height, parent.height - 28px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        dismiss => { root.close-appearance(); }
+                    }
+                }
+            }
         }
 
         workspace := Rectangle {
@@ -563,7 +626,7 @@ export component Postroom inherits Window {
                                         : (root.account-label == "" ? 94px : 122px)
                                         + (root.supports-notifications ? 41px : 0px)
                                         + (root.condensed-toolbar ? 41px : 0px)
-                                        + (root.selected-room == "" ? 0px : 41px) + 123px;
+                                        + (root.selected-room == "" ? 0px : 41px) + 164px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -646,6 +709,13 @@ export component Postroom inherits Window {
                                                 if root.supports-notifications : ActionButton {
                                                     text: "Notifications…";
                                                     clicked => { workspace-actions.showing-notifications = true; }
+                                                }
+                                                ActionButton {
+                                                    text: @tr("Appearance…");
+                                                    clicked => {
+                                                        root.appearance-requested = true;
+                                                        workspace-menu.close();
+                                                    }
                                                 }
                                                 ActionButton {
                                                     text: "Sign out";
@@ -834,7 +904,7 @@ export component Postroom inherits Window {
                                     root-preview-body := Text {
                                         text: root.parent-post.body;
                                         color: Paper.muted;
-                                        font-size: 13px;
+                                        font-size: Paper.message-font-size - 2px;
                                         wrap: word-wrap;
                                         overflow: elide;
                                         height: min(self.preferred-height, 64px);

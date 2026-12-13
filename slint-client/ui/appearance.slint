@@ -1,0 +1,121 @@
+import { ActionButton } from "controls.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
+
+struct AppearanceChoice {
+    key: string,
+    label: string,
+}
+
+component AppearanceChoices inherits VerticalLayout {
+    in property <string> label;
+    in property <string> selected-key;
+    in property <[AppearanceChoice]> choices;
+    callback choose(string);
+
+    spacing: 5px;
+    Text {
+        text: root.label;
+        color: Paper.ink;
+        font-size: 13px;
+        font-weight: 650;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        for choice in root.choices : ActionButton {
+            text: choice.label;
+            a11y-label: root.label + ": " + choice.label;
+            selected: choice.key == root.selected-key;
+            checkable: true;
+            enabled: AppearanceSettings.ready;
+            horizontal-stretch: 1;
+            clicked => { root.choose(choice.key); }
+        }
+    }
+}
+
+export component AppearancePane inherits Rectangle {
+    callback dismiss();
+    out property <length> content-height: settings-layout.preferred-height;
+
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: Paper.pixel-radius;
+    accessible-role: groupbox;
+    accessible-label: @tr("Appearance");
+    forward-focus: done;
+
+    // The scrim dismisses the pane. Empty space inside it does not.
+    TouchArea {}
+    settings-layout := VerticalLayout {
+        height: self.preferred-height;
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Appearance");
+                font-size: 22px;
+                font-weight: 650;
+                color: Paper.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            done := ActionButton {
+                text: @tr("Done");
+                a11y-label: @tr("Close Appearance");
+                init => { self.take-focus(); }
+                clicked => { root.dismiss(); }
+            }
+        }
+        AppearanceChoices {
+            label: @tr("Theme");
+            selected-key: AppearanceSettings.theme;
+            choices: [
+                { key: "system", label: @tr("System") },
+                { key: "light", label: @tr("Light") },
+                { key: "dark", label: @tr("Dark") },
+            ];
+            choose(key) => { AppearanceSettings.select("theme", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Timeline spacing");
+            selected-key: AppearanceSettings.density;
+            choices: [
+                { key: "comfortable", label: @tr("Comfortable") },
+                { key: "compact", label: @tr("Compact") },
+            ];
+            choose(key) => { AppearanceSettings.select("density", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Message text size");
+            selected-key: AppearanceSettings.message-size;
+            choices: [
+                { key: "small", label: @tr("Small") },
+                { key: "default", label: @tr("Default") },
+                { key: "large", label: @tr("Large") },
+            ];
+            choose(key) => { AppearanceSettings.select("message-size", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Language");
+            selected-key: AppearanceSettings.language;
+            choices: [
+                { key: "system", label: @tr("System") },
+                { key: "english", label: @tr("English") },
+                { key: "russian", label: "Русский" },
+            ];
+            choose(key) => { AppearanceSettings.select("language", key); }
+        }
+        if AppearanceSettings.language-unavailable || AppearanceSettings.load-failed || AppearanceSettings.save-failed : Text {
+            text: AppearanceSettings.language-unavailable ? @tr("This language is unavailable in this build.")
+                : AppearanceSettings.load-failed ? @tr("Could not load saved appearance settings.")
+                : @tr("Could not save appearance settings.");
+            color: Paper.ember;
+            font-size: 13px;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+    }
+}
