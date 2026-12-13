@@ -115,6 +115,15 @@ msgstr "При едином входе сессия остаётся в брау
 msgid "Cancel"
 msgstr "Отмена"
 
+msgid "Cancel channel upload"
+msgstr "Отменить загрузку файлов в канал"
+
+msgid "Cancel reply upload"
+msgstr "Отменить загрузку файлов к ответу"
+
+msgid "Cancel upload"
+msgstr "Отменить загрузку"
+
 msgid "Can’t send until this account’s draft storage is available."
 msgstr "Отправка приостановлена до восстановления доступа к черновикам."
 
@@ -1414,6 +1423,9 @@ msgstr "Обновляем избранное…"
 msgid "Updating reaction…"
 msgstr "Меняем реакцию…"
 
+msgid "Upload stopped"
+msgstr "Загрузка остановлена"
+
 msgid "Upload stopped because an attachment couldn’t be saved in the draft."
 msgstr "Загрузка остановлена. Не удалось сохранить вложение в черновике."
 
@@ -1434,6 +1446,9 @@ msgstr "Загрузка остановлена. Тред удалён."
 
 msgid "Upload stopped while conversation access was being rechecked. Choose the remaining files again."
 msgstr "Загрузка остановлена для проверки доступа к чату. Выберите оставшиеся файлы ещё раз."
+
+msgid "Uploading {} of {}: {}"
+msgstr "Загрузка {} из {} · {}"
 
 msgid "Use HTTPS for remote Mattermost servers."
 msgstr "Для удалённого сервера Mattermost нужен HTTPS."

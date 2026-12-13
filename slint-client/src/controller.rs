@@ -2,8 +2,8 @@ pub(crate) mod channel_directory;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
 mod uploads;
-pub(crate) use uploads::AttachmentScope;
 use uploads::Uploads;
+pub(crate) use uploads::{AttachmentScope, UploadStatus};
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter, room_membership::removed_room_ids};
@@ -116,6 +116,7 @@ pub(crate) enum Command {
     PostChanged(u64, crate::post_actions::ConfirmedChange),
     ReactionEmojiUsed(u64, String, &'static str),
     PickAttachments(AttachmentScope, crate::media::AttachmentSelection),
+    CancelUpload(AttachmentScope, u64),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
     Discard(u64, Destination, String),
@@ -222,6 +223,9 @@ pub(crate) struct Snapshot {
     pub reply_files: Vec<FileInfo>,
     pub draft_uploading: bool,
     pub reply_uploading: bool,
+    pub draft_upload: Option<UploadStatus>,
+    pub reply_upload: Option<UploadStatus>,
+    pub cancelled_upload: Option<u64>,
     pub channel_delivery: DeliveryState,
     pub thread_delivery: DeliveryState,
     pub recent_emoji: Vec<String>,
@@ -704,6 +708,7 @@ impl Controller {
                 self.request_unread(room, post);
             }
             Command::PickAttachments(scope, selection) => self.queue_attachments(scope, selection),
+            Command::CancelUpload(scope, id) => self.cancel_upload(scope, id),
             Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
                 self.remove_attachment(&key, &id);
             }
@@ -2512,16 +2517,23 @@ impl Controller {
             .as_ref()
             .map(|client| client.me().id.as_str())
             .unwrap_or_default();
+        let channel = selection.destination(false);
+        let thread = selection.destination(true);
+        let destination = |reply: bool| {
+            if reply {
+                thread.as_ref()
+            } else {
+                channel.as_ref()
+            }
+        };
         let draft = |reply| {
-            selection
-                .destination(reply)
-                .and_then(|key| view.drafts.entries.get(&key).cloned())
+            destination(reply)
+                .and_then(|key| view.drafts.entries.get(key).cloned())
                 .unwrap_or_default()
         };
         let delivery = |reply| {
-            selection
-                .destination(reply)
-                .and_then(|key| view.drafts.attempts.get(&key))
+            destination(reply)
+                .and_then(|key| view.drafts.attempts.get(key))
                 .map(|attempt| DeliveryState {
                     attempt: attempt.id.as_str().into(),
                     busy: attempt.checking,
@@ -2529,30 +2541,31 @@ impl Controller {
                 .unwrap_or_default()
         };
         let files = |reply| {
-            selection
-                .destination(reply)
-                .map(|key| self.visible_draft_files(&key))
+            destination(reply)
+                .map(|key| self.visible_draft_files(key))
                 .unwrap_or_default()
         };
         let uploading = |reply| {
-            selection.destination(reply).is_some_and(|key| {
-                self.uploads.contains(&key) || self.attachment_checks.contains(&key)
+            destination(reply).is_some_and(|key| {
+                self.uploads.contains(key) || self.attachment_checks.contains(key)
             })
         };
         let messages: Vec<&str> = [false, true]
             .into_iter()
-            .filter_map(|reply| selection.destination(reply))
-            .filter_map(|key| self.delivery_errors.get(&key).map(String::as_str))
-            .chain([false, true].into_iter().filter_map(|reply| {
-                selection
-                    .destination(reply)
-                    .and_then(|key| self.draft_attachment_error(&key))
-            }))
-            .chain([false, true].into_iter().filter_map(|reply| {
-                selection
-                    .destination(reply)
-                    .and_then(|key| self.uploads.notice(&key))
-            }))
+            .filter_map(destination)
+            .filter_map(|key| self.delivery_errors.get(key).map(String::as_str))
+            .chain(
+                [false, true]
+                    .into_iter()
+                    .filter_map(destination)
+                    .filter_map(|key| self.draft_attachment_error(key)),
+            )
+            .chain(
+                [false, true]
+                    .into_iter()
+                    .filter_map(destination)
+                    .filter_map(|key| self.uploads.notice(key)),
+            )
             .chain([&*self.error, &*self.read_error, &*self.storage_error])
             .filter(|entry| !entry.is_empty())
             .collect();
@@ -2672,6 +2685,9 @@ impl Controller {
             reply_files: files(true),
             draft_uploading: uploading(false),
             reply_uploading: uploading(true),
+            draft_upload: destination(false).and_then(|key| self.uploads.status(key)),
+            reply_upload: destination(true).and_then(|key| self.uploads.status(key)),
+            cancelled_upload: self.uploads.last_cancelled,
             channel_delivery: delivery(false),
             thread_delivery: delivery(true),
         }

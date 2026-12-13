@@ -1,4 +1,6 @@
 mod selection;
+#[cfg(test)]
+mod tests;
 
 use super::*;
 use crate::media::AttachmentSelection;
@@ -45,9 +47,19 @@ struct Batch {
     id: u64,
     team: String,
     key: Destination,
+    total: usize,
+    current: String,
     remaining: VecDeque<UploadItem>,
     job: Option<AbortHandle>,
     problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UploadStatus {
+    pub batch: u64,
+    pub name: String,
+    pub position: usize,
+    pub total: usize,
 }
 
 enum UploadItem {
@@ -82,6 +94,7 @@ impl UploadItem {
 #[derive(Default)]
 pub(super) struct Uploads {
     serial: u64,
+    pub(super) last_cancelled: Option<u64>,
     batch: Option<Batch>,
     notices: VecDeque<(Destination, String)>,
 }
@@ -96,6 +109,17 @@ impl Uploads {
             .iter()
             .find(|(destination, _)| destination == key)
             .map(|(_, message)| message.as_str())
+    }
+
+    pub(super) fn status(&self, key: &Destination) -> Option<UploadStatus> {
+        let batch = self.batch.as_ref().filter(|batch| &batch.key == key)?;
+        batch.job.as_ref()?;
+        Some(UploadStatus {
+            batch: batch.id,
+            name: batch.current.clone(),
+            position: batch.total - batch.remaining.len(),
+            total: batch.total,
+        })
     }
 
     fn set_notice(&mut self, key: Destination, message: String) {
@@ -130,21 +154,37 @@ impl Uploads {
 }
 
 impl Controller {
+    fn attachment_scope_current(&self, scope: &AttachmentScope) -> bool {
+        self.current(scope.epoch)
+            && self
+                .client
+                .as_ref()
+                .is_some_and(|client| client.server() == scope.server)
+            && self.intent == scope.intent
+            && self.workspace.selection == scope.selection
+            && self.membership_revision == scope.membership
+            && self.can_use_draft_attachments(&scope.key)
+    }
+
+    pub(super) fn cancel_upload(&mut self, scope: AttachmentScope, id: u64) {
+        if self.attachment_scope_current(&scope)
+            && self.uploads.batch.as_ref().is_some_and(|batch| {
+                batch.id == id && batch.key == scope.key && batch.team == scope.selection.team
+            })
+        {
+            // A requested stop is an acknowledgement, not a retryable
+            // transfer error. Preserve any earlier per-file failures.
+            self.uploads.stop(None);
+            self.uploads.last_cancelled = Some(id);
+        }
+    }
+
     pub(super) fn queue_attachments(
         &mut self,
         scope: AttachmentScope,
         selection: AttachmentSelection,
     ) {
-        if !self.current(scope.epoch)
-            || !self
-                .client
-                .as_ref()
-                .is_some_and(|client| client.server() == scope.server)
-            || self.intent != scope.intent
-            || self.workspace.selection != scope.selection
-            || self.membership_revision != scope.membership
-            || !self.can_use_draft_attachments(&scope.key)
-        {
+        if !self.attachment_scope_current(&scope) {
             return;
         }
         let key = scope.key;
@@ -201,6 +241,8 @@ impl Controller {
             id: self.uploads.serial,
             team: scope.selection.team,
             key,
+            total: remaining.len(),
+            current: String::new(),
             remaining,
             job: None,
             problems: if duplicates == 0 {
@@ -308,8 +350,9 @@ impl Controller {
             return;
         };
         let (epoch, id, key) = (self.epoch, batch.id, batch.key.clone());
+        let name = item.name();
+        batch.current.clone_from(&name);
         batch.job = Some(self.jobs.spawn(async move {
-            let name = item.name();
             let result = async {
                 if let Some(root) = &key.root {
                     let posts = client.thread(root).await?;

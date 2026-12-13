@@ -438,6 +438,22 @@ fn wire_callbacks(
     visibility: &Visibility,
 ) {
     ui.on_find_post_row(find_post_row);
+    ui.on_cancel_upload({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |batch, reply| {
+            let Ok(batch) = batch.as_str().parse::<u64>() else {
+                return;
+            };
+            let state = state.lock().unwrap();
+            if let Some(scope) = controller::AttachmentScope::capture(
+                &state.view,
+                navigation.load(Ordering::Acquire),
+                reply,
+            ) {
+                let _ = commands.send(Command::CancelUpload(scope, batch));
+            }
+        }
+    });
     ui.on_login({
         let commands = commands.clone();
         move |server, login, secret| {
@@ -1137,6 +1153,30 @@ fn render(
     }
     ui.set_draft_uploading(view.draft_uploading);
     ui.set_reply_uploading(view.reply_uploading);
+    let upload = |status: &Option<controller::UploadStatus>| {
+        status
+            .as_ref()
+            .map(|status| UploadProgress {
+                batch: status.batch.to_string().into(),
+                filename: status.name.as_str().into(),
+                position: status.position as i32,
+                total: status.total as i32,
+            })
+            .unwrap_or_default()
+    };
+    if view.draft_upload != old.draft_upload {
+        ui.set_draft_upload(upload(&view.draft_upload));
+    }
+    if view.reply_upload != old.reply_upload {
+        ui.set_reply_upload(upload(&view.reply_upload));
+    }
+    if view.cancelled_upload != old.cancelled_upload {
+        ui.set_cancelled_upload(
+            view.cancelled_upload
+                .map(|batch| batch.to_string().into())
+                .unwrap_or_default(),
+        );
+    }
     ui.set_channel_delivery(view.channel_delivery.clone());
     ui.set_thread_delivery(view.thread_delivery.clone());
     if view.thread_parent != old.thread_parent {

@@ -1,6 +1,6 @@
 import { Feedback } from "feedback.slint";
 import { NotificationSettings } from "notification_settings.slint";
-import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults } from "composer.slint";
+import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress } from "composer.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 import { AppearancePane } from "appearance.slint";
 import { ActionButton } from "controls.slint";
@@ -17,7 +17,7 @@ import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
-export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults }
+export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
 export { Drafts, DraftRow }
 export { AppearanceSettings, Paper }
@@ -167,6 +167,9 @@ export component Postroom inherits Window {
     in property <[FileRow]> reply-files;
     in property <bool> draft-uploading;
     in property <bool> reply-uploading;
+    in property <UploadProgress> draft-upload;
+    in property <UploadProgress> reply-upload;
+    in property <string> cancelled-upload;
     in property <DeliveryState> channel-delivery;
     in property <DeliveryState> thread-delivery;
 
@@ -201,6 +204,7 @@ export component Postroom inherits Window {
     callback download-file(string);
     callback attach-file(bool);
     callback remove-file(string, bool);
+    callback cancel-upload(string, bool);
     callback discard-send(bool, string);
     callback check-delivery(bool, string);
     callback open-web-workspace();
@@ -1026,11 +1030,14 @@ export component Postroom inherits Window {
                                 check-delivery(id) => { root.check-delivery(false, id); }
                                 files: root.draft-files;
                                 uploading: root.draft-uploading;
+                                upload-progress: root.draft-upload;
+                                cancelled-upload: root.cancelled-upload;
                                 enabled: !root.busy;
                                 submit(text) => { root.send-post(text); }
                                 edited(text) => { root.change-draft(text, false); }
                                 attach => { root.attach-file(false); }
                                 remove-file(id) => { root.remove-file(id, false); }
+                                cancel-upload(id) => { root.cancel-upload(id, false); }
                             }
                         }
 
@@ -1154,12 +1161,15 @@ export component Postroom inherits Window {
                                 check-delivery(id) => { root.check-delivery(true, id); }
                                 files: root.reply-files;
                                 uploading: root.reply-uploading;
+                                upload-progress: root.reply-upload;
+                                cancelled-upload: root.cancelled-upload;
                                 reply: true;
                                 enabled: !root.busy;
                                 submit(text) => { root.send-reply(text); }
                                 edited(text) => { root.change-draft(text, true); }
                                 attach => { root.attach-file(true); }
                                 remove-file(id) => { root.remove-file(id, true); }
+                                cancel-upload(id) => { root.cancel-upload(id, true); }
                             }
                         }
                     }

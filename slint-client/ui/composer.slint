@@ -4,6 +4,13 @@ import { Paper } from "theme.slint";
 import { DeliveryState } from "models.slint";
 import { FileRow, FileList, AttachFileButton } from "media.slint";
 
+export struct UploadProgress {
+    batch: string,
+    filename: string,
+    position: int,
+    total: int,
+}
+
 export struct ComposerToken {
     marker: string,
     query: string,
@@ -81,11 +88,27 @@ export component Composer inherits Rectangle {
         }
     }
     in property <bool> uploading;
+    in property <UploadProgress> upload-progress;
+    in property <string> cancelled-upload;
+    private property <string> cancel-request;
+    private property <bool> stopped-here: root.cancel-request != ""
+        && root.cancel-request == root.cancelled-upload && !root.uploading;
+    changed upload-progress => {
+        if root.upload-progress.batch != "" && root.upload-progress.batch != root.cancel-request {
+            root.cancel-request = "";
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.stopped-here;
+        triggered => { root.cancel-request = ""; }
+    }
     in property <[FileRow]> files;
     callback submit(string);
     callback edited(string);
     callback attach();
     callback remove-file(string);
+    callback cancel-upload(string);
 
     private property <bool> composing: input.preedit-text != "";
     private property <bool> formatting;
@@ -128,6 +151,7 @@ export component Composer inherits Rectangle {
         }
     }
     changed destination => {
+        root.cancel-request = "";
         root.dismissed-key = "";
         root.emoji-picker = false;
     }
@@ -399,7 +423,40 @@ export component Composer inherits Rectangle {
                 }
             }
         }
-        if root.uploading : Text {
+        if root.upload-progress.batch != "" : HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0;
+                text: @tr("Uploading {} of {}: {}", root.upload-progress.position,
+                    root.upload-progress.total, root.upload-progress.filename);
+                color: Paper.muted;
+                font-size: 12px;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-live-region: polite;
+            }
+            ActionButton {
+                text: @tr("Cancel upload");
+                a11y-label: root.reply ? @tr("Cancel reply upload") : @tr("Cancel channel upload");
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                max-width: self.min-width;
+                enabled: root.enabled;
+                clicked => {
+                    root.cancel-request = root.upload-progress.batch;
+                    root.take-focus();
+                    root.cancel-upload(root.cancel-request);
+                }
+            }
+        }
+        if root.stopped-here : Text {
+            text: @tr("Upload stopped");
+            color: Paper.muted;
+            font-size: 12px;
+            accessible-live-region: polite;
+        }
+        if root.uploading && root.upload-progress.batch == "" : Text {
             text: @tr("Preparing attachments…");
             color: Paper.muted;
             font-size: 12px;
