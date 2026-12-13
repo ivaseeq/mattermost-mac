@@ -55,7 +55,14 @@ export component ActionButton inherits Rectangle {
         accessible-enabled: root.enabled && !root.collapsed;
         accessible-checkable: root.checkable;
         accessible-checked: root.checkable && root.selected;
-        accessible-action-default => { if root.enabled && !root.collapsed { root.clicked(); } }
+        accessible-action-default => {
+            if root.enabled && !root.collapsed {
+                // Match pointer activation. PopupWindow restores the control
+                // focused at show time, even if AX activated it from elsewhere.
+                self.focus();
+                root.clicked();
+            }
+        }
         key-pressed(event) => {
             if root.enabled && (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.clicked();

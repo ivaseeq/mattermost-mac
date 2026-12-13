@@ -1600,6 +1600,21 @@ mod tests {
                 .dispatch_event(WindowEvent::KeyReleased { text });
             tick();
         };
+        // Accessibility activation does not require a preceding mouse press.
+        ElementHandle::find_by_accessible_label(&ui, "Message")
+            .find(|element| element.accessible_role() == Some(AccessibleRole::TextInput))
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        tick();
+        assert_eq!(focus_label(), "Message");
+        ElementHandle::find_by_accessible_label(&ui, "Workspace menu")
+            .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap()
+            .invoke_accessible_default_action();
+        tick();
+        assert_eq!(focus_label(), "Drafts");
+        press(Key::Escape);
+        assert_eq!(focus_label(), "Workspace menu");
         open();
         assert_eq!(focus_label(), "Drafts");
         for label in [
