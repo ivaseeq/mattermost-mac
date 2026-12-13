@@ -103,7 +103,13 @@ async fn hold_member(server: &TcpListener) -> TcpStream {
 #[tokio::test]
 async fn history_final_membership_denial_removes_the_visible_thread_and_copy() {
     i_slint_backend_testing::init_no_event_loop();
-    for status in ["503 Unavailable", "404 Not Found", "403 Forbidden"] {
+    for (status, superseded) in [
+        ("503 Unavailable", false),
+        ("404 Not Found", false),
+        ("403 Forbidden", false),
+        ("404 Not Found", true),
+        ("503 Unavailable", true),
+    ] {
         timeout(Duration::from_secs(5), async {
             let (mut ctrl, server) = setup("private", true).await;
             let ui = Postroom::new().unwrap();
@@ -136,8 +142,21 @@ async fn history_final_membership_denial_removes_the_visible_thread_and_copy() {
             let held = hold_member(&server).await;
             assert_eq!(ui.get_thread_root(), "root");
             reply(held, status, json!({})).await;
-            finish(&mut ctrl).await;
+            // The HTTP task completed, but a notification obtained a new intent
+            // before the controller saw the completed history request.
+            let done = ctrl.jobs.join_next().await.unwrap().unwrap();
+            if superseded {
+                ctrl.navigation.store(2, Ordering::Release);
+                ctrl.command(Command::OpenOriginal(ctrl.epoch, 2, "target".into(), false));
+            }
+            ctrl.complete(done);
             show(&ctrl);
+            if superseded {
+                assert_eq!(ctrl.navigation.load(Ordering::Acquire), 2);
+                assert_eq!(ctrl.intent, 0);
+                assert!(ctrl.open_job.is_some());
+                assert!(ctrl.history_result.is_none());
+            }
             if status.starts_with("503") {
                 assert_eq!(ui.get_selected_room(), "private");
                 assert!(copy());
@@ -155,6 +174,103 @@ async fn history_final_membership_denial_removes_the_visible_thread_and_copy() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn history_waits_for_a_team_loss_after_an_early_rooms_error() {
+    for removed in [true, false] {
+        timeout(Duration::from_secs(5), async {
+            let (mut ctrl, server) = setup("private", true).await;
+            visit(&mut ctrl, false, None);
+            let mut teams = None;
+            let mut failed = false;
+            while teams.is_none() || !failed {
+                let (mut conn, _) = server.accept().await.unwrap();
+                let (headers, _) = request_with_headers(&mut conn).await;
+                let path = headers.split_whitespace().nth(1).unwrap();
+                match path {
+                    "/api/v4/users/me/teams" => teams = Some(conn),
+                    "/api/v4/users/me/channels" => {
+                        reply(conn, "403 Forbidden", json!({})).await;
+                        failed = true;
+                    }
+                    _ => reply(conn, "200 OK", directory(path)).await,
+                }
+            }
+            // Give the HTTP driver a chance to see the error first.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            let available = if removed {
+                json!([{"id":"beta","name":"beta","display_name":"Beta"}])
+            } else {
+                directory("/api/v4/users/me/teams")
+            };
+            reply(teams.unwrap(), "200 OK", available).await;
+            finish(&mut ctrl).await;
+            assert_eq!(
+                ctrl.workspace.selection.team,
+                if removed { "beta" } else { "alpha" }
+            );
+            assert_eq!(ctrl.workspace.selection.room.is_none(), removed);
+            assert_eq!(ctrl.workspace.posts.is_empty(), removed);
+            assert_eq!(ctrl.workspace.replies.is_empty(), removed);
+            assert_eq!(ctrl.root_post.is_none(), removed);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn history_posted_during_replay_needs_a_fresh_tail_and_visible_post_before_receipt() {
+    use crate::controller::{READ_DWELL, VisibleRoom};
+    timeout(Duration::from_secs(5), async {
+        let (mut ctrl, server) = setup("neighbor", false).await;
+        visit(&mut ctrl, false, None);
+        let held = hold_member(&server).await;
+        ctrl.live_event(Some(LiveEvent::ChannelChanged("private".into())));
+        reply(held,"200 OK",json!({"channel_id":"private","user_id":"viewer"})).await;
+        finish(&mut ctrl).await;
+        assert_eq!(ctrl.workspace.selection.room.as_deref(),Some("private"));
+        let sample = |c: &Controller, id: &str| {
+            let now = Instant::now();
+            *c.visibility.lock().unwrap() = Some(VisibleRoom {
+                epoch: c.epoch,
+                intent: c.intent,
+                selection: c.workspace.selection.clone(),
+                latest_post: id.into(),
+                since: now - READ_DWELL,
+                sampled: now,
+            });
+            now
+        };
+        let now = sample(&ctrl, "root");
+        ctrl.maybe_mark_read(now);
+        assert!(ctrl.receipt_job.is_none(), "old tail authorized an unbounded read");
+        assert!(ctrl.view_dirty);
+        ctrl.refresh_view();
+        ctrl.maybe_mark_read(sample(&ctrl, "root"));
+        assert!(ctrl.receipt_job.is_none());
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut conn).await;
+        assert!(headers.starts_with("GET /api/v4/channels/private/posts?"));
+        let mut updated = posts();
+        updated["order"] = json!(["new", "root"]);
+        updated["posts"]["new"] = json!({"id":"new","channel_id":"private","user_id":"viewer","create_at":2,"message":"fresh"});
+        reply(conn, "200 OK", updated).await;
+        finish(&mut ctrl).await;
+        assert_eq!(ctrl.workspace.posts.last().unwrap().id, "new");
+        ctrl.maybe_mark_read(Instant::now());
+        assert!(ctrl.receipt_job.is_none());
+        ctrl.maybe_mark_read(sample(&ctrl, "new"));
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (headers, body) = request_with_headers(&mut conn).await;
+        assert!(headers.starts_with("POST /api/v4/channels/members/me/view "));
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["channel_id"],"private");
+        reply(conn,"200 OK",json!({"status":"OK"})).await;
+        finish(&mut ctrl).await;
+    }).await.unwrap();
 }
 
 #[tokio::test]

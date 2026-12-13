@@ -15,6 +15,7 @@ pub(super) struct Completion {
 pub(super) struct Pending {
     room: String,
     changed: bool,
+    tail_changed: bool,
 }
 
 enum Failure {
@@ -46,6 +47,14 @@ struct Reading {
 }
 
 impl Controller {
+    pub(super) fn mark_history_tail_changed(&mut self, room: &str) {
+        if let Some(read) = &mut self.history_read
+            && read.room == room
+        {
+            read.tail_changed = true;
+        }
+    }
+
     pub(super) fn mark_history_changed(&mut self, room: Option<&str>) {
         if let Some(read) = &mut self.history_read
             && room.is_none_or(|id| read.room == id)
@@ -103,6 +112,7 @@ impl Controller {
         self.history_read = Some(Pending {
             room: address.room.clone(),
             changed: false,
+            tail_changed: false,
         });
         self.open_job = Some(self.jobs.spawn(async move {
             let result = read(&client, &address, anchor, &known_teams)
@@ -119,24 +129,36 @@ impl Controller {
     }
 
     pub(super) fn complete_history(&mut self, job: Completion) {
-        if !self.current(job.epoch) || self.navigation.load(Ordering::Acquire) != job.intent {
+        if !self.current(job.epoch) {
             return;
         }
-        self.open_job = None;
-        let changed = self.history_read.take().is_some_and(|read| read.changed);
+        // A notification can supersede the route after HTTP completed. Apply
+        // the session's access loss without settling or cancelling the new route.
+        let current = self.navigation.load(Ordering::Acquire) == job.intent;
+        let read = if current {
+            self.open_job = None;
+            self.history_read.take()
+        } else {
+            None
+        };
         let same_access = job.membership == self.membership_revision;
         match job.result {
-            Err(Failure::Request(error)) if error.is_unauthorized() => self.expired(),
             Err(Failure::RoomDenied) => {
-                self.finish_history_error(job.intent);
-                self.reject_room_membership(
-                    &job.address.room,
-                    &job.address.team,
-                    Some(job.membership),
-                );
+                if current {
+                    self.finish_history_error(job.intent);
+                }
+                if !self.denied.contains_key(&job.address.room) {
+                    self.reject_room_membership(
+                        &job.address.room,
+                        &job.address.team,
+                        Some(job.membership),
+                    );
+                }
             }
             Err(Failure::RemovedTeams(teams)) if same_access => {
-                self.finish_history_error(job.intent);
+                if current {
+                    self.finish_history_error(job.intent);
+                }
                 let selected = teams
                     .iter()
                     .find(|team| team.id == self.workspace.selection.team)
@@ -146,11 +168,23 @@ impl Controller {
                 self.invalidate_directory();
                 self.retire_missing_teams(teams, selected);
             }
-            _ if !same_access || self.denied.contains_key(&job.address.room) || changed => {
+            _ if !current => {}
+            Err(Failure::Request(error)) if error.is_unauthorized() => self.expired(),
+            _ if !same_access
+                || self.denied.contains_key(&job.address.room)
+                || read.as_ref().is_some_and(|read| read.changed) =>
+            {
                 self.finish_history_error(job.intent);
                 self.error = "This conversation changed. Try again.".into();
             }
-            Ok(reading) => self.install_history(job.intent, job.address, *reading),
+            Ok(reading) => {
+                self.install_history(job.intent, job.address, *reading);
+                // An ordinary position remains useful for restoring the viewport.
+                // A channel-view receipt has no cutoff, so first catch up to posts
+                // announced while the destination was still being verified.
+                self.receipt_needs_refresh = read.is_some_and(|read| read.tail_changed);
+                self.view_dirty |= self.receipt_needs_refresh;
+            }
             Err(Failure::Request(error)) if !matches!(error.status(), Some(403 | 404)) => {
                 self.finish_history_error(job.intent);
                 self.error = "Could not load this conversation. Try again.".into();
@@ -220,13 +254,18 @@ async fn read(
         Ok(teams)
     };
     let rooms = async {
-        let rooms = client.rooms(&address.team).await?;
-        if !rooms.iter().any(|room| room.id == address.room) {
-            return Err(Failure::RoomDenied);
+        // A failing room list cannot establish whether the team still exists.
+        // Preserve that error until the independent teams read has settled.
+        match client.rooms(&address.team).await {
+            Ok(rooms) if !rooms.iter().any(|room| room.id == address.room) => {
+                Err(Failure::RoomDenied)
+            }
+            Err(error) if error.is_unauthorized() => Err(Failure::Request(error)),
+            result => Ok(result),
         }
-        Ok(rooms)
     };
     let (teams, rooms) = tokio::try_join!(teams, rooms)?;
+    let rooms = rooms?;
     let timeline = async {
         if let Some(context) = &address.context {
             let (posts, missing) = client

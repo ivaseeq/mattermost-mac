@@ -433,6 +433,7 @@ struct Controller {
     next_directory: Instant,
     next_view: Instant,
     view_dirty: bool,
+    receipt_needs_refresh: bool,
     directory_dirty: bool,
     mark_read: Option<(String, String)>,
     denied: Arc<HashMap<String, String>>,
@@ -499,6 +500,7 @@ impl Default for Controller {
             next_directory: Instant::now(),
             next_view: Instant::now(),
             view_dirty: false,
+            receipt_needs_refresh: false,
             directory_dirty: false,
             mark_read: None,
             denied: Arc::default(),
@@ -831,6 +833,7 @@ impl Controller {
         self.history.reset(None);
         self.directory_dirty = false;
         self.view_dirty = false;
+        self.receipt_needs_refresh = false;
         self.mark_read = None;
         self.denied = Arc::default();
         self.workspace = Workspace::default();
@@ -1235,8 +1238,11 @@ impl Controller {
             }
             Some(LiveEvent::ChannelChanged(ref id)) => {
                 self.directory_dirty = true;
+                self.mark_history_tail_changed(id);
                 if self.workspace.selection.room.as_ref() == Some(id) {
                     self.view_dirty = true;
+                    self.receipt_needs_refresh = true;
+                    *self.visibility.lock().unwrap() = None;
                 }
                 false
             }
@@ -1723,6 +1729,9 @@ impl Controller {
             self.history.requested = posts.len().clamp(HISTORY_PAGE, HISTORY_MAX);
         }
         self.view_ready = Some(selection.clone());
+        // If another event landed during the refresh, wait for its follow-up
+        // before allowing the unbounded channel-view request.
+        self.receipt_needs_refresh &= self.view_dirty;
         self.workspace.posts = posts
             .into_iter()
             .filter(|post| post.channel_id == room)
@@ -1902,6 +1911,7 @@ impl Controller {
             return;
         };
         if self.active_context.is_some()
+            || self.receipt_needs_refresh
             || !navigation_is_current(&self.navigation, self.intent)
             || self.receipt_job.is_some()
             || self.read_order.blocks_auto_read(&room)
