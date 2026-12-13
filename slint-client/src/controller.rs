@@ -116,7 +116,7 @@ pub(crate) enum Command {
     CheckDelivery(u64, Destination, String),
     Notice(u64, String),
     Edit(u64, Destination, Draft),
-    Send(u64, Destination, Draft),
+    Send(u64, Destination, Draft, Vec<String>),
     Refresh(u64),
     LoadOlder(u64),
     SignOut(u64),
@@ -637,7 +637,9 @@ impl Controller {
             }
             Command::Notice(epoch, error) if self.current(epoch) => self.error = error,
             Command::Edit(epoch, key, draft) if self.current(epoch) => self.edit(&key, draft),
-            Command::Send(epoch, key, draft) if self.current(epoch) => self.send(key, draft),
+            Command::Send(epoch, key, draft, file_ids) if self.current(epoch) => {
+                self.send(key, draft, file_ids)
+            }
             Command::LoadOlder(epoch) if self.current(epoch) => self.load_older(),
             Command::Refresh(epoch) if self.current(epoch) => {
                 self.error.clear();
@@ -1939,7 +1941,7 @@ impl Controller {
         }
     }
 
-    fn send(&mut self, key: Destination, draft: Draft) {
+    fn send(&mut self, key: Destination, draft: Draft, file_ids: Vec<String>) {
         if !self.can_use_draft_attachments(&key)
             || self.uploads.contains(&key)
             || self.attachment_checks.contains(&key)
@@ -1956,6 +1958,11 @@ impl Controller {
             return;
         }
         self.edit(&key, draft);
+        // Attachment changes can preserve the text and its edit number even
+        // after delivery. A queued submit only authorizes the files it saw.
+        if file_ids != self.attachment_ids(&key) {
+            return;
+        }
         if self.workspace.drafts.attempts.contains_key(&key) {
             self.recover(key);
             return;
@@ -1963,7 +1970,6 @@ impl Controller {
         let Some(draft) = self.workspace.drafts.entries.get(&key).cloned() else {
             return;
         };
-        let file_ids = self.attachment_ids(&key);
         if draft.text.trim().is_empty() && file_ids.is_empty() {
             return;
         }

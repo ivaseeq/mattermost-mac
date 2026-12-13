@@ -658,6 +658,7 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
                 text: "accepted once".into(),
                 edit: 1,
             },
+            Vec::new(),
         );
         finish(&mut before).await;
         assert!(!before.snapshot().thread_delivery.attempt.is_empty());
@@ -782,6 +783,7 @@ async fn queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit() 
                 text: "same text".into(),
                 edit,
             },
+            Vec::new(),
         )
     };
     controller.command(submit(1));
@@ -818,6 +820,130 @@ async fn queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit() 
     timeout(WAIT, fixture).await.unwrap().unwrap();
     assert!(controller.snapshot().draft.text.is_empty());
     assert!(open().pending_sends().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn queued_submit_cannot_send_the_same_text_after_attachment_removal() {
+    queued_submit_with_changed_attachments("same text", None).await;
+}
+
+#[tokio::test]
+async fn queued_attachment_only_submit_cannot_send_a_replacement_file() {
+    queued_submit_with_changed_attachments("", Some("replacementfile")).await;
+}
+
+async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<&str>) {
+    const ORIGINAL: &str = "originalfile";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let (sent, mut posts) = tokio::sync::mpsc::unbounded_channel();
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        for id in ["original", "next"] {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, body) = request(&mut conn).await;
+            assert!(line.starts_with("POST /api/v4/posts "));
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            sent.send(payload.clone()).unwrap();
+            json_reply(
+                conn,
+                json!({
+                    "id": id, "channel_id": ROOM, "user_id": USER,
+                    "message": payload["message"],
+                    "file_ids": payload.get("file_ids").cloned().unwrap_or_else(|| json!([])),
+                    "create_at": 9, "props": payload["props"]
+                }),
+            )
+            .await;
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    let key = controller.workspace.selection.destination(false).unwrap();
+    let epoch = controller.epoch;
+    let upload = |id: &str| {
+        Job::Upload(
+            epoch,
+            key.clone(),
+            Ok(FileInfo {
+                id: id.into(),
+                name: id.into(),
+                size: None,
+                mime_type: None,
+            }),
+        )
+    };
+    controller.complete(upload(ORIGINAL));
+    controller.edit(
+        &key,
+        Draft {
+            text: text.into(),
+            edit: 1,
+        },
+    );
+    let first_frame = controller.snapshot();
+    let submit = |frame: &Snapshot| {
+        Command::Send(
+            frame.epoch,
+            key.clone(),
+            frame.draft.clone(),
+            frame
+                .draft_files
+                .iter()
+                .map(|file| file.id.clone())
+                .collect(),
+        )
+    };
+    let first = submit(&first_frame);
+    let queued = submit(&first_frame);
+    controller.command(first);
+    controller.command(Command::RemoveAttachment(
+        epoch,
+        key.clone(),
+        ORIGINAL.into(),
+    ));
+    if let Some(id) = replacement {
+        controller.complete(upload(id));
+    }
+    finish(&mut controller).await;
+    let original = posts.try_recv().unwrap();
+    assert_eq!(original["file_ids"], json!([ORIGINAL]));
+    assert_eq!(original["message"], text);
+    assert_eq!(controller.snapshot().draft, first_frame.draft);
+
+    // The second command from the first rendered frame runs after the ACK.
+    controller.command(queued);
+    if !controller.jobs.is_empty() {
+        finish(&mut controller).await;
+    }
+    let unexpected = posts.try_recv();
+    assert_eq!(
+        unexpected,
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty),
+        "the queued submit sent the changed draft"
+    );
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert_eq!(open().try_draft(ROOM, None).unwrap(), text);
+    let expected_ids: Vec<&str> = replacement.into_iter().collect();
+    assert_eq!(open().draft_file_ids(ROOM, None).unwrap(), expected_ids);
+
+    // A new submit from the updated frame intentionally sends this draft.
+    controller.command(submit(&controller.snapshot()));
+    finish(&mut controller).await;
+    let next = posts.try_recv().unwrap();
+    assert_eq!(
+        next.get("file_ids").cloned().unwrap_or_else(|| json!([])),
+        json!(expected_ids)
+    );
+    assert_eq!(next["message"], text);
+    assert_ne!(next["pending_post_id"], original["pending_post_id"]);
+    timeout(WAIT, fixture).await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -879,7 +1005,12 @@ async fn dropped_reply_can_be_discarded_and_retried_without_reusing_the_attempt(
             edit: 1,
         },
     );
-    controller.command(Command::Send(epoch, thread.clone(), draft.clone()));
+    controller.command(Command::Send(
+        epoch,
+        thread.clone(),
+        draft.clone(),
+        Vec::new(),
+    ));
     finish(&mut controller).await;
     let pending_id = || {
         open()
@@ -901,7 +1032,7 @@ async fn dropped_reply_can_be_discarded_and_retried_without_reusing_the_attempt(
     assert_eq!(open().try_draft(ROOM, Some(ROOT)).unwrap(), TEXT);
     assert_eq!(controller.snapshot().reply_draft, draft);
 
-    controller.command(Command::Send(epoch, thread.clone(), draft));
+    controller.command(Command::Send(epoch, thread.clone(), draft, Vec::new()));
     finish(&mut controller).await;
     let retry = pending_id();
     assert_ne!(first, retry);
@@ -1059,6 +1190,7 @@ async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
             text: "another send".into(),
             edit: 1,
         },
+        Vec::new(),
     );
     assert!(controller.jobs.is_empty());
     assert_eq!(fs::read(corrupt_path).unwrap(), corrupt_bytes);
@@ -1351,7 +1483,7 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
         edit: 1,
     };
     assert!(after.snapshot().draft_uploading);
-    after.send(key.clone(), text_draft.clone());
+    after.send(key.clone(), text_draft.clone(), vec!["fixturefile".into()]);
     assert!(open().pending_sends().unwrap().is_empty());
     finish(&mut after).await;
     assert_eq!(after.snapshot().draft_files[0].name, "fixture.txt");
@@ -1367,7 +1499,7 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     );
     assert!(open().pending_sends().unwrap().is_empty());
 
-    after.send(key.clone(), text_draft);
+    after.send(key.clone(), text_draft, vec!["fixturefile".into()]);
     finish(&mut after).await;
     assert!(
         after
@@ -1384,6 +1516,7 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
             text: String::new(),
             edit: 2,
         },
+        vec!["fixturefile".into()],
     );
     finish(&mut after).await;
     assert_eq!(open().pending_sends().unwrap()[0].file_ids, ["fixturefile"]);

@@ -510,7 +510,13 @@ fn wire_callbacks(
                 };
                 state.pending.insert(key.clone(), draft.clone());
             }
-            let _ = commands.send(Command::Send(state.view.epoch, key, draft));
+            let files = if reply {
+                &state.view.reply_files
+            } else {
+                &state.view.draft_files
+            };
+            let file_ids = files.iter().map(|file| file.id.clone()).collect();
+            let _ = commands.send(Command::Send(state.view.epoch, key, draft, file_ids));
         };
         if reply {
             ui.on_send_reply(send);
