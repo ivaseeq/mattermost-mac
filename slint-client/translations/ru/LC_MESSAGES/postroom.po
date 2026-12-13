@@ -655,6 +655,9 @@ msgstr "В этой команде вы пока не подписаны на т
 msgid "No matches found."
 msgstr "Ничего не найдено."
 
+msgid "No matches in loaded threads. Load more to keep looking."
+msgstr "В загруженных тредах совпадений нет. Загрузите ещё."
+
 msgid "No matching conversations."
 msgstr "Таких чатов нет."
 
@@ -666,6 +669,9 @@ msgstr "Сообщения не найдены."
 
 msgid "No members found."
 msgstr "Участники не найдены."
+
+msgid "No mentions in followed threads in this team."
+msgstr "В тредах этой команды, на которые вы подписаны, нет упоминаний."
 
 msgid "No messages yet"
 msgstr "Здесь пока нет сообщений"
@@ -684,6 +690,9 @@ msgstr "Сохранённых сообщений пока нет."
 
 msgid "No unread conversations."
 msgstr "Все чаты прочитаны."
+
+msgid "No unread followed threads in this team."
+msgstr "В этой команде нет непрочитанных тредов по подписке."
 
 msgid "No unread replies were reported. Refresh the thread list to check its state."
 msgstr "Сервер не показал непрочитанных ответов. Обновите список тредов."
@@ -1239,6 +1248,9 @@ msgstr "↑ ↓  Выбор      Enter  Открыть      Esc  Отмена"
 
 msgid "↑ ↓ Jump between unread threads · Enter opens the focused action"
 msgstr "↑ ↓ Переход по непрочитанным тредам · Enter выполняет выбранное действие"
+
+msgid "↑ ↓ Move between matching threads · Enter opens the focused action"
+msgstr "↑ ↓ Переход по результатам · Enter выполняет выбранное действие"
 
 msgid "{n} mention"
 msgid_plural "{n} mentions"
