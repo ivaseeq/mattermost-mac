@@ -69,21 +69,10 @@ jobs:
         working-directory: slint-client
         env:
           SLINT_EMIT_DEBUG_INFO: '1'
-        run: |
-          cargo test --release --locked delayed_preview_cannot_shift -- --ignored
-          cargo test --release --locked delivery_recovery_uses_check_action
-          cargo test --release --locked rendered_send_removal_and_queued_resubmit -- --ignored
-          cargo test --release --locked sidebar_unread_filter_keeps_the_read_room_until_leaving -- --ignored
-          cargo test --release --locked sidebar_favorites_accept_keyboard_and_pointer -- --ignored
-          cargo test --release --locked sidebar_mentions_filter_combines_favorites_search_and_server_counts -- --ignored
-          cargo test --release --locked workspace_opens_drafts_and_cancel_does_not_confirm -- --ignored
-          cargo test --release --locked sidebar_unread_favorites_keep_keyboard_focus_on_the_selected_room -- --ignored
-          cargo test --release --locked rolling_live_page_follows_latest_after_switch_and_preserves_reading_position -- --ignored
-          cargo test --release --locked workspace_menu_opens_notification_settings -- --ignored
-          cargo test --release --locked workspace_menu_dispatches -- --ignored
-          cargo test --release --locked quick_switch_keys_keep_drafts -- --ignored
-          cargo test --release --locked return_mode_in_both_editors -- --ignored
-          cargo test --release --locked both_editors_route_completion -- --ignored
+        # macOS ignored tests in the application target use Slint's test
+        # backend. Restrict this step to the binary so it cannot run the
+        # credential round-trip or live server tests in the workspace.
+        run: cargo test --release --locked --bin postroom -- --ignored --test-threads=1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ matrix.artifact }}
@@ -101,6 +90,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check bundled Russian messages and plural forms
+        run: python3 slint-client/scripts/check-translations.py
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Run server contract tests

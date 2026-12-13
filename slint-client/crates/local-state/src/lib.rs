@@ -10,7 +10,9 @@ mod drafts;
 mod outbox;
 mod session;
 
-pub use appearance::{AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme};
+pub use appearance::{
+    AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme,
+};
 pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry};
 pub use drafts::LocalState;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
