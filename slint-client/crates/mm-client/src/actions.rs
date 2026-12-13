@@ -121,6 +121,33 @@ impl Client {
         terms: &str,
         page: u32,
         recheck_visible: bool,
+        room_revoked: impl FnMut(String) -> RoomUpdate,
+        directory_checked: impl FnOnce(HashSet<String>) -> DirectoryUpdate,
+    ) -> (Result<ActionPage>, Option<HashSet<String>>)
+    where
+        RoomUpdate: Future<Output = ()>,
+        DirectoryUpdate: Future<Output = ()>,
+    {
+        self.search_scoped_posts_with_access_updates(
+            terms,
+            page,
+            recheck_visible,
+            None,
+            None,
+            room_revoked,
+            directory_checked,
+        )
+        .await
+    }
+
+    /// Team-scoped variant of the message search; date offsets are seconds east of UTC.
+    pub async fn search_scoped_posts_with_access_updates<RoomUpdate, DirectoryUpdate>(
+        &self,
+        terms: &str,
+        page: u32,
+        recheck_visible: bool,
+        team: Option<&str>,
+        time_zone_offset: Option<i32>,
         mut room_revoked: impl FnMut(String) -> RoomUpdate,
         directory_checked: impl FnOnce(HashSet<String>) -> DirectoryUpdate,
     ) -> (Result<ActionPage>, Option<HashSet<String>>)
@@ -133,7 +160,7 @@ impl Client {
             return (Err(Error::InvalidInput("Enter a message search.")), None);
         }
         let list =
-            self.search_post_list(terms, page, false)
+            self.search_post_list(terms, page, false, team, time_zone_offset)
                 .await
                 .and_then(|list| {
                     if list.order.iter().any(|id| {
@@ -282,22 +309,39 @@ impl Client {
         if terms.is_empty() {
             return Err(Error::InvalidResponse);
         }
-        let list = self.search_post_list(&terms, page, true).await?;
+        let list = self
+            .search_post_list(&terms, page, true, None, None)
+            .await?;
         self.action_page(list).await
     }
 
-    async fn search_post_list(&self, terms: &str, page: u32, any: bool) -> Result<PostList> {
+    async fn search_post_list(
+        &self,
+        terms: &str,
+        page: u32,
+        any: bool,
+        team: Option<&str>,
+        time_zone_offset: Option<i32>,
+    ) -> Result<PostList> {
+        let path = ["teams", team.unwrap_or_default(), "posts", "search"];
+        let mut query = serde_json::json!({
+            "terms": terms,
+            "page": page,
+            "per_page": PAGE_SIZE,
+            "is_or_search": any,
+            "include_deleted_channels": false,
+        });
+        if let Some(offset) = time_zone_offset {
+            query["time_zone_offset"] = offset.into();
+        }
         let response = checked(
-            self.request(Method::POST, &["posts", "search"])?
-                .json(&serde_json::json!({
-                    "terms": terms,
-                    "page": page,
-                    "per_page": PAGE_SIZE,
-                    "is_or_search": any,
-                    "include_deleted_channels": false,
-                }))
-                .send()
-                .await,
+            self.request(
+                Method::POST,
+                if team.is_some() { &path } else { &path[2..] },
+            )?
+            .json(&query)
+            .send()
+            .await,
         )?;
         body(response).await
     }
@@ -603,6 +647,45 @@ mod search_tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_search_preserves_the_signed_offset_terms_and_page() {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/", listener.local_addr().unwrap());
+            let terms = r#"from:reader on:2024-02-29 "точная фраза" -in:off-topic"#;
+            let fixture = tokio::spawn(async move {
+                for expected_page in [None, Some(0), Some(2)] {
+                    let (mut connection, _) = listener.accept().await.unwrap();
+                    let (method, payload) = read_request(&mut connection).await;
+                    let response = if let Some(page) = expected_page {
+                        assert_eq!(method, "POST /api/v4/teams/active-team/posts/search HTTP/1.1");
+                        assert_eq!(serde_json::from_slice::<serde_json::Value>(&payload).unwrap(), json!({
+                            "terms": terms, "page": page, "per_page": PAGE_SIZE,
+                            "is_or_search": false, "include_deleted_channels": false,
+                            "time_zone_offset": -18_000,
+                        }));
+                        json!({"order":[],"posts":{}})
+                    } else {
+                        assert_eq!(method, "GET /api/v4/users/me HTTP/1.1");
+                        json!({"id":"reader","username":"reader"})
+                    };
+                    let body = response.to_string();
+                    let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    connection.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let client = Client::resume(&address, "synthetic-token").await.unwrap();
+            for page in [0, 2] {
+                let (result, _) = client.search_scoped_posts_with_access_updates(
+                    terms, page, false, Some("active-team"), Some(-18_000),
+                    |_| async {}, |_| async {},
+                ).await;
+                assert!(result.unwrap().posts.is_empty());
+            }
+            fixture.await.unwrap();
+        }).await.unwrap();
     }
 
     #[tokio::test]

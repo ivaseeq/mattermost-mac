@@ -305,9 +305,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let threads = thread_inbox::wire(&ui, runtime.handle().clone(), current_client.clone(), {
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        let window = ui.as_weak();
         move |id| {
             let epoch = state.lock().unwrap().view.epoch;
-            let intent = next_navigation(&navigation);
+            let intent = next_ui_navigation(&window, &navigation);
             let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
         }
     });
@@ -397,6 +398,14 @@ fn next_navigation(navigation: &Navigation) -> u64 {
     navigation.fetch_add(1, Ordering::AcqRel) + 1
 }
 
+fn next_ui_navigation(window: &slint::Weak<Postroom>, navigation: &Navigation) -> u64 {
+    let intent = next_navigation(navigation);
+    if let Some(ui) = window.upgrade() {
+        rich_body::reading::close(&ui);
+    }
+    intent
+}
+
 fn open_action_result(
     ui: &Postroom,
     state: &Ui,
@@ -406,6 +415,7 @@ fn open_action_result(
 ) {
     let epoch = state.lock().unwrap().view.epoch;
     let intent = next_navigation(navigation);
+    rich_body::reading::close(ui);
     let sent = commands
         .send(Command::OpenOriginal(epoch, intent, id, false))
         .is_ok();
@@ -420,6 +430,8 @@ fn open_action_result(
 /// while membership checks are still in flight. Discard that read even if
 /// the pending route's snapshots cannot replace the current conversation.
 fn suspend_search_return(ui: &Postroom) {
+    // Notification navigation also enters here before its first snapshot.
+    rich_body::reading::close(ui);
     let panel = ui.global::<PostActions>();
     if panel.get_can_return_to_results() {
         if panel.get_checking_return() {
@@ -438,6 +450,7 @@ fn wire_callbacks(
     visibility: &Visibility,
 ) {
     ui.on_find_post_row(find_post_row);
+    rich_body::reading::wire(ui, state, navigation, visibility);
     ui.on_cancel_upload({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         move |batch, reply| {
@@ -497,22 +510,24 @@ fn wire_callbacks(
     });
     ui.on_select_team({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        let window = ui.as_weak();
         move |id| {
             let epoch = state.lock().unwrap().view.epoch;
             let _ = commands.send(Command::SelectTeam(
                 epoch,
-                next_navigation(&navigation),
+                next_ui_navigation(&window, &navigation),
                 id.into(),
             ));
         }
     });
     ui.on_select_room({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        let window = ui.as_weak();
         move |id| {
             let displayed = Arc::clone(&state.lock().unwrap().view);
             let _ = commands.send(Command::SelectRoom(
                 displayed.epoch,
-                next_navigation(&navigation),
+                next_ui_navigation(&window, &navigation),
                 displayed.selection.team.clone(),
                 id.into(),
             ));
@@ -539,12 +554,13 @@ fn wire_callbacks(
     });
     ui.on_open_thread({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        let window = ui.as_weak();
         move |id| {
-            let state = state.lock().unwrap();
-            if let Some(room) = state.view.selection.room.clone() {
+            let view = state.lock().unwrap().view.clone();
+            if let Some(room) = view.selection.room.clone() {
                 let _ = commands.send(Command::OpenThread(
-                    state.view.epoch,
-                    next_navigation(&navigation),
+                    view.epoch,
+                    next_ui_navigation(&window, &navigation),
                     room,
                     id.into(),
                 ));
@@ -553,12 +569,13 @@ fn wire_callbacks(
     });
     ui.on_close_thread({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        let window = ui.as_weak();
         move || {
-            let state = state.lock().unwrap();
-            if let Some(root) = state.view.selection.root.clone() {
+            let view = state.lock().unwrap().view.clone();
+            if let Some(root) = view.selection.root.clone() {
                 let _ = commands.send(Command::CloseThread(
-                    state.view.epoch,
-                    next_navigation(&navigation),
+                    view.epoch,
+                    next_ui_navigation(&window, &navigation),
                     root,
                 ));
             }
@@ -976,7 +993,9 @@ fn render(
                         && displayed.rooms.iter().any(|room| &room.id == selected)
                         && !view.rooms.iter().any(|room| &room.id == selected))
             }));
-    let pending_navigation = !new_epoch && view.intent != navigation.load(Ordering::Acquire);
+    let intent = navigation.load(Ordering::Acquire);
+    let pending_navigation = !new_epoch && view.intent != intent;
+    let close_reader = rich_body::reading::should_close(ui, displayed, &view, intent);
     let redact = pending_navigation
         && membership_changed
         && (editing_room_removed
@@ -1037,6 +1056,9 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    if close_reader {
+        rich_body::reading::close(ui);
+    }
     // A redacted snapshot can reach here while the jump is still in
     // flight. A fast jump might instead finish before any interim snapshot.
     if pending_navigation || old.intent != view.intent {
@@ -1118,6 +1140,7 @@ fn render(
         ui.global::<ComposerTools>().invoke_return_session_changed();
     }
     ui.set_signed_in(view.signed_in);
+    ui.set_reader_access(view.post_access_online);
     channel_directory::render(ui, &view, &old);
     ui.set_busy(view.busy);
     ui.set_history_visible(view.history_visible);

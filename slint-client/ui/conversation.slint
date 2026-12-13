@@ -127,13 +127,16 @@ export component MessageActionsButton inherits Rectangle {
     in property <PostRow> message;
     in property <bool> threading;
     in property <bool> copy-visible-body;
+    in property <string> reading-source;
     private property <int> access-revision: PostActions.access-revision;
     private property <string> message-id: root.message.id;
     private property <string> opened-id;
     private property <int> opened-revision;
-    private property <bool> copy-current: root.copy-visible-body && root.opened-id != ""
+    private property <bool> body-current: root.opened-id != ""
         && root.opened-id == root.message-id && root.opened-revision == root.access-revision
         && root.message.formatted.length > 0;
+    private property <bool> copy-current: root.copy-visible-body && root.body-current;
+    private property <bool> reader-current: root.reading-source != "" && root.body-current;
 
     changed access-revision => {
         if post-menu.is-open {
@@ -227,6 +230,21 @@ export component MessageActionsButton inherits Rectangle {
                                 }
                             }
                         }
+                        if root.reader-current : ActionButton {
+                            text: @tr("Read full message");
+                            quiet: true;
+                            clicked => {
+                                if !post-menu.is-open || !root.reader-current { return; }
+                                // The conditional item loses its parent on close. Capture the
+                                // entire address first. Slint restores focus to the More button.
+                                let source = root.reading-source;
+                                let id = root.opened-id;
+                                let revision = root.opened-revision;
+                                let blocks = menu-content.opened-blocks;
+                                post-menu.close();
+                                PostLinks.read-message(source, id, revision, blocks);
+                            }
+                        }
                         if menu-content.copy-notice != "" : Text {
                             text: menu-content.copy-notice;
                             color: Paper.muted;
@@ -296,6 +314,7 @@ export component MessageItem inherits Rectangle {
     in property <PostRow> message;
     in property <bool> threading;
     in property <bool> allow-save: true;
+    in property <string> reading-source;
     callback open-thread(PostRow);
     callback download-file(string);
 
@@ -406,6 +425,7 @@ export component MessageItem inherits Rectangle {
                     message: root.message;
                     threading: root.threading;
                     copy-visible-body: root.message.body != "";
+                    reading-source: root.reading-source;
                 }
             }
 
@@ -448,6 +468,8 @@ export component MessageList inherits Rectangle {
     in property <string> address;
     in property <bool> threading;
     in property <bool> allow-save: true;
+    in property <string> reading-source;
+    in property <bool> reader-open;
 
     callback open-thread(PostRow);
     callback find-post-row(string) -> int;
@@ -545,6 +567,7 @@ export component MessageList inherits Rectangle {
         triggered => {
             self.running = false;
             if root.follow-latest {
+                if root.reader-open { return; }
                 list.ensure-row-visible(root.message-count - 1, ScrollBehavior.instant);
                 list.content-y = root.viewport-end;
             } else {
@@ -678,6 +701,7 @@ export component MessageList inherits Rectangle {
             message: post;
             threading: root.threading;
             allow-save: root.allow-save;
+            reading-source: root.reading-source;
             focus-request: post.id == root.focus-id ? root.focus-epoch : 0;
             measure-request: root.measure-epoch;
             viewport-top: list.absolute-position.y;

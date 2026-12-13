@@ -16,6 +16,7 @@ import { PostActions, PostActionsPane, MessageMutationPane } from "post_actions.
 import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
+import { ReadingPane } from "reading_mode.slint";
 
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
@@ -255,14 +256,48 @@ export component Postroom inherits Window {
     }
     private property <string> thread-opener;
     private property <string> action-focus;
+    out property <bool> reading-open: reading-overlay.is-open;
+    in property <bool> reader-access;
+    out property <PostRow> reading-post;
+    out property <string> reading-source;
+    private property <bool> reader-source-visible: root.can-read-message(root.reading-source);
+    changed reader-source-visible => {
+        if !root.reader-source-visible && root.reading-open { root.invalidate-reading-mode(); }
+    }
+    changed reading-open => {
+        if !root.reading-open { root.invalidate-reading-mode(); }
+    }
+
+    public pure function can-read-message(source: string) -> bool {
+        return root.reader-access && root.signed-in && root.selected-room != "" && ChannelDirectory.page == ""
+            && root.active-inbox-overlay == "" && !root.appearance-open && !quick-switch-overlay.is-open
+            && MediaPreview.file == "" && !(root.compact && root.sidebar-open)
+            && (source == "channel" ? root.thread-root == "" || root.docked-thread
+                : (source == "reply" || source == "parent") && root.thread-root != "");
+    }
+
+    public function show-reading-mode(post: PostRow, source: string) {
+        if root.can-read-message(source) && !root.reading-open {
+            root.reading-post = post;
+            root.reading-source = source;
+            reading-overlay.show();
+        }
+    }
+
+    public function invalidate-reading-mode() {
+        if reading-overlay.is-open { reading-overlay.close(); }
+        root.reading-post = { };
+        root.reading-source = "";
+    }
+
     out property <bool> appearance-open: appearance-overlay.is-open;
-    out property <bool> channel-readable: root.signed-in && ChannelDirectory.page == ""
+    out property <bool> channel-readable: root.signed-in && !root.reading-open && ChannelDirectory.page == ""
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
-    out property <bool> notification-thread-readable: root.signed-in && root.thread-root != ""
+    out property <bool> notification-thread-readable: root.signed-in && !root.reading-open && root.thread-root != ""
         && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
@@ -365,6 +400,7 @@ export component Postroom inherits Window {
             || !root.quick-switch-current("") {
             return false;
         }
+        root.invalidate-reading-mode();
         quick-switch-overlay.show();
         return true;
     }
@@ -377,7 +413,9 @@ export component Postroom inherits Window {
     }
 
     function close-modal() {
-        if MediaPreview.file != "" {
+        if root.reading-open {
+            root.invalidate-reading-mode();
+        } else if MediaPreview.file != "" {
             MediaPreview.close(true);
         } else if Drafts.visible {
             if Drafts.confirmation != "" { Drafts.cancel(Drafts.confirmation); }
@@ -418,7 +456,7 @@ export component Postroom inherits Window {
                 return accept;
             }
             if root.signed-in && event.text == Key.Escape && !event.repeat &&
-                (MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (root.reading-open || MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }
@@ -997,6 +1035,8 @@ export component Postroom inherits Window {
                                 }
                             }
                             timeline := MessageList {
+                                reading-source: root.reader-access ? "channel" : "";
+                                reader-open: root.reading-open;
                                 visible: root.posts.length > 0;
                                 vertical-stretch: 1;
                                 address: root.selected-room;
@@ -1113,7 +1153,11 @@ export component Postroom inherits Window {
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
                                         }
-                                        MessageActionsButton { message: root.parent-post; }
+                                        MessageActionsButton {
+                                            message: root.parent-post;
+                                            reading-source: root.reader-access && root.thread-parent.id == root.thread-root
+                                                ? "parent" : "";
+                                        }
                                     }
                                     if root.parent-post.pinned || root.parent-post.edited : MessageIndicators {
                                         message: root.parent-post;
@@ -1134,6 +1178,8 @@ export component Postroom inherits Window {
                                 title: root.busy ? @tr("Loading thread…") : @tr("No replies yet");
                             }
                             thread-list := MessageList {
+                                reading-source: root.reader-access ? "reply" : "";
+                                reader-open: root.reading-open;
                                 visible: root.replies.length > 0;
                                 vertical-stretch: 1;
                                 address: root.thread-root == "" ? "" : "thread:" + root.thread-root;
@@ -1241,6 +1287,33 @@ export component Postroom inherits Window {
                         channels-button.take-focus();
                     }
                     select-team(id) => { root.select-team(id); }
+                }
+            }
+
+            reading-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: reading-pane;
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    reading-pane := ReadingPane {
+                        width: min(parent.width - 24px, 760px);
+                        height: parent.height - 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: 12px;
+                        author: root.reading-post.author;
+                        time: Feedback.post-time(root.reading-post.month,
+                            root.reading-post.day, root.reading-post.time);
+                        private property <string> visible-text: PostLinks.plain-text(root.reading-post.formatted);
+                        body: self.visible-text == "" ? root.reading-post.body : self.visible-text;
+                        dismiss => { root.invalidate-reading-mode(); }
+                    }
                 }
             }
 

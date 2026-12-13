@@ -9,10 +9,12 @@ use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
 use crate::{ActionRow, PostActions, Postroom};
 
+mod filters;
 mod mutations;
 mod search_return;
 #[cfg(test)]
 mod search_revocation_test;
+use filters::{FilterDraft, SearchFilters};
 pub(crate) use mutations::ConfirmedChange;
 use mutations::MutationTarget;
 use search_return::SearchReturn;
@@ -77,6 +79,8 @@ struct ViewState {
     has_more: bool,
     search: SearchPages,
     search_return: Option<SearchReturn>,
+    filters: SearchFilters,
+    filter_draft: Option<FilterDraft>,
 }
 
 pub struct Actions {
@@ -117,7 +121,27 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_show_mentions(move || handler.show(Some(Query::Mentions)));
     let handler = actions.clone();
-    global.on_close(move || handler.close());
+    global.on_close(move || {
+        if handler.state.borrow().filter_draft.is_some() {
+            handler.cancel_filters();
+        } else {
+            handler.close();
+        }
+    });
+    let handler = actions.clone();
+    global.on_open_filters(move || handler.open_filters());
+    let handler = actions.clone();
+    global.on_cancel_filters(move || handler.cancel_filters());
+    let handler = actions.clone();
+    global.on_apply_filters(move || handler.apply_filters());
+    let handler = actions.clone();
+    global.on_clear_search_field(move || {
+        if let Some(window) = handler.window.upgrade() {
+            window.global::<PostActions>().set_query("".into());
+        }
+        handler.clear_filters();
+        handler.clear_search();
+    });
     let handler = actions.clone();
     global.on_return_to_results(move || handler.return_to_results());
     let handler = actions.clone();
@@ -128,12 +152,23 @@ pub fn wire_actions(
     global.on_submit_search(move |terms| handler.search(terms.trim()));
     let handler = actions.clone();
     global.on_search_edited(move |text| {
+        if let Some(window) = handler.window.upgrade() {
+            window.global::<PostActions>().set_filter_error("".into());
+        }
         if matches!(&handler.state.borrow().query, Some(Query::Search(terms)) if terms != text.trim()) {
             handler.clear_search();
         }
     });
     let handler = actions.clone();
-    global.on_search_team_changed(move || handler.clear_search());
+    global.on_search_team_changed(move || {
+        if let Some(window) = handler.window.upgrade() {
+            window
+                .global::<PostActions>()
+                .set_filters_available(!window.get_selected_team().is_empty());
+        }
+        handler.clear_filters();
+        handler.clear_search();
+    });
     let handler = actions.clone();
     global.on_toggle_link_mode(move || handler.toggle_link_mode());
     let handler = actions.clone();
@@ -302,13 +337,18 @@ impl Actions {
     /// Discard authorization-sensitive snippets before the directory refresh
     /// completes. A delayed response from the previous membership cannot commit.
     fn invalidate_membership(self: &Rc<Self>, room_removed: bool, online: bool) {
+        self.cancel_filters();
         self.close_menus();
         if room_removed {
             self.close_editor();
         } else if self.suspend_edit() && online {
             self.recheck_edit();
         }
-        if self.state.borrow().search_return.is_some() {
+        let discard = {
+            let state = self.state.borrow();
+            state.search_return.is_some() || state.filters.active()
+        };
+        if discard {
             self.close();
             return;
         }
@@ -358,6 +398,7 @@ impl Actions {
     }
 
     fn close(&self) {
+        self.clear_filters();
         let discarded_return = {
             let mut state = self.state.borrow_mut();
             let discarded = state.search_return.is_some();
@@ -430,6 +471,7 @@ impl Actions {
         global.set_saved_mode(matches!(query, Some(Query::Saved)));
         global.set_link_mode(false);
         global.set_mentions_mode(matches!(query, Some(Query::Mentions)));
+        global.set_filters_available(!window.get_selected_team().is_empty());
         global.set_visible(true);
         if let Some(query) = query {
             self.fetch(query, 0);
@@ -448,6 +490,7 @@ impl Actions {
         {
             return;
         }
+        self.clear_filters();
         {
             let mut state = self.state.borrow_mut();
             state.clear_results();
@@ -489,6 +532,14 @@ impl Actions {
             }
             return;
         }
+        if self.state.borrow().filter_draft.is_some() {
+            return;
+        }
+        if let Err(error) = self.state.borrow().filters.prepare(terms) {
+            global.set_filter_error(error.into());
+            return;
+        }
+        global.set_filter_error("".into());
         {
             let mut state = self.state.borrow_mut();
             state.clear_results();
@@ -498,11 +549,6 @@ impl Actions {
         self.reset_search_feedback(&window);
         self.render(&window);
         global.set_searched(false);
-        if terms.is_empty() {
-            global.set_busy(false);
-            global.set_error_text("Enter a message search.".into());
-            return;
-        }
         self.fetch(Query::Search(terms.to_owned()), 0);
     }
 
@@ -543,6 +589,20 @@ impl Actions {
         let window = self.window.upgrade()?;
         let search_team =
             matches!(&query, Query::Search(_)).then(|| window.get_selected_team().to_string());
+        let plan = if let Query::Search(terms) = &query {
+            Some(self.state.borrow().filters.prepare(terms).ok()?)
+        } else {
+            None
+        };
+        if plan
+            .as_ref()
+            .and_then(|plan| plan.team.as_ref())
+            .is_some_and(|team| Some(team) != search_team.as_ref())
+        {
+            self.clear_filters();
+            self.clear_search();
+            return None;
+        }
         if search_team.as_ref().is_some_and(|team| {
             self.state
                 .borrow()
@@ -571,12 +631,15 @@ impl Actions {
         let (access_updates, mut pending_access) = mpsc::channel(8);
         let task = self.runtime.spawn(async move {
             match query {
-                Query::Search(terms) => {
-                    let ((page, retained), saved) = tokio::join!(
-                        client.search_posts_with_access_updates(
-                            &terms,
+                Query::Search(_) => {
+                    let plan = plan.expect("search query has a validated plan");
+                    let ((mut page, retained), saved) = tokio::join!(
+                        client.search_scoped_posts_with_access_updates(
+                            &plan.terms,
                             page,
                             recheck_visible,
+                            plan.team.as_deref(),
+                            plan.offset,
                             |room| {
                                 let updates = &access_updates;
                                 async move {
@@ -592,6 +655,9 @@ impl Actions {
                         ),
                         client.saved_post_ids(),
                     );
+                    if let Ok(page) = &mut page {
+                        plan.restrict(page);
+                    }
                     (page, saved.ok(), retained)
                 }
                 Query::Saved => (client.saved_posts(page).await, None, None),

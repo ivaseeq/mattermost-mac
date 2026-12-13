@@ -4,6 +4,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::C
 use url::Url;
 
 mod markdown;
+pub(crate) mod reading;
 use markdown::blocks;
 
 pub(crate) fn format(body: &str) -> ModelRc<BodyBlock> {

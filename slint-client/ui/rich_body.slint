@@ -16,6 +16,7 @@ export global PostLinks {
     callback copy-code(string) -> bool;
     pure callback plain-text([BodyBlock]) -> string;
     callback copy-message-text(string, int, [BodyBlock]) -> bool;
+    callback read-message(string, string, int, [BodyBlock]);
 }
 
 export component RichBody inherits VerticalLayout {

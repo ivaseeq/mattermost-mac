@@ -61,6 +61,9 @@ msgstr "Оформление"
 msgid "Appearance…"
 msgstr "Оформление…"
 
+msgid "Apply"
+msgstr "Применить"
+
 msgid "Apr {}, {}"
 msgstr "{} апр., {}"
 
@@ -81,6 +84,9 @@ msgstr "Дождитесь завершения загрузки файлов и
 
 msgid "Aug {}, {}"
 msgstr "{} авг., {}"
+
+msgid "Author"
+msgstr "Автор"
 
 msgid "Back"
 msgstr "Назад"
@@ -228,6 +234,9 @@ msgstr "Закрыть просмотр изображения"
 
 msgid "Close message panel"
 msgstr "Закрыть панель сообщений"
+
+msgid "Close reading mode"
+msgstr "Закрыть режим чтения"
 
 msgid "Close suggestions or the active panel"
 msgstr "Закрыть подсказки или открытую панель"
@@ -499,6 +508,15 @@ msgstr "Укажите адрес сервера Mattermost без имени п
 msgid "Enter a valid access token."
 msgstr "Введите действительный токен доступа."
 
+msgid "Enter a valid date in YYYY-MM-DD format."
+msgstr "Укажите существующую дату в формате ГГГГ-ММ-ДД."
+
+msgid "Enter one Mattermost username."
+msgstr "Укажите имя одного пользователя Mattermost."
+
+msgid "Enter search text, an author, or a date."
+msgstr "Введите текст, укажите автора или дату."
+
 msgid "Enter the six-digit code from your authenticator app."
 msgstr "Введите шестизначный код из приложения для аутентификации."
 
@@ -529,6 +547,12 @@ msgstr "Избранное"
 msgid "Feb {}, {}"
 msgstr "{} февр., {}"
 
+msgid "Filters"
+msgstr "Фильтры"
+
+msgid "Filters on"
+msgstr "Фильтры включены"
+
 msgid "Find a conversation"
 msgstr "Найти чат"
 
@@ -555,6 +579,9 @@ msgstr "Треды по подписке"
 
 msgid "Format a link"
 msgstr "Вставить ссылку"
+
+msgid "Full message text"
+msgstr "Полный текст сообщения"
 
 msgid "Guest"
 msgstr "Гость"
@@ -625,6 +652,12 @@ msgstr "Выйти из канала «{}»?"
 msgid "Light"
 msgstr "Светлая"
 
+msgid "Limit loaded results to {}"
+msgstr "Показать загруженные результаты только из {}"
+
+msgid "Limit to channel"
+msgstr "Только этот канал"
+
 msgid "Link"
 msgstr "Ссылка"
 
@@ -666,6 +699,9 @@ msgstr "Загружаем тред…"
 
 msgid "Loading…"
 msgstr "Загрузка…"
+
+msgid "Local date"
+msgstr "Дата"
 
 msgid "Local sign-out only. The server token was left unchanged."
 msgstr "Выполнен выход на этом устройстве. Токен на сервере остался действительным."
@@ -925,6 +961,9 @@ msgstr "Перейти по ссылке на сообщение"
 msgid "Open draft: {} · {}"
 msgstr "Открыть черновик: {} · {}"
 
+msgid "Open filters again for the active team."
+msgstr "Откройте фильтры заново для текущей команды."
+
 msgid "Open followed thread: {} · {}"
 msgstr "Открыть тред по подписке: {} · {}"
 
@@ -1033,8 +1072,14 @@ msgstr "Цитата"
 msgid "React"
 msgstr "Реакция"
 
+msgid "Read full message"
+msgstr "Читать целиком"
+
 msgid "Reading"
 msgstr "Чтение"
+
+msgid "Reading mode"
+msgstr "Режим чтения"
 
 msgid "Recent"
 msgstr "Недавние"
@@ -1083,6 +1128,9 @@ msgstr "Удалить участника"
 
 msgid "Remove saved message"
 msgstr "Убрать из сохранённых"
+
+msgid "Remove the matching author or date operator from the search field first."
+msgstr "Сначала удалите из запроса оператор с тем же условием по автору или дате."
 
 msgid "Remove {}"
 msgstr "Удалить {}"
@@ -1165,6 +1213,9 @@ msgstr "Поиск"
 msgid "Search by name to find people."
 msgstr "Введите имя участника."
 
+msgid "Search filters"
+msgstr "Фильтры поиска"
+
 msgid "Search instead"
 msgstr "Перейти к поиску"
 
@@ -1176,6 +1227,9 @@ msgstr "Поиск людей"
 
 msgid "Search public channels"
 msgstr "Поиск открытых каналов"
+
+msgid "Search the active team. Dates use the system time zone."
+msgstr "Поиск в текущей команде. Даты указаны по местному времени."
 
 msgid "Searching…"
 msgstr "Ищем…"
@@ -1279,6 +1333,9 @@ msgstr "Сменить команду"
 msgid "System"
 msgstr "Как в системе"
 
+msgid "The channel filter narrows the loaded pages."
+msgstr "Фильтр канала применяется только к загруженным результатам."
+
 msgid "The conversation is no longer visible."
 msgstr "Чат больше не отображается."
 
@@ -1350,6 +1407,9 @@ msgstr "Команда этого черновика больше недосту
 
 msgid "This language is unavailable in this build."
 msgstr "В этой сборке нет выбранного языка."
+
+msgid "This local date has an ambiguous or unavailable midnight."
+msgstr "В этом часовом поясе полночь в выбранный день пропущена или повторяется."
 
 msgid "This message is no longer available to this account."
 msgstr "Это сообщение больше недоступно для вашей учётной записи."
@@ -1456,6 +1516,9 @@ msgstr "Для удалённого сервера Mattermost нужен HTTPS."
 msgid "Use a personal access token only if your organization allows it."
 msgstr "Используйте личный токен, только если это разрешено в вашей организации."
 
+msgid "Username"
+msgstr "Имя пользователя"
+
 msgid "Username or email"
 msgstr "Логин или почта"
 
@@ -1497,6 +1560,9 @@ msgstr "Меню рабочего пространства"
 
 msgid "Write a message…"
 msgstr "Написать сообщение…"
+
+msgid "YYYY-MM-DD"
+msgstr "ГГГГ-ММ-ДД"
 
 msgid "You"
 msgstr "Вы"
