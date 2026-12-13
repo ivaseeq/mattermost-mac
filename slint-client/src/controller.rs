@@ -2471,12 +2471,12 @@ impl Controller {
         });
     }
 
-    fn remember_emoji(&mut self, glyphs: &[&str]) {
+    fn remember_emoji(&mut self, glyphs: &[&'static str]) {
         if !glyphs.is_empty()
-            && let Some(store) = &self.store
-            && let Ok(history) = store.record_recent_emoji(glyphs)
+            && let Some(writer) = &self.writer
         {
-            self.recent_emoji = history;
+            self.recent_emoji = LocalState::merged_recent_emoji(&self.recent_emoji, glyphs);
+            writer.record_emoji(glyphs);
         }
     }
 

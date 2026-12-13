@@ -11,7 +11,10 @@ const WRITE_DELAY: Duration = Duration::from_millis(160);
 
 enum Work {
     Edit(Destination, String),
+    Emoji(Vec<&'static str>),
     Remember(Destination),
+    #[cfg(test)]
+    Pause(Receiver<()>),
     Flush,
     Fence(Sender<bool>),
     Stop(Sender<bool>),
@@ -47,6 +50,17 @@ impl DraftWriter {
 
     pub fn remember(&self, key: Destination) {
         let _ = self.work.send(Work::Remember(key));
+    }
+
+    pub fn record_emoji(&self, glyphs: &[&'static str]) {
+        let _ = self.work.send(Work::Emoji(glyphs.to_vec()));
+    }
+
+    #[cfg(test)]
+    pub fn pause(&self) -> Sender<()> {
+        let (resume, gate) = mpsc::channel();
+        self.work.send(Work::Pause(gate)).unwrap();
+        resume
     }
 
     pub fn fence(&self) -> bool {
@@ -116,6 +130,15 @@ fn write_drafts(store: &mut LocalState, incoming: Receiver<Work>, report: impl F
             }
             Ok(Work::Remember(key)) => {
                 let _ = store.remember_draft_destination(&key.room, key.root.as_deref());
+            }
+            Ok(Work::Emoji(glyphs)) => {
+                // Picker history is best effort. Failure here cannot turn a
+                // confirmed message into a draft storage failure.
+                let _ = store.record_recent_emoji(&glyphs);
+            }
+            #[cfg(test)]
+            Ok(Work::Pause(gate)) => {
+                let _ = gate.recv();
             }
             Ok(Work::Flush) | Err(RecvTimeoutError::Timeout) => {
                 if !batch.flush(store) {

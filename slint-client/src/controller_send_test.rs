@@ -906,8 +906,19 @@ async fn emoji_history_records_only_current_confirmed_delivery_and_accessible_re
     assert_eq!(controller.snapshot().draft.text, "new unsent draft 👀");
 
     controller.workspace.posts.push(post);
+    let writer = controller.writer.as_ref().unwrap();
+    assert!(writer.fence());
+    let paused = writer.pause();
     controller.command(Command::ReactionEmojiUsed(6, "confirmed".into(), "👀"));
     controller.command(Command::ReactionEmojiUsed(7, "confirmed".into(), "🎉"));
+    assert_eq!(controller.snapshot().recent_emoji, ["🎉", "🚀"]);
+    assert_eq!(
+        open().recent_emoji().unwrap(),
+        ["🚀"],
+        "reaction history should wait for the background writer"
+    );
+    drop(paused);
+    assert!(controller.writer.as_ref().unwrap().fence());
     assert_eq!(open().recent_emoji().unwrap(), ["🎉", "🚀"]);
     Arc::make_mut(&mut controller.denied).insert(ROOM.into(), "revoked".into());
     controller.command(Command::ReactionEmojiUsed(7, "confirmed".into(), "✅"));

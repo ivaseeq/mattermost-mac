@@ -19,16 +19,9 @@ impl LocalState {
         read_history(&self.directory.join(HISTORY_FILE))
     }
 
-    /// Move the supplied standard glyphs to the front in newest-first order.
-    /// Merge against disk under the account generation lock.
-    pub fn record_recent_emoji(&self, glyphs: &[&str]) -> Result<Vec<String>> {
-        if glyphs.len() > RECENT_EMOJI_LIMIT || !glyphs.iter().all(|glyph| valid_glyph(glyph)) {
-            return Err(Error::InvalidLocalRecord);
-        }
-        let _lock = self.lock_active()?;
-        let path = self.directory.join(HISTORY_FILE);
-        let previous = read_history(&path)?;
-        let mut next = Vec::new();
+    /// Project the picker order immediately while the writer waits for disk.
+    pub fn merged_recent_emoji(previous: &[String], glyphs: &[&str]) -> Vec<String> {
+        let mut next = Vec::with_capacity(RECENT_EMOJI_LIMIT);
         for glyph in glyphs
             .iter()
             .copied()
@@ -41,6 +34,19 @@ impl LocalState {
                 }
             }
         }
+        next
+    }
+
+    /// Move the supplied standard glyphs to the front in newest-first order.
+    /// Merge against disk under the account generation lock.
+    pub fn record_recent_emoji(&self, glyphs: &[&str]) -> Result<Vec<String>> {
+        if glyphs.len() > RECENT_EMOJI_LIMIT || !glyphs.iter().all(|glyph| valid_glyph(glyph)) {
+            return Err(Error::InvalidLocalRecord);
+        }
+        let _lock = self.lock_active()?;
+        let path = self.directory.join(HISTORY_FILE);
+        let previous = read_history(&path)?;
+        let next = Self::merged_recent_emoji(&previous, glyphs);
         if next != previous {
             let mut pending = NamedTempFile::new_in(&self.directory)?;
             let bytes = serde_json::to_vec(&next).map_err(|_| Error::InvalidLocalRecord)?;
