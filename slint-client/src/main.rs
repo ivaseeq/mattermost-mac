@@ -1057,18 +1057,93 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
 }
 
 fn update_sidebar_rooms(ui: &Postroom, old: &Snapshot, view: &Snapshot) {
-    if view.rooms != old.rooms
-        || view.favorites != old.favorites
-        || view.selection.room != old.selection.room
+    let counters = if old.favorites == view.favorites {
+        sidebar_counter_change(&old.rooms, &view.rooms)
+    } else {
+        Err(())
+    };
+    if matches!(counters, Ok(None)) && old.selection.room == view.selection.room {
+        return;
+    }
+    let rooms = ui.get_rooms();
+    if let Ok(counters) = counters
+        && let Some(model) = rooms.as_any().downcast_ref::<VecModel<RoomRow>>()
+        && model.row_count() == view.rooms.len()
     {
-        // Keep selection changes inside the existing filter model so removing
-        // the previously selected room preserves the surviving row delegates.
-        update_rows(
-            ui.get_rooms(),
-            &sidebar_rows(old),
-            &sidebar_rows(view),
-            Clone::clone,
+        update_sidebar_selection_and_counters(
+            model,
+            old.selection.room.as_deref(),
+            view.selection.room.as_deref(),
+            counters,
         );
+        return;
+    }
+    update_rows(rooms, &sidebar_rows(old), &sidebar_rows(view), Clone::clone);
+}
+
+fn sidebar_counter_change<'a>(
+    old: &[controller::RoomLine],
+    new: &'a [controller::RoomLine],
+) -> Result<Option<&'a controller::RoomLine>, ()> {
+    if old.len() != new.len() {
+        return Err(());
+    }
+    let mut counters = None;
+    for (before, after) in old.iter().zip(new) {
+        if before == after {
+            continue;
+        }
+        if counters.is_some()
+            || before.id != after.id
+            || before.name != after.name
+            || before.detail != after.detail
+            || before.direct != after.direct
+        {
+            return Err(());
+        }
+        counters = Some(after);
+    }
+    // A counter change must identify one row even when the directory has
+    // duplicate IDs. Let the positional projection handle ambiguous changes.
+    if let Some(changed) = counters
+        && new
+            .iter()
+            .filter(|room| room.id == changed.id)
+            .nth(1)
+            .is_some()
+    {
+        return Err(());
+    }
+    Ok(counters)
+}
+
+fn update_sidebar_selection_and_counters(
+    model: &VecModel<RoomRow>,
+    was_selected: Option<&str>,
+    selected: Option<&str>,
+    counters: Option<&controller::RoomLine>,
+) {
+    // The existing model supplies the stable Favorites order. Emit changes in
+    // index order so the sidebar and Quick Switch keep their filtered delegates.
+    for index in 0..model.row_count() {
+        let Some(mut row) = model.row_data(index) else {
+            continue;
+        };
+        let id = row.id.as_str();
+        let is_selected = selected == Some(id);
+        let changed = counters.filter(|room| room.id == id);
+        if is_selected != (was_selected == Some(id)) || changed.is_some() {
+            row.selected = is_selected;
+            if let Some(room) = changed {
+                row.unread = room.unread;
+                row.mentions = room.mentions;
+            }
+            model.set_row_data(index, row);
+            if selected == was_selected {
+                // Only a single counter row can change with stable selection.
+                break;
+            }
+        }
     }
 }
 
@@ -1180,6 +1255,50 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_sidebar_updates_match_sorted_projection() {
+        let mut old = Snapshot {
+            rooms: [("a", "Alpha"), ("b", "Beta"), ("a", "Second alpha")]
+                .into_iter()
+                .map(|(id, name)| controller::RoomLine {
+                    id: id.into(),
+                    name: name.into(),
+                    detail: String::new(),
+                    unread: 2,
+                    mentions: 1,
+                    direct: false,
+                })
+                .collect(),
+            favorites: vec!["b".into(), "a".into(), "b".into()],
+            ..Snapshot::default()
+        };
+        old.selection.room = Some("a".into());
+        for (selection, counter_change) in [("b", false), ("a", true), ("b", true)] {
+            let mut view = old.clone();
+            view.selection.room = Some(selection.into());
+            if counter_change {
+                view.rooms[1].unread = 0;
+                view.rooms[1].mentions = 0;
+            }
+            let counters = sidebar_counter_change(&old.rooms, &view.rooms).unwrap();
+            let model = VecModel::from(sidebar_rows(&old));
+            update_sidebar_selection_and_counters(
+                &model,
+                old.selection.room.as_deref(),
+                view.selection.room.as_deref(),
+                counters,
+            );
+            assert_eq!(model.iter().collect::<Vec<_>>(), sidebar_rows(&view));
+        }
+
+        let mut view = old.clone();
+        view.rooms[0].unread = 0;
+        assert!(sidebar_counter_change(&old.rooms, &view.rooms).is_err());
+        view = old.clone();
+        view.rooms.swap(0, 2);
+        assert!(sidebar_counter_change(&old.rooms, &view.rooms).is_err());
+    }
 
     #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered workspace menu controls"]
