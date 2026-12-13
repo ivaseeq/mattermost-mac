@@ -153,8 +153,21 @@ drafts and the bearer attached to the only channel-view POST. The
 retired request lane is kept for the test so that controller completion
 is exercised independently of production cancellation.
 
-Runtime status for the cross-account test is pending. The prior
-same-account Linux result above remains the current executed coverage.
+On 13 December 2026 (Moscow), the test passed at
+`302e3809678a971e1787fea7280c11c58c55b10b` on Apple Silicon, using a
+controller-only harness with Rust 1.99.1 and the locked dependency
+versions. The synthetic loopback server held both successful A responses
+until B had populated the same channel and thread. The test detached
+A's outstanding job from the normal cancellation path, verified the
+returned old epoch and exact A post and reply IDs, then delivered that
+completed job to the real controller. B's snapshot kept its exact post
+and reply IDs and both draft texts. Both account-scoped temporary draft
+stores remained intact. The stale completion scheduled no receipt.
+After the new visibility sample the fixture received one channel-view
+POST with B's bearer. The result covers the controller, HTTP transport
+and presented snapshot. Native editors and a packaged account switch
+were outside this run.
+
 The targeted invocation from the Slint workspace is:
 
 ```sh
