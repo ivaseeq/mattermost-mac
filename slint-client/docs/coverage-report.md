@@ -10,8 +10,8 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Implementation | 278 | 69 | 0 | 43 | 166 | 0 |
 | UI | 272 | 67 | 0 | 39 | 166 | 0 |
-| Server | 264 | 0 | 38 | 31 | 195 | 0 |
-| Package | 278 | 0 | 20 | 30 | 228 | 0 |
+| Server | 264 | 0 | 40 | 31 | 193 | 0 |
+| Package | 278 | 0 | 22 | 31 | 225 | 0 |
 | Review | 278 | 0 | 0 | 11 | 267 | 0 |
 
 | Group | Actions | Verified at every applicable level |
@@ -120,4 +120,6 @@ Each cell counts applicable actions. Partial and earlier observations are tracke
 - `notification-panel-mac` · Packaged Apple Silicon notification controls open and stay off during real incoming traffic. Read-only macOS status remained not determined. OS permission, delivery and click are open. [Source](runtime-verification.md#apple-silicon-notification-settings-with-permission-unchanged)
 - `workspace-logout-mac` · Native Workspace sign-out reached login; logout returned 200 and the old bearer 401. The other account retained both drafts after reopening the isolated profile. Same-process re-login and credential cleanup were not verified. [Source](runtime-verification.md#workspace-menu-sign-out-on-apple-silicon)
 - `late-selection-account-http` · Same-account channel regression and cross-account stale-response controller checks passed with synthetic loopback HTTP. Both drafts and the new-account receipt stayed scoped. Native editors and packaged switching remain open. [Source](runtime-verification.md#delayed-history-after-switching-channels)
-- `mac-outbox-rollback` · The ARM64 preview recovered an already committed outbox across package replacement without resending. Returning to the prior preview preserved the reconciled draft. Signed updates and credential migration remain open. [Source](runtime-verification.md#apple-silicon-outbox-recovery-across-two-preview-revisions)
+- `mac-outbox-rollback` · Both ARM64 previews recovered a pending send written by the other build with one total POST per run and preserved the newer draft. Signed updates and credential migration remain open. [Source](runtime-verification.md#apple-silicon-recovery-when-rolling-back-before-reconciliation)
+- `mac-retry-before-send` · A blocked request, check, cancellation and discard kept the exact draft. Only explicit Send reached the server, once. [Source](runtime-verification.md#apple-silicon-outage-before-delivery)
+- `mac-attachment-relaunch` · An ordinary member recovered one attachment in its original channel with the source path gone. One upload and one explicit file-only post matched peer bytes. [Source](runtime-verification.md#apple-silicon-attachment-only-draft-after-restart)

@@ -1958,3 +1958,83 @@ draft after returning to the older build. It leaves unresolved
 new-to-old pending records, signed updating, and credential migration
 outside the run. Both ZIPs were preserved. The test profile, relay, and
 fixture were removed.
+
+### Apple Silicon recovery when rolling back before reconciliation
+
+On 13 December 2026 in Moscow, macOS 27.0.1 ARM64 ran the two
+[preview ZIPs above](#apple-silicon-outbox-recovery-across-two-preview-revisions)
+in the reverse direction. The newer source was
+`57113d0ff16d7c072b558dc5c4f574a4ecb5716c` and the older source was
+`fa1fb5126271e26a035720dfdfc9be3727dd7a27`. Their ZIP SHA-256 values
+were respectively `f3da0c0d72959d387171780aa7cb729a31c79989d02b75889f91530fc169a15e`
+and `3022a4c60eb0983173d6a501f9ec043d007fc64170a355c502c0bfbc4b7e91b2`.
+Only scratch copies used a disposable bundle ID, isolated credential
+service, temporary home and ad hoc signing. Executable SHA-256 values
+after isolation were `003b8af7ad925e2b5264e6faba3471785725e6ddf66a3af32793b99f3956f528`
+and `3f23361ca6717806b54e42c75fed22a17cd58a4667843bb051cf84a17891feab`.
+
+All three checks below used session-only password sign-in, separate
+synthetic channels and stock loopback Mattermost Team 12.0.1 build
+39742891057. The client and peer used different accounts. The two
+ordinary-member checks used separate profiles from the rollback run.
+
+- The synthetic administrator sent once from the newer preview. The
+  relay received HTTP 201 and closed the response. The editor showed
+  **Check delivery**. On quit, one destination record contained the
+  original pending body and a distinct, newer Cyrillic draft.
+- The older preview opened that same profile first. One recovery history
+  GET matched the committed post. The accessibility tree contained the
+  exact server row ID and the editor held the newer draft. The destination
+  file now held only its UTF-8 text. The peer saw one matching post with
+  the expected channel and author across both launches. Total POST count
+  was one.
+
+This checks local outbox compatibility in both directions together with
+the previous run. Neither preview needed a format migration. Signed
+updates, credential migration and rollback across different schemas
+remain open.
+
+### Apple Silicon outage before delivery
+
+The [isolated 57113d0 preview and fixture](#apple-silicon-recovery-when-rolling-back-before-reconciliation)
+ran as the ordinary member. A loopback relay closed the first create-post
+request before forwarding any of it. **Check delivery** issued one
+recovery history GET. The confirmation focused **Cancel**. Return kept
+the attempt. Reopening the confirmation showed the duplicate warning.
+**Discard attempt** removed the attempt and restored **Send**. The
+native editor still held the exact text at each of the four checkpoints,
+and the peer found zero matching posts each time.
+
+One subsequent explicit **Send** forwarded one create-post request.
+The peer found exactly one matching post from the expected member in the
+selected channel. Its ID appeared in the native timeline and the editor
+cleared. The relay saw two client POST attempts including the blocked one.
+This covers an uncertain outcome and explicit retry in the channel editor.
+A definitive server rejection and thread retry were outside the run.
+
+### Apple Silicon attachment-only draft after restart
+
+The ordinary member used the same [57113d0 package and server](#apple-silicon-recovery-when-rolling-back-before-reconciliation)
+in another disposable profile. The system file panel selected a unique
+55-byte text fixture. Postroom uploaded it once. The editor displayed
+the exact filename with no message text. The peer saw no file post.
+After quit, the local attachment sidecar contained one server file ID.
+The source file was moved out of the selected path before relaunch.
+
+After signing in again, the original editor restored the filename with
+no text. The adjacent channel had no such attachment. Returning to the
+original channel restored it again. The relay observed metadata reads
+for that same ID and no second upload. Only an explicit **Send** created
+a post. The peer verified the channel, author, empty message, absent
+thread root, one original file ID and byte-identical download with SHA-256
+`ac1fc7333464594c4680603274fd2ab6a7e6df6f28d9c837310109fa5a66bb4f`.
+The app showed the exact post ID and Save action. The sidecar was gone
+after quit.
+
+Earlier driver attempts stopped before choosing the file. A setup
+assertion on the first relaunch incorrectly required the removed source
+file. The corrected driver checked that path only during upload and
+reused the same saved record. Thread restoration, denial after revocation
+and a custom server remain outside this native result. All test copies,
+profiles, relay processes, fixture containers, network and volume were
+removed. Both original ZIPs still matched their checksums.
