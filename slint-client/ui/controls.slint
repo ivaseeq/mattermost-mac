@@ -21,7 +21,8 @@ export component ActionButton inherits Rectangle {
     in property <bool> on-dark;
     in property <bool> selected;
     in property <bool> checkable;
-    in property <bool> quiet;
+    in property <bool> menu-item;
+    in property <bool> quiet: root.menu-item;
     in property <bool> collapsed;
     in property <length> horizontal-padding: 12px;
     private property <length> icon-space: root.icon.width > 0 ? (root.icon-only ? 16px : 21px) : 0px;
@@ -84,15 +85,16 @@ export component ActionButton inherits Rectangle {
     caption := Text {
         width: root.icon-space == 0px ? parent.width
             : min(self.preferred-width, max(0px, parent.width - root.icon-space - 8px));
-        x: (parent.width - self.width + root.icon-space) / 2;
+        x: root.menu-item ? root.horizontal-padding + root.icon-space + 5px
+            : (parent.width - self.width + root.icon-space) / 2;
         height: parent.height;
         color: !root.enabled ? (root.on-dark ? Paper.light-muted : Paper.muted)
             : root.emphasized ? Paper.primary-ink
             : root.accent ? (root.on-dark ? Paper.apricot : Paper.link)
             : root.on-dark ? Paper.light : Paper.ink;
-        font-size: 12px;
-        font-weight: 650;
-        horizontal-alignment: center;
+        font-size: root.menu-item ? 13px : 12px;
+        font-weight: root.menu-item ? 550 : 650;
+        horizontal-alignment: root.menu-item ? left : center;
         vertical-alignment: center;
         overflow: elide;
         text: root.icon-only ? "" : root.text;

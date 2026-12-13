@@ -1520,12 +1520,16 @@ mod tests {
                     .unwrap_or_else(|| panic!("Missing button {label}"))
             };
             mock_elapsed_time(Duration::from_millis(32));
-            button("Workspace menu").mock_single_click(PointerEventButton::Left);
+            let opener = button("Workspace menu");
+            let popup_top = opener.absolute_position().y + opener.size().height + 5.0;
+            opener.mock_single_click(PointerEventButton::Left);
             mock_elapsed_time(Duration::from_millis(32));
             let sign_out = button("Sign out");
-            let bottom = sign_out.absolute_position().y + sign_out.size().height;
+            // The test backend gives positions inside the popup window.
+            // Count the toolbar offset and require the full bottom padding.
+            let bottom = popup_top + sign_out.absolute_position().y + sign_out.size().height;
             assert!(
-                bottom <= height as f32,
+                bottom + 8.0 <= height as f32,
                 "Sign out extends to {bottom}, window height is {height}"
             );
             sign_out.mock_single_click(PointerEventButton::Left);
@@ -1536,6 +1540,97 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for menu labels and focus"]
+    fn workspace_menu_arrows_skip_hidden_and_unavailable_actions() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        ui.set_signed_in(true);
+        ui.set_selected_team("team".into());
+        ui.set_selected_room("room".into());
+        ui.set_account_label("Fixture account".into());
+        ui.set_supports_notifications(true);
+        ui.global::<ChannelDirectory>().set_info_available(true);
+        ui.set_draft("Unsent".into());
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let tick = || mock_elapsed_time(Duration::from_millis(32));
+        tick();
+        let open = || {
+            ElementHandle::find_by_accessible_label(&ui, "Workspace menu")
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap()
+                .mock_single_click(PointerEventButton::Left);
+            tick();
+        };
+        let focused_item = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .expect("a visible control should hold focus")
+        };
+        let focus_label = || {
+            focused_item()
+                .accessible_string_property(
+                    i_slint_core::accessibility::AccessibleStringProperty::Label,
+                )
+                .unwrap_or_default()
+        };
+        let press = |key: Key| {
+            let text: slint::SharedString = key.into();
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            tick();
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+            tick();
+        };
+        open();
+        assert_eq!(focus_label(), "Drafts");
+        for label in [
+            "Members",
+            "Channel info",
+            "Switch conversation",
+            "Open Mattermost in browser",
+            "Pinned messages",
+            "Refresh conversations",
+            "Notifications…",
+            "Appearance…",
+            "Sign out",
+            "Drafts",
+        ] {
+            press(Key::DownArrow);
+            assert_eq!(focus_label(), label);
+        }
+        press(Key::UpArrow);
+        assert_eq!(focus_label(), "Sign out");
+        press(Key::Escape);
+        assert_eq!(focus_label(), "Workspace menu");
+        ui.set_supports_notifications(false);
+        ui.global::<ChannelDirectory>().set_info_available(false);
+        ui.set_selected_room("".into());
+        ui.set_busy(true);
+        tick();
+        open();
+        assert_eq!(focus_label(), "Drafts");
+        press(Key::DownArrow);
+        assert_eq!(focus_label(), "Open Mattermost in browser");
+        press(Key::DownArrow);
+        assert_eq!(focus_label(), "Appearance…");
+        press(Key::UpArrow);
+        assert_eq!(focus_label(), "Open Mattermost in browser");
+        press(Key::Escape);
+        assert_eq!(focus_label(), "Workspace menu");
+        assert_eq!(ui.get_draft(), "Unsent");
     }
 
     fn post(id: &str) -> PostLine {

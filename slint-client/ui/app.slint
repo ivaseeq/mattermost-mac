@@ -71,6 +71,12 @@ component SendRecovery inherits VerticalLayout {
     }
 }
 
+component WorkspaceMenuItem inherits ActionButton {
+    menu-item: true;
+    horizontal-padding: 10px;
+    height: root.collapsed ? 0px : 36px;
+}
+
 export component Postroom inherits Window {
     title: "Postroom";
     background: Paper.canvas;
@@ -674,11 +680,12 @@ export component Postroom inherits Window {
                                 workspace-menu := PopupWindow {
                                     width: 270px;
                                     height: workspace-actions.showing-notifications ? 338px
-                                        : (root.account-label == "" ? 94px : 122px)
-                                        + (root.supports-notifications ? 41px : 0px)
-                                        + (root.condensed-toolbar ? 41px : 0px)
-                                        + (ChannelDirectory.info-available ? 41px : 0px)
-                                        + (root.selected-room == "" ? 0px : 41px) + 164px;
+                                        // 16px inset, two 5px dividers and six permanent actions.
+                                        : 26px + (root.account-label == "" ? 0px : 34px)
+                                            + 36px * (6 + (root.supports-notifications ? 1 : 0)
+                                                + (root.condensed-toolbar ? 1 : 0)
+                                                + (ChannelDirectory.info-available ? 1 : 0)
+                                                + (root.selected-room == "" ? 0 : 1));
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -688,8 +695,47 @@ export component Postroom inherits Window {
                                         background: Paper.surface;
                                         border-width: 1px;
                                         border-color: Paper.line;
-                                        border-radius: 8px;
-                                        FocusScope {
+                                        border-radius: Paper.pixel-radius;
+                                        menu-keys := FocusScope {
+                                            // Slint saves and clears the opener's focus while showing a popup.
+                                            // Set the first focus after that transfer has completed.
+                                            Timer {
+                                                interval: 1ms;
+                                                running: true;
+                                                triggered => {
+                                                    self.stop();
+                                                    if workspace-menu.is-open { item-drafts.take-focus(); }
+                                                }
+                                            }
+                                            function move-item(from: int, direction: int) -> bool {
+                                                if direction > 0 {
+                                                    if from < 1 && item-members.enabled { item-members.take-focus(); return true; }
+                                                    if from < 2 && !item-info.collapsed { item-info.take-focus(); return true; }
+                                                    if from < 3 && item-switch.enabled { item-switch.take-focus(); return true; }
+                                                    if from < 4 { item-browser.take-focus(); return true; }
+                                                    if from < 5 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from < 6 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from < 7 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from < 8 { item-appearance.take-focus(); return true; }
+                                                    if from < 9 && item-signout.enabled { item-signout.take-focus(); return true; }
+                                                } else {
+                                                    if from > 8 { item-appearance.take-focus(); return true; }
+                                                    if from > 7 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from > 6 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from > 5 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from > 4 { item-browser.take-focus(); return true; }
+                                                    if from > 3 && item-switch.enabled { item-switch.take-focus(); return true; }
+                                                    if from > 2 && !item-info.collapsed { item-info.take-focus(); return true; }
+                                                    if from > 1 && item-members.enabled { item-members.take-focus(); return true; }
+                                                    if from == 0 {
+                                                        if item-signout.enabled { item-signout.take-focus(); }
+                                                        else { item-appearance.take-focus(); }
+                                                        return true;
+                                                    }
+                                                }
+                                                item-drafts.take-focus();
+                                                return true;
+                                            }
                                             key-pressed(event) => {
                                                 if event.text == Key.Escape {
                                                     workspace-menu.close();
@@ -699,24 +745,39 @@ export component Postroom inherits Window {
                                                 reject
                                             }
                                             VerticalLayout {
-                                                x: 8px;
-                                                y: 8px;
-                                                width: parent.width - 16px;
-                                                spacing: 7px;
-                                                if root.account-label != "" : Text {
-                                                    text: root.account-label;
-                                                    color: Paper.muted;
-                                                    font-size: 13px;
-                                                    overflow: elide;
+                                                padding: 8px;
+                                                spacing: 0px;
+                                                if root.account-label != "" : Rectangle {
+                                                    height: 34px;
+                                                    Image {
+                                                        x: 10px; y: 7px; width: 18px; height: 18px;
+                                                        source: @image-url("assets/pixel-envelope.png");
+                                                        image-rendering: pixelated;
+                                                        accessible-role: none;
+                                                    }
+                                                    Text {
+                                                        x: 36px; width: parent.width - 46px; height: 30px;
+                                                        text: root.account-label;
+                                                        font-size: 13px;
+                                                        font-weight: 700;
+                                                        color: Paper.ink;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                    Rectangle { y: parent.height - 2px; height: 1px; background: Paper.line; }
                                                 }
-                                                ActionButton {
+                                                item-drafts := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-compose.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(0, direction); }
                                                     text: @tr("Drafts");
                                                     clicked => {
                                                         Drafts.show();
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                ActionButton {
+                                                item-members := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-people.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(1, direction); }
                                                     text: @tr("Members");
                                                     enabled: root.selected-room != "";
                                                     clicked => {
@@ -724,14 +785,19 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                if ChannelDirectory.info-available : ActionButton {
+                                                item-info := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-info.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(2, direction); }
+                                                    collapsed: !ChannelDirectory.info-available;
                                                     text: @tr("Channel info");
                                                     clicked => {
                                                         ChannelDirectory.show("info");
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                ActionButton {
+                                                item-switch := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-keys.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(3, direction); }
                                                     text: root.quick-switch-captures-shortcut ? @tr("Switch conversation  ⌘K") : @tr("Switch conversation  Ctrl+K");
                                                     a11y-label: @tr("Switch conversation");
                                                     enabled: root.selected-team != "" && !root.busy;
@@ -740,15 +806,19 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                ActionButton {
+                                                item-browser := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-open.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(4, direction); }
                                                     text: @tr("Open Mattermost in browser");
-                                                    init => { self.take-focus(); }
                                                     clicked => {
                                                         root.open-web-workspace();
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                if root.selected-room != "" : ActionButton {
+                                                item-pinned := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-pin.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(5, direction); }
+                                                    collapsed: root.selected-room == "";
                                                     text: @tr("Pinned messages");
                                                     clicked => {
                                                         root.action-focus = "pinned";
@@ -757,7 +827,14 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                if root.condensed-toolbar : ActionButton {
+                                                Rectangle {
+                                                    height: 5px;
+                                                    Rectangle { y: 2px; height: 1px; background: Paper.line; }
+                                                }
+                                                item-refresh := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-refresh.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(6, direction); }
+                                                    collapsed: !root.condensed-toolbar;
                                                     text: @tr("Refresh conversations");
                                                     enabled: !root.busy;
                                                     clicked => {
@@ -765,18 +842,29 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                if root.supports-notifications : ActionButton {
+                                                item-alerts := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-bell.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(7, direction); }
+                                                    collapsed: !root.supports-notifications;
                                                     text: @tr("Notifications…");
                                                     clicked => { workspace-actions.showing-notifications = true; }
                                                 }
-                                                ActionButton {
+                                                item-appearance := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-palette.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(8, direction); }
                                                     text: @tr("Appearance…");
                                                     clicked => {
                                                         root.appearance-requested = true;
                                                         workspace-menu.close();
                                                     }
                                                 }
-                                                ActionButton {
+                                                Rectangle {
+                                                    height: 5px;
+                                                    Rectangle { y: 2px; height: 1px; background: Paper.line; }
+                                                }
+                                                item-signout := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-exit.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(9, direction); }
                                                     text: @tr("Sign out");
                                                     enabled: !root.busy;
                                                     clicked => {
