@@ -1,11 +1,15 @@
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton } from "controls.slint";
+import { ActionButton, AuthorStamp } from "controls.slint";
 import { Paper } from "theme.slint";
 
 export component ReadingPane inherits Rectangle {
     in property <string> author;
+    in property <string> initials;
+    in property <bool> mine;
+    in property <bool> system-message;
     in property <string> time;
     in property <string> body;
+    out property <length> natural-height: max(136px, layout.preferred-height);
     callback dismiss();
 
     background: Paper.surface;
@@ -43,33 +47,53 @@ export component ReadingPane inherits Rectangle {
             reject
         }
 
-        VerticalLayout {
-            padding: 12px;
-            spacing: 9px;
+        layout := VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 10px;
+                height: 34px;
+                AuthorStamp {
+                    name: root.author;
+                    initials: root.initials;
+                    system-message: root.system-message;
+                    mine: root.mine;
+                }
                 Text {
-                    text: root.time == "" ? root.author : root.author + " · " + root.time;
-                    color: Paper.muted;
+                    text: root.author;
+                    color: Paper.ink;
                     font-size: Paper.message-font-size;
+                    font-weight: 700;
                     overflow: elide;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
+                Text {
+                    text: root.time;
+                    color: Paper.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
                 close := ActionButton {
                     text: @tr("Close");
+                    horizontal-stretch: 0;
                     a11y-label: @tr("Close reading mode");
                     clicked => { root.dismiss(); }
                 }
             }
             Rectangle { height: 1px; background: Paper.line; }
             document := ScrollView {
+                min-height: 0px;
+                preferred-height: reader-text.preferred-height + 4px;
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: max(self.visible-height, reader-text.preferred-height + 3px);
                 reader-text := TextInput {
-                    width: document.visible-width;
+                    // Reserve a constant gutter so a scrollbar never changes
+                    // wrapping while the pane's natural height is calculated.
+                    width: max(1px, root.width - 48px);
                     height: document.content-height;
                     text: root.body;
                     read-only: true;

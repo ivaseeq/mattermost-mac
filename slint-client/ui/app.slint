@@ -1306,11 +1306,14 @@ export component Postroom inherits Window {
                     height: parent.height;
                     background: Paper.scrim;
                     reading-pane := ReadingPane {
-                        width: min(parent.width - 24px, 760px);
-                        height: parent.height - 24px;
+                        width: min(parent.width - 24px, 680px);
+                        height: min(parent.height - 24px, self.natural-height);
                         x: (parent.width - self.width) / 2;
-                        y: 12px;
+                        y: (parent.height - self.height) / 2;
                         author: root.reading-post.author;
+                        initials: root.reading-post.initials;
+                        mine: root.reading-post.mine;
+                        system-message: root.reading-post.system;
                         time: Feedback.post-time(root.reading-post.month,
                             root.reading-post.day, root.reading-post.time);
                         private property <string> visible-text: PostLinks.plain-text(root.reading-post.formatted);

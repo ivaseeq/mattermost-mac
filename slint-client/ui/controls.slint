@@ -10,6 +10,29 @@ export component PostalWordmark inherits Image {
     accessible-label: "Postroom";
 }
 
+export component AuthorStamp inherits Image {
+    in property <string> name;
+    in property <string> initials;
+    in property <bool> system-message;
+    in property <bool> mine;
+    private property <int> variant: Math.mod(root.name.character-count, 3);
+    width: 32px;
+    height: 32px;
+    source: @image-url("assets/pixel-stamp.png");
+    image-rendering: pixelated;
+    accessible-role: none;
+    colorize: root.system-message ? Paper.system-avatar : root.mine ? Paper.own-avatar
+        : root.variant == 0 ? Paper.avatar : root.variant == 1 ? Paper.avatar-blue : Paper.avatar-lilac;
+    Text {
+        text: root.initials;
+        color: Paper.avatar-ink;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component ActionButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;

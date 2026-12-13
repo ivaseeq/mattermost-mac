@@ -1,6 +1,6 @@
 import { Feedback } from "feedback.slint";
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
-import { ActionButton } from "controls.slint";
+import { ActionButton, AuthorStamp } from "controls.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
@@ -358,25 +358,13 @@ export component MessageItem inherits Rectangle {
         y: 4px;
         height: parent.height - 8px;
 
-        Image {
-            property <int> variant: Math.mod(root.message.author.character-count, 3);
+        AuthorStamp {
             x: 0px;
-            width: 32px;
-            height: 32px;
             y: 3px;
-            source: @image-url("assets/pixel-stamp.png");
-            image-rendering: pixelated;
-            accessible-role: none;
-            colorize: root.message.system ? Paper.system-avatar : root.message.mine ? Paper.own-avatar
-                : self.variant == 0 ? Paper.avatar : self.variant == 1 ? Paper.avatar-blue : Paper.avatar-lilac;
-            Text {
-                text: root.message.initials;
-                color: Paper.avatar-ink;
-                font-size: 11px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            name: root.message.author;
+            initials: root.message.initials;
+            mine: root.message.mine;
+            system-message: root.message.system;
         }
 
         post-content := VerticalLayout {

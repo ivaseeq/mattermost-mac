@@ -154,6 +154,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered reader geometry"]
+    fn reading_mode_fits_a_short_message_and_caps_a_long_one() {
+        i_slint_backend_testing::init_no_event_loop();
+        for (width, height, theme) in [(640, 500, "dark"), (1180, 790, "light")] {
+            let ui = Postroom::new().unwrap();
+            let appearance = ui.global::<AppearanceSettings>();
+            appearance.set_theme(theme.into());
+            appearance.set_message_size("large".into());
+            ui.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+            ui.show().unwrap();
+            ui.set_signed_in(true);
+            ui.set_selected_room("room".into());
+            ui.set_reader_access(true);
+            for n in [1, 200, 1] {
+                ui.invoke_show_reading_mode(
+                    PostRow {
+                        id: "post".into(),
+                        author: "Very long author name ".repeat(6).into(),
+                        initials: "VL".into(),
+                        time: "08:15".into(),
+                        body: "Два варианта знака. ".repeat(n).into(),
+                        ..Default::default()
+                    },
+                    "channel".into(),
+                );
+                mock_elapsed_time(Duration::from_millis(64));
+                let size = |label| {
+                    ElementHandle::find_by_accessible_label(&ui, label)
+                        .next()
+                        .unwrap()
+                        .size()
+                };
+                let pane = size("Reading mode");
+                let close = size("Close reading mode");
+                assert!(pane.width <= width as f32 - 24. && pane.width <= 680.);
+                assert!((44.0..=140.).contains(&close.width), "{close:?}");
+                assert!(close.height >= 32.);
+                if n == 1 {
+                    assert!((120.0..=176.).contains(&pane.height), "{pane:?}");
+                } else {
+                    assert_eq!(pane.height, height as f32 - 24.);
+                }
+                ui.invoke_invalidate_reading_mode();
+                mock_elapsed_time(Duration::from_millis(64));
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered reader controls"]
     fn reading_mode_pages_and_selects_full_text_and_fences_stale_messages() {
         assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
