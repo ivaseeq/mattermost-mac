@@ -244,6 +244,15 @@ struct Directory {
     rooms: Vec<Room>,
 }
 
+struct OriginalRequest {
+    epoch: u64,
+    membership: u64,
+    intent: u64,
+    id: String,
+    include_thread: bool,
+    retried: bool,
+}
+
 struct SidebarTarget {
     intent: u64,
     team: String,
@@ -272,7 +281,7 @@ enum Job {
     Older(u64, u64, u64, Selection, String, usize, Result<Vec<Post>>),
     Read(u64, Result<()>),
     Unread(u64, String, Result<()>),
-    Original(u64, u64, u64, Result<Box<(Directory, OpenOriginal)>>),
+    Original(OriginalRequest, Result<Box<(Directory, OpenOriginal)>>),
     History(navigation_history::Completion),
     Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
@@ -1114,11 +1123,32 @@ impl Controller {
                     }
                 }
             }
-            Job::Original(epoch, membership, intent, result)
-                if self.current(epoch) && self.navigation.load(Ordering::Acquire) == intent =>
+            Job::Original(request, result)
+                if self.current(request.epoch)
+                    && self.navigation.load(Ordering::Acquire) == request.intent =>
             {
+                let intent = request.intent;
                 self.open_job = None;
-                if membership != self.membership_revision {
+                if request.membership != self.membership_revision {
+                    // An unrelated revocation can race the exact destination's
+                    // membership read. Reissue the GETs once under the current
+                    // scope. Never install the old body or its directory.
+                    if !request.retried
+                        && let Ok(read) = &result
+                        && !self.denied.contains_key(&read.1.post.channel_id)
+                        && self
+                            .workspace
+                            .teams
+                            .iter()
+                            .any(|team| team.id == read.0.selected)
+                    {
+                        self.read_original(OriginalRequest {
+                            membership: self.membership_revision,
+                            retried: true,
+                            ..request
+                        });
+                        return;
+                    }
                     self.intent = intent;
                     self.error = "Access changed while opening the message. Try again.".into();
                     return;
@@ -1968,7 +1998,18 @@ impl Controller {
     }
 
     fn open_original(&mut self, intent: u64, id: String, thread: bool) {
-        if self.navigation.load(Ordering::Acquire) != intent {
+        self.read_original(OriginalRequest {
+            epoch: self.epoch,
+            membership: self.membership_revision,
+            intent,
+            id,
+            include_thread: thread,
+            retried: false,
+        });
+    }
+
+    fn read_original(&mut self, request: OriginalRequest) {
+        if self.navigation.load(Ordering::Acquire) != request.intent {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -1978,15 +2019,13 @@ impl Controller {
             job.abort();
         }
         self.history_read = None;
-        let epoch = self.epoch;
         let current_team = self.workspace.selection.team.clone();
-        let membership = self.membership_revision;
         self.open_job = Some(self.jobs.spawn(async move {
             let result = async {
-                let original = if thread {
-                    client.open_followed_original(&id).await?
+                let original = if request.include_thread {
+                    client.open_followed_original(&request.id).await?
                 } else {
-                    client.open_original(&id).await?
+                    client.open_original(&request.id).await?
                 };
                 let teams = client.teams().await?;
                 let team = if original.team_id.is_empty() {
@@ -2018,7 +2057,7 @@ impl Controller {
                 )))
             }
             .await;
-            Job::Original(epoch, membership, intent, result)
+            Job::Original(request, result)
         }));
     }
 
@@ -2124,6 +2163,20 @@ impl Controller {
 
     fn edit(&mut self, key: &Destination, draft: Draft) {
         if !self.workspace.known_rooms.contains(&key.room) || self.denied.contains_key(&key.room) {
+            // A keystroke from the last visible frame can be queued behind
+            // a revocation. Keep only a newer revision of an editor already
+            // loaded for this account. Do not load attachments or allow the
+            // destination to become visible, sendable or otherwise active.
+            if self
+                .workspace
+                .drafts
+                .entries
+                .get(key)
+                .is_some_and(|old| draft.edit > old.edit)
+                && self.workspace.drafts.edit(key, draft)
+            {
+                self.persist_draft(key);
+            }
             return;
         }
         self.ensure_draft(key);

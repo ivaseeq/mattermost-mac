@@ -170,6 +170,38 @@ async fn history_final_membership_denial_removes_the_visible_thread_and_copy() {
                 assert_eq!(ui.get_replies().row_count(), 0);
                 assert_eq!(ui.get_posts().row_count(), 0);
             }
+            if superseded {
+                let mut reads = 0;
+                while ctrl.intent != 2 {
+                    tokio::select! {
+                        job = ctrl.jobs.join_next() => ctrl.complete(job.unwrap().unwrap()),
+                        connection = server.accept() => {
+                            let (mut conn, _) = connection.unwrap();
+                            let (headers, _) = request_with_headers(&mut conn).await;
+                            let path = headers.split_whitespace().nth(1).unwrap();
+                            let body = match path {
+                                "/api/v4/posts/target" => {
+                                    reads += 1;
+                                    json!({"id":"target","user_id":"viewer","channel_id":"neighbor","create_at":10,"message":format!("new target {reads}")})
+                                }
+                                "/api/v4/channels/neighbor" => json!({"id":"neighbor","name":"neighbor","display_name":"Neighbor","type":"P","team_id":"alpha"}),
+                                "/api/v4/channels/neighbor/members/viewer" => json!({"channel_id":"neighbor","user_id":"viewer"}),
+                                path if path.starts_with("/api/v4/channels/neighbor/posts?") => json!({"order":[],"posts":{}}),
+                                path => directory(path),
+                            };
+                            reply(conn,"200 OK",body).await;
+                        }
+                    }
+                }
+                show(&ctrl);
+                let denied = status.starts_with("404");
+                assert_eq!(ctrl.active_context.as_deref(), Some("target"), "the new route must settle: {}",ctrl.error);
+                assert_eq!(reads, if denied {2} else {1});
+                assert_eq!(ctrl.workspace.posts[0].body, format!("new target {reads}"));
+                assert_eq!(ui.get_selected_room(), "neighbor");
+                assert_eq!(ui.get_rooms().iter().any(|r| r.id=="private"), !denied);
+                assert!(!copy());
+            }
         })
         .await
         .unwrap();
@@ -306,6 +338,62 @@ async fn history_does_not_restore_a_thread_changed_before_the_last_membership_re
         })
         .await
         .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn history_denial_preserves_a_final_queued_edit_locally_without_restoring_access() {
+    use crate::{draft_io::DraftWriter, workspace::Draft};
+    use local_state::LocalState;
+    i_slint_backend_testing::init_no_event_loop();
+    for reply_editor in [false, true] {
+        timeout(Duration::from_secs(5), async {
+            let (mut ctrl, server) = setup("private", true).await;
+            let directory = tempfile::tempdir().unwrap();
+            let origin = ctrl.client.as_ref().unwrap().server().to_owned();
+            let open = || LocalState::open_at(directory.path(), &origin, "viewer").unwrap();
+            ctrl.store = Some(open());
+            ctrl.writer = Some(DraftWriter::start(open(), || {}).unwrap());
+            ctrl.ensure_editors();
+            let key = ctrl.workspace.selection.destination(reply_editor).unwrap();
+            let other = ctrl.workspace.selection.destination(!reply_editor).unwrap();
+            ctrl.edit(&other, Draft { text:"other editor".into(), edit:0 });
+            ctrl.edit(&key, Draft { text:"previous".into(), edit:0 });
+            assert!(ctrl.fence_drafts());
+            let ui = Postroom::new().unwrap();
+            let state = Ui::default();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            crate::wire_callbacks(&ui, &state, &tx, &ctrl.navigation, &ctrl.visibility);
+            ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+            ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+            ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+            let show = |c: &Controller| render(&ui, &state, &c.navigation, &c.visibility, Arc::new(c.snapshot()));
+            show(&ctrl);
+            visit(&mut ctrl, false, None);
+            let held = hold_member(&server).await;
+            ui.invoke_change_draft("last local text".into(), reply_editor);
+            let queued = rx.try_recv().unwrap();
+            assert!(matches!(&queued, Command::Edit(_, target, draft) if *target == key && draft.text=="last local text"));
+            reply(held, "404 Not Found", json!({})).await;
+            finish(&mut ctrl).await;
+            show(&ctrl);
+            assert!(!ui.get_rooms().iter().any(|row|row.id=="private"));
+            ctrl.command(queued);
+            // An old editor from another account and an acknowledged revision
+            // cannot replace this local edit.
+            ctrl.command(Command::Edit(ctrl.epoch+1,key.clone(),Draft{text:"other account".into(),edit:4}));
+            ctrl.command(Command::Edit(ctrl.epoch,key.clone(),Draft{text:"old".into(),edit:0}));
+            assert!(ctrl.fence_drafts());
+            show(&ctrl);
+            assert!(ctrl.denied.contains_key("private"));
+            assert!(!ctrl.workspace.known_rooms.contains("private"));
+            assert!(ui.get_thread_root().is_empty());
+            assert!(!ui.get_rooms().iter().any(|row|row.id=="private"));
+            let reopened = open();
+            assert_eq!(reopened.try_draft("private",key.root.as_deref()).unwrap(), "last local text");
+            assert_eq!(reopened.try_draft("private",other.root.as_deref()).unwrap(), "other editor");
+            assert!(reopened.pending_sends().unwrap().is_empty());
+        }).await.unwrap();
     }
 }
 

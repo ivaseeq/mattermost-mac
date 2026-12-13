@@ -3112,9 +3112,14 @@ async fn search_return_waits_for_the_original_route_to_settle() {
                 thread: Vec::new(),
             };
             controller.complete(Job::Original(
-                0,
-                controller.membership_revision,
-                1,
+                OriginalRequest {
+                    epoch: 0,
+                    membership: controller.membership_revision,
+                    intent: 1,
+                    id: "target".into(),
+                    include_thread: false,
+                    retried: false,
+                },
                 Ok(Box::new((
                     tests::directory_fixture("alpha", &[ROOM, "other"]),
                     result,
@@ -3202,9 +3207,14 @@ async fn clicking_a_visible_room_reselects_its_team_while_a_notification_is_load
         assert!(controller.workspace.selection.room.is_none());
         // Neither the canceled route nor a completed old directory may win.
         controller.complete(Job::Original(
-            0,
-            controller.membership_revision,
-            2,
+            OriginalRequest {
+                epoch: 0,
+                membership: controller.membership_revision,
+                intent: 2,
+                id: "target".into(),
+                include_thread: false,
+                retried: false,
+            },
             Err(Error::InvalidInput("late")),
         ));
         controller.complete(Job::Directory(
