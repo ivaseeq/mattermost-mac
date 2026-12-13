@@ -103,6 +103,30 @@ impl Client {
         page: u32,
         recheck_visible: bool,
     ) -> (Result<ActionPage>, Option<HashSet<String>>) {
+        self.search_posts_with_access_updates(
+            terms,
+            page,
+            recheck_visible,
+            |_| async {},
+            |_| async {},
+        )
+        .await
+    }
+
+    /// Deliver confirmed point denials and the directory snapshot as they arrive.
+    /// The directory can still contain a room denied by a point check.
+    pub async fn search_posts_with_access_updates<RoomUpdate, DirectoryUpdate>(
+        &self,
+        terms: &str,
+        page: u32,
+        recheck_visible: bool,
+        mut room_revoked: impl FnMut(String) -> RoomUpdate,
+        directory_checked: impl FnOnce(HashSet<String>) -> DirectoryUpdate,
+    ) -> (Result<ActionPage>, Option<HashSet<String>>)
+    where
+        RoomUpdate: Future<Output = ()>,
+        DirectoryUpdate: Future<Output = ()>,
+    {
         let terms = terms.trim();
         if terms.is_empty() {
             return (Err(Error::InvalidInput("Enter a message search.")), None);
@@ -137,33 +161,43 @@ impl Client {
             Ok(list) => (list.order.clone(), Self::result_records(list), None),
             Err(error) => (Vec::new(), Vec::new(), Some(error)),
         };
-        let checks = self.result_room_checks(&records).await;
-        // Take the complete membership view after the point checks, so even
-        // rooms absent from this page are checked near the publish boundary.
-        let mut retained = match directory.await {
-            Ok(retained) => retained,
-            Err(error) => return (Err(error), Some(HashSet::new())),
-        };
+        let checks = self.result_room_checks(&records);
+        tokio::pin!(checks);
+        let mut granted = HashSet::new();
+        let mut denied = HashSet::new();
         let mut error = page_error;
-        let mut joined = HashSet::new();
-        for (room, access) in checks {
+        while let Some((room, access)) = checks.next().await {
             match access {
                 Ok(()) => {
-                    if retained.as_ref().is_none_or(|rooms| rooms.contains(&room)) {
-                        joined.insert(room);
-                    }
+                    granted.insert(room);
                 }
                 Err(check_error) => {
-                    if let Some(rooms) = &mut retained {
-                        rooms.remove(&room);
+                    let revoked = matches!(check_error.status(), Some(403 | 404));
+                    if recheck_visible && revoked {
+                        room_revoked(room.clone()).await;
                     }
-                    if check_error.is_unauthorized()
-                        || !matches!(check_error.status(), Some(403 | 404)) && error.is_none()
-                    {
+                    denied.insert(room);
+                    if check_error.is_unauthorized() || !revoked && error.is_none() {
                         error = Some(check_error);
                     }
                 }
             }
+        }
+        // Take the complete membership view after the point checks, so even
+        // rooms absent from this page are checked near the publish boundary.
+        let mut retained = match directory.await {
+            Ok(retained) => retained,
+            Err(error) => {
+                directory_checked(HashSet::new()).await;
+                return (Err(error), Some(HashSet::new()));
+            }
+        };
+        if let Some(rooms) = &mut retained {
+            for room in denied {
+                rooms.remove(&room);
+            }
+            directory_checked(rooms.clone()).await;
+            granted.retain(|room| rooms.contains(room));
         }
         if let Some(error) = error {
             return (Err(error), retained);
@@ -171,7 +205,7 @@ impl Client {
         // A short page may have been filtered after the offset was applied.
         let has_more = !order.is_empty() && order.len() <= PAGE_SIZE;
         let page = self
-            .make_action_page(records, &joined, has_more, order)
+            .make_action_page(records, &granted, has_more, order)
             .await;
         (page, retained)
     }
@@ -395,7 +429,7 @@ impl Client {
         let has_more = list.order.len() >= PAGE_SIZE;
         let records = Self::result_records(list);
         let mut joined = HashSet::new();
-        for (room, result) in self.result_room_checks(&records).await {
+        for (room, result) in self.result_room_checks(&records).collect::<Vec<_>>().await {
             match result {
                 Ok(()) => {
                     joined.insert(room);
@@ -430,15 +464,16 @@ impl Client {
         })
     }
 
-    async fn result_room_checks(&self, posts: &[RawPost]) -> Vec<(String, Result<()>)> {
+    fn result_room_checks(
+        &self,
+        posts: &[RawPost],
+    ) -> impl futures_util::Stream<Item = (String, Result<()>)> + use<'_> {
         let rooms: HashSet<_> = posts.iter().map(|post| post.channel_id.clone()).collect();
-        stream::iter(rooms.into_iter().map(|room| async move {
+        stream::iter(rooms.into_iter().map(move |room| async move {
             let access = self.require_membership(&room).await;
             (room, access)
         }))
         .buffer_unordered(8)
-        .collect()
-        .await
     }
 }
 

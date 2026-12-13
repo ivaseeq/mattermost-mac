@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use mm_client::{ActionPage, Client, Post};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
-use tokio::{runtime::Handle, task::AbortHandle};
+use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
 use crate::{ActionRow, PostActions, Postroom};
 
 mod mutations;
+#[cfg(test)]
+mod search_revocation_test;
 pub(crate) use mutations::ConfirmedChange;
 use mutations::MutationTarget;
 
@@ -19,6 +21,11 @@ enum Query {
     Saved,
     Mentions,
     Pinned(String),
+}
+
+enum SearchAccessUpdate {
+    RoomRevoked(String),
+    Directory(HashSet<String>),
 }
 
 #[derive(Default)]
@@ -228,6 +235,14 @@ impl ViewState {
         let previous = self.rows.len();
         self.rows.retain(|post| allowed.contains(&post.channel_id));
         previous != self.rows.len()
+    }
+
+    fn revoke_search_room(&mut self, room: &str) -> bool {
+        if !self.search.visible_rooms.remove(room) {
+            return false;
+        }
+        self.rows.retain(|post| post.channel_id != room);
+        true
     }
 
     fn fail_search_page(&mut self, page: u32, access_denied: bool) -> bool {
@@ -481,12 +496,25 @@ impl Actions {
     }
 
     fn fetch(self: &Rc<Self>, query: Query, page: u32) {
-        let Some((client, session)) = self.session() else {
+        let Some(fetch) = self.begin_fetch(query, page) else {
             return;
         };
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
+        if slint::spawn_local(fetch).is_err() {
+            self.state.borrow_mut().cancel_read();
+            if let Some(window) = self.window.upgrade() {
+                window.global::<PostActions>().set_busy(false);
+                self.fail_page(&window, page, "The message request could not start.", false);
+            }
+        }
+    }
+
+    fn begin_fetch(
+        self: &Rc<Self>,
+        query: Query,
+        page: u32,
+    ) -> Option<impl Future<Output = ()> + use<>> {
+        let (client, session) = self.session()?;
+        let window = self.window.upgrade()?;
         let search_team =
             matches!(&query, Query::Search(_)).then(|| window.get_selected_team().to_string());
         if search_team.as_ref().is_some_and(|team| {
@@ -498,7 +526,7 @@ impl Actions {
                 .is_some_and(|current| current != team)
         }) {
             self.clear_search();
-            return;
+            return None;
         }
         let (request, revision, recheck_visible) = {
             let mut state = self.state.borrow_mut();
@@ -514,11 +542,28 @@ impl Actions {
         global.set_error_text("".into());
         global.set_search_page_error("".into());
 
+        let (access_updates, mut pending_access) = mpsc::channel(8);
         let task = self.runtime.spawn(async move {
             match query {
                 Query::Search(terms) => {
                     let ((page, retained), saved) = tokio::join!(
-                        client.search_posts_with_access(&terms, page, recheck_visible),
+                        client.search_posts_with_access_updates(
+                            &terms,
+                            page,
+                            recheck_visible,
+                            |room| {
+                                let updates = &access_updates;
+                                async move {
+                                    let _ =
+                                        updates.send(SearchAccessUpdate::RoomRevoked(room)).await;
+                                }
+                            },
+                            |rooms| async {
+                                let _ = access_updates
+                                    .send(SearchAccessUpdate::Directory(rooms))
+                                    .await;
+                            },
+                        ),
                         client.saved_post_ids(),
                     );
                     (page, saved.ok(), retained)
@@ -542,25 +587,30 @@ impl Actions {
         });
         self.state.borrow_mut().read = Some(task.abort_handle());
         let actions = self.clone();
-        if slint::spawn_local(async move {
-            let result = task.await;
-            if actions
-                .session()
-                .is_none_or(|(_, current)| current != session)
-                || !actions.state.borrow().accepts_read(request)
-            {
-                return;
+        Some(async move {
+            let mut removed_during_fetch = false;
+            while let Some(update) = pending_access.recv().await {
+                let Some(window) = actions.read_window(session, request, search_team.as_deref())
+                else {
+                    task.abort();
+                    return;
+                };
+                let removed = {
+                    let mut state = actions.state.borrow_mut();
+                    match update {
+                        SearchAccessUpdate::RoomRevoked(room) => state.revoke_search_room(&room),
+                        SearchAccessUpdate::Directory(rooms) => state.retain_search_access(&rooms),
+                    }
+                };
+                if removed {
+                    removed_during_fetch = true;
+                    actions.render(&window);
+                }
             }
-            let Some(window) = actions.window.upgrade() else {
+            let result = task.await;
+            let Some(window) = actions.read_window(session, request, search_team.as_deref()) else {
                 return;
             };
-            if search_team
-                .as_ref()
-                .is_some_and(|team| team != window.get_selected_team().as_str())
-            {
-                actions.clear_search();
-                return;
-            }
             let global = window.global::<PostActions>();
             {
                 let mut state = actions.state.borrow_mut();
@@ -596,7 +646,11 @@ impl Actions {
                                 actions.render(&window);
                             }
                             let access_denied = matches!(error.status(), Some(401 | 403 | 404));
-                            let retry = if removed && first_new == 0 { 0 } else { page };
+                            let retry = if (removed || removed_during_fetch) && first_new == 0 {
+                                0
+                            } else {
+                                page
+                            };
                             actions.fail_page(&window, retry, &error.to_string(), access_denied);
                         }
                     }
@@ -623,12 +677,20 @@ impl Actions {
             }
             global.set_busy(false);
         })
-        .is_err()
+    }
+
+    fn read_window(&self, session: u64, request: u64, team: Option<&str>) -> Option<Postroom> {
+        if self.session().is_none_or(|(_, current)| current != session)
+            || !self.state.borrow().accepts_read(request)
         {
-            self.state.borrow_mut().cancel_read();
-            global.set_busy(false);
-            self.fail_page(&window, page, "The message request could not start.", false);
+            return None;
         }
+        let window = self.window.upgrade()?;
+        if team.is_some_and(|team| team != window.get_selected_team().as_str()) {
+            self.clear_search();
+            return None;
+        }
+        Some(window)
     }
 
     fn fail_page(&self, window: &Postroom, page: u32, error: &str, access_denied: bool) {
