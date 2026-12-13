@@ -63,6 +63,8 @@ impl SelfPresence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PresenceUpdate {
     ChangedBeforeWrite(SelfPresence),
+    /// Live state advanced during preflight. No write was sent. Read again.
+    Invalidated,
     Readback(SelfPresence),
 }
 
@@ -132,9 +134,13 @@ impl Client {
                 "Out of office is not an availability choice.",
             ));
         }
+        let live = self.self_presence_changes();
         let before = self.self_presence().await?;
         // Leaving OOO can disable the auto-responder server-side. A zero
         // DND expiry would also overwrite a running timed DND.
+        if live.has_changed().unwrap_or(true) {
+            return Ok(PresenceUpdate::Invalidated);
+        }
         if before != expected || !before.editable() {
             return Ok(PresenceUpdate::ChangedBeforeWrite(before));
         }

@@ -190,6 +190,7 @@ impl Dialog {
         let generation = state.request;
         let revisions = client.self_presence_changes();
         let started = *revisions.borrow();
+        let write_guard = revisions.clone();
         let slot = self.slot.clone();
         let scope = owner.clone();
         let job = self.runtime.spawn(async move {
@@ -197,10 +198,12 @@ impl Dialog {
                 Request::Read => client.self_presence().await.map(Reply::Status),
                 Request::Apply { expected, selected } => client
                     .update_self_presence(expected, selected, || {
-                        slot.lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|(client, current)| scope.matches(client, *current))
+                        *write_guard.borrow() == started
+                            && slot
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_some_and(|(client, current)| scope.matches(client, *current))
                     })
                     .await
                     .map(Reply::Update),
@@ -258,6 +261,11 @@ impl Dialog {
                     global.set_feedback("".into());
                 }
                 Some(current)
+            }
+            Ok(Reply::Update(PresenceUpdate::Invalidated)) => {
+                global.set_selected("".into());
+                global.set_feedback("changed".into());
+                None
             }
             Ok(Reply::Update(PresenceUpdate::ChangedBeforeWrite(current))) => {
                 global.set_selected("".into());

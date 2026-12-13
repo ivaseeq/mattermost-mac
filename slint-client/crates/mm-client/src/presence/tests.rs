@@ -214,28 +214,36 @@ async fn existing_websocket_notifies_on_connect_and_only_self_status() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}/", listener.local_addr().unwrap());
-        let (send_events, begin_events) = oneshot::channel();
+        let (release, release_stale_get) = oneshot::channel();
         let (processed, events_drained) = oneshot::channel();
         let fixture = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            loop {
-                let mut header = String::new();
-                assert!(socket.read_line(&mut header).await.unwrap() > 0);
-                if header == "\r\n" { break; }
+            async fn get(listener: &TcpListener, path: &str) -> tokio::net::TcpStream {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), format!("GET /api/v4/{path} HTTP/1.1"));
+                loop {
+                    line.clear();
+                    assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" { return socket.into_inner(); }
+                }
             }
-            let response = identity("me").to_string();
-            socket.write_all(format!(
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
-                response.len(),
-            ).as_bytes()).await.unwrap();
-            drop(socket);
+            async fn respond(mut socket: tokio::net::TcpStream, body: Value) {
+                let response = body.to_string();
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                    response.len(),
+                ).as_bytes()).await.unwrap();
+            }
+            respond(get(&listener, "users/me").await, identity("me")).await;
 
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(socket).await.unwrap();
             assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
             socket.send(Message::Text(json!({"seq_reply":1,"status":"OK"}).to_string().into())).await.unwrap();
-            begin_events.await.unwrap();
+            respond(get(&listener, "users/me").await, identity("me")).await;
+            let held = get(&listener, "users/me/status").await;
             for user in ["peer", "me"] {
                 socket.send(Message::Text(json!({
                     "event":"status_change","data":{"user_id":user,"status":"away"}
@@ -250,6 +258,12 @@ async fn existing_websocket_notifies_on_connect_and_only_self_status() {
                 }
             }
             processed.send(()).unwrap();
+            release_stale_get.await.unwrap();
+            respond(held, status("me", "online", false, 0)).await;
+            // A concurrent self status invalidates the preflight. The only
+            // legitimate follow-up is a new read, never a PUT over that status.
+            respond(get(&listener, "users/me").await, identity("me")).await;
+            respond(get(&listener, "users/me/status").await, status("me", "away", true, 0)).await;
         });
         let client = Client::resume(&server, "synthetic-token").await.unwrap();
         let mut revisions = client.self_presence_changes();
@@ -257,9 +271,17 @@ async fn existing_websocket_notifies_on_connect_and_only_self_status() {
         assert_eq!(live.recv().await, Some(LiveEvent::Connected));
         revisions.changed().await.unwrap();
         assert_eq!(*revisions.borrow_and_update(), 1);
-        send_events.send(()).unwrap();
+        let applying = client.clone();
+        let apply = tokio::spawn(async move {
+            let online = SelfPresence {status:Presence::Online,manual:false,dnd_end_time:0};
+            applying.update_self_presence(online, Presence::DoNotDisturb, || true).await
+        });
         events_drained.await.unwrap();
         assert_eq!(*revisions.borrow_and_update(), 2);
+        release.send(()).unwrap();
+        let result = apply.await.unwrap().unwrap();
+        assert_eq!(result, PresenceUpdate::Invalidated);
+        assert_eq!(client.self_presence().await.unwrap().status, Presence::Away);
         drop(live);
         fixture.await.unwrap();
     }).await.unwrap();
