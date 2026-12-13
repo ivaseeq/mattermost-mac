@@ -2352,3 +2352,118 @@ SLINT_EMIT_DEBUG_INFO=1 cargo test --locked --offline --bin postroom \
   pending delivery whose editor has been emptied. This is durable-index
   evidence. Native Drafts and queued-send observations remain scoped to
   their earlier previews. [Draft index](../crates/local-state/src/draft_index.rs).
+
+## Apple Silicon editor and workflow previews
+
+Two offline Rust 1.99.1 development builds ran on Apple Silicon with macOS
+27.0.1 (26A434). Their ARM64 ZIPs passed the developer package verifier and
+SHA-256 verification. The original archives were preserved. Extracted test
+copies used distinct bundle and credential namespaces, replacement ad hoc
+signatures with hardened runtime, and disposable home directories. Only
+synthetic users signed in, with credentials scoped to the session. The
+private loopback fixture was stock Mattermost Team Edition 12.0.1 build
+39742891057. An ordinary member operated the Russian interface and a
+separate synthetic author supplied posts and attachments. The driver
+targeted only the test app's PID. These checks left OS settings and
+permissions unchanged. Developer ID, notarization, real credential storage,
+effective OS notification delivery and other platforms remain unverified.
+
+| Source | ARM64 ZIP SHA-256 |
+| --- | --- |
+| `f6d3dbc57af59513772da1e904a6c087f0ad5a36` | `b15ba18aef55330e69901d48a2788c0baaaa00299e3cdec6690ef3d7eae81965` |
+| `e5d81928bfa14883966a58279a177f83000e7601` | `56f17a5a71e1886e29547a14c4db9d9f4721c27226cf74560c22ff9cf656c285` |
+
+### F6 and focus baselines on f6d3dbc
+
+The packaged two-editor scenario opened the expected root, typed separate
+channel and reply drafts and switched focus with F6 and Shift+F6. Both
+values stayed in their original editors. Server readback retained all
+seven known posts and found no user post in the neighboring channel.
+Relaunch was outside this scenario. Separate runs verified the Channel
+Info title and description and exposed focus regressions: leaving a gallery
+or workspace menu opened through AXPress could lose the opener. Return
+activation of the gallery restored focus. The Mentions filter isolated
+the expected thread, but marking that thread read left a boundary
+mention and the UI described it as a newer reply. Those runs are retained
+as before-fix observations. [Editor regression](../src/composer/tests.rs).
+
+### Gallery, thread receipts, mute and search on e5d8192
+
+- **Gallery and menu.** AXPress and Escape restored focus to the workspace
+  menu opener. The gallery navigated between two attachments in the
+  order returned for the post, zoomed in, fit the image, returned to the
+  first attachment by keyboard and restored its opener on Escape. Native
+  Save was outside this run. [Gallery implementation](../src/media/gallery.rs).
+- **Followed threads.** Mentions selected the mention-only thread and
+  Unread showed both threads. At an exact timestamp boundary, applying
+  Mark read left the target at zero unread replies and one unread mention,
+  with an explanation for that state. After a fresh reply, Mark read
+  reached the displayed reply and changed its counts from `(1, 1)` to
+  `(0, 0)`. Mark unread then produced `(3, 1)`. The neighboring thread
+  stayed at `(1, 0)`. Readback confirmed the cutoff matched a displayed
+  reply without adding time. The expected post set remained intact.
+  [Inbox implementation](../src/thread_inbox.rs).
+- **Channel Info and mute.** The ordinary member switched the current
+  channel from `all` to `mention` and back to `all`. Fresh server reads
+  verified the viewer's other preference fields, peer preferences and the
+  neighboring room stayed unchanged. The native test covers that channel
+  and setting. Category mute and actual banner delivery remain open.
+  [Channel settings contract](../crates/mm-client/tests/channels.rs).
+- **Return to search.** Starting with two authorized matches, the driver
+  opened the exact target. After its author edited the post, returning
+  kept the query, displayed the new text and focused the target. After the
+  author deleted it, returning showed only the neighbor, with focus and
+  query preserved and the old text absent. Independent API reads confirmed
+  the sets of two and one permitted posts. Native paging across this
+  transition and the subsequent navigation race were outside this run.
+  [Search return tests](../src/post_actions/search_return/tests.rs).
+
+### Workspace, component and stock contracts
+
+On `e5d81928b` the workspace log records 211 passed, 51 ignored and
+zero failed. The separate Slint application target records 176 passed,
+zero ignored and zero failed. These suites overlap. The same application
+suite covers Recent ordering and keyboard filtering in short windows,
+account-scoped recent emoji after confirmed use, and preview isolation for
+PNG/JPEG draft attachments, including late pixels and access changes.
+The Recent control was visible in the native workspace. Selecting it,
+using recent emoji and opening a draft preview were headless scenarios.
+
+Three targeted stock tests each passed: authorized search and original
+navigation after deletion or membership loss, viewer-only channel mute,
+and authenticated thumbnail access for the author before posting and the
+joined peer after posting. A separate one-test stock thread receipt
+contract passed. Three transport tests cover a boundary mention without
+reading into a later reply, a second-session read during intent validation,
+and bounded read cutoffs. Those transport cases use synthetic responses.
+[Search and receipt contracts](../crates/mm-client/tests/actions.rs),
+[thumbnail contract](../crates/mm-client/tests/files.rs),
+[draft preview](../src/media/draft_preview.rs),
+[emoji history](../src/composer/emoji_history.rs).
+
+### Source-only access and navigation follow-ups
+
+The assessed source `9022bac61857e5a8c03806ca766d1ba1b68e870d` includes
+three corrections after the `e5d8192` ZIP. The follow-up logs record
+180 of 180 application tests and 26 of 26 `mm-client` library tests.
+These suites overlap earlier workspace coverage.
+
+- `b4f05fbd6d7430f1ac1ce2178337996be323ed86` cancels a stale search return
+  when a second navigation defers the visible snapshot. The targeted
+  regression failed before the change and passed afterward.
+  [Controller regression](../src/post_actions/search_return/tests.rs).
+- `cc82ff5840bfafc5c6e1d3041a9a718816536860` retires a visible draft
+  media preview at notification dispatch. The headless test covers the
+  interval before the next snapshot. [Notification tests](../src/notifications.rs).
+- `9022bac61857e5a8c03806ca766d1ba1b68e870d` treats missing current
+  self-membership during Channel Info or mute as access loss. The synthetic
+  test verifies that a membership 404 hides Info, timeline and preview and
+  removes the copy path before directory refresh. The guarded stock mute
+  test passed separately for an authorized member. The earlier deferred
+  team-revocation scenarios from `1f5e7da` and `9e913e0` also appear in
+  source and headless coverage. [Membership-loss regression](../src/controller/channel_directory/mute_access_loss_test.rs),
+  [team access tests](../src/tests/access_loss.rs).
+
+These follow-ups establish the recorded component, synthetic transport and
+targeted stock outcomes. A packaged replay of the new access fences,
+notification routing and ordinary user journeys remains open.

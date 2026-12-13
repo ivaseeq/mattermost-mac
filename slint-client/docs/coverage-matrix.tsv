@@ -15,11 +15,11 @@ F02.group-dm	Open an existing group conversation	Show the selected participant s
 F02.switcher	Find and switch conversation with ⌘K	Select by name and keyboard without losing the current conversation on cancel.	reference,swift	present:pixel-switch	partial:ru-sidebar	open	partial:pixel-native	partial:pixel-review
 F02.unread-filter	Filter the sidebar to unread	Switch All and Unread by keyboard. Keep the matching open room once when it becomes read, remove it after leaving, and combine the mode with text search.	reference,swift	present:sidebar-unread	partial:ru-sidebar	open	open	open
 F02.mentions-filter	Filter conversations by mentions	Match the server's mention counts and retain ordinary unread distinctions.	reference	present:pixel-mentions	partial:pixel-mentions	open	open	open
-F02.activity-filter	Filter conversations by activity	Show eligible recently active destinations without hiding the selected item.	reference	open	open	open	open	open
+F02.activity-filter	Filter conversations by activity	Show eligible recently active destinations without hiding the selected item.	reference	present:preview-recent	partial:preview-recent	open	open	open
 F02.page	Load earlier messages	Use an exclusive cursor, preserve visible anchor and retry a failed request without duplicates.	reference	present:nav	present:nav	observed:ready	partial:paging	open
 F02.anchor	Return to the last reading position	Recover the same post and offset through switches, relaunch, live arrivals and mixed heights.	reference	partial:nav	partial:nav	open	partial:history	open
 F02.read-only	Read archived or read-only history	Display readable history and gate the composer by role and channel state.	reference	open	open	open	open	open
-F02.late-selection	Switch while a previous load is pending	Old channel or account responses cannot replace the selected timeline, draft or receipt.	reference	partial:ru-access	partial:ru-access	open	partial:read-focus-x11	open
+F02.late-selection	Switch while a previous load is pending	Old channel or account responses cannot replace the selected timeline, draft or receipt.	reference	partial:preview-guard-source	partial:preview-guard-source	open	partial:read-focus-x11	partial:preview-guard-source
 F02.reading-mode	Open an accessible reading mode	Read long posts without losing the original channel and keyboard focus.	reference,legacy	open	open	open	open	open
 F03.send	Send a channel post	The peer receives exactly one post under the selected channel ID.	reference	present:pixel-queued	present:pixel-headless	observed:send-native-a38369d	observed:send-native-a38369d	open
 F03.reply	Send a thread reply	Use the selected root ID; a live peer reply appears in the native thread.	reference	present:pixel-queued	present:pixel-headless	observed:server	observed:mac	open
@@ -36,7 +36,7 @@ F03.delivery-state	Inspect sending and delivery errors	Differentiate pending, fa
 F03.outbox	Recover an uncertain send after restart	Cut the response after commit, replay by readback, keep newer edits and avoid duplicate send.	reference,swift	present:outbox-recovery	present:send	partial:ready	observed:outbox-relaunch-macos	open
 F03.retry	Recover from an outage before delivery	Retry or explicitly discard safely after checking original delivery; never lose the unsent edit.	reference	partial:queued-submit	partial:mac-retry-before-send	observed:mac-retry-before-send	observed:mac-retry-before-send	open
 F03.enter	Configure Return and line breaks	Apply the setting to both editors and check composition and multiline selection.	reference	present:pixel-return	partial:pixel-return	open	partial:pixel-native	open
-F03.switch-editor	Switch focus between channel and thread editors	Keep text and thread identity when moving focus in either direction.	reference,legacy	present:ru-editor-focus	partial:ru-editor-focus	na:local keyboard behavior	open	open
+F03.switch-editor	Switch focus between channel and thread editors	Keep text and thread identity when moving focus in either direction.	reference,legacy	present:ru-editor-focus	partial:ru-editor-focus	na:local keyboard behavior	partial:native-f6-history	open
 F04.live	Receive live posts and replies	Two accounts observe new posts and replies through the live subscription.	reference	present:sync	present:live-tail-headless	observed:server	observed:live-tail-mac	open
 F04.event-reconcile	Synchronize changed workspace metadata	Catch up on edited/deleted posts, reactions, members, categories and settings after reconnect.	reference	partial:sync	partial:nav	partial:server	open	open
 F04.catch-up	Recover missed history across room switches	Catch up every affected permitted view without losing drafts, jumping or marking hidden items read.	reference	partial:read-guard	partial:read-guard	partial:read-reconnect-x11	partial:read-reconnect-x11	partial:read-focus-x11
@@ -45,10 +45,10 @@ F04.network-change	Resume after VPN, sleep or idle	Reconnect with bounded backof
 F04.channel-read	Read an actually visible channel	Advance only for an active visible destination at the correct position; check occlusion, minimization and lost focus.	reference	partial:read-guard	present:read-guard	observed:read-return-x11	observed:read-return-x11	partial:interim-review
 F04.channel-unread	Mark a channel unread at a post	Only the caller becomes unread; stay unread in the same room and clear on a later eligible visit.	reference	present:sync	present:nav	observed:unread	observed:unread	open
 F04.read-race	Keep explicit unread through late receipt	An already dispatched read cannot overwrite a later intentional unread in the same session.	reference	present:read-guard	present:read-guard	partial:unread	partial:unread	partial:interim-review
-F04.thread-read	Mark the shown thread cutoff read	Advance the independent receipt only through the visible reply; later replies stay unread.	reference	present:ru-inbox	present:ru-inbox	partial:threads	partial:two-threads-macos	open
-F04.thread-unread	Mark a followed thread unread	Keep channel and thread receipt independent and compare against a second client.	reference	present:ru-inbox	partial:ru-inbox	partial:ru-thread-stock	open	open
+F04.thread-read	Mark the shown thread cutoff read	Advance the independent receipt only through the visible reply; later replies stay unread.	reference	present:preview-inbox	present:preview-inbox	partial:threads	partial:native-workflow-preview	open
+F04.thread-unread	Mark a followed thread unread	Keep channel and thread receipt independent and compare against a second client.	reference	present:preview-inbox	present:preview-inbox	partial:ru-thread-stock	partial:native-workflow-preview	open
 F04.badges	Distinguish conversation activity badges	Compare DM, mention, muted, ordinary and followed-thread counts with Web.	reference	partial:sync	partial:nav	partial:threads	open	open
-F04.revoke-live	Remove private access while connected	Remove rows, old results, transfer actions and cached content while an authorized room keeps working.	reference	partial:ru-access	partial:ru-access	partial:post-mutations-contract	open	partial:pixel-review
+F04.revoke-live	Remove private access while connected	Remove rows, old results, transfer actions and cached content while an authorized room keeps working.	reference	partial:preview-guard-source	partial:preview-guard-source	partial:post-mutations-contract	open	partial:preview-guard-source
 F04.revoke-offline	Remove a revoked private room after reconnect	Hide old content and reject an already-open Save selection after access loss.	reference	present:sync	present:nav	observed:revoked	observed:revoked-macos	open
 F04.revoke-purge	Purge revoked persisted data	Inspect per-room drafts, caches and previews after revocation and restart; enforce retention policy.	reference	partial:sync	partial:nav	partial:revoked	partial:revoked	open
 F05.browse	Browse and find unjoined channels	List eligible public and discoverable private channels and disambiguate duplicate names.	reference,swift	partial:directory-app	partial:directory-focus	partial:directory-contract	open	open
@@ -66,20 +66,20 @@ F05.invite	Invite people to a restricted channel	Confirm invitation and distinct
 F05.add-member	Add a member	Verify authorized membership across clients.	reference,swift	present:directory-role-app	present:directory-role-app	observed:directory-contract	open	partial:interim-review
 F05.remove-member	Remove a member	Confirm intended member and verify immediate access denial.	reference,swift	present:directory-role-app	present:directory-role-app	observed:directory-contract	open	partial:interim-review
 F05.member-role	Change a member role	Show available roles and reject forbidden escalation.	reference,legacy	present:directory-role-app	present:directory-role-app	observed:directory-contract	open	partial:interim-review
-F05.channel-info	View channel information	Show description, header and effective read/write policy.	reference	open	open	open	open	open
+F05.channel-info	View channel information	Show description, header and effective read/write policy.	reference	partial:preview-channel-info	partial:preview-channel-info	open	partial:native-workflow-preview	open
 F05.edit-info	Edit header, description and settings	Authorized edits synchronize without losing current selection.	reference	open	open	open	open	open
 F05.favorite	Favorite and unfavorite a channel	Use the personal favorites section and sync to Web.	reference	present:channel-favorites	partial:channel-favorites-ui	partial:channel-favorites-stock	open	open
 F05.category	Create, rename or delete a category	Catch updates from another client and preserve contained channels.	reference,legacy	open	open	open	open	open
 F05.order	Move channels and reorder categories	Synchronize ordering and recover on a conflicting update.	reference,legacy	open	open	open	open	open
 F05.collapse	Collapse or expand a category	Remember state and keep unread information available.	reference	open	open	open	open	open
-F05.mute	Mute rooms or categories	Respect effective desktop policy and leave mention exceptions accurate.	reference	open	open	open	open	open
+F05.mute	Mute rooms or categories	Respect effective desktop policy and leave mention exceptions accurate.	reference	partial:preview-channel-info	partial:preview-channel-info	partial:preview-guard-stock	partial:native-workflow-preview	partial:preview-guard-source
 F05.bookmarks-view	Open a shared channel bookmark	Observe the same permitted link or file on two accounts.	reference	open	open	open	open	open
 F05.bookmarks-edit	Add, edit, reorder or remove a bookmark	Verify shared order and rejection for a role lacking permission.	reference	open	open	open	open	open
 F06.reaction-add	Add a quick reaction	Other participant sees the exact emoji on the intended post.	reference,swift	present:actions	present:actions	observed:server	open	open
 F06.reaction-remove	Remove your reaction	Preserve another account's reaction to the same post.	reference	present:actions	present:actions	observed:server	open	open
 F06.emoji-picker	Find standard emoji	Search and browse a picker accessible by keyboard.	reference	present:composer-app	present:composer-app	open	open	open
 F06.emoji-custom	Use a custom emoji	Show configured images, authorization and a fallback for missing assets.	reference	partial:composer-app	partial:composer-app	open	open	open
-F06.emoji-history	Reuse recently used emoji	Keep history account-scoped and update it after successful use.	reference	open	open	open	open	open
+F06.emoji-history	Reuse recently used emoji	Keep history account-scoped and update it after successful use.	reference	present:preview-emoji	partial:preview-emoji	open	open	open
 F06.edit	Edit your message by menu and keyboard	Peer sees the authorized update with attachments intact. Resume an unfinished edit after reconnect only if the original post, ownership and membership still check out.	reference,swift	present:post-mutations-app	present:edit-recovery-components	observed:post-mutations-contract	open	partial:interim-review
 F06.delete	Delete your message after confirmation	Remove content on both clients and handle concurrent activity.	reference,swift	present:post-mutations-app	present:post-mutations-app	observed:post-mutations-contract	open	open
 F06.copy-text	Copy message text	Copy the intended plain text, respecting structured or concealed content policy.	reference	present:ru-copy	partial:ru-copy	na:local clipboard behavior	open	open
@@ -89,20 +89,20 @@ F06.private-preview	Share a link to a protected message	A nonmember cannot see q
 F06.pin	Pin or unpin a shared message	The peer sees both mutations and an unauthorized actor is denied.	reference,swift	present:post-mutations-app	present:post-mutations-app	observed:post-mutations-contract	open	open
 F06.save	Save or unsave privately	Only the acting account's saved list changes.	reference	present:actions	present:actions	observed:server	open	open
 F06.follow	Follow or unfollow a thread	Reflect account-specific state and inbox visibility; check roots without replies.	reference	partial:actions	partial:actions	partial:threads	partial:threads	open
-F07.message-search	Search for a message	Return authorized results with channel and context, including replies.	reference	present:actions	present:actions	observed:server	observed:search-navigation-macos	open
+F07.message-search	Search for a message	Return authorized results with channel and context, including replies.	reference	present:actions	present:actions	observed:server	partial:native-workflow-preview	open
 F07.file-search	Search by filename	Switch between Messages and Files and open the result's authorized context.	reference	open	open	open	open	open
 F07.people-search	Find a person by name	Disambiguate matches and respect guest visibility.	reference	partial:directory-app	partial:directory-app	partial:directory-contract	open	open
 F07.channel-search	Find a channel by name	Apply access visibility and show team when results overlap.	reference	partial:directory-app	partial:directory-focus	partial:directory-contract	open	open
 F07.filters	Apply team, channel, author or date filters	Combine controls and server operators, respecting local date/time boundaries.	reference,legacy	open	open	open	open	open
-F07.result-pages	Load older results and retry a page	Deduplicate result IDs, preserve order and tolerate indexing delay.	reference,legacy	open	open	open	open	open
+F07.result-pages	Load older results and retry a page	Deduplicate result IDs, preserve order and tolerate indexing delay.	reference,legacy	present:preview-search	partial:preview-search	open	open	open
 F07.open-original	Open and highlight the exact original	An old reply loads the root and exact reply; denied results keep the current route.	reference	present:actions	present:actions	observed:server	partial:search-navigation-macos	open
-F07.return-results	Return to query and result position	Preserve query, filters, active tab and scroll through a jump.	reference	open	open	open	open	open
+F07.return-results	Return to query and result position	Preserve query, filters, active tab and scroll through a jump.	reference	partial:preview-search	partial:preview-search	partial:preview-stock-contracts	partial:native-workflow-preview	partial:preview-guard-source
 F07.saved	Open a privately saved item	Access old permitted posts and drop results after private access loss.	reference	present:actions	present:actions	observed:server	open	open
 F07.pins	Open a shared channel pin	Show the current shared list and jump to the original with context.	reference,swift	present:post-access-app	present:post-access-app	observed:post-mutations-contract	open	partial:interim-review
 F07.mentions	Open recent mentions	Honor literal keys and eligible types, exclude broadcast-only matches per reference policy.	reference	present:actions	present:actions	observed:mentions	observed:mentions	open
 F07.activity-history	Review reaction and activity history	Reach the authorized source without fabricating unread state.	reference	open	open	open	open	open
 F07.inbox	Open and page followed threads	Show selected team and accurate unread reply/mention counts; hide inaccessible rows.	reference	present:ru-inbox	present:ru-inbox	observed:threads	partial:two-threads-macos	open
-F07.inbox-filter	Filter threads by unread or mention	Show only matching receipts and keep the selected thread visible when appropriate.	reference	open	open	open	open	open
+F07.inbox-filter	Filter threads by unread or mention	Show only matching receipts and keep the selected thread visible when appropriate.	reference	present:preview-inbox	present:preview-inbox	open	partial:native-workflow-preview	open
 F07.thread-panel	Open a reply in a side pane	Show the exact target with context. Escape restores the opener by post ID even after older history changes the visible rows.	reference	present:thread-opener-focus	present:thread-opener-focus	open	observed:threads	partial:interim-review
 F07.thread-window	Pop out a thread	Preserve root, current draft and reading state in an independent window.	reference	open	open	open	open	open
 F07.thread-triage	Move through unread followed threads by keyboard	Use Up and Down through loaded unread items, open exact thread with Enter and keep its reading state until the explicit action.	reference	present:actions	present:actions	partial:threads	observed:inbox-keys-macos	open
@@ -118,10 +118,10 @@ F08.attach	Attach a local file	Send file-only and reply attachments with matchin
 F08.multi-select	Select multiple attachments	Retain exact file names and destinations through route changes.	reference	present:pixel-upload	present:pixel-upload	partial:pixel-native	partial:pixel-native	partial:pixel-review
 F08.paste	Paste files and images from the clipboard	Show preview without pasting text twice or losing input selection.	reference,swift	partial:ru-paste	partial:ru-paste	open	open	open
 F08.drop	Drop files onto the intended editor	Prevent overlapping channel/thread editors from routing files to the wrong draft.	reference,swift	open	open	open	open	open
-F08.preview-before	Preview a pending attachment	Show the actual selected file and remove it without disturbing the rest.	reference	partial:files	partial:files	open	open	open
+F08.preview-before	Preview a pending attachment	Show the actual selected file and remove it without disturbing the rest.	reference	partial:preview-draft-image	partial:preview-draft-image	partial:preview-stock-contracts	open	open
 F08.remove-file	Remove one pending attachment	Keep the remaining files, text and thread identity.	reference	present:files	present:files	open	open	open
 F08.preview-image	Preview a received raster image	Authenticate origin, bound decode and cache size and preserve the timeline anchor.	reference	present:files	present:files	observed:ready	open	open
-F08.gallery	Browse and zoom an image gallery	Navigate with keys and pointer and retain context when closing.	reference	open	open	open	open	open
+F08.gallery	Browse and zoom an image gallery	Navigate with keys and pointer and retain context when closing.	reference	present:preview-gallery	present:preview-gallery	open	partial:native-workflow-preview	open
 F08.gif	Play a GIF	Check playback, pause and Reduce Motion.	reference	open	open	open	open	open
 F08.video	Play a video	Use native controls with managed permissions and restricted downloads.	reference	open	open	open	open	open
 F08.audio	Play a shared audio file	Use accessible native controls and honor file access.	reference	open	open	open	open	open
@@ -150,7 +150,7 @@ F10.avatar	Change or remove your avatar	Refresh across clients and handle invali
 F10.availability	Set availability	Sync online, away, offline and DND with another client.	reference,legacy	open	open	open	open	open
 F10.status	Set, clear and expire a custom status	Sync emoji, label and expiration across clients.	reference,legacy	open	open	open	open	open
 F10.dnd	Manage DND and out-of-office	Honor schedule, permission and notification behavior.	reference	open	open	open	open	open
-F10.channel-notify	Set per-channel notification rules	Compare mention, all, disabled and muted states with Web.	reference	open	open	open	open	open
+F10.channel-notify	Set per-channel notification rules	Compare mention, all, disabled and muted states with Web.	reference	partial:preview-channel-info	partial:preview-channel-info	partial:preview-guard-stock	partial:native-workflow-preview	open
 F10.keywords	Configure mention keywords and name matching	Verify effective keys and cross-client synchronization.	reference	open	open	open	open	open
 F10.account-settings	Manage account and eligible security preferences	Apply changes and permissions for ordinary users and guests.	reference	open	open	open	open	open
 F10.theme	Choose light, dark or follow system	Switch live and preserve selection across restart.	reference	present:ru-appearance-app	partial:ru-appearance-app	open	partial:ru-preview-native	open
@@ -180,7 +180,7 @@ D03.mention-alert	Receive an eligible mention or keyword alert	Exercise own, mut
 D03.thread-alert	Receive a followed-thread alert	Apply effective policy and link to the exact reply.	reference	present:policy-notify-app	present:policy-notify-app	partial:d03-server-contracts	open	open
 D03.configured-alert	Receive a configured channel alert	Compare the per-channel categories and server policy with Web.	reference	partial:policy-notify-app	partial:policy-notify-app	partial:d03-server-contracts	open	open
 D03.focus	Honor Focus and window visibility	Exercise permitted/suppressed Focus and covered/minimized windows on the OS.	reference	partial:policy-notify-native	partial:policy-notify-app	open	partial:notification	open
-D03.activate	Activate an alert safely	Navigate to the authorized exact message before enabling receipts; check cold or stale activation.	reference,swift	partial:policy-notify-app	partial:policy-notify-app	partial:d03-server-contracts	partial:notification	open
+D03.activate	Activate an alert safely	Navigate to the authorized exact message before enabling receipts; check cold or stale activation.	reference,swift	partial:preview-guard-source	partial:preview-guard-source	partial:d03-server-contracts	partial:notification	partial:preview-guard-source
 D03.alert-actions	Invoke a notification action	Route the user's action once to the right currently authorized account.	reference	open	open	partial:d03-server-contracts	open	open
 D03.dock	Inspect Dock count or indicator	Counts follow server-authoritative policy and clear independently by workspace.	reference	partial:policy-notify-app	partial:policy-notify-app	partial:d03-server-contracts	open	open
 D03.sound	Choose alert sound and Dock bounce	Respect app policy, OS settings and permission denial.	reference	present:policy-notify-app	present:policy-notify-app	partial:d03-server-contracts	open	open
