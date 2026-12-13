@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { ActionButton } from "controls.slint";
 import { PostRow } from "models.slint";
 import { Paper } from "theme.slint";
@@ -113,7 +114,7 @@ export component PostActionsPane inherits Rectangle {
             }
         }
         if PostActions.error-text != "" : Text {
-            text: PostActions.error-text;
+            text: Feedback.api(PostActions.error-text);
             wrap: word-wrap;
             color: Paper.ember;
         }

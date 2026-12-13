@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { ListView } from "std-widgets.slint";
 import { ActionButton, Field } from "controls.slint";
 import { Paper } from "theme.slint";
@@ -33,6 +34,9 @@ export global ChannelDirectory {
 
 component DirectoryItem inherits Rectangle {
     in property <DirectoryRow> item;
+    private property <string> detail: ChannelDirectory.page == "members"
+        ? Feedback.directory(root.item.detail) : root.item.detail;
+    private property <string> action-label: Feedback.directory(root.item.action);
     in property <bool> enabled;
     in property <bool> selected;
     callback activate();
@@ -59,14 +63,14 @@ component DirectoryItem inherits Rectangle {
                 overflow: elide;
             }
             if root.item.detail != "" : Text {
-                text: root.item.detail;
+                text: root.detail;
                 color: Paper.muted;
                 font-size: 12px;
                 overflow: elide;
             }
         }
         Text {
-            text: root.item.action;
+            text: root.action-label;
             color: root.enabled ? Paper.ember : Paper.muted;
             vertical-alignment: center;
             font-size: 12px;
@@ -78,7 +82,7 @@ component DirectoryItem inherits Rectangle {
         enabled: root.enabled;
         accessible-role: list-item;
         accessible-label: root.item.name;
-        accessible-description: root.item.detail + " " + root.item.action;
+        accessible-description: root.detail + " " + root.action-label;
         accessible-item-selectable: true;
         accessible-item-selected: root.selected;
         accessible-action-default => { if root.enabled { root.activate(); } }
@@ -168,7 +172,7 @@ export component ChannelDirectoryPane inherits Rectangle {
         }
 
         if ChannelDirectory.error != "" || ChannelDirectory.notice != "" : Text {
-            text: ChannelDirectory.error != "" ? ChannelDirectory.error : ChannelDirectory.notice;
+            text: ChannelDirectory.error != "" ? Feedback.api(ChannelDirectory.error) : ChannelDirectory.notice;
             color: ChannelDirectory.error != "" ? Paper.ember : Paper.ink;
             wrap: word-wrap;
             font-size: 13px;

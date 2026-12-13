@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 import { ActionButton, Field, PostalWordmark } from "controls.slint";
 import { Paper } from "theme.slint";
@@ -315,7 +316,7 @@ export component SignInScreen inherits Rectangle {
                             clicked => { root.open-browser(server.value); }
                         }
                         if root.browser-error != "" : Text {
-                            text: root.browser-error;
+                            text: Feedback.api(root.browser-error);
                             color: Paper.ember;
                             wrap: word-wrap;
                             accessible-live-region: polite;

@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { Paper } from "theme.slint";
 import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
@@ -82,13 +83,13 @@ export component FollowedThreadsPane inherits Rectangle {
         }
         if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: @tr("Loading threads…"); color: Paper.muted; }
         if ThreadInbox.notice != "" : Text {
-            text: ThreadInbox.notice;
+            text: Feedback.threads(ThreadInbox.notice);
             color: Paper.muted;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
         if ThreadInbox.error-text != "" : Text {
-            text: ThreadInbox.error-text;
+            text: Feedback.threads(ThreadInbox.error-text);
             color: Paper.ember;
             wrap: word-wrap;
             accessible-live-region: polite;

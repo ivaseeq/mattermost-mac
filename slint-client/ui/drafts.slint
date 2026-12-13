@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { Paper } from "theme.slint";
 import { ActionButton } from "controls.slint";
 import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
@@ -83,7 +84,7 @@ export component DraftsPane inherits Rectangle {
             accessible-live-region: polite;
         }
         if Drafts.message != "" : Text {
-            text: Drafts.message;
+            text: Feedback.drafts(Drafts.message);
             color: Paper.ink;
             wrap: word-wrap;
             accessible-live-region: polite;

@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { NotificationSettings } from "notification_settings.slint";
 import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults } from "composer.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
@@ -375,8 +376,8 @@ export component Postroom inherits Window {
             height: parent.height;
             visible: !root.signed-in;
             busy: root.busy;
-            error-text: root.error-text;
-            status-text: root.status-text;
+            error-text: Feedback.error(root.error-text);
+            status-text: Feedback.status(root.status-text);
             mfa-required: root.mfa-required;
             browser-error <=> root.browser-sign-in-error;
             server-address <=> root.server-address;
@@ -435,7 +436,7 @@ export component Postroom inherits Window {
                     width: 232px;
                     account-label: root.account-label;
                     team-label: root.team-label;
-                    status-text: root.status-text;
+                    status-text: Feedback.status(root.status-text);
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
                     rooms: root.sidebar-rooms;
@@ -748,8 +749,8 @@ export component Postroom inherits Window {
                                     if workspace-actions.showing-notifications : NotificationSettings {
                                         width: parent.width;
                                         height: parent.height;
-                                        action: root.notification-action;
-                                        status: root.notification-status;
+                                        action: Feedback.alerts(root.notification-action);
+                                        status: Feedback.alerts(root.notification-status);
                                         pending: root.notification-pending;
                                         preview: root.notification-preview;
                                         sound: root.notification-sound;
@@ -789,7 +790,7 @@ export component Postroom inherits Window {
                             spacing: 8px;
 
                             if root.error-text != "" : InlineNotice {
-                                message: root.error-text;
+                                message: Feedback.error(root.error-text);
                                 retry-enabled: !root.busy;
                                 retry => { root.refresh(); }
                             }
@@ -805,12 +806,12 @@ export component Postroom inherits Window {
                             if root.history-visible : HorizontalLayout {
                                 alignment: center;
                                 if root.history-can-load || root.history-loading : ActionButton {
-                                    text: root.history-label;
+                                    text: Feedback.history(root.history-label);
                                     enabled: root.history-can-load && !root.history-loading;
                                     clicked => { root.load-older(); }
                                 }
                                 if !root.history-can-load && !root.history-loading : Text {
-                                    text: root.history-label;
+                                    text: Feedback.history(root.history-label);
                                     height: 34px;
                                     color: Paper.muted;
                                     font-size: 12px;
@@ -1019,7 +1020,7 @@ export component Postroom inherits Window {
                     narrow: true;
                     account-label: root.account-label;
                     team-label: root.team-label;
-                    status-text: root.status-text;
+                    status-text: Feedback.status(root.status-text);
                     selected-room: root.selected-room;
                     selected-team: root.selected-team;
                     rooms: root.sidebar-rooms;

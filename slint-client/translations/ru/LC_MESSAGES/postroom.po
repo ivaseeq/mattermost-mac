@@ -10,8 +10,17 @@ msgstr ""
 msgid "6 digits from your authenticator"
 msgstr "6 цифр из приложения"
 
+msgid "A local draft or send record couldn’t be read."
+msgstr "Не удалось прочитать один из черновиков или запись об отправке."
+
+msgid "Access changed while opening the message. Try again."
+msgstr "Во время перехода изменился доступ. Попробуйте открыть сообщение ещё раз."
+
 msgid "Access token"
 msgstr "Токен доступа"
+
+msgid "Add"
+msgstr "Добавить"
 
 msgid "Add members"
 msgstr "Добавить участников"
@@ -34,6 +43,9 @@ msgstr "Все"
 msgid "All conversations"
 msgstr "Все чаты"
 
+msgid "An unread update is already queued. Try again in a moment."
+msgstr "Счётчик непрочитанных ещё обновляется. Повторите попытку чуть позже."
+
 msgid "Appearance"
 msgstr "Оформление"
 
@@ -46,6 +58,9 @@ msgstr "Прикрепить файл"
 msgid "Attach file to reply"
 msgstr "Прикрепить файл к ответу"
 
+msgid "Attachments or delivery are busy. Try again when they finish."
+msgstr "Дождитесь завершения загрузки файлов или отправки сообщения."
+
 msgid "Back"
 msgstr "Назад"
 
@@ -54,6 +69,9 @@ msgstr "К участникам"
 
 msgid "Back to message search"
 msgstr "К поиску сообщений"
+
+msgid "Beginning of channel"
+msgstr "Начало переписки"
 
 msgid "Bold"
 msgstr "Полужирный"
@@ -70,8 +88,14 @@ msgstr "При едином входе сессия остаётся в брау
 msgid "Cancel"
 msgstr "Отмена"
 
+msgid "Can’t send until this account’s draft storage is available."
+msgstr "Отправка приостановлена до восстановления доступа к черновикам."
+
 msgid "Channel URL name"
 msgstr "Имя канала в ссылке"
+
+msgid "Channel admin"
+msgstr "Администратор канала"
 
 msgid "Channel name"
 msgstr "Название канала"
@@ -82,11 +106,17 @@ msgstr "Поиск по каналам"
 msgid "Channels"
 msgstr "Каналы"
 
+msgid "Check System Settings → Notifications"
+msgstr "Проверьте «Системные настройки» → «Уведомления»"
+
 msgid "Check access"
 msgstr "Проверить доступ"
 
 msgid "Check delivery"
 msgstr "Проверить доставку"
+
+msgid "Check the macOS permission prompt"
+msgstr "Проверьте запрос разрешения в macOS"
 
 msgid "Checking access…"
 msgstr "Проверяем доступ…"
@@ -142,6 +172,9 @@ msgstr "Код"
 msgid "Code block"
 msgstr "Блок кода"
 
+msgid "Code copied"
+msgstr "Код скопирован"
+
 msgid "Comfortable"
 msgstr "Обычная"
 
@@ -160,8 +193,17 @@ msgstr "Да, удалить"
 msgid "Connect to your workspace"
 msgstr "Вход в рабочее пространство"
 
+msgid "Connected"
+msgstr "Подключено"
+
+msgid "Connecting…"
+msgstr "Подключение…"
+
 msgid "Conversations"
 msgstr "Чаты"
+
+msgid "Copy code"
+msgstr "Копировать код"
 
 msgid "Copy link"
 msgstr "Копировать ссылку"
@@ -169,11 +211,92 @@ msgstr "Копировать ссылку"
 msgid "Copy message link"
 msgstr "Скопировать ссылку на сообщение"
 
+msgid "Copy message text"
+msgstr "Копировать текст сообщения"
+
+msgid "Could not confirm Mark read."
+msgstr "Не удалось подтвердить прочтение."
+
+msgid "Could not confirm Mark unread."
+msgstr "Не удалось подтвердить отметку «В непрочитанные»."
+
+msgid "Could not copy code"
+msgstr "Не удалось скопировать код"
+
+msgid "Could not copy message text"
+msgstr "Не удалось скопировать текст сообщения"
+
+msgid "Could not load followed threads."
+msgstr "Не удалось загрузить треды по подписке."
+
 msgid "Could not load saved appearance settings."
 msgstr "Не удалось загрузить настройки оформления."
 
+msgid "Could not open the default browser."
+msgstr "Не удалось открыть браузер по умолчанию."
+
+msgid "Could not open this conversation in the browser."
+msgstr "Не удалось открыть чат в браузере."
+
+msgid "Could not open your workspace in the browser."
+msgstr "Не удалось открыть рабочее пространство в браузере."
+
+msgid "Could not reach the Mattermost server. Check the connection and try again."
+msgstr "Не удалось подключиться к Mattermost. Проверьте соединение и повторите попытку."
+
 msgid "Could not save appearance settings."
 msgstr "Не удалось сохранить настройки оформления."
+
+msgid "Could not start the thread receipt request."
+msgstr "Не удалось изменить отметку прочтения."
+
+msgid "Couldn’t confirm sign-out. The server session may still be active."
+msgstr "Сервер не подтвердил выход. Сессия может оставаться активной."
+
+msgid "Couldn’t discard this draft. Refresh and check its current state."
+msgstr "Не удалось удалить черновик. Обновите список и проверьте его состояние."
+
+msgid "Couldn’t open this draft’s attachment storage."
+msgstr "Не удалось открыть хранилище вложений черновика."
+
+msgid "Couldn’t read pending sends. New messages require working draft storage."
+msgstr "Не удалось прочитать незавершённые отправки. Для новых сообщений нужно доступное хранилище черновиков."
+
+msgid "Couldn’t read saved drafts."
+msgstr "Не удалось прочитать сохранённые черновики."
+
+msgid "Couldn’t read the saved session. You can sign in again."
+msgstr "Не удалось прочитать сохранённую сессию. Войдите ещё раз."
+
+msgid "Couldn’t read this draft from disk."
+msgstr "Не удалось прочитать черновик с диска."
+
+msgid "Couldn’t read this draft. Refresh and try again."
+msgstr "Не удалось прочитать черновик. Обновите список."
+
+msgid "Couldn’t remove the saved send attempt. The draft is still available."
+msgstr "Не удалось удалить запись об отправке. Черновик сохранён."
+
+msgid "Couldn’t save a draft to disk. The text is still in the editor."
+msgstr "Не удалось сохранить черновик на диске. Текст остался в редакторе."
+
+msgid "Couldn’t save drafts before opening the list."
+msgstr "Не удалось сохранить черновики перед открытием списка."
+
+msgid "Couldn’t save the current editor before opening the draft."
+msgstr "Не удалось сохранить текст перед открытием черновика."
+
+msgid "Couldn’t save the send attempt. The message was kept in the editor."
+msgstr "Не удалось записать попытку отправки. Сообщение осталось в редакторе."
+
+msgid "Couldn’t save this draft to disk. The text is still in the editor."
+msgstr "Не удалось сохранить черновик на диске. Текст остался в редакторе."
+
+msgid "Couldn’t start draft storage. Sending is paused for this session."
+msgstr "Не удалось открыть хранилище черновиков. Отправка на время этой сессии приостановлена."
+
+msgid "Couldn’t verify access to this draft. Refresh and try again."
+msgstr "Не удалось проверить доступ к черновику. Обновите список."
 
 msgid "Create a channel"
 msgstr "Создание канала"
@@ -214,6 +337,9 @@ msgstr "Доставка не подтверждена. Можно провер�
 msgid "Direct or group message"
 msgstr "Личное или групповое сообщение"
 
+msgid "Disable alerts"
+msgstr "Отключить уведомления"
+
 msgid "Discard attempt"
 msgstr "Отменить попытку"
 
@@ -253,8 +379,17 @@ msgstr "Счётчик в Dock включён"
 msgid "Done"
 msgstr "Готово"
 
+msgid "Draft discarded."
+msgstr "Черновик удалён."
+
+msgid "Draft storage is unavailable. Your message stays in the editor."
+msgstr "Хранилище черновиков недоступно. Сообщение осталось в редакторе."
+
 msgid "Drafts"
 msgstr "Черновики"
+
+msgid "Drafts can’t be saved on this device for this session."
+msgstr "В этой сессии не удастся сохранить черновики на устройстве."
 
 msgid "Edit message"
 msgstr "Изменить"
@@ -268,14 +403,38 @@ msgstr "Эмодзи"
 msgid "Emoji name"
 msgstr "Название эмодзи"
 
+msgid "Enable alerts"
+msgstr "Включить уведомления"
+
 msgid "English"
 msgstr "English"
+
+msgid "Enter a Mattermost server address without credentials, query or fragment."
+msgstr "Укажите адрес сервера Mattermost без имени пользователя, пароля, параметров или фрагмента."
+
+msgid "Enter a valid access token."
+msgstr "Введите действительный токен доступа."
 
 msgid "Enter the six-digit code from your authenticator app."
 msgstr "Введите шестизначный код из приложения для аутентификации."
 
+msgid "Enter the verification code from your authenticator app."
+msgstr "Введите код из приложения для аутентификации."
+
+msgid "Enter your username and password."
+msgstr "Введите имя пользователя и пароль."
+
 msgid "Error details"
 msgstr "Подробности ошибки"
+
+msgid "F6 or Shift+F6 moves focus to the channel editor"
+msgstr "F6 или Shift+F6 переводит фокус в редактор канала"
+
+msgid "F6 or Shift+F6 moves focus to the thread editor"
+msgstr "F6 или Shift+F6 переводит фокус в редактор треда"
+
+msgid "F6 ↔"
+msgstr "F6 ↔"
 
 msgid "Favorites"
 msgstr "Избранное"
@@ -292,17 +451,29 @@ msgstr "Подписка после первого ответа"
 msgid "Followed threads"
 msgstr "Треды по подписке"
 
+msgid "Guest"
+msgstr "Гость"
+
 msgid "Hide Markdown formatting"
 msgstr "Скрыть панель форматирования"
 
 msgid "Hide reactions"
 msgstr "Скрыть реакции"
 
+msgid "History window full · Search for older posts"
+msgstr "Более ранние сообщения доступны через поиск"
+
 msgid "Inbox"
 msgstr "Входящие"
 
 msgid "Italic"
 msgstr "Курсив"
+
+msgid "Join"
+msgstr "Вступить"
+
+msgid "Join a workspace team to open this conversation."
+msgstr "Чтобы открыть чат, вступите в команду."
 
 msgid "Language"
 msgstr "Язык"
@@ -328,6 +499,9 @@ msgstr "Список"
 msgid "Load more"
 msgstr "Показать ещё"
 
+msgid "Load older posts"
+msgstr "Загрузить предыдущие сообщения"
+
 msgid "Loading conversations…"
 msgstr "Загружаем чаты…"
 
@@ -335,6 +509,9 @@ msgid "Loading image preview…"
 msgstr "Загружаем изображение…"
 
 msgid "Loading messages…"
+msgstr "Загружаем сообщения…"
+
+msgid "Loading older posts…"
 msgstr "Загружаем сообщения…"
 
 msgid "Loading pinned messages…"
@@ -352,11 +529,17 @@ msgstr "Загружаем тред…"
 msgid "Loading…"
 msgstr "Загрузка…"
 
+msgid "Local sign-out only. The server token was left unchanged."
+msgstr "Выполнен выход на этом устройстве. Токен на сервере остался действительным."
+
 msgid "Looking up mentions…"
 msgstr "Ищем упоминания…"
 
 msgid "Make admin"
 msgstr "Назначить администратором"
+
+msgid "Manage"
+msgstr "Управление"
 
 msgid "Mark as unread"
 msgstr "В непрочитанные"
@@ -373,11 +556,38 @@ msgstr "Отметить тред непрочитанным · {} · {}"
 msgid "Mark unread"
 msgstr "В непрочитанные"
 
+msgid "Marked earlier replies read. Newer replies remain unread."
+msgstr "Предыдущие ответы прочитаны. Более новые остались непрочитанными."
+
+msgid "Marked unread for this visit"
+msgstr "Отмечено непрочитанным"
+
 msgid "Marking…"
 msgstr "Отмечаем…"
 
+msgid "Mattermost could not find that resource."
+msgstr "В Mattermost не удалось найти запрошенные данные."
+
+msgid "Mattermost could not verify that code. Try a current code."
+msgstr "Код не подошёл. Введите текущий код из приложения."
+
+msgid "Mattermost denied access to that operation."
+msgstr "Недостаточно прав для этого действия."
+
+msgid "Mattermost did not accept the credentials or the session expired."
+msgstr "Проверьте данные для входа. Возможно, срок действия сессии истёк."
+
+msgid "Mattermost did not return an API session token."
+msgstr "Сервер не вернул токен сессии."
+
 msgid "Mattermost for desktop"
 msgstr "Mattermost для компьютера"
+
+msgid "Mattermost is rate limiting requests. Try again shortly."
+msgstr "Слишком много запросов. Повторите попытку чуть позже."
+
+msgid "Member"
+msgstr "Участник"
 
 msgid "Members"
 msgstr "Участники"
@@ -402,6 +612,9 @@ msgstr "Текст сообщений виден"
 
 msgid "Message text"
 msgstr "Текст сообщения"
+
+msgid "Message text copied"
+msgstr "Текст сообщения скопирован"
 
 msgid "Message text size"
 msgstr "Размер текста сообщений"
@@ -472,6 +685,9 @@ msgstr "Сохранённых сообщений пока нет."
 msgid "No unread conversations."
 msgstr "Все чаты прочитаны."
 
+msgid "No unread replies were reported. Refresh the thread list to check its state."
+msgstr "Сервер не показал непрочитанных ответов. Обновите список тредов."
+
 msgid "Notifications"
 msgstr "Уведомления"
 
@@ -480,6 +696,18 @@ msgstr "Уведомления…"
 
 msgid "Numbered list"
 msgstr "Нумерованный список"
+
+msgid "Off for this sign-in"
+msgstr "Отключены для этой сессии"
+
+msgid "On for this sign-in"
+msgstr "Включены для этой сессии"
+
+msgid "Online · checking for updates"
+msgstr "В сети · проверяем обновления"
+
+msgid "Only HTTP and HTTPS web links can be opened."
+msgstr "Можно открыть только веб-ссылки HTTP и HTTPS."
 
 msgid "Only invited members can access this channel."
 msgstr "В этот канал можно войти только по приглашению."
@@ -583,6 +811,9 @@ msgstr "Реакция"
 msgid "Recent mentions"
 msgstr "Недавние упоминания"
 
+msgid "Reconnecting…"
+msgstr "Восстанавливаем связь…"
+
 msgid "Refresh"
 msgstr "Обновить"
 
@@ -634,11 +865,20 @@ msgstr "Ответ в треде"
 msgid "Reply to this thread…"
 msgstr "Ответить в треде…"
 
+msgid "Requesting permission…"
+msgstr "Запрашиваем разрешение…"
+
+msgid "Restoring session…"
+msgstr "Восстанавливаем сессию…"
+
 msgid "Retry"
 msgstr "Повторить"
 
 msgid "Retry follow"
 msgstr "Подписаться снова"
+
+msgid "Retry older posts"
+msgstr "Загрузить ещё раз"
 
 msgid "Return inserts a new line"
 msgstr "Enter переносит строку"
@@ -691,6 +931,9 @@ msgstr "Поиск открытых каналов"
 msgid "Searching…"
 msgstr "Ищем…"
 
+msgid "Select"
+msgstr "Выбрать"
+
 msgid "Select team"
 msgstr "Выберите команду"
 
@@ -708,6 +951,9 @@ msgstr "Ответить"
 
 msgid "Server address"
 msgstr "Адрес сервера"
+
+msgid "Server confirmed sign-out."
+msgstr "Сервер подтвердил выход."
 
 msgid "Shift+Return for a new line"
 msgstr "Shift+Enter для переноса"
@@ -727,11 +973,23 @@ msgstr "Выйти"
 msgid "Sign-in form"
 msgstr "Форма входа"
 
+msgid "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential."
+msgstr "Не удалось завершить выход. При следующей попытке входа Postroom повторит удаление локальных данных и ключа этой учётной записи."
+
+msgid "Signed in for this session. The sign-in could not be saved."
+msgstr "Вы вошли до закрытия приложения. Сохранить сессию не удалось."
+
 msgid "Signing in…"
 msgstr "Входим…"
 
+msgid "Signing out on the server…"
+msgstr "Завершаем сессию на сервере…"
+
 msgid "Small"
 msgstr "Мелкий"
+
+msgid "Some drafts couldn’t be checked. Refresh to try again."
+msgstr "Не все черновики удалось проверить. Обновите список."
 
 msgid "Start direct message"
 msgstr "Открыть чат"
@@ -763,23 +1021,71 @@ msgstr "Сменить команду"
 msgid "System"
 msgstr "Как в системе"
 
+msgid "The conversation is no longer visible."
+msgstr "Чат больше не отображается."
+
+msgid "The draft changed. Refresh and try again."
+msgstr "Черновик изменился. Обновите список и повторите попытку."
+
+msgid "The draft is busy or has changed. Refresh and try again."
+msgstr "Черновик занят или изменился. Обновите список и повторите попытку."
+
 msgid "The message link is unavailable"
 msgstr "Ссылка на сообщение недоступна"
 
 msgid "The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate."
 msgstr "Возможно, сообщение уже отправлено. После отмены черновик сохранится. При повторной отправке может появиться копия."
 
+msgid "The message was sent, but the server omitted an attachment."
+msgstr "Сообщение отправлено, но в нём отсутствует вложение."
+
 msgid "The message will be removed for everyone. Deleting a thread’s first message also removes its replies."
 msgstr "Сообщение исчезнет у всех. При удалении первого сообщения треда удалятся и ответы."
+
+msgid "The post may be delivered. Couldn’t confirm the saved attempt."
+msgstr "Сообщение могло быть доставлено. Подтвердить отправку не удалось."
+
+msgid "The server did not return a valid Mattermost response."
+msgstr "Сервер вернул ответ в неизвестном формате."
+
+msgid "The server redirected an API request. Use the final Mattermost server address."
+msgstr "Сервер перенаправил запрос. Укажите конечный адрес Mattermost."
 
 msgid "Theme"
 msgstr "Тема"
 
+msgid "This conversation is no longer available."
+msgstr "Чат больше недоступен."
+
+msgid "This draft changed or has a pending send. Refresh and try again."
+msgstr "Черновик изменился или ожидает подтверждения отправки. Обновите список."
+
+msgid "This draft is no longer saved. Refresh the list."
+msgstr "Черновик больше не сохранён. Обновите список."
+
+msgid "This draft’s conversation is no longer available."
+msgstr "Чат этого черновика больше недоступен."
+
+msgid "This draft’s team is no longer available."
+msgstr "Команда этого черновика больше недоступна."
+
 msgid "This language is unavailable in this build."
 msgstr "В этой сборке нет выбранного языка."
 
+msgid "This message is no longer available to this account."
+msgstr "Это сообщение больше недоступно для вашей учётной записи."
+
+msgid "This thread is no longer available."
+msgstr "Тред больше недоступен."
+
 msgid "Thread"
 msgstr "Тред"
+
+msgid "Thread marked read."
+msgstr "Тред отмечен прочитанным."
+
+msgid "Thread marked unread."
+msgstr "Тред отмечен непрочитанным."
 
 msgid "Thread reply"
 msgstr "Ответ в треде"
@@ -826,6 +1132,30 @@ msgstr "Обновляем избранное…"
 msgid "Updating reaction…"
 msgstr "Меняем реакцию…"
 
+msgid "Upload stopped because an attachment couldn’t be saved in the draft."
+msgstr "Загрузка остановлена. Не удалось сохранить вложение в черновике."
+
+msgid "Upload stopped because the destination is no longer available."
+msgstr "Загрузка остановлена. Чат или тред больше недоступен."
+
+msgid "Upload stopped because the session ended."
+msgstr "Загрузка остановлена. Сессия завершена."
+
+msgid "Upload stopped because this conversation is no longer available."
+msgstr "Загрузка остановлена. Чат больше недоступен."
+
+msgid "Upload stopped because this thread is no longer available."
+msgstr "Загрузка остановлена. Тред больше недоступен."
+
+msgid "Upload stopped because this thread was deleted."
+msgstr "Загрузка остановлена. Тред удалён."
+
+msgid "Upload stopped while conversation access was being rechecked. Choose the remaining files again."
+msgstr "Загрузка остановлена для проверки доступа к чату. Выберите оставшиеся файлы ещё раз."
+
+msgid "Use HTTPS for remote Mattermost servers."
+msgstr "Для удалённого сервера Mattermost нужен HTTPS."
+
 msgid "Use a personal access token only if your organization allows it."
 msgstr "Используйте личный токен, только если это разрешено в вашей организации."
 
@@ -840,6 +1170,9 @@ msgstr "Подтвердить и войти"
 
 msgid "Verify your sign-in"
 msgstr "Подтвердите вход"
+
+msgid "Verifying code…"
+msgstr "Проверяем код…"
 
 msgid "Verifying…"
 msgstr "Проверяем…"
@@ -862,8 +1195,14 @@ msgstr "Меню рабочего пространства"
 msgid "Write a message…"
 msgstr "Написать сообщение…"
 
+msgid "You"
+msgstr "Вы"
+
 msgid "Your edit is paused until access is confirmed."
 msgstr "Продолжить правку можно после проверки доступа."
+
+msgid "Your session expired. Sign in again to continue your saved drafts."
+msgstr "Сессия истекла. Войдите снова, чтобы продолжить работу с черновиками."
 
 msgid "celebration"
 msgstr "праздник"
