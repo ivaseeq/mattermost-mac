@@ -58,6 +58,10 @@ export global ComposerTools {
 
 export component Composer inherits Rectangle {
     in property <DeliveryState> delivery;
+    in property <string> recipient;
+    private property <string> address: root.reply
+        ? (root.recipient == "" ? @tr("Thread") : @tr("Thread by {}", root.recipient))
+        : root.recipient;
     in property <string> destination;
     callback check-delivery(string);
     in-out property <string> text <=> input.text;
@@ -231,9 +235,9 @@ export component Composer inherits Rectangle {
                 font-size: 15px;
                 enabled: root.enabled;
                 accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
-                accessible-description: !root.can-switch-editor ? "" : root.reply
+                accessible-description: root.address + (!root.can-switch-editor ? "" : " · " + (root.reply
                     ? @tr("F6 or Shift+F6 moves focus to the channel editor")
-                    : @tr("F6 or Shift+F6 moves focus to the thread editor");
+                    : @tr("F6 or Shift+F6 moves focus to the thread editor")));
                 selection-background-color: Paper.forest-raised;
                 selection-foreground-color: Paper.light;
                 edited => {
@@ -557,16 +561,33 @@ export component Composer inherits Rectangle {
                     }
                 }
             }
-            Rectangle {
+            destination-hint := Rectangle {
+                min-width: 0px;
                 horizontal-stretch: 1;
-                if root.switch-ready : Text {
-                    width: parent.width;
+                clip: true;
+                property <bool> has-shortcut-space: self.width >= (root.reply ? 85px : 120px);
+                property <length> key-width: root.switch-ready && self.has-shortcut-space ? 40px : 0px;
+                if destination-hint.key-width > 0px : Text {
+                    width: destination-hint.key-width;
                     height: parent.height;
                     text: @tr("F6 ↔");
                     color: Paper.muted;
                     accessible-role: none;
                     font-size: 12px;
                     horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.address != "" && destination-hint.width > 0px : Text {
+                    x: destination-hint.key-width;
+                    width: max(0px, parent.width - self.x - 4px);
+                    height: parent.height;
+                    text: root.reply && self.width < 100px ? @tr("Thread") : root.address;
+                    color: input.has-focus ? Paper.link : Paper.muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                    accessible-role: none;
+                    horizontal-alignment: right;
                     vertical-alignment: center;
                     overflow: elide;
                 }

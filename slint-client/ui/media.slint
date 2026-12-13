@@ -82,6 +82,7 @@ export component ImagePreview inherits Rectangle {
                 ActionButton {
                     text: @tr("Close");
                     a11y-label: @tr("Close image preview");
+                    horizontal-stretch: 0;
                     init => { self.take-focus(); }
                     clicked => { MediaPreview.close(true); }
                 }
@@ -89,7 +90,7 @@ export component ImagePreview inherits Rectangle {
             // Stable viewport independent of decoded image dimensions or failure.
             Rectangle {
                 vertical-stretch: 1;
-                background: Paper.soft;
+                background: Paper.image-backdrop;
                 picture := ScrollView {
                     width: parent.width;
                     height: parent.height;

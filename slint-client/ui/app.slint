@@ -972,6 +972,7 @@ export component Postroom inherits Window {
                             }
                             if root.selected-room != "" : Composer {
                                 text <=> root.draft;
+                                recipient: root.channel-name;
                                 destination: root.selected-team + "/" + root.selected-room;
                                 can-switch-editor: root.can-switch-editor;
                                 paired-thread: root.thread-root;
@@ -1005,6 +1006,13 @@ export component Postroom inherits Window {
 
                             HorizontalLayout {
                                 spacing: 6px;
+                                if !root.docked-thread : ActionButton {
+                                    text: @tr("Back");
+                                    a11y-label: @tr("Close thread");
+                                    icon: @image-url("assets/pixel-back.svg");
+                                    horizontal-stretch: 0;
+                                    clicked => { root.close-thread(); }
+                                }
                                 Text {
                                     text: @tr("Thread");
                                     color: Paper.ink;
@@ -1014,6 +1022,7 @@ export component Postroom inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 ActionButton {
+                                    horizontal-stretch: 0;
                                     text: !root.thread-has-replies ? @tr("Follow after first reply")
                                         : ThreadInbox.follow-state == "followed" ? @tr("Unfollow")
                                         : ThreadInbox.follow-state == "not-followed" ? @tr("Follow")
@@ -1023,8 +1032,9 @@ export component Postroom inherits Window {
                                     enabled: root.thread-has-replies && (ThreadInbox.follow-state == "followed" || ThreadInbox.follow-state == "not-followed" || ThreadInbox.follow-state == "error");
                                     clicked => { ThreadInbox.toggle(root.selected-team, root.thread-root); }
                                 }
-                                ActionButton {
-                                    text: root.docked-thread ? @tr("Close") : @tr("Back");
+                                if root.docked-thread : ActionButton {
+                                    horizontal-stretch: 0;
+                                    text: @tr("Close");
                                     a11y-label: @tr("Close thread");
                                     clicked => { root.close-thread(); }
                                 }
@@ -1089,6 +1099,7 @@ export component Postroom inherits Window {
                             }
                             if root.thread-root != "" : Composer {
                                 text <=> root.reply-draft;
+                                recipient: root.parent-post.author;
                                 destination: root.selected-team + "/" + root.selected-room + "/" + root.thread-root;
                                 can-switch-editor: root.can-switch-editor;
                                 paired-thread: root.thread-root;

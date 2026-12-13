@@ -1297,6 +1297,9 @@ msgstr "Тред больше недоступен."
 msgid "Thread"
 msgstr "Тред"
 
+msgid "Thread by {}"
+msgstr "Тред · {}"
+
 msgid "Thread marked read."
 msgstr "Тред отмечен прочитанным."
 
