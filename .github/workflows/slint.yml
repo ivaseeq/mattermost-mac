@@ -72,6 +72,7 @@ jobs:
         run: |
           cargo test --release --locked delayed_preview_cannot_shift -- --ignored
           cargo test --release --locked delivery_recovery_uses_check_action
+          cargo test --release --locked rendered_send_removal_and_queued_resubmit -- --ignored
           cargo test --release --locked sidebar_unread_filter_keeps_the_read_room_until_leaving -- --ignored
           cargo test --release --locked sidebar_favorites_accept_keyboard_and_pointer -- --ignored
           cargo test --release --locked sidebar_unread_favorites_keep_keyboard_focus_on_the_selected_room -- --ignored

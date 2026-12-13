@@ -832,11 +832,124 @@ async fn queued_attachment_only_submit_cannot_send_a_replacement_file() {
     queued_submit_with_changed_attachments("", Some("replacementfile")).await;
 }
 
-async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<&str>) {
-    const ORIGINAL: &str = "originalfile";
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered editor controls"]
+async fn rendered_send_removal_and_queued_resubmit_use_each_editors_original_files() {
+    use crate::{PostRow, Postroom, RoomRow, TeamRow, Ui};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+    use slint::{ComponentHandle, ModelRc, VecModel, platform::PointerEventButton};
+
+    assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+    i_slint_backend_testing::init_no_event_loop();
+    let (addr, mut posts, fixture) = accept_two_submissions().await;
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    controller.workspace.selection.thread(Some("root".into()));
+    let editors = [
+        ("Send", "channelfile", "channel text"),
+        ("Send reply", "replyfile", "reply text"),
+    ];
+    for (i, (_, file, text)) in editors.iter().enumerate() {
+        let key = controller.workspace.selection.destination(i == 1).unwrap();
+        controller.complete(Job::Upload(
+            controller.epoch,
+            key.clone(),
+            Ok(FileInfo {
+                id: file.to_string(),
+                name: file.to_string(),
+                size: None,
+                mime_type: None,
+            }),
+        ));
+        controller.edit(
+            &key,
+            Draft {
+                text: text.to_string(),
+                edit: 1,
+            },
+        );
+    }
+
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1300, 840));
+    ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+    let state = Ui::default();
+    let visibility = Visibility::default();
+    let (send, mut commands) = mpsc::unbounded_channel();
+    crate::wire_callbacks(&ui, &state, &send, &controller.navigation, &visibility);
+    #[cfg(not(target_os = "linux"))]
+    crate::wire_files(&ui, &state, &send, &visibility);
+    #[cfg(target_os = "linux")]
+    crate::file_portal::wire(
+        &ui,
+        &state,
+        &send,
+        &visibility,
+        &controller.navigation,
+        tokio::runtime::Handle::current(),
+    );
+    ui.show().unwrap();
+    crate::render(
+        &ui,
+        &state,
+        &controller.navigation,
+        &visibility,
+        controller.snapshot(),
+    );
+    mock_elapsed_time(Duration::from_millis(32));
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("missing button {label}"))
+            .mock_single_click(PointerEventButton::Left);
+    };
+    // Hold the next render. Both editors still show the original attachments
+    // when the second Send is clicked, even though removal is already queued.
+    for (i, (submit, file, text)) in editors.into_iter().enumerate() {
+        click(submit);
+        click(&format!("Remove attachment {file}"));
+        click(submit);
+        let first = commands.try_recv().unwrap();
+        let remove = commands.try_recv().unwrap();
+        let queued = commands.try_recv().unwrap();
+        assert!(commands.try_recv().is_err());
+        controller.command(first);
+        controller.command(remove);
+        finish(&mut controller).await;
+        let payload = posts.try_recv().unwrap();
+        assert_eq!(payload["file_ids"], json!([file]));
+        assert_eq!(payload["message"], text);
+        let root = (i == 1).then_some("root");
+        assert_eq!(
+            payload["root_id"].as_str().filter(|id| !id.is_empty()),
+            root
+        );
+        controller.command(queued);
+        assert!(
+            controller.jobs.is_empty(),
+            "a stale click dispatched a second POST"
+        );
+        assert!(controller.fence_drafts());
+        assert_eq!(open().try_draft(ROOM, root).unwrap(), text);
+        assert!(open().draft_file_ids(ROOM, root).unwrap().is_empty());
+        assert!(open().pending_sends().unwrap().is_empty());
+    }
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+    assert!(posts.try_recv().is_err());
+}
+
+async fn accept_two_submissions() -> (
+    String,
+    mpsc::UnboundedReceiver<Value>,
+    tokio::task::JoinHandle<()>,
+) {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}/", server.local_addr().unwrap());
-    let (sent, mut posts) = tokio::sync::mpsc::unbounded_channel();
+    let (sent, posts) = tokio::sync::mpsc::unbounded_channel();
     let fixture = tokio::spawn(async move {
         get_draft_fixture(
             &server,
@@ -855,6 +968,7 @@ async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<
                 json!({
                     "id": id, "channel_id": ROOM, "user_id": USER,
                     "message": payload["message"],
+                    "root_id": payload["root_id"].as_str().unwrap_or(""),
                     "file_ids": payload.get("file_ids").cloned().unwrap_or_else(|| json!([])),
                     "create_at": 9, "props": payload["props"]
                 }),
@@ -862,6 +976,12 @@ async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<
             .await;
         }
     });
+    (addr, posts, fixture)
+}
+
+async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<&str>) {
+    const ORIGINAL: &str = "originalfile";
+    let (addr, mut posts, fixture) = accept_two_submissions().await;
     let temp = tempfile::tempdir().unwrap();
     let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
     let mut controller = sending_controller(&addr, open).await;
