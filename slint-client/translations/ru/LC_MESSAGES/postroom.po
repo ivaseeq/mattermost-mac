@@ -1732,6 +1732,9 @@ msgstr "Завершаем сессию на сервере…"
 msgid "Small"
 msgstr "Мелкий"
 
+msgid "Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue."
+msgstr "Часть вложений из сообщений с одинаковым временем может быть пропущена. Для продолжения выберите «Ранние сообщения»."
+
 msgid "Some drafts couldn’t be checked. Refresh to try again."
 msgstr "Не все черновики удалось проверить. Обновите список."
 

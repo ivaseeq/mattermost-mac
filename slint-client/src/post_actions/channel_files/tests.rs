@@ -201,3 +201,50 @@ async fn next_membership(
         .unwrap()
         .unwrap()
 }
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered channel file controls"]
+fn channel_files_shows_boundary_warning_with_older_posts_available() {
+    const WARNING: &str = "Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue.";
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    slint::select_bundled_translation("en").unwrap();
+    ui.window().set_size(PhysicalSize::new(640, 500));
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.set_signed_in(true);
+    let panel = ui.global::<PostActions>();
+    panel.set_visible(true);
+    panel.set_file_mode(true);
+    panel.set_channel_files_mode(true);
+    panel.set_searched(true);
+    panel.set_has_more(true);
+    let requested_older = Rc::new(Cell::new(false));
+    let requested = requested_older.clone();
+    panel.on_load_channel_files(move |older| requested.set(older));
+
+    for theme in ["light", "dark"] {
+        ui.global::<AppearanceSettings>().set_theme(theme.into());
+        panel.set_channel_files_may_skip(true);
+        mock_elapsed_time(Duration::from_millis(32));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, WARNING)
+                .next()
+                .is_some()
+        );
+        requested_older.set(false);
+        ElementHandle::find_by_accessible_label(&ui, "Load older posts for channel files")
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        assert!(requested_older.get());
+        panel.set_channel_files_may_skip(false);
+        mock_elapsed_time(Duration::from_millis(32));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, WARNING)
+                .next()
+                .is_none()
+        );
+    }
+}

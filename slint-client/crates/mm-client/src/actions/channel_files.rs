@@ -19,6 +19,8 @@ pub struct ChannelFilesBefore {
 pub struct ChannelFilesPage {
     pub files: Vec<FileSearchHit>,
     pub older: Option<ChannelFilesBefore>,
+    /// Continuing moves strictly before a full window with one timestamp.
+    pub may_skip_at_boundary: bool,
 }
 
 #[derive(Deserialize)]
@@ -87,7 +89,7 @@ impl HistoryPage {
         mut self,
         channel: &str,
         before: Option<&ChannelFilesBefore>,
-    ) -> Result<(Vec<AttachmentPost>, Option<ChannelFilesBefore>)> {
+    ) -> Result<(Vec<AttachmentPost>, Option<ChannelFilesBefore>, bool)> {
         if self.order.len() > HISTORY_PAGE_SIZE + 1 {
             return Err(Error::InvalidResponse);
         }
@@ -109,7 +111,8 @@ impl HistoryPage {
             ordered.push(post);
         }
 
-        if ordered.len() > HISTORY_PAGE_SIZE {
+        let mut may_skip_at_boundary = false;
+        if full {
             let overflow_time = ordered[HISTORY_PAGE_SIZE].create_at;
             // "before" is strictly before the anchor timestamp on stock.
             // If possible, carry an equal-timestamp suffix into the next window.
@@ -118,6 +121,8 @@ impl HistoryPage {
                 .rposition(|post| post.create_at > overflow_time)
             {
                 ordered.truncate(index + 1);
+            } else {
+                may_skip_at_boundary = true;
             }
         }
         let can_continue = full || !self.prev_post_id.is_empty();
@@ -129,7 +134,7 @@ impl HistoryPage {
                 post_id: post.id.clone(),
                 created_at: post.create_at,
             });
-        Ok((ordered, older))
+        Ok((ordered, older, may_skip_at_boundary))
     }
 }
 
@@ -161,7 +166,7 @@ impl Client {
         }
 
         let list: HistoryPage = body(checked(request.send().await)?).await?;
-        let (posts, older) = list.window(channel, before)?;
+        let (posts, older, may_skip_at_boundary) = list.window(channel, before)?;
         let mut files = Vec::new();
         let mut seen = HashSet::new();
         let batches = stream::iter(
@@ -180,7 +185,11 @@ impl Client {
             files.push(file);
         }
         self.require_channel_files_access(team, channel).await?;
-        Ok(ChannelFilesPage { files, older })
+        Ok(ChannelFilesPage {
+            files,
+            older,
+            may_skip_at_boundary,
+        })
     }
 
     /// Check a selected file again before opening its source post.

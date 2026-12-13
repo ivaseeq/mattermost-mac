@@ -39,6 +39,7 @@ export global PostActions {
     in-out property <bool> channel-files-mode;
     in-out property <bool> channel-files-available;
     in-out property <bool> channel-file-unavailable;
+    in-out property <bool> channel-files-may-skip;
     in-out property <bool> file-unavailable;
     in-out property <bool> file-input-error;
     in-out property <float> file-scroll-offset;
@@ -187,10 +188,15 @@ export component PostActionsPane inherits Rectangle {
             }
         }
         if PostActions.channel-files-mode : Text {
-            text: @tr("Attachments in one page of channel history. Load older posts to see more.");
+            text: PostActions.channel-files-may-skip
+                ? @tr("Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue.")
+                : @tr("Attachments in one page of channel history. Load older posts to see more.");
             font-size: 13px;
-            color: Paper.muted;
+            color: PostActions.channel-files-may-skip ? Paper.ember : Paper.muted;
             wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
         }
         if !PostActions.channel-files-mode && !PostActions.pinned-mode && !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;

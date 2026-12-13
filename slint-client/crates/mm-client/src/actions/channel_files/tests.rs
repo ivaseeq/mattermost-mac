@@ -29,13 +29,14 @@ fn history_cutoff_keeps_equal_timestamp_suffix_for_the_next_page() {
             serde_json::from_value(post(&id, time, &[])).unwrap(),
         );
     }
-    let (_, cursor) = HistoryPage {
+    let (_, cursor, may_skip_at_boundary) = HistoryPage {
         order,
         posts,
         prev_post_id: String::new(),
     }
     .window("room", None)
     .unwrap();
+    assert!(!may_skip_at_boundary);
     let cursor = cursor.unwrap();
     assert_eq!(cursor.post_id, "post27");
     let same = HistoryPage {
@@ -141,6 +142,83 @@ async fn channel_files_reads_bounded_history_rechecks_exact_attachment_and_fails
             client.channel_files_page("team", "room", None).await,
             Err(Error::Http(StatusCode::FORBIDDEN))
         ));
+        fixture.await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn channel_files_warns_before_continuing_past_an_oversized_timestamp_group() {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}/", listener.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            let history: Vec<_> = (0..=32)
+                .map(|idx| (format!("post{idx}"), format!("file{idx}"), if idx < 32 { 100 } else { 99 }))
+                .collect();
+            let mut membership_checks = 0;
+            let mut history_reads = 0;
+            let mut file_reads = HashSet::new();
+
+            loop {
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let (request, _) = read_request(&mut connection).await;
+                let mut fields = request.split_whitespace();
+                assert_eq!(fields.next(), Some("GET"));
+                let url = fields.next().unwrap();
+                let (path, query) = url.split_once('?').unwrap_or((url, ""));
+                let body = match path {
+                    "/api/v4/users/me" => json!({"id":"self","username":"self"}),
+                    "/api/v4/channels/room" => json!({
+                        "id":"room","team_id":"team","type":"P","name":"room","display_name":"Room"
+                    }),
+                    "/api/v4/channels/room/members/self" => {
+                        membership_checks += 1;
+                        json!({"channel_id":"room","user_id":"self"})
+                    }
+                    "/api/v4/channels/room/posts" => {
+                        history_reads += 1;
+                        let params: HashMap<_, _> = query.split('&').map(|part| part.split_once('=').unwrap()).collect();
+                        assert_eq!(params.get("per_page"), Some(&"31"));
+                        let before = match (history_reads, params.get("before").copied()) {
+                            (1, None) => i64::MAX,
+                            (2, Some("post30")) => history[30].2,
+                            _ => panic!("expected one history read per explicit page"),
+                        };
+                        let mut order = Vec::new();
+                        let mut posts = serde_json::Map::new();
+                        for (id, file, time) in history.iter().filter(|(_, _, time)| *time < before).take(31) {
+                            order.push(id.clone());
+                            posts.insert(id.clone(), post(id, *time, &[file.as_str()]));
+                        }
+                        json!({"order":order,"posts":posts})
+                    }
+                    path => {
+                        let id = path.strip_prefix("/api/v4/posts/").and_then(|path| path.strip_suffix("/files/info")).unwrap();
+                        let (_, file, _) = history.iter().find(|(post_id, _, _)| post_id == id).unwrap();
+                        assert!(file_reads.insert(id.to_owned()), "duplicate attachment read");
+                        json!([info(file,id,"room","attachment.pdf")])
+                    }
+                }.to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                connection.write_all(reply.as_bytes()).await.unwrap();
+                if membership_checks == 4 {
+                    assert_eq!(history_reads, 2);
+                    assert_eq!(file_reads.len(), 32);
+                    assert!(!file_reads.contains("post31"));
+                    break;
+                }
+            }
+        });
+        let client = Client::resume(&server, "synthetic-token").await.unwrap();
+        let first = client.channel_files_page("team", "room", None).await.unwrap();
+        assert_eq!(first.files.len(), 31);
+        assert!(first.may_skip_at_boundary);
+        let before = first.older.expect("the user can proceed after the warning");
+        let second = client.channel_files_page("team", "room", Some(&before)).await.unwrap();
+        assert!(!second.may_skip_at_boundary);
+        assert!(second.older.is_none());
+        assert_eq!(second.files.len(), 1);
+        assert_eq!(second.files[0].target.file_id, "file32");
         fixture.await.unwrap();
     }).await.unwrap();
 }

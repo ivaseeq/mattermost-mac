@@ -57,6 +57,7 @@ impl Actions {
             older: None,
             retry: None,
         });
+        global.set_channel_files_may_skip(false);
         global.set_channel_files_mode(true);
         true
     }
@@ -85,6 +86,7 @@ impl Actions {
         self.model.set_vec(Vec::new());
         let global = window.global::<PostActions>();
         global.set_channel_file_unavailable(false);
+        global.set_channel_files_may_skip(false);
         global.set_searched(false);
         global.set_busy(false);
         global.set_has_more(false);
@@ -134,6 +136,7 @@ impl Actions {
         self.model.set_vec(Vec::new());
         self.reset_search_feedback(&window);
         global.set_channel_file_unavailable(false);
+        global.set_channel_files_may_skip(false);
         global.set_busy(true);
         global.set_searched(false);
         let requested = page.clone();
@@ -167,6 +170,7 @@ impl Actions {
                     state.file_rows = result.files;
                     drop(state);
                     actions.render(&window);
+                    global.set_channel_files_may_skip(result.may_skip_at_boundary);
                     global.set_file_scroll_offset(0.0);
                     global.set_file_scroll_revision(
                         global.get_file_scroll_revision().wrapping_add(1),
