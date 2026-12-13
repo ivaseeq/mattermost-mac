@@ -17,6 +17,8 @@ export component InlineNotice inherits Rectangle {
     height: max(28px, details.height) + 16px;
     vertical-stretch: 0;
     background: Paper.ember-light;
+    border-width: Paper.high-contrast ? 1px : 0px;
+    border-color: Paper.ember;
     border-radius: Paper.pixel-radius;
 
     Image {
@@ -103,7 +105,15 @@ export component WaitingState inherits VerticalLayout {
     spacing: 8px;
     if root.loading : HorizontalLayout {
         alignment: center;
-        Spinner { width: 20px; height: 20px; }
+        if !Paper.reduce-motion : Spinner { width: 20px; height: 20px; }
+        if Paper.reduce-motion : Image {
+            width: 20px;
+            height: 20px;
+            source: @image-url("assets/pixel-refresh.png");
+            image-rendering: pixelated;
+            colorize: Paper.muted;
+            accessible-role: none;
+        }
     }
     Text {
         text: root.title;
@@ -458,6 +468,8 @@ export component MessageList inherits Rectangle {
     in property <bool> allow-save: true;
     in property <string> reading-source;
     in property <bool> reader-open;
+    in property <int> history-restore;
+    in property <string> history-focus-post;
 
     callback open-thread(PostRow);
     callback find-post-row(string) -> int;
@@ -498,7 +510,18 @@ export component MessageList inherits Rectangle {
         focus-timer.start();
     }
 
-    changed address => {
+    changed address => { root.restore-bookmark(); }
+    changed history-restore => {
+        root.restore-bookmark();
+        focus-timer.running = false;
+        root.pending-focus-id = "";
+        root.focus-id = root.history-focus-post;
+        if root.history-focus-post != "" {
+            root.focus-epoch += 1;
+        }
+    }
+
+    function restore-bookmark() {
         root.focus-id = "";
         root.cancel-measurements();
         root.saved-offset = root.address == "" ? 0 : root.restore-position(root.address);

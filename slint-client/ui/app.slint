@@ -18,12 +18,14 @@ import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 import { ReadingPane } from "reading_mode.slint";
+import { NavigationButtons, NavigationHistory, HistoryRestore } from "navigation_history.slint";
 
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
 export { Drafts, DraftRow }
 export { Availability }
 export { AppearanceSettings, Paper }
+export { NavigationHistory, HistoryRestore }
 
 component SendRecovery inherits VerticalLayout {
     in property <DeliveryState> delivery;
@@ -417,6 +419,20 @@ export component Postroom inherits Window {
             && root.quick-switch-shortcut-allowed() && root.open-quick-switch();
     }
 
+    function history-key(event: KeyEvent, apple: bool) -> bool {
+        if !root.signed-in || event.repeat || event.modifiers.shift || event.modifiers.meta
+            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || root.reading-open
+            || root.appearance-open || quick-switch-overlay.is-open || MediaPreview.file != ""
+            || workspace-menu.is-open || inbox-menu.is-open || (root.compact && root.sidebar-open) {
+            return false;
+        }
+        let backward = apple ? event.text == "[" : event.text == Key.LeftArrow;
+        let forward = apple ? event.text == "]" : event.text == Key.RightArrow;
+        return (backward || forward) && event.modifiers.control == apple
+            && event.modifiers.alt != apple && NavigationHistory.shortcut-allowed(apple)
+            && NavigationHistory.step(forward);
+    }
+
     function close-modal() {
         if root.reading-open {
             root.invalidate-reading-mode();
@@ -448,6 +464,7 @@ export component Postroom inherits Window {
         init => { if !root.signed-in { sign-in.take-focus(); } }
         capture-key-pressed(event) => {
             if root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
+            if root.quick-switch-captures-shortcut && root.history-key(event, true) { return accept; }
             reject
         }
         key-pressed(event) => {
@@ -456,6 +473,7 @@ export component Postroom inherits Window {
                 return accept;
             }
             if !root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
+            if !root.quick-switch-captures-shortcut && root.history-key(event, false) { return accept; }
             if !root.signed-in && root.mfa-required && !root.busy && event.text == Key.Escape {
                 sign-in.start-over();
                 return accept;
@@ -580,6 +598,9 @@ export component Postroom inherits Window {
                                 width: root.compact ? self.min-width : 0px;
                                 enabled: root.compact;
                                 clicked => { root.sidebar-open = true; }
+                            }
+                            if !root.condensed-toolbar : NavigationButtons {
+                                apple: root.quick-switch-captures-shortcut;
                             }
                             Text {
                                 text: root.channel-name != "" ? root.channel-name : @tr("Conversations");
@@ -752,7 +773,7 @@ export component Postroom inherits Window {
                                     width: 270px;
                                     height: Availability.visible ? 350px : workspace-actions.showing-notifications ? 338px
                                         // 16px inset, two 5px dividers and six permanent actions.
-                                        : 26px + (root.account-label == "" ? 0px : 34px)
+                                        : 26px + (root.account-label == "" && !root.condensed-toolbar ? 0px : 34px)
                                             + 36px * (6 + (root.supports-notifications ? 1 : 0)
                                                 + (root.condensed-toolbar ? 1 : 0)
                                                 + (ChannelDirectory.info-available ? 1 : 0)
@@ -829,17 +850,30 @@ export component Postroom inherits Window {
                                             VerticalLayout {
                                                 padding: 8px;
                                                 spacing: 0px;
-                                                item-account := WorkspaceMenuItem {
-                                                    height: self.collapsed ? 0px : 34px;
-                                                    collapsed: root.account-label == "";
-                                                    enabled: !self.collapsed;
-                                                    text: @tr("Availability · {}", root.account-label);
-                                                    a11y-label: @tr("Change availability for {}", root.account-label);
-                                                    icon: @image-url("assets/pixel-envelope.png");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(-1, direction); }
-                                                    clicked => {
-                                                        workspace-actions.returning-to-account = true;
-                                                        Availability.open();
+                                                Rectangle {
+                                                    height: root.account-label == "" && !root.condensed-toolbar ? 0px : 34px;
+                                                    clip: true;
+                                                    item-account := WorkspaceMenuItem {
+                                                        x: 0px;
+                                                        width: parent.width - (root.condensed-toolbar ? 74px : 0px);
+                                                        height: self.collapsed ? 0px : 32px;
+                                                        collapsed: root.account-label == "";
+                                                        enabled: !self.collapsed;
+                                                        text: @tr("Availability · {}", root.account-label);
+                                                        a11y-label: @tr("Change availability for {}", root.account-label);
+                                                        icon: @image-url("assets/pixel-envelope.png");
+                                                        vertical-navigation(direction) => { return menu-keys.move-item(-1, direction); }
+                                                        clicked => {
+                                                            workspace-actions.returning-to-account = true;
+                                                            Availability.open();
+                                                        }
+                                                    }
+                                                    if root.condensed-toolbar : NavigationButtons {
+                                                        x: parent.width - 70px;
+                                                        width: 66px;
+                                                        button-height: 30px;
+                                                        apple: root.quick-switch-captures-shortcut;
+                                                        stepped => { workspace-menu.close(); }
                                                     }
                                                     Rectangle { y: parent.height - 2px; height: 1px; background: Paper.line; }
                                                 }
@@ -1058,6 +1092,8 @@ export component Postroom inherits Window {
                                 }
                             }
                             timeline := MessageList {
+                                history-restore: NavigationHistory.restore.serial;
+                                history-focus-post: NavigationHistory.restore.post;
                                 reading-source: root.reader-access ? "channel" : "";
                                 reader-open: root.reading-open;
                                 visible: root.posts.length > 0;
@@ -1082,6 +1118,10 @@ export component Postroom inherits Window {
                                 discard(id) => { root.discard-send(false, id); }
                             }
                             if root.selected-room != "" : Composer {
+                                history-restore: NavigationHistory.restore;
+                                remember-history-selection(destination, anchor, cursor) => {
+                                    NavigationHistory.remember-editor(destination, anchor, cursor);
+                                }
                                 text <=> root.draft;
                                 recipient: root.channel-name;
                                 destination: root.selected-team + "/" + root.selected-room;
@@ -1201,6 +1241,7 @@ export component Postroom inherits Window {
                                 title: root.busy ? @tr("Loading thread…") : @tr("No replies yet");
                             }
                             thread-list := MessageList {
+                                history-restore: NavigationHistory.restore.serial;
                                 reading-source: root.reader-access ? "reply" : "";
                                 reader-open: root.reading-open;
                                 visible: root.replies.length > 0;
@@ -1218,6 +1259,10 @@ export component Postroom inherits Window {
                                 discard(id) => { root.discard-send(true, id); }
                             }
                             if root.thread-root != "" : Composer {
+                                history-restore: NavigationHistory.restore;
+                                remember-history-selection(destination, anchor, cursor) => {
+                                    NavigationHistory.remember-editor(destination, anchor, cursor);
+                                }
                                 text <=> root.reply-draft;
                                 recipient: root.parent-post.author;
                                 narrow-actions: root.docked-thread;

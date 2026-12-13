@@ -20,12 +20,29 @@ fn selection(
         ("language", "system") => settings.language = Language::System,
         ("language", "english") => settings.language = Language::English,
         ("language", "russian") => settings.language = Language::Russian,
+        ("contrast", "system") => settings.high_contrast = None,
+        ("contrast", "on") => settings.high_contrast = Some(true),
+        ("contrast", "off") => settings.high_contrast = Some(false),
+        ("motion", "system") => settings.reduce_motion = None,
+        ("motion", "on") => settings.reduce_motion = Some(true),
+        ("motion", "off") => settings.reduce_motion = Some(false),
+        ("accessibility", "system") => {
+            settings.high_contrast = None;
+            settings.reduce_motion = None;
+        }
         _ => return None,
     }
     Some(settings)
 }
 
-const GROUPS: [&str; 4] = ["theme", "density", "message-size", "language"];
+const GROUPS: [&str; 6] = [
+    "theme",
+    "density",
+    "message-size",
+    "language",
+    "contrast",
+    "motion",
+];
 
 fn read(ui: &Postroom) -> AppearancePreferences {
     let settings = ui.global::<AppearanceSettings>();
@@ -35,11 +52,45 @@ fn read(ui: &Postroom) -> AppearancePreferences {
         settings.get_density(),
         settings.get_message_size(),
         settings.get_language(),
+        settings.get_contrast(),
+        settings.get_motion(),
     ];
     for (group, key) in GROUPS.into_iter().zip(keys) {
         current = selection(current, group, key.as_str()).unwrap_or(current);
     }
     current
+}
+
+fn override_key(value: Option<bool>) -> slint::SharedString {
+    match value {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "system",
+    }
+    .into()
+}
+
+#[cfg(target_os = "macos")]
+fn system_accessibility() -> (bool, bool) {
+    use objc2::{
+        class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool},
+    };
+
+    // Called by wire on the UI thread. NSWorkspace exposes these read-only
+    // AppKit BOOL properties on every supported version of macOS.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let contrast: Bool = msg_send![&*workspace, accessibilityDisplayShouldIncreaseContrast];
+        let motion: Bool = msg_send![&*workspace, accessibilityDisplayShouldReduceMotion];
+        (contrast.as_bool(), motion.as_bool())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_accessibility() -> (bool, bool) {
+    (false, false)
 }
 
 fn language_code(language: Language, locale: Option<&str>) -> &'static str {
@@ -57,6 +108,8 @@ fn language_code(language: Language, locale: Option<&str>) -> &'static str {
 
 fn apply(ui: &Postroom, preferences: AppearancePreferences) {
     let settings = ui.global::<AppearanceSettings>();
+    settings.set_contrast(override_key(preferences.high_contrast));
+    settings.set_motion(override_key(preferences.reduce_motion));
     settings.set_theme(
         match preferences.theme {
             Theme::System => "system",
@@ -123,6 +176,10 @@ fn bind_choices(ui: &Postroom, persist: impl Fn(AppearancePreferences) + 'static
 }
 
 pub(super) fn wire(ui: &Postroom, runtime: &Handle) -> JoinHandle<()> {
+    let (system_contrast, system_motion) = system_accessibility();
+    let settings = ui.global::<AppearanceSettings>();
+    settings.set_system_high_contrast(system_contrast);
+    settings.set_system_reduce_motion(system_motion);
     // Only the latest complete snapshot is queued. One writer commits it
     // before starting another write, even when choices change quickly.
     let (sender, mut receiver) = watch::channel(None::<AppearancePreferences>);
@@ -188,6 +245,106 @@ mod tests {
         assert_eq!(language_code(Language::Russian, Some("en-US")), "ru");
         assert_eq!(language_code(Language::System, Some("de-DE")), "en");
         assert_eq!(language_code(Language::System, None), "en");
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for accessibility labels and focus"]
+    fn accessibility_choices_are_independent_and_keyboard_reachable() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let settings = ui.global::<AppearanceSettings>();
+        let paper = ui.global::<Paper>();
+        let written = Rc::new(Cell::new(AppearancePreferences::default()));
+        let observed = written.clone();
+        bind_choices(&ui, move |value| observed.set(value));
+        settings.set_ready(true);
+        settings.set_system_reduce_motion(true);
+        let tick = || mock_elapsed_time(Duration::from_millis(32));
+        let press = |key: Key| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            tick();
+        };
+        let focused = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .and_then(|item| {
+                    item.accessible_string_property(
+                        i_slint_core::accessibility::AccessibleStringProperty::Label,
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let tab_to = |label: &str| {
+            for _ in 0..24 {
+                if focused() == label {
+                    return;
+                }
+                press(Key::Tab);
+            }
+            panic!("could not Tab to {label}, focus ended on {:?}", focused());
+        };
+
+        settings.invoke_select("language".into(), "english".into());
+        for (width, height, theme) in [(640, 500, "dark"), (1180, 790, "light")] {
+            ui.window().set_size(PhysicalSize::new(width, height));
+            settings.invoke_select("theme".into(), theme.into());
+            ui.invoke_open_appearance();
+            tick();
+            assert!(ui.get_appearance_open());
+            assert_eq!(paper.get_dark(), theme == "dark");
+            assert!(!paper.get_high_contrast());
+            assert!(paper.get_reduce_motion());
+
+            for label in [
+                "Increase contrast",
+                "Reduce motion",
+                "Use system accessibility settings",
+            ] {
+                let button = ElementHandle::find_by_accessible_label(&ui, label)
+                    .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| panic!("missing {label} at {width}"));
+                let p = button.absolute_position();
+                let size = button.size();
+                assert!(p.x >= 0. && p.x + size.width <= width as f32);
+                assert!(p.y >= 0. && p.y + size.height <= height as f32);
+            }
+
+            tab_to("Increase contrast");
+            press(Key::Return);
+            assert_eq!(focused(), "Increase contrast");
+            assert!(paper.get_high_contrast());
+            assert!(paper.get_reduce_motion());
+            assert_eq!(written.get().high_contrast, Some(true));
+            assert_eq!(written.get().reduce_motion, None);
+
+            tab_to("Reduce motion");
+            press(Key::Return);
+            assert_eq!(focused(), "Reduce motion");
+            assert!(paper.get_high_contrast());
+            assert!(!paper.get_reduce_motion());
+            assert_eq!(written.get().reduce_motion, Some(false));
+            assert_eq!(written.get().high_contrast, Some(true));
+
+            tab_to("Use system accessibility settings");
+            press(Key::Return);
+            assert!(!paper.get_high_contrast());
+            assert!(paper.get_reduce_motion());
+            assert_eq!(written.get().high_contrast, None);
+            assert_eq!(written.get().reduce_motion, None);
+            press(Key::Escape);
+            assert!(!ui.get_appearance_open());
+        }
+        ui.hide().unwrap();
     }
 
     #[test]

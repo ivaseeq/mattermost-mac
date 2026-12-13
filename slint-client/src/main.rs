@@ -7,6 +7,7 @@ mod drafts_panel;
 #[cfg(target_os = "linux")]
 mod file_portal;
 mod media;
+mod navigation_history;
 mod notifications;
 mod post_actions;
 mod presence;
@@ -115,6 +116,7 @@ struct UiState {
     pending: HashMap<Destination, Draft>,
     positions: HashMap<String, f32>,
     anchors: HashMap<String, StoredAnchor>,
+    navigation_history: navigation_history::History,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,6 +337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     quick_switch::wire(&ui);
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    navigation_history::wire(&ui, &state, &commands, &navigation);
     drafts_panel::wire(&ui, &state, &commands);
     channel_directory::wire(&ui, &state, &commands);
     #[cfg(target_os = "linux")]
@@ -1060,11 +1063,26 @@ fn render(
         current.pending.clear();
         current.positions.clear();
         current.anchors.clear();
+        current.navigation_history = navigation_history::History::default();
     }
+    let history_restore = current.observe_history(
+        &view,
+        ui.window()
+            .size()
+            .to_logical(ui.window().scale_factor())
+            .width,
+        !pending_navigation,
+    );
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    if new_epoch {
+        ui.global::<NavigationHistory>()
+            .set_restore(HistoryRestore::default());
+    } else if old.intent != view.intent || old.selection != view.selection {
+        navigation_history::clear_focus_request(ui);
+    }
     if close_reader {
         rich_body::reading::close(ui);
     }
@@ -1286,6 +1304,7 @@ fn render(
             }
         });
     }
+    navigation_history::update_controls(ui, state, history_restore);
 }
 
 fn post_row(post: &PostLine) -> PostRow {

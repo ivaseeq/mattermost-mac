@@ -54,6 +54,11 @@ pub struct AppearancePreferences {
     pub density: Density,
     pub message_size: MessageSize,
     pub language: Language,
+    // Missing fields in appearance-v1 use the platform preference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_contrast: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -121,6 +126,8 @@ mod tests {
             density: Density::Compact,
             message_size: MessageSize::Large,
             language: Language::Russian,
+            high_contrast: Some(true),
+            reduce_motion: Some(false),
         };
         store.save(preferences).unwrap();
         assert_eq!(
@@ -137,6 +144,27 @@ mod tests {
             AppearancePreferences::default()
         );
         assert_eq!(fs::read_dir(profile.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_v1_keeps_choices_and_inherits_accessibility_defaults() {
+        let profile = tempfile::tempdir().unwrap();
+        fs::write(
+            profile.path().join(RECORD),
+            br#"{"theme":"dark","density":"compact","message_size":"large","language":"russian"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            AppearanceStore::at(profile.path()).load().unwrap(),
+            AppearancePreferences {
+                theme: Theme::Dark,
+                density: Density::Compact,
+                message_size: MessageSize::Large,
+                language: Language::Russian,
+                high_contrast: None,
+                reduce_motion: None,
+            }
+        );
     }
 
     #[test]

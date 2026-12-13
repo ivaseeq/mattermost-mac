@@ -340,6 +340,9 @@ msgstr "Не удалось загрузить треды по подписке.
 msgid "Could not load saved appearance settings."
 msgstr "Не удалось загрузить настройки оформления."
 
+msgid "Could not load this conversation. Try again."
+msgstr "Не удалось загрузить переписку. Повторите переход."
+
 msgid "Could not open the default browser."
 msgstr "Не удалось открыть браузер по умолчанию."
 
@@ -625,6 +628,18 @@ msgstr "Вставить ссылку"
 msgid "Full message text"
 msgstr "Полный текст сообщения"
 
+msgid "Go back in history (Alt+Left)"
+msgstr "Назад по истории (Alt+←)"
+
+msgid "Go back in history (Command+[)"
+msgstr "Назад по истории (⌘[)"
+
+msgid "Go forward in history (Alt+Right)"
+msgstr "Вперёд по истории (Alt+→)"
+
+msgid "Go forward in history (Command+])"
+msgstr "Вперёд по истории (⌘])"
+
 msgid "Guest"
 msgstr "Гость"
 
@@ -654,6 +669,9 @@ msgstr "Работает вне редактора сообщений."
 
 msgid "Inbox"
 msgstr "Входящие"
+
+msgid "Increase contrast"
+msgstr "Повысить контрастность"
 
 msgid "Insert a new line"
 msgstr "Перенести строку"
@@ -1159,6 +1177,9 @@ msgstr "Недавние"
 msgid "Reconnecting…"
 msgstr "Восстанавливаем связь…"
 
+msgid "Reduce motion"
+msgstr "Уменьшить движение"
+
 msgid "Refresh"
 msgstr "Обновить"
 
@@ -1462,6 +1483,9 @@ msgstr "Сервер повторил страницу. Запустите по�
 msgid "Theme"
 msgstr "Тема"
 
+msgid "This conversation changed. Try again."
+msgstr "Содержимое разговора изменилось. Повторите переход."
+
 msgid "This conversation is no longer available."
 msgstr "Чат больше недоступен."
 
@@ -1596,6 +1620,9 @@ msgstr "Для прокрутки столбцов используйте стр
 
 msgid "Use a personal access token only if your organization allows it."
 msgstr "Используйте личный токен, только если это разрешено в вашей организации."
+
+msgid "Use system accessibility settings"
+msgstr "Как в настройках системы"
 
 msgid "Username"
 msgstr "Имя пользователя"

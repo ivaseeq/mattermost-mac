@@ -3,6 +3,7 @@ import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
 import { DeliveryState } from "models.slint";
 import { FileRow, FileList, AttachFileButton } from "media.slint";
+import { HistoryRestore } from "navigation_history.slint";
 
 export struct UploadProgress {
     batch: string,
@@ -71,6 +72,17 @@ export component Composer inherits Rectangle {
         ? (root.recipient == "" ? @tr("Thread") : @tr("Thread by {}", root.recipient))
         : root.recipient;
     in property <string> destination;
+    in property <HistoryRestore> history-restore;
+    callback remember-history-selection(string, int, int);
+    changed history-restore => {
+        if root.history-restore.editor == root.destination && root.destination != ""
+            && root.enabled && !root.composing && !return-menu.is-open {
+            input.focus();
+            if root.history-restore.anchor >= 0 && root.history-restore.cursor >= 0 {
+                input.set-selection-offsets(root.history-restore.anchor, root.history-restore.cursor);
+            }
+        }
+    }
     callback check-delivery(string);
     in-out property <string> text <=> input.text;
     in property <bool> enabled: true;
@@ -200,6 +212,8 @@ export component Composer inherits Rectangle {
                 text: root.text, destination: root.destination,
                 anchor: input.anchor-position-byte-offset, cursor: input.cursor-position-byte-offset,
             };
+            root.remember-history-selection(root.destination, input.anchor-position-byte-offset,
+                input.cursor-position-byte-offset);
         }
     }
 
@@ -268,8 +282,8 @@ export component Composer inherits Rectangle {
                 selection-foreground-color: Paper.light;
                 edited => {
                     root.emoji-picker = false;
-                    root.remember-selection();
                     root.edited(root.text);
+                    root.remember-selection();
                 }
                 changed anchor-position-byte-offset => { root.remember-selection(); }
                 changed has-focus => {

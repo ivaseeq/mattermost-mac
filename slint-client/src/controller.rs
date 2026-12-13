@@ -1,6 +1,8 @@
 pub(crate) mod channel_directory;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
+#[path = "navigation_history/controller.rs"]
+mod navigation_history;
 mod uploads;
 use uploads::Uploads;
 pub(crate) use uploads::{AttachmentScope, UploadStatus};
@@ -110,6 +112,7 @@ pub(crate) enum Command {
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
+    VisitHistory(u64, u64, crate::navigation_history::Address, Option<String>),
     MarkUnread(u64, String, String),
     SetFavorite(u64, String, String, bool),
     Channel(u64, u64, channel_directory::Action),
@@ -185,6 +188,8 @@ pub(crate) struct Snapshot {
     pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,
     pub intent: u64,
+    pub history_address: Option<crate::navigation_history::Address>,
+    pub history_finished: bool,
     pub thread_revision: u64,
     pub post_revision: u64,
     pub membership_revision: u64,
@@ -268,6 +273,7 @@ enum Job {
     Read(u64, Result<()>),
     Unread(u64, String, Result<()>),
     Original(u64, u64, u64, Result<Box<(Directory, OpenOriginal)>>),
+    History(navigation_history::Completion),
     Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
     Download(u64, u64, Selection, std::result::Result<(), FileError>),
@@ -392,6 +398,8 @@ struct Controller {
     post_revision: u64,
     membership_revision: u64,
     active_context: Option<String>,
+    history_result: Option<(u64, Option<crate::navigation_history::Address>)>,
+    history_read: Option<navigation_history::Pending>,
     open_job: Option<AbortHandle>,
     // A visible sidebar can still belong to the previous team while a
     // notification lookup supersedes an in-flight team switch.
@@ -458,6 +466,8 @@ impl Default for Controller {
             post_revision: 0,
             membership_revision: 0,
             active_context: None,
+            history_result: None,
+            history_read: None,
             open_job: None,
             sidebar_target: None,
             slot: ClientSlot::default(),
@@ -685,6 +695,9 @@ impl Controller {
             Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
                 self.open_original(intent, id, thread)
             }
+            Command::VisitHistory(epoch, intent, address, anchor) if self.current(epoch) => {
+                self.open_history(intent, address, anchor)
+            }
             Command::Channel(epoch, intent, action) => self.channel_action(epoch, intent, action),
             Command::PostChanged(epoch, change) if self.current(epoch) => {
                 self.apply_post_change(change);
@@ -765,6 +778,7 @@ impl Controller {
         if let Some(job) = self.open_job.take() {
             job.abort();
         }
+        self.history_read = None;
         self.sidebar_target = None;
         self.intent = intent;
         true
@@ -793,6 +807,8 @@ impl Controller {
         self.live_online = false;
         self.connected = false;
         self.active_context = None;
+        self.history_result = None;
+        self.history_read = None;
         self.open_job = None;
         self.sidebar_target = None;
         self.receipt_job = None;
@@ -884,6 +900,7 @@ impl Controller {
 
     fn complete(&mut self, job: Job) {
         match job {
+            Job::History(completion) => self.complete_history(completion),
             Job::DraftPanel(completion) => self.complete_draft_panel(completion),
             Job::Channel(completion) => {
                 let joined_upload_room = self
@@ -1189,6 +1206,7 @@ impl Controller {
                 true
             }
             Some(LiveEvent::PostChanged(room)) => {
+                self.mark_history_changed(room.as_deref());
                 self.draft_post_changed(room.as_deref());
                 self.post_revision = self.post_revision.wrapping_add(1);
                 if room.is_some() && room == self.workspace.selection.room {
@@ -1790,6 +1808,7 @@ impl Controller {
     }
 
     fn apply_post_change(&mut self, change: crate::post_actions::ConfirmedChange) {
+        self.mark_history_changed(Some(&change.room));
         self.cancel_deleted_thread_upload(&change);
         if self.workspace.selection.room.as_deref() != Some(&change.room) {
             return;
@@ -1943,6 +1962,7 @@ impl Controller {
         if let Some(job) = self.open_job.take() {
             job.abort();
         }
+        self.history_read = None;
         let epoch = self.epoch;
         let current_team = self.workspace.selection.team.clone();
         let membership = self.membership_revision;
@@ -2044,6 +2064,7 @@ impl Controller {
                 .collect();
         }
         self.active_context = Some(original.post.id);
+        self.view_ready = Some(self.workspace.selection.clone());
         self.next_view = Instant::now() + ONLINE_REFRESH;
         self.next_directory = Instant::now() + DIRECTORY_REFRESH;
         self.error.clear();
@@ -2579,6 +2600,11 @@ impl Controller {
             recent_emoji: self.recent_emoji.clone(),
             epoch: self.epoch,
             intent: self.intent,
+            history_address: self.history_address(),
+            history_finished: self
+                .history_result
+                .as_ref()
+                .is_some_and(|(intent, _)| *intent == self.intent),
             channel_panel: self.channel_panel(),
             thread_revision: self.thread_revision,
             post_revision: self.post_revision,

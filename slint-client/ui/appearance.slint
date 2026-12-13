@@ -117,9 +117,40 @@ export component AppearancePane inherits Rectangle {
             }
             choose(key) => { AppearanceSettings.select("language", key); }
         }
-        shortcuts-button := ActionButton {
-            text: @tr("Keyboard shortcuts");
-            clicked => { root.show-shortcuts(true); }
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Increase contrast");
+                selected: Paper.high-contrast;
+                checkable: true;
+                enabled: AppearanceSettings.ready;
+                horizontal-stretch: 1;
+                clicked => { AppearanceSettings.select("contrast", Paper.high-contrast ? "off" : "on"); }
+            }
+            ActionButton {
+                text: @tr("Reduce motion");
+                selected: Paper.reduce-motion;
+                checkable: true;
+                enabled: AppearanceSettings.ready;
+                horizontal-stretch: 1;
+                clicked => { AppearanceSettings.select("motion", Paper.reduce-motion ? "off" : "on"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            shortcuts-button := ActionButton {
+                text: @tr("Keyboard shortcuts");
+                horizontal-stretch: 1;
+                clicked => { root.show-shortcuts(true); }
+            }
+            ActionButton {
+                text: @tr("Use system accessibility settings");
+                horizontal-padding: 8px;
+                horizontal-stretch: 1;
+                enabled: AppearanceSettings.ready;
+                quiet: true;
+                clicked => { AppearanceSettings.select("accessibility", "system"); }
+            }
         }
         if AppearanceSettings.language-unavailable || AppearanceSettings.load-failed || AppearanceSettings.save-failed : Text {
             text: AppearanceSettings.language-unavailable ? @tr("This language is unavailable in this build.")

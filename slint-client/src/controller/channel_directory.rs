@@ -477,12 +477,7 @@ impl Controller {
                 self.channels.write = false;
                 self.channels.view.saving = false;
             }
-            let recheck = scope.membership != Some(self.membership_revision);
-            self.revoke_directory_room(room, &scope.selection.team);
-            self.invalidate_directory();
-            if recheck {
-                self.start_membership_recheck(room.to_owned());
-            }
+            self.reject_room_membership(room, &scope.selection.team, scope.membership);
             return;
         }
         let current = self.channel_completion_is_current(scope, revision);
@@ -631,6 +626,15 @@ impl Controller {
             job.abort();
         }
         self.refresh_directory();
+    }
+
+    pub(super) fn reject_room_membership(&mut self, room: &str, team: &str, revision: Option<u64>) {
+        let recheck = revision != Some(self.membership_revision);
+        self.revoke_directory_room(room, team);
+        self.invalidate_directory();
+        if recheck {
+            self.start_membership_recheck(room.to_owned());
+        }
     }
 
     fn revoke_directory_room(&mut self, room: &str, origin_team: &str) {

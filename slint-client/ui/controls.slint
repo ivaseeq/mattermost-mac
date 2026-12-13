@@ -49,6 +49,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> collapsed;
     in property <length> horizontal-padding: 12px;
     private property <length> icon-space: root.icon.width > 0 ? (root.icon-only ? 16px : 21px) : 0px;
+    private property <bool> show-selection-mark: root.selected && (root.checkable || Paper.high-contrast);
     callback clicked();
     callback vertical-navigation(int) -> bool;
 
@@ -57,7 +58,7 @@ export component ActionButton inherits Rectangle {
     min-width: root.collapsed ? 0px : (root.icon-only ? 0px : caption.preferred-width) + root.icon-space + 2 * root.horizontal-padding;
     preferred-width: root.min-width;
     border-radius: Paper.pixel-radius;
-    border-width: keys.has-focus ? 2px : 1px;
+    border-width: keys.has-focus ? Paper.focus-width : 1px;
     border-color: keys.has-focus ? (root.emphasized ? Paper.primary-ink : root.on-dark ? Paper.forest-focus : Paper.focus)
         : root.emphasized || root.quiet ? transparent
         : root.on-dark ? Paper.forest-line
@@ -113,7 +114,8 @@ export component ActionButton inherits Rectangle {
     }
 
     caption := Text {
-        width: root.icon-space == 0px ? parent.width
+        width: root.menu-item ? max(0px, parent.width - 2 * root.horizontal-padding - root.icon-space - 5px)
+            : root.icon-space == 0px ? parent.width
             : min(self.preferred-width, max(0px, parent.width - root.icon-space - 8px));
         x: root.menu-item ? root.horizontal-padding + root.icon-space + 5px
             : (parent.width - self.width + root.icon-space) / 2;
@@ -130,7 +132,15 @@ export component ActionButton inherits Rectangle {
         text: root.icon-only ? "" : root.text;
     }
 
-    if root.emphasized && root.enabled && !keys.has-focus : Rectangle {
+    if root.show-selection-mark : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 6px;
+        width: 14px;
+        height: 2px;
+        background: caption.color;
+    }
+
+    if !root.show-selection-mark && root.emphasized && root.enabled && !keys.has-focus : Rectangle {
         x: 2px;
         y: parent.height - 2px;
         width: max(0px, parent.width - 4px);
@@ -174,7 +184,7 @@ export component Field inherits VerticalLayout {
         height: root.input-height;
         border-radius: Paper.pixel-radius;
         background: Paper.surface;
-        border-width: edit.has-focus ? 2px : 1px;
+        border-width: edit.has-focus ? Paper.focus-width : 1px;
         border-color: edit.has-focus ? Paper.focus : Paper.field-line;
 
         if root.value == "" : Text {
