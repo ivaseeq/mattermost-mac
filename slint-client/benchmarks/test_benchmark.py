@@ -1,5 +1,5 @@
 import argparse
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import benchmark as bench
 
@@ -282,6 +283,98 @@ class BenchmarkTests(unittest.TestCase):
                 result = subprocess.run([*command, directory, "analyze"], capture_output=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["status"], status)
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name) / "runs"
+        self.protocol_path = Path(scratch.name) / "protocol.json"
+        self.plan = protocol("idle", baseline=True, rounds=2)
+        self.plan["conditions"]["os"] = "26A434"
+
+    def run_preflight(self, arm="baseline", number=2, *, system="darwin",
+                      machine="arm64", build="26A434\n"):
+        self.protocol_path.write_text(json.dumps(self.plan), encoding="utf-8")
+        args = ["benchmark.py", str(self.protocol_path), str(self.directory),
+                "preflight", arm, str(number)]
+        output, errors = StringIO(), StringIO()
+        with patch.object(sys, "argv", args), patch.object(sys, "platform", system), \
+                patch.object(bench.platform, "machine", return_value=machine), \
+                patch.object(bench.subprocess, "check_output") as sw_vers, \
+                redirect_stdout(output), redirect_stderr(errors):
+            if isinstance(build, Exception):
+                sw_vers.side_effect = build
+            else:
+                sw_vers.return_value = build
+            status = bench.main()
+        return status, output.getvalue(), errors.getvalue(), sw_vers
+
+    def test_exact_native_build_and_available_slot_pass_without_writes(self):
+        status, report, error, sw_vers = self.run_preflight()
+        self.assertEqual(status, 0, error)
+        sw_vers.assert_called_once_with(["/usr/bin/sw_vers", "-buildVersion"], text=True)
+        self.assertIn("26A434", report)
+        self.assertIn("baseline/002.json", report)
+        self.assertFalse(self.directory.exists())
+
+    def test_decorated_mismatched_and_padded_builds_are_rejected(self):
+        for value in ("macOS 27.0.1 build 26A434", "26A435", "26A434 "):
+            with self.subTest(value=value):
+                self.plan["conditions"]["os"] = value
+                status, _, error, _ = self.run_preflight()
+                self.assertEqual(status, 2)
+                self.assertIn(f"conditions.os={value!r}", error)
+                self.assertIn("exact sw_vers -buildVersion output '26A434'", error)
+                self.assertFalse(self.directory.exists())
+
+    def test_arm_and_round_must_be_in_plan(self):
+        self.plan["arms"].pop("baseline")
+        for arm, number, message in (("baseline", 1, "arm 'baseline'"),
+                                     ("candidate", 0, "round 0"),
+                                     ("candidate", 3, "round 3")):
+            with self.subTest(arm=arm, number=number):
+                status, _, error, sw_vers = self.run_preflight(arm, number)
+                self.assertEqual(status, 2)
+                self.assertIn(message, error)
+                sw_vers.assert_not_called()
+
+    def test_existing_receipt_and_dangling_link_both_occupy_the_slot(self):
+        receipt = bench.receipt_path(self.directory, "baseline", 2)
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text("original evidence", encoding="utf-8")
+        status, _, error, sw_vers = self.run_preflight()
+        self.assertEqual(status, 2)
+        self.assertIn("slot already exists", error)
+        self.assertEqual(receipt.read_text(encoding="utf-8"), "original evidence")
+        sw_vers.assert_not_called()
+
+        receipt.unlink()
+        receipt.symlink_to(receipt.with_suffix(".missing"))
+        status, _, error, _ = self.run_preflight()
+        self.assertEqual(status, 2)
+        self.assertIn("slot already exists", error)
+        self.assertTrue(receipt.is_symlink())
+
+    def test_requires_native_macos_arm64(self):
+        for system, machine in (("linux", "arm64"), ("darwin", "x86_64")):
+            with self.subTest(system=system, machine=machine):
+                status, _, error, sw_vers = self.run_preflight(system=system, machine=machine)
+                self.assertEqual(status, 2)
+                self.assertIn("requires native arm64 Python on Apple Silicon macOS", error)
+                sw_vers.assert_not_called()
+
+    def test_missing_or_failed_host_build_is_rejected(self):
+        for build, message in (
+            ("\n", "returned no macOS build ID"),
+            (subprocess.CalledProcessError(1, "/usr/bin/sw_vers"), "could not read the macOS build"),
+            (FileNotFoundError("/usr/bin/sw_vers"), "could not read the macOS build"),
+        ):
+            with self.subTest(build=build):
+                status, _, error, _ = self.run_preflight(build=build)
+                self.assertEqual(status, 2)
+                self.assertIn(message, error)
 
 
 class SamplerSmokeTest(unittest.TestCase):

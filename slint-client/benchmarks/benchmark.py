@@ -6,7 +6,9 @@ from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
+import platform
 from statistics import median
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
@@ -311,6 +313,31 @@ def receipt_path(directory, arm, number):
     return directory / arm / f"{number:03d}.json"
 
 
+def preflight(plan, args):
+    require(args.arm in plan["arms"], f"arm {args.arm!r} is outside the protocol")
+    require(1 <= args.round <= plan["rounds"],
+            f"round {args.round} is outside the protocol (1–{plan['rounds']})")
+    target = receipt_path(args.directory, args.arm, args.round)
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError(f"slot already exists: {target}")
+
+    require(sys.platform == "darwin" and platform.machine() == "arm64",
+            "preflight requires native arm64 Python on Apple Silicon macOS")
+    try:
+        build = subprocess.check_output(["/usr/bin/sw_vers", "-buildVersion"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"could not read the macOS build with sw_vers -buildVersion: {error}") from error
+    require(build, "sw_vers -buildVersion returned no macOS build ID")
+    declared = plan["conditions"]["os"]
+    require(declared == build,
+            f"conditions.os={declared!r} must match the exact sw_vers -buildVersion output {build!r}")
+    print(f"preflight OK: macOS build {build}, slot available at {target}")
+
+
 def seal(plan, digest, args):
     require(args.arm in plan["arms"], "arm is outside the protocol")
     require(1 <= args.round <= plan["rounds"], "round is outside the protocol")
@@ -427,6 +454,9 @@ def main():
     parser.add_argument("protocol", type=Path)
     parser.add_argument("directory", type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("preflight", help="check the local macOS build and an available run slot")
+    check.add_argument("arm")
+    check.add_argument("round", type=int)
     record = sub.add_parser("seal", help="save a raw observation in its planned slot")
     record.add_argument("arm")
     record.add_argument("round", type=int)
@@ -437,6 +467,9 @@ def main():
     try:
         plan, digest = read_json(args.protocol)
         validate_protocol(plan)
+        if args.command == "preflight":
+            preflight(plan, args)
+            return 0
         if args.command == "seal":
             seal(plan, digest, args)
             return 0

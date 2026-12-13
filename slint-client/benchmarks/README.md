@@ -26,7 +26,7 @@ scratch=$(mktemp -d "${TMPDIR%/}/postroom-bench.XXXXXX")
 swiftc -O -warnings-as-errors "$bench/sample-tree.swift" -o "$scratch/sample-tree"
 ```
 
-Save a protocol as `$scratch/protocol.json`. The example describes an idle run. Replace both example package hashes and versions before collecting app data. Use `sw_vers -buildVersion` for `conditions.os` on the collector host.
+Save a protocol as `$scratch/protocol.json`. The example describes an idle run. Replace both example package hashes and versions before collecting app data. Set `conditions.os` to the exact output of `/usr/bin/sw_vers -buildVersion` on the collector host, for example `26A434`.
 
 ```json
 {
@@ -67,6 +67,14 @@ All fields above are required for the resource scenarios. `baseline` is optional
 For `workload`, describe the action schedule relative to collection, cache warmup and state at each checkpoint. Separate large-channel switching, deep history, file activity and a long soak into their own protocols. Use the same repeats, activity and duration in both arms. The collector supports any fixed cadence and returns the full series for diagnosing growth. Energy, frame pacing and server request counts require additional evidence.
 
 ## Collect, seal, analyze
+
+Before launching the test app for each slot, set `arm` and `round` and run the preflight on the collection Mac with native arm64 Python:
+
+```sh
+python3 "$bench/benchmark.py" "$scratch/protocol.json" "$scratch/runs" preflight "$arm" "$round"
+```
+
+Preflight exits 0 when the protocol names that arm and round, the receipt slot is empty, and the exact build ID matches. Exit 2 gives the reason on stderr. Preflight reads the protocol and checks the slot without creating a receipt or reserving it.
 
 Use the PID of the disposable native app launched for the current slot. Resolve it from that launch and confirm the binary identity. Avoid name-based selection, which can select a different running copy. Start collection when the target condition is visible. In this example, set `arm` and `round` for each planned slot and set `pid` to that launch's root process.
 
