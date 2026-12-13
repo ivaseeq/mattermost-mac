@@ -3,11 +3,13 @@ use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::HashSet;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::{NamedTempFile, TempPath};
 use tokio::fs::{self, File};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 pub const MAX_POST_FILES: usize = 5;
@@ -132,6 +134,65 @@ impl PreparedDownload {
                     FileError::Save
                 }
             })
+    }
+}
+
+#[derive(Default)]
+enum DownloadDisk {
+    #[default]
+    Pending,
+    Open(NamedTempFile),
+    Closed,
+}
+
+impl DownloadDisk {
+    fn file(&mut self) -> std::result::Result<&mut NamedTempFile, FileError> {
+        match self {
+            Self::Open(file) => Ok(file),
+            _ => Err(FileError::Save),
+        }
+    }
+}
+
+/// Keeps the only file handle with the transfer, including while a blocking
+/// operation uses it. Cancellation clears the slot before returning.
+#[derive(Default)]
+struct DownloadTemp(Arc<Mutex<DownloadDisk>>);
+
+impl DownloadTemp {
+    async fn run(
+        &self,
+        work: impl FnOnce(&mut DownloadDisk) -> std::result::Result<(), FileError> + Send + 'static,
+    ) -> std::result::Result<(), FileError> {
+        let state = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = state.lock().map_err(|_| FileError::Save)?;
+            if matches!(*state, DownloadDisk::Closed) {
+                return Err(FileError::Save);
+            }
+            work(&mut state)
+        })
+        .await
+        .map_err(|_| FileError::Save)?
+    }
+
+    fn close(&self) -> Option<TempPath> {
+        // Wait only for a disk operation already holding the slot. A queued
+        // worker sees Closed and cannot create a file after cancellation.
+        let previous = {
+            let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut *state, DownloadDisk::Closed)
+        };
+        match previous {
+            DownloadDisk::Open(file) => Some(file.into_temp_path()),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for DownloadTemp {
+    fn drop(&mut self) {
+        drop(self.close());
     }
 }
 
@@ -493,21 +554,28 @@ impl Client {
         if response.status() != StatusCode::OK {
             return Err(Error::InvalidResponse.into());
         }
-        let temporary = tokio::task::spawn_blocking(move || NamedTempFile::new_in(parent))
-            .await
-            .map_err(|_| FileError::Save)?
-            .map_err(save_error)?;
-        let (file, temporary_path) = temporary.into_parts();
-        let mut file = File::from_std(file);
+        let temporary = DownloadTemp::default();
+        temporary
+            .run(move |state| {
+                *state = DownloadDisk::Open(NamedTempFile::new_in(parent).map_err(save_error)?);
+                Ok(())
+            })
+            .await?;
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
-            file.write_all(&chunk).await.map_err(save_error)?;
+            temporary
+                .run(move |state| state.file()?.write_all(&chunk).map_err(save_error))
+                .await?;
         }
-        file.flush().await.map_err(save_error)?;
-        file.sync_all().await.map_err(save_error)?;
-        drop(file);
+        temporary
+            .run(move |state| {
+                let file = state.file()?.as_file_mut();
+                file.flush().map_err(save_error)?;
+                file.sync_all().map_err(save_error)
+            })
+            .await?;
 
         Ok(PreparedDownload {
-            temporary: temporary_path,
+            temporary: temporary.close().ok_or(FileError::Save)?,
             destination,
             selected_parent,
         })
@@ -583,6 +651,48 @@ async fn bounded_preview_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_transfer_cannot_create_a_tempfile_from_the_blocking_queue() {
+        use std::{future::Future, task::Poll};
+        use tokio::sync::oneshot;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (started, running) = oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = held.recv();
+            });
+            running.await.unwrap();
+
+            let temp = DownloadTemp::default();
+            let (entered, operation) = oneshot::channel();
+            let parent = directory.path().to_owned();
+            {
+                let mut create = std::pin::pin!(temp.run(move |state| {
+                    entered.send(()).unwrap();
+                    *state = DownloadDisk::Open(NamedTempFile::new_in(parent).unwrap());
+                    Ok(())
+                }));
+                std::future::poll_fn(|cx| {
+                    assert!(create.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            drop(temp);
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            assert!(operation.await.is_err(), "the cancelled disk operation ran");
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        });
+    }
 
     #[test]
     fn maps_attachments_in_post_order_and_keeps_missing_metadata_downloadable() {

@@ -588,6 +588,7 @@ pub(crate) async fn run(
         let changed = tokio::select! {
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => {
+                    controller.stop_jobs_for_exit().await;
                     // A quick quit after explicit sign-out must not cancel its bounded request.
                     if let Some(job) = controller.logout.take() {
                         let _ = job.await;

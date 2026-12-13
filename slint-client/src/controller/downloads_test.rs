@@ -1,3 +1,5 @@
+#[path = "downloads_test/exit.rs"]
+mod exit;
 use super::*;
 use crate::controller::{
     send_tests::request_with_headers,

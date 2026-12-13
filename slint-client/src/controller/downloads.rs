@@ -120,6 +120,13 @@ impl Downloads {
 }
 
 impl Controller {
+    /// Cancel and drop queued results without dispatching them. The separate
+    /// logout task is handled by the caller.
+    pub(super) async fn stop_jobs_for_exit(&mut self) {
+        self.downloads.cancel_all();
+        self.jobs.shutdown().await;
+    }
+
     pub(super) fn download(&mut self, key: Destination, file: String, path: PathBuf) {
         let selection = self.workspace.selection.clone();
         if selection.destination(key.root.is_some()).as_ref() != Some(&key)
