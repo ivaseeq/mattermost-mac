@@ -46,6 +46,119 @@ async fn respond(mut stream: TcpStream, status: &str, value: Value) {
 }
 
 #[tokio::test]
+async fn original_directory_cannot_restore_a_denied_neighbor_after_its_probe_finishes() {
+    use crate::controller::Command;
+    use mm_client::LiveEvent;
+
+    i_slint_backend_testing::init_no_event_loop();
+    timeout(Duration::from_secs(5), async {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let (client, ()) = tokio::join!(Client::resume(&url, "fixture"), async {
+            respond(
+                accept(&server, "GET /api/v4/users/me").await,
+                "200 OK",
+                json!({"id":"viewer", "username":"fixture"}),
+            )
+            .await;
+        });
+        let mut ctrl = Controller::default();
+        ctrl.install_directory(super::super::tests::directory_fixture(
+            "alpha",
+            &["private", "source", "removed"],
+        ));
+        ctrl.client = Some(client.unwrap());
+        let scope = ctrl.channel_scope(Page::Info);
+        ctrl.workspace.select_room(Some("source".into()));
+        // Only the target of this new, independently authorized route can
+        // regain access. Never clear all denials on a successful navigation.
+        Arc::make_mut(&mut ctrl.denied).insert("neighbor".into(), "alpha".into());
+        ctrl.live_event(Some(LiveEvent::MembershipChanged(Some("removed".into()))));
+        ctrl.complete_channel(Completion::Write(scope, 0, Ok(Change::Muted(None))));
+        let probe = accept(&server, "GET /api/v4/channels/private/members/viewer").await;
+        assert!(ctrl.denied.contains_key("private"));
+
+        // A distinct post opens while the exact membership recheck is pending.
+        ctrl.navigation.store(1, Ordering::Release);
+        ctrl.command(Command::OpenOriginal(ctrl.epoch, 1, "target".into(), false));
+        respond(
+            accept(&server, "GET /api/v4/posts/target").await,
+            "200 OK",
+            json!({"id":"target","channel_id":"neighbor","user_id":"viewer",
+                   "create_at":1,"message":"Visible post"}),
+        )
+        .await;
+        let channel =
+            |id: &str| json!({"id":id, "name":id, "display_name":id, "type":"P","team_id":"alpha"});
+        let mut members = None;
+        for _ in 0..7 {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (headers, _) = super::super::send_tests::request_with_headers(&mut conn).await;
+            let path = headers.split_whitespace().nth(1).unwrap();
+            let body = match path {
+                "/api/v4/channels/neighbor" => channel("neighbor"),
+                path if path.starts_with("/api/v4/channels/neighbor/posts?") => {
+                    json!({"posts":{}, "order":[]})
+                }
+                "/api/v4/channels/neighbor/members/viewer" => {
+                    json!({"channel_id":"neighbor","user_id":"viewer"})
+                }
+                "/api/v4/users/me/teams" => {
+                    json!([{"id":"alpha","name":"alpha","display_name":"Alpha"}])
+                }
+                "/api/v4/users/me/channels" => {
+                    json!([channel("private"), channel("neighbor"), channel("source")])
+                }
+                "/api/v4/users/me/teams/alpha/channels/members" => {
+                    members = Some(conn);
+                    continue;
+                }
+                _ => panic!("unexpected request {path}"),
+            };
+            respond(conn, "200 OK", body).await;
+        }
+        // The stale list already contains A. Complete the denial while the
+        // second half of the directory is blocked, then allow C to open.
+        respond(probe, "404 Not Found", json!({})).await;
+        super::super::send_tests::finish(&mut ctrl).await;
+        assert!(ctrl.denied.contains_key("private"));
+        assert!(ctrl.open_job.is_some());
+        respond(
+            members.unwrap(),
+            "200 OK",
+            json!([{"channel_id":"neighbor"}]),
+        )
+        .await;
+        super::super::send_tests::finish(&mut ctrl).await;
+        let ui = Postroom::new().unwrap();
+        ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+        ui.on_filter_rooms(filter_rooms);
+        ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+        render(
+            &ui,
+            &Ui::default(),
+            &ctrl.navigation,
+            &ctrl.visibility,
+            Arc::new(ctrl.snapshot()),
+        );
+        assert_eq!(ui.get_selected_room(), "neighbor");
+        assert_eq!(ui.get_posts().row_data(0).unwrap().id, "target");
+        assert!(!ctrl.denied.contains_key("neighbor"));
+        assert!(ctrl.denied.contains_key("private"));
+        assert_eq!(
+            ui.get_rooms()
+                .iter()
+                .map(|room| room.id.to_string())
+                .collect::<Vec<_>>(),
+            ["neighbor", "source"]
+        );
+        assert!(!ctrl.workspace.known_rooms.contains("private"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn channel_membership_404_hides_info_timeline_preview_and_copy_before_directory() {
     i_slint_backend_testing::init_no_event_loop();
     for probe in [

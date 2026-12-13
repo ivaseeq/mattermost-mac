@@ -374,6 +374,9 @@ async fn lists_verified_addresses_and_opens_the_exact_cross_team_thread() {
     let base = tempfile::tempdir().unwrap();
     let (addr, _, server) = fixture().await;
     let mut controller = controller(&addr, base.path()).await;
+    // A stale directory still includes a different, denied room. The
+    // verified draft route only authorizes opening its exact destination.
+    Arc::make_mut(&mut controller.denied).insert("private".into(), "newteam".into());
     let store = controller.store.as_mut().unwrap();
     store
         .set_draft("target", Some("root"), "thread editor text")
@@ -408,6 +411,15 @@ async fn lists_verified_addresses_and_opens_the_exact_cross_team_thread() {
     );
     assert_eq!(controller.workspace.selection.root.as_deref(), Some("root"));
     assert_eq!(controller.snapshot().reply_draft.text, "thread editor text");
+    assert!(controller.denied.contains_key("private"));
+    assert!(
+        !controller
+            .workspace
+            .rooms
+            .iter()
+            .any(|room| room.id == "private")
+    );
+    assert!(!controller.workspace.known_rooms.contains("private"));
     assert!(!controller.draft_panel().visible);
     server.abort();
 }

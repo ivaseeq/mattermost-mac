@@ -2000,6 +2000,17 @@ impl Controller {
         }));
     }
 
+    // Both the draft and original-message routes verify the exact target
+    // separately. Their directory response cannot clear a different room's
+    // denial, even after a pending membership probe has completed.
+    fn install_route_rooms(&mut self, mut rooms: Vec<Room>, target: &str) {
+        self.allow_room(target);
+        if !self.denied.is_empty() {
+            rooms.retain(|room| !self.denied.contains_key(&room.id));
+        }
+        self.workspace.install_rooms(rooms);
+    }
+
     fn install_original(&mut self, (directory, original): (Directory, OpenOriginal)) {
         if let Some(job) = self.directory_job.take() {
             job.abort();
@@ -2017,22 +2028,8 @@ impl Controller {
         self.workspace.selection.team = directory.selected;
         self.workspace.teams = directory.teams;
         let room = original.post.channel_id;
-        self.workspace.install_rooms(
-            directory
-                .rooms
-                .into_iter()
-                // Opening a post verified membership for its channel only.
-                .filter(|candidate| {
-                    candidate.id == room
-                        || !self
-                            .channels
-                            .membership_rechecks
-                            .contains_key(&candidate.id)
-                })
-                .collect(),
-        );
+        self.install_route_rooms(directory.rooms, &room);
         self.refresh_favorites();
-        self.allow_room(&room);
         self.workspace.select_room(Some(room.clone()));
         self.history.reset(Some(room.clone()));
         self.observe_read_room();
