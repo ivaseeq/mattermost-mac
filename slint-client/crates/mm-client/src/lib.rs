@@ -21,6 +21,10 @@ pub use channels::{
 };
 pub use composer::CompletionName;
 pub use drafts::DraftLocation;
+pub use favorites::{
+    SidebarCategories, SidebarCategory, SidebarCategoryChange, SidebarCategoryError,
+    SidebarCategoryUpdate,
+};
 pub use files::{FileError, FileInfo, MAX_PASTED_ATTACHMENT_BYTES, MAX_POST_FILES};
 pub use live::LiveEvent;
 pub use notifications::{

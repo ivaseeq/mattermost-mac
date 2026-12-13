@@ -4,6 +4,12 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 
+mod categories;
+pub use categories::{
+    SidebarCategories, SidebarCategory, SidebarCategoryChange, SidebarCategoryError,
+    SidebarCategoryUpdate,
+};
+
 #[derive(Deserialize)]
 struct Categories {
     categories: Vec<Category>,
