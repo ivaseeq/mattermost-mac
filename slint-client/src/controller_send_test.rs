@@ -2691,3 +2691,172 @@ async fn pasted_image_uploads_to_the_original_reply_and_oversized_files_stay_loc
     );
     timeout(WAIT, fixture).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn confirmed_team_loss_retires_visible_content_before_fallback_rooms_complete() {
+    use crate::{
+        PostActions, PostLinks, PostRow, Postroom, RoomRow, Ui, filter_rooms, render, rich_body,
+    };
+    use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+    async fn get(server: &TcpListener) -> (TcpStream, String) {
+        let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        let (line, _) = request(&mut conn).await;
+        (conn, line.split_whitespace().nth(1).unwrap().to_owned())
+    }
+    async fn forbidden(mut conn: TcpStream) {
+        conn.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    }
+    async fn teams(server: &TcpListener) {
+        let (conn, path) = get(server).await;
+        assert_eq!(path, "/chat/api/v4/users/me/teams");
+        json_reply(
+            conn,
+            json!([{"id":"beta","display_name":"Second","name":"beta"}]),
+        )
+        .await;
+    }
+    async fn fallback(server: &TcpListener) -> TcpStream {
+        let mut channel = None;
+        for _ in 0..2 {
+            let (conn, path) = get(server).await;
+            match path.as_str() {
+                "/chat/api/v4/users/me/channels" => channel = Some(conn),
+                "/chat/api/v4/users/me/teams/beta/channels/members" => {
+                    json_reply(conn, json!([])).await
+                }
+                _ => panic!("unexpected GET {path}"),
+            }
+        }
+        channel.unwrap()
+    }
+    i_slint_backend_testing::init_no_event_loop();
+    let (server, client) = logout_fixture(false).await;
+    let mut controller = Controller::default();
+    controller.install_directory(tests::directory_fixture("alpha", &[ROOM]));
+    controller.client = Some(client);
+    controller.workspace.posts = vec![tests::history_post("private", 1, ROOM)];
+    let ui = Postroom::new().unwrap();
+    rich_body::wire(&ui);
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.on_filter_rooms(filter_rooms);
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    let state = Ui::default();
+    let show = |ctrl: &Controller| {
+        render(
+            &ui,
+            &state,
+            &ctrl.navigation,
+            &ctrl.visibility,
+            Arc::new(ctrl.snapshot()),
+        )
+    };
+    show(&controller);
+    let row = ui.get_posts().row_data(0).unwrap();
+    let copy = || {
+        ui.global::<PostLinks>().invoke_copy_message_text(
+            row.id.clone(),
+            ui.global::<PostActions>().get_access_revision(),
+            row.formatted.clone(),
+        )
+    };
+    assert!(copy());
+    controller.navigation.store(1, Ordering::Release);
+    controller.open_original(1, "target".into(), false);
+    let (original, path) = get(&server).await;
+    assert_eq!(path, "/chat/api/v4/posts/target");
+    controller.live_event(Some(LiveEvent::MembershipChanged(None)));
+    controller.refresh_directory();
+    teams(&server).await;
+    // Neither the pending original nor the fallback channels has replied.
+    // The successful teams response must be independently publishable.
+    let removal = timeout(WAIT, controller.jobs.join_next())
+        .await
+        .expect("team loss blocked on fallback rooms")
+        .unwrap()
+        .unwrap();
+    controller.complete(removal);
+    show(&controller);
+    let held = fallback(&server).await;
+    assert!(ui.get_selected_room().is_empty());
+    assert!(ui.get_teams().iter().all(|item| item.id != "alpha"));
+    assert_eq!(ui.get_posts().row_count(), 0);
+    assert!(!copy());
+    forbidden(held).await;
+    finish(&mut controller).await;
+    show(&controller);
+    assert!(!copy());
+    assert!(controller.workspace.rooms.is_empty());
+    forbidden(original).await;
+    finish(&mut controller).await;
+    assert_eq!(controller.intent, 1);
+    controller.refresh_directory();
+    teams(&server).await;
+    json_reply(
+        fallback(&server).await,
+        json!([{"id":"new","team_id":"beta","type":"O","name":"new","display_name":"Current"}]),
+    )
+    .await;
+    finish(&mut controller).await;
+    show(&controller);
+    assert_eq!(ui.get_selected_team(), "beta");
+    assert_eq!(ui.get_selected_room(), "new");
+    assert_eq!(ui.get_rooms().row_count(), 1);
+    assert!(!copy());
+}
+
+#[tokio::test]
+async fn team_loss_cancels_queued_files_only_for_the_missing_team_and_current_request() {
+    let (server, client) = logout_fixture(false).await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut controller = Controller::default();
+    controller.install_directory(tests::directory_fixture("alpha", &[ROOM]));
+    controller.store = Some(LocalState::open_at(temp.path(), client.server(), USER).unwrap());
+    controller.client = Some(client);
+    let paths: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let scope = AttachmentScope::capture(&controller.snapshot(), 0, false).unwrap();
+    controller.command(Command::PickAttachments(scope, paths.into()));
+    assert_eq!(controller.upload_room(), Some(ROOM));
+    let (mut check, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+    assert!(
+        request(&mut check)
+            .await
+            .0
+            .starts_with("GET /chat/api/v4/channels/test-room/members/")
+    );
+    let loss = |epoch, request, remaining: &str| {
+        Job::TeamsRemoved(
+            epoch,
+            request,
+            vec![Team {
+                id: remaining.into(),
+                name: remaining.into(),
+            }],
+            remaining.into(),
+        )
+    };
+    controller.directory_id = 5;
+    controller.complete(loss(1, 5, "beta"));
+    controller.complete(loss(0, 4, "beta"));
+    assert_eq!(controller.workspace.teams.len(), 2);
+    assert_eq!(controller.upload_room(), Some(ROOM));
+    controller.complete(loss(0, 5, "alpha"));
+    assert_eq!(controller.upload_room(), Some(ROOM));
+    controller.invalidate_directory();
+    controller.complete(loss(0, controller.directory_id, "beta"));
+    assert_eq!(controller.upload_room(), None);
+    assert!(controller.workspace.selection.room.is_none());
+    // The first file's membership read is still unanswered. Nothing has
+    // been posted, and no later callback may advance the queue.
+    controller.invalidate_directory();
+    drop(check);
+}

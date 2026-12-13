@@ -213,6 +213,7 @@ enum Job {
     DraftPanel(drafts_panel::Completion),
     Channel(channel_directory::Completion),
     Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
+    TeamsRemoved(u64, u64, Vec<Team>, String),
     Directory(u64, u64, Result<Directory>),
     Favorites(u64, u64, String, Result<Vec<String>>),
     Favorite(u64, u64, String, String, Result<Vec<String>>),
@@ -917,6 +918,11 @@ impl Controller {
                 }
                 self.refresh_favorites();
             }
+            Job::TeamsRemoved(epoch, id, teams, selected)
+                if self.current(epoch) && self.directory_id == id =>
+            {
+                self.retire_missing_teams(teams, selected);
+            }
             Job::Directory(epoch, id, result) if self.current(epoch) && self.directory_id == id => {
                 self.directory_job = None;
                 match result {
@@ -1276,29 +1282,89 @@ impl Controller {
         let epoch = self.epoch;
         let id = self.directory_id;
         let chosen = self.workspace.selection.team.clone();
+        let mut previous: HashSet<_> = self
+            .workspace
+            .teams
+            .iter()
+            .map(|team| team.id.clone())
+            .collect();
         self.directory_job = Some(self.jobs.spawn(async move {
-            let result = async {
-                let teams = client.teams().await?;
-                let selected = teams
-                    .iter()
-                    .find(|team| team.id == chosen)
-                    .or_else(|| teams.first())
-                    .map(|team| team.id.clone())
-                    .unwrap_or_default();
-                let rooms = if selected.is_empty() {
-                    Vec::new()
-                } else {
-                    client.rooms(&selected).await?
-                };
-                Ok(Directory {
-                    teams,
-                    selected,
-                    rooms,
-                })
+            let teams = match client.teams().await {
+                Ok(teams) => teams,
+                Err(error) => return Job::Directory(epoch, id, Err(error)),
+            };
+            let selected = teams
+                .iter()
+                .find(|team| team.id == chosen)
+                .or_else(|| teams.first())
+                .map(|team| team.id.clone())
+                .unwrap_or_default();
+            for team in &teams {
+                previous.remove(&team.id);
             }
-            .await;
-            Job::Directory(epoch, id, result)
+            if !previous.is_empty() || (!chosen.is_empty() && chosen != selected) {
+                // Only the exceptional path needs an intermediate publication.
+                // The UI may still display a different team behind a pending route.
+                return Job::TeamsRemoved(epoch, id, teams, selected);
+            }
+            Self::directory_rooms(client, epoch, id, teams, selected).await
         }));
+    }
+
+    async fn directory_rooms(
+        client: Client,
+        epoch: u64,
+        id: u64,
+        teams: Vec<Team>,
+        selected: String,
+    ) -> Job {
+        let rooms = if selected.is_empty() {
+            Ok(Vec::new())
+        } else {
+            client.rooms(&selected).await
+        };
+        Job::Directory(
+            epoch,
+            id,
+            rooms.map(|rooms| Directory {
+                teams,
+                selected,
+                rooms,
+            }),
+        )
+    }
+
+    fn retire_missing_teams(&mut self, teams: Vec<Team>, selected: String) {
+        self.directory_job = None;
+        self.membership_revision = self.membership_revision.wrapping_add(1);
+        self.workspace.teams = teams;
+        self.cancel_upload_in_missing_team();
+        if self.workspace.selection.team != selected {
+            self.active_context = None;
+            self.favorites = None;
+            self.cancel_favorites_read();
+            self.workspace.selection.team = selected.clone();
+            for room in self.workspace.rooms.drain(..) {
+                self.workspace.known_rooms.remove(&room.id);
+            }
+            self.workspace.select_room(None);
+            self.read_error = "This conversation is no longer available.".into();
+            self.restart_view();
+        }
+        if selected.is_empty() {
+            return;
+        }
+        if let Some(client) = self.client.clone() {
+            // Keep the same request guard. A team selection, invalidation or
+            // sign-out must also retire this second phase.
+            self.directory_job = Some(self.jobs.spawn(Self::directory_rooms(
+                client,
+                self.epoch,
+                self.directory_id,
+                self.workspace.teams.clone(),
+                selected,
+            )));
+        }
     }
 
     fn install_directory(&mut self, directory: Directory) {
@@ -2540,7 +2606,7 @@ mod tests {
 
     use super::*;
 
-    fn directory_fixture(team: &str, ids: &[&str]) -> Directory {
+    pub(super) fn directory_fixture(team: &str, ids: &[&str]) -> Directory {
         Directory {
             teams: ["alpha", "beta"]
                 .into_iter()

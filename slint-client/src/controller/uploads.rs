@@ -231,6 +231,18 @@ impl Controller {
             .map(|batch| batch.key.room.as_str())
     }
 
+    pub(super) fn cancel_upload_in_missing_team(&mut self) {
+        if self.uploads.batch.as_ref().is_some_and(|batch| {
+            !self
+                .workspace
+                .teams
+                .iter()
+                .any(|team| team.id == batch.team)
+        }) {
+            self.stop_room_upload();
+        }
+    }
+
     pub(super) fn cancel_upload_not_in_directory(&mut self, team: &str, rooms: &[Room]) {
         if self.uploads.batch.as_ref().is_some_and(|batch| {
             batch.team == team && !rooms.iter().any(|room| room.id == batch.key.room)
