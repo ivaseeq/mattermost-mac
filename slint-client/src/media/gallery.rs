@@ -387,6 +387,20 @@ impl Preview {
             return;
         };
         let preview = ui.global::<MediaPreview>();
+        if preview.get_file().is_empty() {
+            // The popup otherwise saves the current control and restores it
+            // even when navigation closes the preview without an opener.
+            // Explicit dismissals already restore the correct button.
+            let window = i_slint_core::window::WindowInner::from_pub(ui.window());
+            let focused = window.focus_item.borrow().upgrade();
+            if let Some(focused) = focused {
+                window.set_focus_item(
+                    &focused,
+                    false,
+                    i_slint_core::input::FocusReason::PopupActivation,
+                );
+            }
+        }
         preview.set_can_save(false);
         preview.set_name("".into());
         preview.set_pixels(slint::Image::default());
@@ -596,6 +610,53 @@ mod tests {
 
         view.replies[0].files.push(first);
         assert!(owning_post(&view, "first").is_none());
+    }
+
+    #[test]
+    fn late_completion_cannot_replace_a_preview_reopened_for_the_same_id() {
+        i_slint_backend_testing::init_no_event_loop();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ui = Postroom::new().unwrap();
+        let work = Preview {
+            ui: ui.as_weak(),
+            runtime: runtime.handle().clone(),
+            view: Ui::default(),
+            slot: ClientSlot::default(),
+            navigation: Navigation::default(),
+            decoder: Arc::new(tokio::sync::Semaphore::new(1)),
+            state: RefCell::default(),
+        };
+        let preview = ui.global::<MediaPreview>();
+        let id: SharedString = "image".into();
+        let retired = work.state.borrow_mut().request.replace(id.clone());
+        preview.set_file(id.clone());
+        work.close(false);
+        {
+            let mut state = work.state.borrow_mut();
+            state.request.replace(id.clone());
+            state.gallery = Some(Gallery {
+                epoch: 1,
+                intent: 1,
+                membership: 1,
+                selection: Selection::default(),
+                origin: Origin::Draft(false),
+                opener: "channel:image".into(),
+            });
+        }
+        preview.set_file(id.clone());
+        preview.set_state("ready".into());
+        preview.set_pixels(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+            2, 2,
+        )));
+        work.complete(
+            retired,
+            id.clone(),
+            Load::Available(Some((1, 1, vec![0; 4]))),
+        );
+        assert_eq!(preview.get_file(), id);
+        assert_eq!(preview.get_pixels().size().width, 2);
     }
 
     #[test]

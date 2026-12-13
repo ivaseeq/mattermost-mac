@@ -7,7 +7,7 @@ use std::{
 };
 
 use mm_client::{
-    MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,
+    Client, MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,
     PreparedNotification,
 };
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -19,7 +19,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    ClientSlot, Command, Navigation, Postroom, Sender, Ui, native_unobscured, next_navigation,
+    ClientSlot, Command, MediaPreview, Navigation, Postroom, Sender, Ui, native_unobscured,
+    next_navigation,
 };
 
 #[cfg(target_os = "macos")]
@@ -288,6 +289,43 @@ fn sync(window: &Postroom, state: &Ui, slot: &ClientSlot, session: &mut Session,
     session.posts = posts;
 }
 
+fn dispatch_open(
+    window: &Postroom,
+    state: &Ui,
+    slot: &ClientSlot,
+    commands: &Sender,
+    navigation: &Navigation,
+    (expected, epoch): &(Client, u64),
+    post: String,
+) {
+    let view = state.lock().unwrap().view.clone();
+    let intent = {
+        let active = slot.lock().unwrap();
+        if !view.signed_in
+            || view.epoch != *epoch
+            || view.server != expected.server()
+            || view.account != expected.me().username
+            || !active.as_ref().is_some_and(|(client, current)| {
+                current == epoch
+                    && client.server() == expected.server()
+                    && client.me().id == expected.me().id
+            })
+            || commands.is_closed()
+        {
+            return;
+        }
+        next_navigation(navigation)
+    };
+    // OpenOriginal can await HTTP without publishing a snapshot. Retire
+    // the preview and its request before dispatching to the controller.
+    crate::suspend_search_return(window);
+    let preview = window.global::<MediaPreview>();
+    if !preview.get_file().is_empty() {
+        preview.invoke_close(false);
+    }
+    let _ = commands.send(Command::OpenOriginal(*epoch, intent, post, false));
+}
+
 pub fn wire(
     window: &Postroom,
     state: &Ui,
@@ -435,16 +473,17 @@ pub fn wire(
                 }
                 Response::Open(key) => {
                     if let Some(post) = session.take(&*native, key)
-                        && let Some((_, epoch)) = &client
+                        && let Some(expected) = &client
                     {
-                        // Change navigation intent immediately. The receipt path
-                        // rejects the previous view while the route is in flight.
-                        let _ = commands.send(Command::OpenOriginal(
-                            *epoch,
-                            next_navigation(&navigation),
+                        dispatch_open(
+                            &window,
+                            &state,
+                            &slot,
+                            &commands,
+                            &navigation,
+                            expected,
                             post,
-                            false,
-                        ));
+                        );
                     }
                 }
                 Response::Badge(serial, badge) if session.serial == serial => {
@@ -535,6 +574,188 @@ mod tests {
         fn discard(&self, key: Uuid) {
             self.removed.borrow_mut().push(key);
         }
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered attachment focus"]
+    fn notification_dispatch_clears_ready_draft_preview_without_a_snapshot() {
+        use crate::controller::{RoomLine, Snapshot};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use mm_client::FileInfo;
+        use slint::platform::PointerEventButton;
+        use std::sync::atomic::Ordering;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, previous_user) = runtime.block_on(async {
+            timeout(Duration::from_secs(5), async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = format!("http://{}/", listener.local_addr().unwrap());
+                let fixture = tokio::spawn(async move {
+                    for id in ["viewer", "previous"] {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut headers = Vec::new();
+                        while !headers.ends_with(b"\r\n\r\n") {
+                            headers.push(stream.read_u8().await.unwrap());
+                            assert!(headers.len() <= 8192);
+                        }
+                        assert!(headers.starts_with(b"GET /api/v4/users/me "));
+                        let body = format!(r#"{{"id":"{id}","username":"fixture"}}"#);
+                        stream.write_all(format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
+                        ).as_bytes()).await.unwrap();
+                    }
+                });
+                let client = Client::resume(&addr, "synthetic").await.unwrap();
+                let other = Client::resume(&addr, "synthetic-previous").await.unwrap();
+                fixture.await.unwrap();
+                (client, other)
+            }).await.unwrap()
+        });
+
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 700));
+        let files = vec![FileInfo {
+            id: "image".into(),
+            name: "draft.png".into(),
+            size: None,
+            mime_type: Some("image/png".into()),
+        }];
+        let mut view = Snapshot {
+            signed_in: true,
+            epoch: 5,
+            account: client.me().username.clone(),
+            server: client.server().into(),
+            draft_files: files.clone(),
+            rooms: vec![RoomLine {
+                id: "room".into(),
+                name: "Room".into(),
+                detail: String::new(),
+                unread: 0,
+                mentions: 0,
+                last_post_at: 0,
+                direct: false,
+            }],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("room".into()));
+        let state = Ui::default();
+        let view = Arc::new(view);
+        state.lock().unwrap().view = view.clone();
+        let slot = ClientSlot::default();
+        *slot.lock().unwrap() = Some((client.clone(), 5));
+        let navigation = Navigation::default();
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        crate::media::wire_preview(
+            &ui,
+            runtime.handle().clone(),
+            state.clone(),
+            slot.clone(),
+            navigation.clone(),
+        );
+        ui.set_signed_in(true);
+        ui.set_selected_room("room".into());
+        ui.set_draft_files(crate::media::rows(&files));
+        ui.show().unwrap();
+        mock_elapsed_time(Duration::from_millis(32));
+        ElementHandle::find_by_accessible_label(&ui, "Preview image draft.png")
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(32));
+        let preview = ui.global::<MediaPreview>();
+        assert_eq!(preview.get_draft_source(), "channel");
+        assert_eq!(preview.get_file(), "image");
+        // The runtime is idle, so this is a ready image without contacting a server.
+        preview.set_pixels(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+            2, 2,
+        )));
+        preview.set_state("ready".into());
+        let search = ui.global::<crate::PostActions>();
+        search.set_can_return_to_results(true);
+        search.set_checking_return(true);
+        let weak = ui.as_weak();
+        search.on_reload(move || {
+            weak.unwrap()
+                .global::<crate::PostActions>()
+                .set_checking_return(false);
+        });
+        for stale in [(client.clone(), 4), (previous_user, 5)] {
+            dispatch_open(
+                &ui,
+                &state,
+                &slot,
+                &commands,
+                &navigation,
+                &stale,
+                "old".into(),
+            );
+            assert_eq!(navigation.load(Ordering::Acquire), 0);
+            assert_eq!(preview.get_pixels().size().width, 2);
+            assert!(search.get_checking_return());
+            assert!(!search.get_opening_original());
+            assert!(receiver.try_recv().is_err());
+        }
+        let mut session = Session {
+            epoch: Some(5),
+            consent: Consent::Allowed,
+            ..Default::default()
+        };
+        let center = MockCenter::default();
+        let key = Uuid::new_v4();
+        session.present(
+            &center,
+            0,
+            PreparedNotification {
+                key,
+                sound: false,
+                preview: None,
+            },
+            "notification-target".into(),
+            false,
+        );
+        let target = session.take(&center, key).unwrap();
+        dispatch_open(
+            &ui,
+            &state,
+            &slot,
+            &commands,
+            &navigation,
+            &(client, 5),
+            target,
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Command::OpenOriginal(5, 1, post, false)) if post == "notification-target"
+        ));
+        assert!(Arc::ptr_eq(&view, &state.lock().unwrap().view));
+        assert!(!search.get_checking_return());
+        assert!(search.get_opening_original());
+        assert!(preview.get_file().is_empty());
+        assert_eq!(preview.get_pixels().size().width, 0);
+        assert!(preview.get_return_focus().is_empty());
+        mock_elapsed_time(Duration::from_millis(32));
+        let focused = i_slint_core::window::WindowInner::from_pub(ui.window())
+            .focus_item
+            .borrow()
+            .upgrade();
+        assert!(
+            focused
+                .as_ref()
+                .and_then(|item| item.accessible_string_property(
+                    i_slint_core::accessibility::AccessibleStringProperty::Label,
+                ))
+                .is_none_or(|label| label != "Preview image draft.png")
+        );
     }
 
     #[test]
