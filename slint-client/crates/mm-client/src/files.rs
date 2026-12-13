@@ -5,11 +5,14 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tempfile::{NamedTempFile, TempPath};
 use tokio::fs::{self, File};
 use tokio::io::AsyncReadExt;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
 pub const MAX_POST_FILES: usize = 5;
@@ -111,7 +114,7 @@ impl std::error::Error for FileError {}
 /// Dropping it cancels the save.
 #[must_use]
 pub struct PreparedDownload {
-    temporary: TempPath,
+    storage: DownloadStorage,
     destination: PathBuf,
     selected_parent: PathBuf,
 }
@@ -119,15 +122,19 @@ pub struct PreparedDownload {
 impl PreparedDownload {
     /// Publish to the originally selected free name. Call from a disk worker
     /// or a background controller after checking the current access scope.
-    pub fn publish(self) -> std::result::Result<(), FileError> {
+    pub fn publish(mut self) -> std::result::Result<(), FileError> {
         let current_parent =
             std::fs::canonicalize(&self.selected_parent).map_err(|_| FileError::Save)?;
         if self.destination.parent() != Some(&current_parent) {
             return Err(FileError::Save);
         }
-        self.temporary
-            .persist_noclobber(self.destination)
+        let DownloadDisk::Ready(temporary) = std::mem::take(&mut self.storage.disk) else {
+            return Err(FileError::Save);
+        };
+        temporary
+            .persist_noclobber(&self.destination)
             .map_err(|failure| {
+                self.storage.disk = DownloadDisk::Ready(failure.path);
                 if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
                     FileError::DestinationExists
                 } else {
@@ -142,7 +149,7 @@ enum DownloadDisk {
     #[default]
     Pending,
     Open(NamedTempFile),
-    Closed,
+    Ready(TempPath),
 }
 
 impl DownloadDisk {
@@ -152,47 +159,105 @@ impl DownloadDisk {
             _ => Err(FileError::Save),
         }
     }
+
+    fn discard(self) {
+        match self {
+            Self::Pending => {}
+            Self::Open(file) => drop(file.into_temp_path()),
+            Self::Ready(path) => drop(path),
+        }
+    }
 }
 
-/// Keeps the only file handle with the transfer, including while a blocking
-/// operation uses it. Cancellation clears the slot before returning.
-#[derive(Default)]
-struct DownloadTemp(Arc<Mutex<DownloadDisk>>);
+struct DownloadStorage {
+    disk: DownloadDisk,
+    cleaned: Option<oneshot::Sender<()>>,
+    runtime: Handle,
+}
+
+struct DiscardDownload(DownloadDisk, Option<oneshot::Sender<()>>);
+
+impl Drop for DiscardDownload {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.0).discard();
+        drop(self.1.take());
+    }
+}
+
+impl DownloadStorage {
+    fn discard_on_worker(&mut self) {
+        drop(DiscardDownload(
+            std::mem::take(&mut self.disk),
+            self.cleaned.take(),
+        ));
+    }
+}
+
+impl Drop for DownloadStorage {
+    fn drop(&mut self) {
+        let disk = std::mem::take(&mut self.disk);
+        if matches!(disk, DownloadDisk::Pending) {
+            return;
+        }
+        let discard = DiscardDownload(disk, self.cleaned.take());
+        // Keep the close-before-unlink order even when runtime shutdown
+        // discards the queued blocking task without running its closure.
+        self.runtime.spawn_blocking(move || drop(discard));
+    }
+}
+
+/// The blocking operation owns the staged file while it uses it. An aborted
+/// transfer marks cancellation without waiting for a filesystem call to return.
+struct DownloadTemp {
+    storage: Option<DownloadStorage>,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl DownloadTemp {
-    async fn run(
-        &self,
-        work: impl FnOnce(&mut DownloadDisk) -> std::result::Result<(), FileError> + Send + 'static,
-    ) -> std::result::Result<(), FileError> {
-        let state = self.0.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut state = state.lock().map_err(|_| FileError::Save)?;
-            if matches!(*state, DownloadDisk::Closed) {
-                return Err(FileError::Save);
-            }
-            work(&mut state)
-        })
-        .await
-        .map_err(|_| FileError::Save)?
+    fn new(cleaned: Option<oneshot::Sender<()>>) -> Self {
+        Self {
+            storage: Some(DownloadStorage {
+                disk: DownloadDisk::Pending,
+                cleaned,
+                runtime: Handle::current(),
+            }),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
     }
 
-    fn close(&self) -> Option<TempPath> {
-        // Wait only for a disk operation already holding the slot. A queued
-        // worker sees Closed and cannot create a file after cancellation.
-        let previous = {
-            let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-            std::mem::replace(&mut *state, DownloadDisk::Closed)
-        };
-        match previous {
-            DownloadDisk::Open(file) => Some(file.into_temp_path()),
-            _ => None,
-        }
+    async fn run(
+        &mut self,
+        work: impl FnOnce(&mut DownloadDisk) -> std::result::Result<(), FileError> + Send + 'static,
+    ) -> std::result::Result<(), FileError> {
+        let mut storage = self.storage.take().ok_or(FileError::Save)?;
+        let cancelled = self.cancelled.clone();
+        self.storage = Some(
+            tokio::task::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire) {
+                    storage.discard_on_worker();
+                    return Err(FileError::Save);
+                }
+                let result = work(&mut storage.disk);
+                if result.is_err() || cancelled.load(Ordering::Acquire) {
+                    storage.discard_on_worker();
+                    return Err(result.err().unwrap_or(FileError::Save));
+                }
+                Ok(storage)
+            })
+            .await
+            .map_err(|_| FileError::Save)??,
+        );
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::result::Result<DownloadStorage, FileError> {
+        self.storage.take().ok_or(FileError::Save)
     }
 }
 
 impl Drop for DownloadTemp {
     fn drop(&mut self) {
-        drop(self.close());
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -514,10 +579,16 @@ impl Client {
     /// Stream into a sibling temporary file and publish only to a free path.
     /// A chooser result does not authorize replacing a file.
     pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
-        let prepared = self.prepare_download_file(id, path).await?;
-        tokio::task::spawn_blocking(move || prepared.publish())
-            .await
-            .map_err(|_| FileError::Save)?
+        let (done, cleaned) = oneshot::channel();
+        let result = async {
+            let prepared = self.prepare_download_file_tracked(id, path, done).await?;
+            tokio::task::spawn_blocking(move || prepared.publish())
+                .await
+                .map_err(|_| FileError::Save)?
+        }
+        .await;
+        let _ = cleaned.await;
+        result
     }
 
     /// Finish the transfer without publishing at the chosen destination.
@@ -525,6 +596,22 @@ impl Client {
         &self,
         id: &str,
         path: &Path,
+    ) -> std::result::Result<PreparedDownload, FileError> {
+        let (done, cleaned) = oneshot::channel();
+        let result = self.prepare_download_file_tracked(id, path, done).await;
+        if result.is_err() {
+            let _ = cleaned.await;
+        }
+        result
+    }
+
+    /// Prepare a save and close the notification after publication or after
+    /// the disk owner has attempted cleanup, including on cancellation.
+    pub async fn prepare_download_file_tracked(
+        &self,
+        id: &str,
+        path: &Path,
+        done: oneshot::Sender<()>,
     ) -> std::result::Result<PreparedDownload, FileError> {
         if !valid_file_id(id) {
             return Err(Error::InvalidInput("Invalid attachment identifier.").into());
@@ -554,7 +641,7 @@ impl Client {
         if response.status() != StatusCode::OK {
             return Err(Error::InvalidResponse.into());
         }
-        let temporary = DownloadTemp::default();
+        let mut temporary = DownloadTemp::new(Some(done));
         temporary
             .run(move |state| {
                 *state = DownloadDisk::Open(NamedTempFile::new_in(parent).map_err(save_error)?);
@@ -570,12 +657,17 @@ impl Client {
             .run(move |state| {
                 let file = state.file()?.as_file_mut();
                 file.flush().map_err(save_error)?;
-                file.sync_all().map_err(save_error)
+                file.sync_all().map_err(save_error)?;
+                let DownloadDisk::Open(file) = std::mem::take(state) else {
+                    return Err(FileError::Save);
+                };
+                *state = DownloadDisk::Ready(file.into_temp_path());
+                Ok(())
             })
             .await?;
 
         Ok(PreparedDownload {
-            temporary: temporary.close().ok_or(FileError::Save)?,
+            storage: temporary.finish()?,
             destination,
             selected_parent,
         })
@@ -653,6 +745,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancellation_returns_while_a_started_write_still_owns_the_file() {
+        use std::{future::Future, task::Poll};
+        use tokio::sync::oneshot;
+
+        struct HeldWrite<'a> {
+            file: &'a mut NamedTempFile,
+            entered: Option<oneshot::Sender<()>>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+
+        impl Write for HeldWrite<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let written = self.file.write(bytes)?;
+                if let Some(entered) = self.entered.take() {
+                    entered.send(()).unwrap();
+                    self.release.recv().unwrap();
+                }
+                Ok(written)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.file.flush()
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (directory, temp, release, cleaned) = runtime.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let parent = directory.path().to_owned();
+            let (done, cleaned) = oneshot::channel();
+            let mut temp = DownloadTemp::new(Some(done));
+            temp.run(move |state| {
+                *state = DownloadDisk::Open(NamedTempFile::new_in(parent).unwrap());
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let (entered, writing) = oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            {
+                let mut write = std::pin::pin!(temp.run(move |state| {
+                    HeldWrite {
+                        file: state.file()?,
+                        entered: Some(entered),
+                        release: held,
+                    }
+                    .write_all(b"written before the disk stalled")
+                    .map_err(|_| FileError::Save)
+                }));
+                std::future::poll_fn(|cx| {
+                    assert!(write.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                writing.await.unwrap();
+            }
+            (directory, temp, release, cleaned)
+        });
+        let (finished, returned) = std::sync::mpsc::channel();
+        let cancelling = std::thread::spawn(move || {
+            drop(temp);
+            let _ = finished.send(());
+        });
+        // The deadline only detects a blocked Drop. The write cannot leave
+        // its barrier until this test releases it, even on the failure path.
+        let cancelled_while_held = returned.recv_timeout(Duration::from_secs(2)).is_ok();
+        let staged_while_held = std::fs::read_dir(directory.path()).unwrap().count();
+        runtime.shutdown_timeout(Duration::ZERO);
+        release.send(()).unwrap();
+        cancelling.join().unwrap();
+        assert!(
+            cancelled_while_held,
+            "cancellation waited for the held write"
+        );
+        assert_eq!(staged_while_held, 1);
+        let _ = cleaned.blocking_recv();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn cancelled_transfer_cannot_create_a_tempfile_from_the_blocking_queue() {
         use std::{future::Future, task::Poll};
         use tokio::sync::oneshot;
@@ -671,7 +846,7 @@ mod tests {
             });
             running.await.unwrap();
 
-            let temp = DownloadTemp::default();
+            let mut temp = DownloadTemp::new(None);
             let (entered, operation) = oneshot::channel();
             let parent = directory.path().to_owned();
             {

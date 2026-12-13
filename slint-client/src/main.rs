@@ -461,6 +461,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     reader.stop();
     shutdown.finish(&ui);
     ADDONS.with(|addons| addons.take());
+    // The controller has drained its jobs, waited for local data and given
+    // cancelled saves a cleanup window. A stalled external volume can still
+    // have a write in the kernel. Do not wait indefinitely on runtime drop.
+    runtime.shutdown_timeout(Duration::ZERO);
     shutdown.result()?;
     result?;
     Ok(())

@@ -895,7 +895,7 @@ impl Controller {
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
         self.jobs.abort_all();
-        self.downloads = downloads::Downloads::default();
+        self.downloads.cancel_all();
         self.live = None;
         self.client = None;
         self.store = None;

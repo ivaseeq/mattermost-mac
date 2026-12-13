@@ -237,6 +237,7 @@ async fn stale_positive_download_proof_cannot_publish_after_a_new_post_event() {
         assert!(!selected.exists());
         assert!(!ctrl.denied.contains_key("private"));
         assert_eq!(ctrl.jobs.len(), 1, "only the held timeline may remain");
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     })
     .await
@@ -292,6 +293,7 @@ async fn repeated_neighbor_edits_stop_save_after_one_recheck_and_allow_a_manual_
 
         assert!(ctrl.jobs.is_empty(), "a third proof was started");
         assert_eq!(ctrl.error, SAVE_AGAIN_NOTICE);
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
         assert!(
             timeout(Duration::from_millis(100), listener.accept())
@@ -450,6 +452,7 @@ async fn observed_attachment_removal_retires_the_transfer_even_if_the_post_retur
         complete_download(&mut ctrl).await;
         assert!(!selected.exists());
         assert!(ctrl.jobs.is_empty());
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     })
     .await
@@ -470,6 +473,7 @@ async fn applied_room_revocation_after_partial_response_prevents_save() {
         drop(stream);
         complete_download(&mut ctrl).await;
         assert!(!selected.exists(), "revoked bytes reached the chooser path");
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     })
     .await
@@ -524,6 +528,7 @@ async fn ready_download_cannot_publish_after_access_is_retired() {
             }
             ctrl.complete(queued);
             assert!(!selected.exists());
+            ctrl.stop_jobs_for_exit().await;
             assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
         })
         .await
@@ -577,6 +582,7 @@ async fn publish_preserves_a_file_created_after_download_preparation() {
         verify_download(&mut ctrl, &listener, "attachment", "source").await;
         assert_eq!(std::fs::read(&selected).unwrap(), b"another file");
         assert_eq!(ctrl.error, FileError::DestinationExists.to_string());
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     })
     .await
@@ -604,6 +610,7 @@ async fn publish_refuses_a_retargeted_destination_parent() {
         ctrl.complete(queued);
         verify_download(&mut ctrl, &listener, "attachment", "source").await;
         assert_eq!(ctrl.error, FileError::Save.to_string());
+        ctrl.stop_jobs_for_exit().await;
         assert_eq!(std::fs::read_dir(original).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(other).unwrap().count(), 0);
     })

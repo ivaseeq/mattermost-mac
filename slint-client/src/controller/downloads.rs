@@ -2,10 +2,12 @@ use super::{Controller, Job, navigation_is_current};
 use crate::post_actions::ConfirmedChange;
 use crate::workspace::{Destination, Selection};
 use mm_client::{Error, FileError, Post, PreparedDownload, Room, Team};
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
 const DOWNLOAD_PROOF_CHANGED: &str = "The conversation changed while checking the attachment. Choose Save again from the original message.";
+const DOWNLOAD_EXIT_CLEANUP_GRACE: Duration = Duration::from_millis(250);
 
 pub(super) struct Completion {
     epoch: u64,
@@ -44,9 +46,18 @@ struct Transfer {
 pub(super) struct Downloads {
     sequence: u64,
     active: HashMap<u64, Transfer>,
+    cleanup: Vec<oneshot::Receiver<()>>,
 }
 
 impl Downloads {
+    pub(super) fn track_cleanup(&mut self) -> oneshot::Sender<()> {
+        self.cleanup
+            .retain_mut(|done| matches!(done.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        let (sender, receiver) = oneshot::channel();
+        self.cleanup.push(receiver);
+        sender
+    }
+
     fn cancel_where(&mut self, mut matches: impl FnMut(&Transfer) -> bool) {
         self.active.retain(|_, transfer| {
             if matches(transfer) {
@@ -125,6 +136,15 @@ impl Controller {
     pub(super) async fn stop_jobs_for_exit(&mut self) {
         self.downloads.cancel_all();
         self.jobs.shutdown().await;
+        // Give responsive volumes time to remove staged files. A kernel
+        // write, sync or unlink on an unavailable mount may never return.
+        let pending = std::mem::take(&mut self.downloads.cleanup);
+        let _ = tokio::time::timeout(DOWNLOAD_EXIT_CLEANUP_GRACE, async {
+            for done in pending {
+                let _ = done.await;
+            }
+        })
+        .await;
     }
 
     pub(super) fn download(&mut self, key: Destination, file: String, path: PathBuf) {
@@ -177,11 +197,16 @@ impl Controller {
         if self.error == DOWNLOAD_PROOF_CHANGED {
             self.error.clear();
         }
+        let cleaned = self.downloads.track_cleanup();
         let job = self.jobs.spawn(async move {
             Job::Download(Completion {
                 epoch,
                 id,
-                progress: Progress::Prepared(client.prepare_download_file(&file, &path).await),
+                progress: Progress::Prepared(
+                    client
+                        .prepare_download_file_tracked(&file, &path, cleaned)
+                        .await,
+                ),
             })
         });
         self.downloads.active.insert(

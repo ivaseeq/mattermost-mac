@@ -1155,8 +1155,8 @@ export component Postroom inherits Window {
                             y: 13px;
                             width: parent.width - 24px;
                             message: Feedback.error(root.error-text);
-                            retry-enabled: !root.busy;
-                            retry => { root.refresh(); }
+                            refresh-enabled: !root.busy;
+                            refresh => { root.refresh(); }
                         }
                     }
 

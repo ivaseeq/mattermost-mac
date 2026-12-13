@@ -1,6 +1,28 @@
 use super::*;
 
 #[tokio::test]
+async fn exit_returns_with_disk_cleanup_still_held() {
+    timeout(Duration::from_secs(5), async {
+        let directory = tempfile::tempdir().unwrap();
+        let selected = directory.path().join("chosen.txt");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut ctrl, body) = start_download(&listener, &selected).await;
+        let stalled = ctrl.downloads.track_cleanup();
+
+        ctrl.stop_jobs_for_exit().await;
+        assert!(ctrl.jobs.is_empty());
+        assert!(
+            stalled.is_closed(),
+            "shutdown still holds the cleanup receiver"
+        );
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        drop((stalled, body));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn exit_cleans_a_save_while_the_server_holds_the_body() {
     timeout(Duration::from_secs(5), async {
         let directory = tempfile::tempdir().unwrap();

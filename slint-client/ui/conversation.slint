@@ -10,8 +10,8 @@ import { FileList } from "media.slint";
 
 export component InlineNotice inherits Rectangle {
     in property <string> message;
-    in property <bool> retry-enabled: true;
-    callback retry();
+    in property <bool> refresh-enabled: true;
+    callback refresh();
 
     // Measure at the actual text width and keep spare height in the timeline.
     height: max(28px, details.height) + 16px;
@@ -36,7 +36,7 @@ export component InlineNotice inherits Rectangle {
         property <bool> scrollable: content.preferred-height > self.height;
         x: 36px;
         y: (parent.height - self.height) / 2;
-        width: max(0px, retry-button.x - self.x - 10px);
+        width: max(0px, refresh-button.x - self.x - 10px);
         height: min(96px, content.preferred-height);
         focus-on-tab-navigation: self.scrollable;
         accessible-role: groupbox;
@@ -85,14 +85,14 @@ export component InlineNotice inherits Rectangle {
         }
     }
 
-    retry-button := ActionButton {
+    refresh-button := ActionButton {
         x: parent.width - self.width - 10px;
         y: (parent.height - self.height) / 2;
         width: self.min-width;
         height: 28px;
-        text: @tr("Retry");
-        enabled: root.retry-enabled;
-        clicked => { root.retry(); }
+        text: @tr("Refresh");
+        enabled: root.refresh-enabled;
+        clicked => { root.refresh(); }
     }
 }
 
