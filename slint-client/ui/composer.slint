@@ -43,6 +43,7 @@ export global ComposerTools {
     in property <bool> return-mode-temporary;
     in property <bool> send-on-return;
     in property <string> explicit-send-shortcut: "Ctrl+Return";
+    in property <int> access-revision;
     in property <ComposerResults> channel;
     in property <ComposerResults> reply;
 }
@@ -66,6 +67,8 @@ export component Composer inherits Rectangle {
     private property <bool> emoji-picker;
     private property <{ text: string, destination: string, anchor: int, cursor: int }> saved-selection;
     private property <bool> applying;
+    private property <int> access-revision: ComposerTools.access-revision;
+    changed access-revision => { root.dismiss(); }
     private property <bool> held-confirmation;
     private property <ComposerToken> token: root.emoji-picker
         ? { marker: ":", start: input.anchor-position-byte-offset, end: input.cursor-position-byte-offset }
@@ -490,7 +493,8 @@ export component Composer inherits Rectangle {
                                     color: Paper.muted;
                                 }
                                 Text {
-                                    text: ComposerTools.explicit-send-shortcut + " to send";
+                                    text: ComposerTools.explicit-send-shortcut + " sends after suggestions close";
+                                    wrap: word-wrap;
                                     font-size: 12px;
                                     color: Paper.muted;
                                 }

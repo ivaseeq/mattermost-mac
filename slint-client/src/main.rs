@@ -811,6 +811,7 @@ fn render(
         drop(current);
         // A newer navigation does not supersede an access revocation.
         if membership_changed || editing_room_removed {
+            composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
             ui.global::<PostActions>()
                 .invoke_membership_changed(editing_room_removed, view.post_access_online);
@@ -837,6 +838,9 @@ fn render(
         || !view.signed_in
         || old.selection.team != view.selection.team
     {
+        if view.signed_in || old.signed_in {
+            composer::invalidate_access(ui);
+        }
         ui.invoke_close_quick_switch();
     }
     if membership_changed || room_removed {

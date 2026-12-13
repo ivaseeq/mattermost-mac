@@ -71,9 +71,13 @@ pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
             let mut pending = pending.borrow_mut();
             let lookup = &mut pending[usize::from(reply)];
             let request = lookup.invalidate();
-            let (epoch, selection) = {
+            let (epoch, membership, selection) = {
                 let state = state.lock().unwrap();
-                (state.view.epoch, state.view.selection.clone())
+                (
+                    state.view.epoch,
+                    state.view.membership_revision,
+                    state.view.selection.clone(),
+                )
             };
             let Some(destination) = selection.destination(reply) else {
                 return 0;
@@ -84,7 +88,15 @@ pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
                 .as_ref()
                 .filter(|(_, client_epoch)| *client_epoch == epoch)
                 .map(|(client, _)| client.clone());
-            let (weak, state, serial) = (weak.clone(), state.clone(), lookup.serial.clone());
+            let (weak, state) = (weak.clone(), state.clone());
+            let ticket = CompletionTicket {
+                epoch,
+                membership,
+                team: selection.team,
+                destination,
+                request,
+                serial: lookup.serial.clone(),
+            };
             lookup.task = Some(runtime.spawn(async move {
                 if !query.is_empty() || marker != ":" {
                     sleep(Duration::from_millis(140)).await;
@@ -93,26 +105,55 @@ pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
                     client.as_ref(),
                     marker.as_str(),
                     query.as_str(),
-                    &selection.team,
-                    &destination.room,
+                    &ticket.team,
+                    &ticket.destination.room,
                 )
                 .await;
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    let current = state.lock().unwrap();
-                    if request != serial.load(Ordering::Relaxed)
-                        || current.view.epoch != epoch
-                        || current.view.selection.team != selection.team
-                        || current.view.selection.destination(reply).as_ref() != Some(&destination)
-                    {
-                        return;
-                    }
-                    drop(current);
-                    show_results(&ui, reply, request, choices);
+                    ticket.publish(&ui, &state, choices);
                 });
             }));
             request
         }
     });
+}
+
+struct CompletionTicket {
+    epoch: u64,
+    membership: u64,
+    team: String,
+    destination: crate::Destination,
+    request: i32,
+    serial: Arc<AtomicI32>,
+}
+
+impl CompletionTicket {
+    fn publish(self, ui: &Postroom, state: &Ui, choices: Vec<ComposerChoice>) {
+        let reply = self.destination.root.is_some();
+        let current = state.lock().unwrap();
+        if self.request != self.serial.load(Ordering::Relaxed)
+            || current.view.epoch != self.epoch
+            || current.view.membership_revision != self.membership
+            || current.view.selection.team != self.team
+            || current.view.selection.destination(reply).as_ref() != Some(&self.destination)
+        {
+            return;
+        }
+        drop(current);
+        show_results(ui, reply, self.request, choices);
+    }
+}
+
+// Both editors may contain results for rooms other than their destination.
+// Invalidate queued callbacks synchronously, even on a stale navigation frame.
+pub(crate) fn invalidate_access(ui: &Postroom) {
+    let tools = ui.global::<ComposerTools>();
+    for reply in [false, true] {
+        tools.invoke_cancel(reply);
+    }
+    tools.set_channel(ComposerResults::default());
+    tools.set_reply(ComposerResults::default());
+    tools.set_access_revision(tools.get_access_revision().wrapping_add(1));
 }
 
 fn show_results(ui: &Postroom, reply: bool, request: i32, choices: Vec<ComposerChoice>) {

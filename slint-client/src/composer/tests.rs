@@ -357,7 +357,14 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
     let tools = ui.global::<ComposerTools>();
     let cancelled = Rc::new(RefCell::new([false, false]));
     let observed = cancelled.clone();
-    tools.on_cancel(move |reply| observed.borrow_mut()[usize::from(reply)] = true);
+    let reply_lookup = Rc::new(RefCell::new(Lookup::default()));
+    let on_cancel = reply_lookup.clone();
+    tools.on_cancel(move |reply| {
+        observed.borrow_mut()[usize::from(reply)] = true;
+        if reply {
+            on_cancel.borrow_mut().invalidate();
+        }
+    });
     let seed = || {
         for reply in [false, true] {
             show_results(
@@ -378,6 +385,21 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
     frame.rooms.pop();
     for stale_navigation in [false, true] {
         seed();
+        // A current frame fences the membership itself. A superseded frame
+        // cannot replace the view, so only cancellation advances the serial.
+        let serial = if stale_navigation {
+            reply_lookup.borrow().serial.clone()
+        } else {
+            Arc::new(AtomicI32::new(19))
+        };
+        let late = CompletionTicket {
+            epoch: frame.epoch,
+            membership: frame.membership_revision,
+            team: frame.selection.team.clone(),
+            destination: frame.selection.destination(true).unwrap(),
+            request: serial.load(Ordering::Relaxed),
+            serial,
+        };
         frame.membership_revision += 1;
         if stale_navigation {
             crate::next_navigation(&navigation);
@@ -386,6 +408,16 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
         assert_eq!(tools.get_channel().choices.row_count(), 0);
         assert_eq!(tools.get_reply().choices.row_count(), 0);
         assert_eq!(*cancelled.borrow(), [true, true]);
+        late.publish(
+            &ui,
+            &state,
+            vec![ComposerChoice {
+                label: "~private-b".into(),
+                detail: "Private channel title".into(),
+                value: "~private-b".into(),
+            }],
+        );
+        assert_eq!(tools.get_reply().choices.row_count(), 0);
         assert_eq!(ui.get_draft(), "~pri");
         assert_eq!(ui.get_reply_draft(), "keep the reply");
     }
