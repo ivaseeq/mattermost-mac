@@ -238,27 +238,37 @@ impl Inbox {
         let work = self.clone();
         let _ = slint::spawn_local(async move {
             let result = task.await;
-            if work.list_revision.get() != revision
-                || (work.session)().map(|(_, e)| e) != Some(epoch)
-            {
+            if (work.session)().map(|(_, e)| e) != Some(epoch) {
                 return;
             }
-            let Some(window) = work.window.upgrade() else {
-                return;
-            };
-            if !work.is_selected_team(&window) {
-                work.close();
-                return;
-            }
-            let global = window.global::<ThreadInbox>();
-            global.set_busy(false);
-            match result {
-                Ok(Ok(page)) => work.install(page, more),
-                Ok(Err(error)) => global.set_error_text(error.to_string().into()),
-                Err(_) => global.set_error_text("Could not load followed threads.".into()),
-            }
-            work.schedule_live();
+            work.finish_fetch(revision, more, result);
         });
+    }
+
+    fn finish_fetch(
+        self: &Rc<Self>,
+        revision: u64,
+        more: bool,
+        result: Result<mm_client::Result<FollowedPage>, tokio::task::JoinError>,
+    ) {
+        if self.list_revision.get() != revision {
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if !self.is_selected_team(&window) {
+            self.close();
+            return;
+        }
+        let global = window.global::<ThreadInbox>();
+        global.set_busy(false);
+        match result {
+            Ok(Ok(page)) => self.install(page, more),
+            Ok(Err(error)) => global.set_error_text(error.to_string().into()),
+            Err(_) => global.set_error_text("Could not load followed threads.".into()),
+        }
+        self.schedule_live();
     }
 
     fn install(&self, page: FollowedPage, append: bool) {
@@ -746,3 +756,6 @@ mod keyboard_tests {
         ui.hide().unwrap();
     }
 }
+
+#[cfg(test)]
+mod access_test;
