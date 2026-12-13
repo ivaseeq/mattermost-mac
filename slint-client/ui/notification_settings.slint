@@ -1,0 +1,80 @@
+import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
+
+export component NotificationSettings inherits Rectangle {
+    in property <string> action;
+    in property <string> status;
+    in property <bool> pending;
+    in property <bool> preview;
+    in property <bool> sound;
+    in property <bool> bounce;
+    in property <bool> dock;
+    callback toggle();
+    callback change-option(string, bool);
+    callback close();
+
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: 8px;
+
+    Timer {
+        interval: 1ms;
+        running: true;
+        triggered => { self.running = false; consent.take-focus(); }
+    }
+
+    FocusScope {
+        forward-focus: consent;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+
+            Text { text: @tr("Notifications"); color: Paper.ink; font-size: 15px; font-weight: 650; }
+            Text { text: root.status; color: Paper.muted; font-size: 12px; }
+            consent := ActionButton {
+                text: root.action;
+                enabled: !root.pending;
+                clicked => { root.toggle(); }
+            }
+            ActionButton {
+                text: root.preview ? @tr("Message previews on") : @tr("Message previews off");
+                selected: root.preview;
+                enabled: !root.pending;
+                clicked => { root.change-option("preview", !root.preview); }
+            }
+            ActionButton {
+                text: root.sound ? @tr("Play server-enabled sound") : @tr("Alert sound off");
+                selected: root.sound;
+                enabled: !root.pending;
+                clicked => { root.change-option("sound", !root.sound); }
+            }
+            ActionButton {
+                text: root.bounce ? @tr("Dock bounce on") : @tr("Dock bounce off");
+                selected: root.bounce;
+                enabled: !root.pending;
+                clicked => { root.change-option("bounce", !root.bounce); }
+            }
+            ActionButton {
+                text: root.dock ? @tr("Dock unread count on") : @tr("Dock unread count off");
+                selected: root.dock;
+                enabled: !root.pending;
+                clicked => { root.change-option("dock", !root.dock); }
+            }
+            Text {
+                text: @tr("Previews share message text with macOS. Dock bounce is independent of Focus.");
+                color: Paper.muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            ActionButton { text: @tr("Done"); clicked => { root.close(); } }
+        }
+    }
+}

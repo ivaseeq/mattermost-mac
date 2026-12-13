@@ -1,0 +1,383 @@
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export global Availability {
+    in-out property <bool> visible;
+    in-out property <bool> busy;
+    in-out property <bool> editable;
+    in-out property <bool> timed-dnd;
+    in-out property <string> current;
+    in-out property <string> selected;
+    in-out property <string> feedback;
+    callback open();
+    callback close();
+    callback refresh();
+    callback apply();
+    in-out property <bool> custom-mode;
+    in-out property <bool> custom-return-focus;
+    in-out property <bool> custom-loaded;
+    in-out property <bool> custom-available;
+    in-out property <bool> custom-editable;
+    in-out property <bool> custom-has-status;
+    in-out property <bool> custom-has-expiry;
+    in-out property <bool> custom-expired;
+    in-out property <string> custom-current-emoji;
+    in-out property <string> custom-current-text;
+    in-out property <string> custom-expiry;
+    in-out property <string> custom-emoji;
+    in-out property <string> custom-text;
+    in-out property <string> custom-duration;
+    in-out property <string> custom-feedback;
+    callback open-custom();
+    callback back-from-custom();
+    callback reload-custom();
+    callback save-custom();
+    callback clear-custom();
+
+    public pure function label(value: string) -> string {
+        value == "online" ? @tr("Online")
+            : value == "away" ? @tr("Away")
+            : value == "dnd" ? @tr("Do not disturb")
+            : value == "offline" ? @tr("Offline")
+            : value == "ooo" ? @tr("Out of office")
+            : @tr("Unknown");
+    }
+}
+
+component AvailabilityChoice inherits ActionButton {
+    in property <string> status;
+    text: Availability.label(root.status);
+    checkable: true;
+    selected: Availability.selected == root.status;
+    enabled: Availability.editable && !Availability.busy;
+    height: 31px;
+    clicked => { Availability.selected = root.status; }
+}
+
+component StatusEmojiChoice inherits ActionButton {
+    in property <string> emoji;
+    height: 29px;
+    horizontal-padding: 6px;
+    checkable: true;
+    selected: Availability.custom-emoji == root.emoji;
+    enabled: Availability.custom-editable && !Availability.busy;
+    clicked => { Availability.custom-emoji = root.emoji; }
+}
+
+component CustomStatusPane inherits FocusScope {
+    private property <bool> expiry-open;
+    private property <bool> can-change-expiry: Availability.custom-editable && !Availability.busy;
+    private property <bool> can-keep-expiry: Availability.custom-has-expiry && !Availability.custom-expired;
+    private property <[string]> expiry-options: root.can-keep-expiry
+        ? ["", "thirty_minutes", "one_hour", "four_hours", "keep"]
+        : ["", "thirty_minutes", "one_hour", "four_hours"];
+    private property <string> expiry-focus-request: "none";
+
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        if event.text == Key.Escape {
+            if !event.repeat {
+                if root.expiry-open { root.close-expiry(); }
+                else { Availability.back-from-custom(); }
+            }
+            return accept;
+        }
+        reject
+    }
+    changed can-change-expiry => {
+        if root.expiry-open && !root.can-change-expiry { root.close-expiry(); }
+    }
+    changed can-keep-expiry => {
+        if root.expiry-open { root.close-expiry(); }
+    }
+    pure function expiry-label(duration: string) -> string {
+        duration == "keep" ? @tr("Keep expiry")
+            : duration == "thirty_minutes" ? @tr("30 minutes")
+            : duration == "one_hour" ? @tr("1 hour")
+            : duration == "four_hours" ? @tr("4 hours")
+            : @tr("Until cleared");
+    }
+    function open-expiry() {
+        let current = Availability.custom-duration;
+        root.expiry-focus-request = current == "keep" && !root.can-keep-expiry ? "" : current;
+        root.expiry-open = true;
+    }
+    function close-expiry() {
+        root.expiry-open = false;
+        root.expiry-focus-request = "none";
+        if root.can-change-expiry { expiry-button.take-focus(); }
+        else { back.take-focus(); }
+    }
+    VerticalLayout {
+        visible: !root.expiry-open;
+        width: parent.width;
+        height: parent.height;
+        padding: 10px;
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 5px;
+            Text {
+                text: @tr("Custom status");
+                color: Paper.ink;
+                font-size: 16px;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            back := ActionButton {
+                text: @tr("Back");
+                a11y-label: @tr("Back to availability");
+                horizontal-padding: 8px;
+                clicked => { Availability.back-from-custom(); }
+            }
+        }
+        Text {
+            text: !Availability.custom-loaded ? @tr("Current custom status is unknown.")
+                : Availability.custom-has-status ? @tr("Current: {}",
+                Availability.custom-current-emoji + (Availability.custom-current-text == "" ? "" : " " + Availability.custom-current-text))
+                : @tr("No custom status");
+            color: Paper.ink;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 36px;
+        }
+        if Availability.custom-expiry != "" : Text {
+            text: Availability.custom-expired ? @tr("Expired (UTC): {}", Availability.custom-expiry)
+                : @tr("Expires (UTC): {}", Availability.custom-expiry);
+            color: Paper.muted;
+            overflow: elide;
+        }
+        Field {
+            label: @tr("Status message");
+            hint: @tr("Up to 100 characters");
+            value <=> Availability.custom-text;
+            input-height: 30px;
+            enabled: Availability.custom-editable && !Availability.busy;
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            StatusEmojiChoice { emoji: ""; text: "×"; a11y-label: @tr("No emoji"); }
+            StatusEmojiChoice { emoji: "speech_balloon"; text: "💬"; a11y-label: @tr("Speech balloon emoji"); }
+            StatusEmojiChoice { emoji: "calendar"; text: "📆"; a11y-label: @tr("Calendar emoji"); }
+            StatusEmojiChoice { emoji: "hamburger"; text: "🍔"; a11y-label: @tr("Lunch emoji"); }
+        }
+        expiry-button := ActionButton {
+            height: 28px;
+            text: @tr("Expiry: {}", root.expiry-label(Availability.custom-duration)) + "…";
+            a11y-label: @tr("Change expiry. Current choice: {}", root.expiry-label(Availability.custom-duration));
+            enabled: root.can-change-expiry;
+            clicked => { root.open-expiry(); }
+        }
+        Text {
+            text: Availability.busy ? @tr("Checking custom status…")
+                : Availability.custom-feedback == "changed" ? @tr("Status changed elsewhere. Reload before editing.")
+                : Availability.custom-feedback == "saved" ? @tr("Custom status confirmed.")
+                : Availability.custom-feedback == "cleared" ? @tr("Custom status cleared.")
+                : Availability.custom-feedback == "denied" ? @tr("Mattermost denied access to custom status.")
+                : Availability.custom-feedback == "load-failed" ? @tr("Could not load custom status. Reload to try again.")
+                : Availability.custom-feedback == "unconfirmed" ? @tr("Could not confirm the change. Reload to check.")
+                : Availability.custom-feedback == "expiry" ? @tr("Choose a new expiry.")
+                : Availability.custom-feedback == "text" ? @tr("Enter up to 100 characters on one line.")
+                : Availability.custom-feedback == "emoji" ? @tr("Choose an emoji from the list.")
+                : Availability.custom-feedback == "empty" ? @tr("Enter a message or choose an emoji.")
+                : !Availability.custom-available ? @tr("Custom status is disabled on this server.")
+                : "";
+            color: Paper.muted;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 5px;
+            ActionButton {
+                text: @tr("Reload");
+                a11y-label: @tr("Reload custom status");
+                horizontal-padding: 6px;
+                enabled: !Availability.busy;
+                clicked => { Availability.reload-custom(); }
+            }
+            ActionButton {
+                text: @tr("Clear");
+                a11y-label: @tr("Clear custom status");
+                horizontal-padding: 6px;
+                enabled: Availability.custom-editable && Availability.custom-has-status && !Availability.busy;
+                clicked => { Availability.clear-custom(); }
+            }
+            ActionButton {
+                text: @tr("Save");
+                a11y-label: @tr("Save custom status");
+                emphasized: true;
+                horizontal-padding: 6px;
+                enabled: Availability.custom-editable && !Availability.busy && (Availability.custom-text != "" || Availability.custom-emoji != "");
+                clicked => { Availability.save-custom(); }
+            }
+        }
+        Timer {
+            interval: 1ms;
+            running: true;
+            triggered => { self.stop(); back.take-focus(); }
+        }
+    }
+    if root.expiry-open : VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding: 10px;
+        spacing: 5px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 5px;
+            Text {
+                text: @tr("Choose expiry");
+                color: Paper.ink;
+                font-size: 16px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            ActionButton {
+                text: @tr("Cancel");
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                clicked => { root.close-expiry(); }
+            }
+        }
+        for key[index] in root.expiry-options : ActionButton {
+            property <bool> requested: root.expiry-focus-request == key;
+            function fulfill-focus() {
+                if self.requested {
+                    self.take-focus();
+                    root.expiry-focus-request = "none";
+                }
+            }
+            init => { self.fulfill-focus(); }
+            changed requested => { self.fulfill-focus(); }
+
+            text: root.expiry-label(key);
+            checkable: true;
+            selected: Availability.custom-duration == key;
+            enabled: root.can-change-expiry;
+            vertical-navigation(direction) => {
+                let count = root.expiry-options.length;
+                root.expiry-focus-request = root.expiry-options[Math.mod(index + direction + count, count)];
+                return true;
+            }
+            clicked => {
+                Availability.custom-duration = key;
+                root.close-expiry();
+            }
+        }
+    }
+}
+
+export component AvailabilityPane inherits Rectangle {
+    background: Paper.surface;
+    border-width: 1px;
+    border-color: Paper.line;
+    border-radius: Paper.pixel-radius;
+
+    if !Availability.custom-mode : FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                Availability.close();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: 10px;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 5px;
+                Text {
+                    text: @tr("Availability");
+                    color: Paper.ink;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                back := ActionButton {
+                    text: @tr("Back");
+                    a11y-label: @tr("Back to workspace menu");
+                    horizontal-padding: 8px;
+                    clicked => { Availability.close(); }
+                }
+            }
+            Text {
+                text: Availability.current != "" ? @tr("Current: {}", Availability.label(Availability.current))
+                    : Availability.busy ? @tr("Checking availability…") : @tr("Current availability is unknown.");
+                wrap: word-wrap;
+                color: Paper.muted;
+                accessible-live-region: polite;
+            }
+            AvailabilityChoice { status: "online"; }
+            AvailabilityChoice { status: "away"; }
+            AvailabilityChoice { status: "dnd"; }
+            AvailabilityChoice { status: "offline"; }
+            Text {
+                text: Availability.timed-dnd ? @tr("Timed Do not disturb is active.")
+                    : Availability.current == "ooo" ? @tr("Out of office is managed in Mattermost.")
+                    : Availability.feedback == "changed" ? @tr("Availability changed. Choose again to apply.")
+                    : Availability.feedback == "saved" ? @tr("Availability confirmed.")
+                    : Availability.feedback == "read-denied" ? @tr("Mattermost denied access to availability.")
+                    : Availability.feedback == "write-denied" ? @tr("Mattermost denied the availability change.")
+                    : Availability.feedback == "read-failed" ? @tr("Could not read availability. Refresh to try again.")
+                    : Availability.feedback == "unconfirmed" ? @tr("Could not confirm the change. Refresh to check.")
+                    : "";
+                wrap: word-wrap;
+                color: Availability.feedback == "" || Availability.feedback == "saved" ? Paper.muted : Paper.ember;
+                accessible-live-region: polite;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Refresh");
+                    a11y-label: @tr("Refresh availability");
+                    horizontal-padding: 8px;
+                    enabled: !Availability.busy;
+                    clicked => { Availability.refresh(); }
+                }
+                ActionButton {
+                    text: @tr("Apply");
+                    a11y-label: @tr("Apply availability");
+                    horizontal-padding: 8px;
+                    emphasized: true;
+                    enabled: Availability.editable && !Availability.busy && Availability.selected != "";
+                    clicked => { Availability.apply(); }
+                }
+            }
+            custom-entry := ActionButton {
+                text: @tr("Custom status…");
+                a11y-label: @tr("Edit custom status");
+                height: 29px;
+                clicked => { Availability.open-custom(); }
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => {
+                    self.stop();
+                    if Availability.custom-return-focus {
+                        Availability.custom-return-focus = false;
+                        custom-entry.take-focus();
+                    } else { back.take-focus(); }
+                }
+            }
+        }
+    }
+    if Availability.custom-mode : CustomStatusPane {
+        width: parent.width;
+        height: parent.height;
+    }
+}

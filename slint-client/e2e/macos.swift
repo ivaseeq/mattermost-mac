@@ -1,0 +1,1341 @@
+import AppKit
+import ApplicationServices
+import CryptoKit
+import Foundation
+import Security
+
+struct E2EFailure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+extension AXUIElement {
+    func attribute<T>(_ key: String) -> T? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(self, key as CFString, &value) == .success else { return nil }
+        return value as? T
+    }
+
+    var role: String { attribute(kAXRoleAttribute) ?? "" }
+    var children: [AXUIElement] { attribute(kAXChildrenAttribute) ?? [] }
+    var isInput: Bool { ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) }
+
+    func named(_ alternatives: [String], prefix: Bool = false) -> Bool {
+        let labels: [String] = [kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute, "AXPlaceholderValue"]
+            .compactMap { attribute($0) }
+        return alternatives.contains { needle in
+            labels.contains {
+                prefix ? $0.lowercased().hasPrefix(needle.lowercased()) : $0.caseInsensitiveCompare(needle) == .orderedSame
+            }
+        }
+    }
+
+    func displays(_ text: String) -> Bool {
+        !isInput && (named([text]) || (attribute(kAXValueAttribute) as String?) == text)
+    }
+}
+
+@MainActor
+struct PostroomWindow {
+    let pid: pid_t
+    var application: AXUIElement { AXUIElementCreateApplication(pid) }
+
+    func find(_ predicate: (AXUIElement) -> Bool, in root: AXUIElement? = nil) -> AXUIElement? {
+        var pending = root.map { [$0] } ?? (application.attribute(kAXWindowsAttribute) as [AXUIElement]? ?? [])
+        for _ in 0..<2500 {
+            guard let item = pending.popLast() else { break }
+            if predicate(item) { return item }
+            pending.append(contentsOf: item.children.reversed())
+        }
+        return nil
+    }
+
+    func wait(_ description: String, seconds: Int = 20, _ predicate: (AXUIElement) -> Bool) async throws -> AXUIElement {
+        try await until(description, seconds: seconds) { find(predicate) }
+    }
+
+    func action(_ names: [String], prefix: Bool = false) async throws -> AXUIElement {
+        try await wait(names[0]) { $0.named(names, prefix: prefix) && self.isAction($0) }
+    }
+
+    func roomAction(_ name: String) async throws -> AXUIElement {
+        try await wait(name) { self.isRoomAction($0, named: name) }
+    }
+
+    func isRoomAction(_ item: AXUIElement, named name: String) -> Bool {
+        // Slint's selectable list-item bridges to AXStaticText with its full
+        // label in AXValue, even when the painted text is ellipsized.
+        item.displays(name) && isAction(item)
+    }
+
+    func input(_ names: [String]) async throws -> AXUIElement {
+        try await wait(names[0]) { $0.isInput && $0.named(names) }
+    }
+
+    func isAction(_ item: AXUIElement) -> Bool {
+        var actions: CFArray?
+        return (item.attribute(kAXEnabledAttribute) as Bool?) != false
+            && AXUIElementCopyActionNames(item, &actions) == .success
+            && (actions as? [String])?.contains(kAXPressAction) == true
+    }
+
+    func threadAction(for message: String, id: String) async throws -> AXUIElement {
+        if let item = find({ $0.named(["thread-" + id]) && self.isAction($0) }) { return item }
+        return try await actionAboveMessage(message, labels: ["Open thread", "View thread"])
+    }
+
+    func actionAboveMessage(_ message: String, labels: [String]) async throws -> AXUIElement {
+        let body = try await wait("the synthetic message") { $0.displays(message) }
+        var cursor: AXUIElement? = body
+        for _ in 0..<6 {
+            guard let row = cursor else { break }
+            let hits = descendants(of: row).filter {
+                $0.named(labels, prefix: true) && self.isAction($0)
+            }
+            if hits.count == 1, let action = hits.first { return action }
+            if hits.count > 1 { break }
+            cursor = row.attribute(kAXParentAttribute)
+        }
+        // AccessKit can flatten unlabeled layouts. In that case the opener is
+        // the nearest button directly above this specific message body.
+        if let bodyBox = frame(body) {
+            let candidates = descendants(of: application).compactMap { action -> (AXUIElement, CGFloat)? in
+                guard action.named(labels, prefix: true), isAction(action), let box = frame(action),
+                      box.maxX >= bodyBox.minX, box.minX <= bodyBox.maxX else { return nil }
+                let distance = bodyBox.minY - box.midY
+                return (-5...48).contains(distance) ? (action, abs(distance)) : nil
+            }.sorted { $0.1 < $1.1 }
+            if let first = candidates.first, candidates.count == 1 || first.1 < candidates[1].1 {
+                return first.0
+            }
+        }
+        throw E2EFailure("The message has no unambiguous accessible action: \(labels[0]).")
+    }
+
+    func openOriginalAction(for message: String) async throws -> AXUIElement {
+        let body = try await wait("the synthetic mention result") { $0.displays(message) }
+        var cursor: AXUIElement? = body
+        for _ in 0..<6 {
+            guard let row = cursor else { break }
+            let hits = descendants(of: row).filter { $0.named(["Open original"]) && self.isAction($0) }
+            if hits.count == 1, let action = hits.first { return action }
+            if hits.count > 1 { break }
+            cursor = row.attribute(kAXParentAttribute)
+        }
+        if let bodyBox = frame(body) {
+            let below = descendants(of: application).compactMap { action -> (AXUIElement, CGFloat)? in
+                guard action.named(["Open original"]), isAction(action), let box = frame(action),
+                      box.maxX >= bodyBox.minX, box.minX <= bodyBox.maxX,
+                      (0...75).contains(box.midY - bodyBox.midY) else { return nil }
+                return (action, box.midY - bodyBox.midY)
+            }.sorted { $0.1 < $1.1 }
+            if let first = below.first, below.count == 1 || first.1 < below[1].1 { return first.0 }
+        }
+        throw E2EFailure("The mention result has no unambiguous Open original action.")
+    }
+
+    private func descendants(of item: AXUIElement) -> [AXUIElement] {
+        var result: [AXUIElement] = []
+        var pending = [item]
+        while let visited = pending.popLast(), result.count < 2500 {
+            result.append(visited)
+            pending.append(contentsOf: visited.children)
+        }
+        return result
+    }
+
+    private func frame(_ item: AXUIElement) -> CGRect? {
+        guard let position = item.attribute(kAXPositionAttribute) as CFTypeRef?,
+              let dimensions = item.attribute(kAXSizeAttribute) as CFTypeRef?,
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(dimensions as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
+    func pointerClick(_ item: AXUIElement) throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let box = frame(item) else {
+            throw E2EFailure("The foreground fixture control has no clickable screen bounds.")
+        }
+        let location = CGPoint(x: box.midX, y: box.midY)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: .left) else {
+                throw E2EFailure("Could not create a pointer event.")
+            }
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    func isFocused(_ item: AXUIElement) -> Bool {
+        if (item.attribute(kAXFocusedAttribute) as Bool?) == true { return true }
+        guard let focused = application.attribute(kAXFocusedUIElementAttribute) as CFTypeRef?,
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(item, focused)
+    }
+
+    func click(_ item: AXUIElement) throws {
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
+            throw E2EFailure("The window rejected an accessibility press.")
+        }
+    }
+
+    func fill(_ item: AXUIElement, _ text: String, secret: Bool = false) async throws {
+        if !secret, (item.attribute(kAXValueAttribute) as String?) == text { return }
+        try await focus(item)
+        // AX writes avoid a duplicate physical character before the Unicode
+        // payload when the current macOS input source is not Latin. Return,
+        // Escape, and pointer Send below still exercise native input paths.
+        if AXUIElementSetAttributeValue(item, kAXValueAttribute as CFString, text as CFString) != .success {
+            try key(0, flags: .maskCommand)
+            try key(0, text: text)
+        }
+        let label: String = item.attribute(kAXTitleAttribute) ?? item.attribute(kAXDescriptionAttribute) ?? "unnamed field"
+        _ = try await until("the value in the target input: \(label)", seconds: 5) {
+            let value: String = item.attribute(kAXValueAttribute) ?? ""
+            return (secret ? !value.isEmpty && value.count == text.count : value == text) ? true : nil
+        }
+    }
+
+    func focus(_ item: AXUIElement) async throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw E2EFailure("Bring Postroom to the foreground in the disposable macOS test session.")
+        }
+        guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw E2EFailure("The target field cannot receive accessibility focus.")
+        }
+        _ = try await until("focus in the target input", seconds: 3) {
+            isFocused(item) ? true : nil
+        }
+    }
+
+    // Events go to the fixture PID and never use the shared pasteboard.
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw E2EFailure("Postroom lost focus while entering input.")
+        }
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else {
+                throw E2EFailure("Could not create a keyboard event.")
+            }
+            event.flags = flags
+            if let text {
+                let units = Array(text.utf16)
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            }
+            event.postToPid(pid)
+        }
+    }
+
+    func timelineMarkers(_ tag: String, topInset: Double = 115, bottomInset: Double = 125) -> [(String, Double)] {
+        guard let window = find({ $0.role == "AXWindow" }), let outer = frame(window) else { return [] }
+        return descendants(of: window).compactMap { item -> (String, Double)? in
+            let value: String = item.attribute(kAXValueAttribute) ?? item.attribute(kAXTitleAttribute) ?? ""
+            guard value.range(of: "^PERF " + tag + " [0-9]{3}$", options: .regularExpression) != nil,
+                  let box = frame(item), box.minY >= outer.minY + topInset, box.maxY <= outer.maxY - bottomInset else { return nil }
+            return (value, Double(box.minY - outer.minY))
+        }.sorted { $0.1 < $1.1 }
+    }
+
+    func dragTimeline(_ from: Double, _ to: Double) async throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let list = find({ item in item.role == "AXList" && (frame(item)?.width ?? 0) > 400 }),
+              let outer = frame(list) else {
+            throw E2EFailure("Could not address the foreground fixture timeline.")
+        }
+        let top = outer.minY + 4
+        let height = outer.height - 8
+        func post(_ kind: CGEventType, _ fraction: Double) throws {
+            let point = CGPoint(x: outer.maxX - 7, y: top + fraction * height)
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: kind,
+                                      mouseCursorPosition: point, mouseButton: .left) else {
+                throw E2EFailure("The fixture scrollbar did not accept pointer input.")
+            }
+            event.post(tap: .cghidEventTap)
+        }
+        try post(.mouseMoved, from)
+        try await Task.sleep(for: .milliseconds(170))
+        try post(.leftMouseDown, from)
+        for step in 1...18 {
+            try post(.leftMouseDragged, from + (to - from) * Double(step) / 18)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try post(.leftMouseUp, to)
+        try await Task.sleep(for: .milliseconds(250))
+    }
+
+    func windowSize() throws -> CGSize {
+        guard let window = find({ $0.role == "AXWindow" }), let box = frame(window) else {
+            throw E2EFailure("The fixture window has no accessible size.")
+        }
+        return box.size
+    }
+
+    func resize(width: Double, height: Double) async throws {
+        guard let window = find({ $0.role == "AXWindow" }) else { throw E2EFailure("No fixture window to resize.") }
+        var size = CGSize(width: width, height: height)
+        guard let value = AXValueCreate(.cgSize, &size),
+              AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success else {
+            throw E2EFailure("The fixture window rejected an accessibility resize.")
+        }
+        _ = try await until("window width \(width)") {
+            abs((try windowSize()).width - width) < 3 ? true : nil
+        }
+        // The window frame changes before the renderer commits its new AX tree.
+        try await Task.sleep(for: .milliseconds(350))
+    }
+
+    func widthOfHeading(_ heading: String) async throws -> Double {
+        guard let window = find({ $0.role == "AXWindow" }), let windowFrame = frame(window) else {
+            throw E2EFailure("No fixture window frame for its heading.")
+        }
+        let title = try await wait("exact channel heading") {
+            guard $0.role == "AXStaticText", $0.displays(heading), let box = frame($0) else { return false }
+            return box.minY - windowFrame.minY < 100
+        }
+        return Double(frame(title)?.width ?? 0)
+    }
+
+    func screenshot(_ url: URL) throws {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        guard let window = (rows as? [[String: Any]])?.first(where: {
+            $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 0
+        }), let id = window[kCGWindowNumber as String] as? Int else {
+            throw E2EFailure("The fixture window has no on-screen window ID.")
+        }
+        let action = Process()
+        action.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        action.arguments = ["-x", "-l", String(id), url.path]
+        try action.run()
+        action.waitUntilExit()
+        guard action.terminationStatus == 0 else {
+            throw E2EFailure("The selected window screenshot failed. Check Screen Recording access.")
+        }
+    }
+
+    func sampleFootprint(script: String, report: String) throws {
+        let sampler = Process()
+        let output = Pipe()
+        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        sampler.arguments = [script, String(pid)]
+        sampler.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MM_TEST_") }
+        sampler.standardOutput = output
+        try sampler.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        sampler.waitUntilExit()
+        guard sampler.terminationStatus == 0 else {
+            throw E2EFailure("Process-tree footprint sampling failed.")
+        }
+        try data.write(to: URL(fileURLWithPath: report), options: .atomic)
+    }
+
+    func rssKiB() throws -> Int {
+        let output = Pipe()
+        let action = Process()
+        action.executableURL = URL(fileURLWithPath: "/bin/ps")
+        action.arguments = ["-p", String(pid), "-o", "rss="]
+        action.standardOutput = output
+        try action.run()
+        action.waitUntilExit()
+        let raw = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        guard action.terminationStatus == 0, let result = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw E2EFailure("The fixture process did not expose RSS.")
+        }
+        return result
+    }
+}
+
+@MainActor
+func until<Value>(_ description: String, seconds: Int = 20, pollMs: Int = 100, _ check: () async throws -> Value?) async throws -> Value {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    repeat {
+        if let match = try await check() { return match }
+        try await Task.sleep(for: .milliseconds(pollMs))
+    } while ContinuousClock.now < deadline
+    throw E2EFailure("Timed out waiting for \(description).")
+}
+
+struct FixtureTOTP {
+    let key: SymmetricKey
+    let enrollmentStep: Int
+
+    init(environment: [String: String]) throws {
+        guard let encodedKey = environment["MM_TEST_TOTP_KEY"],
+              let keyBytes = Data(base64Encoded: encodedKey), keyBytes.count == 20,
+              let step = environment["MM_TEST_TOTP_ENROLLMENT_STEP"].flatMap(Int.init),
+              (1...Int(Date().timeIntervalSince1970 / 30) + 1).contains(step) else {
+            throw E2EFailure("Expected a synthetic TOTP account from integration/fixture.py up --totp.")
+        }
+        self.key = SymmetricKey(data: keyBytes)
+        self.enrollmentStep = step
+    }
+
+    func code(at step: Int) -> String {
+        var counter = UInt64(step).bigEndian
+        let digest = withUnsafeBytes(of: &counter) {
+            Array(HMAC<Insecure.SHA1>.authenticationCode(for: Data($0), using: key))
+        }
+        let offset = Int(digest[digest.count - 1] & 15)
+        let number = digest[offset..<offset + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } & 0x7fff_ffff
+        return String(format: "%06d", Int(number % 1_000_000))
+    }
+
+    @MainActor
+    func freshStep() async throws -> Int {
+        // Mattermost marks the enrollment step as used. Leave time for AX
+        // input and submission before the fresh code's 30-second period ends.
+        try await until("a fresh synthetic TOTP period", seconds: 55, pollMs: 250) {
+            let now = Int(Date().timeIntervalSince1970)
+            let step = now / 30
+            return step > enrollmentStep && now % 30 <= 10 ? step : nil
+        }
+    }
+
+    func rejectedCode() throws -> String {
+        let step = Int(Date().timeIntervalSince1970 / 30)
+        // Exclude the pinned server's neighboring periods and leave margin
+        // for a period boundary while entering the code.
+        let nearbyCodes = Set(((step - 4)...(step + 4)).map { code(at: $0) })
+        guard let wrong = (0...nearbyCodes.count).map({ String(format: "%06d", $0) })
+            .first(where: { !nearbyCodes.contains($0) }) else {
+            throw E2EFailure("Could not choose a distinct synthetic rejection code.")
+        }
+        return wrong
+    }
+}
+
+final class RejectRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct Scenario: Decodable {
+    let serverVersion: String
+    let channel: String
+    let channelID: String
+    let search: String
+    let alternate: String
+    let alternateID: String
+    let sent: String
+    let reply: String
+    let draft: String
+}
+
+struct Peer {
+    let base: URL
+    let token: String
+    private let session = URLSession(configuration: .ephemeral, delegate: RejectRedirect(), delegateQueue: nil)
+
+    struct Post: Decodable { let id: String; let message: String }
+    struct Page: Decodable { let posts: [String: Post] }
+    struct Unread: Decodable { let msg_count: Int }
+    struct ThreadUnread: Decodable { let unread_replies: Int }
+
+    func posts(in channel: String, perPage: Int = 40) async throws -> [Post] {
+        let data = try await request("channels/\(channel)/posts?per_page=\(perPage)")
+        return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
+    }
+
+    func reply(to root: String, in channel: String, text: String) async throws {
+        _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
+    }
+
+    func send(in channel: String, text: String) async throws {
+        _ = try await request("posts", ["channel_id": channel, "message": text])
+    }
+
+    func delete(_ id: String) async throws {
+        guard id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
+            throw E2EFailure("Expected a synthetic post ID.")
+        }
+        _ = try await request("posts/\(id)", method: "DELETE")
+    }
+
+    func unread(in channel: String) async throws -> Int {
+        let data = try await request("users/me/channels/\(channel)/unread")
+        return try JSONDecoder().decode(Unread.self, from: data).msg_count
+    }
+
+    func unreadReplies(team: String, root: String) async throws -> Int {
+        guard [team, root].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
+            throw E2EFailure("Expected fixture team and thread IDs.")
+        }
+        let data = try await request("users/me/teams/\(team)/threads/\(root)")
+        return try JSONDecoder().decode(ThreadUnread.self, from: data).unread_replies
+    }
+
+    private func request(_ path: String, _ body: [String: String]? = nil, method: String = "GET") async throws -> Data {
+        guard let url = URL(string: "/api/v4/" + path, relativeTo: base)?.absoluteURL else {
+            throw E2EFailure("Invalid fixture API path.")
+        }
+        var input = URLRequest(url: url, timeoutInterval: 10)
+        input.httpMethod = method
+        input.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            input.httpMethod = "POST"
+            input.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            input.httpBody = try JSONEncoder().encode(body)
+        }
+        let (data, response) = try await session.data(for: input)
+        guard let reply = response as? HTTPURLResponse, (200..<300).contains(reply.statusCode) else {
+            throw E2EFailure("The synthetic peer request failed.")
+        }
+        return data
+    }
+}
+
+@main
+struct MacOSE2E {
+    @MainActor
+    static func main() async {
+        do { try await run() }
+        catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+    }
+
+    @MainActor
+    static func run() async throws {
+        let args = CommandLine.arguments
+        guard args.count == 4 else {
+            throw E2EFailure("Usage: postroom-e2e /path/to/Postroom.app scenario.json screenshot.png")
+        }
+        guard AXIsProcessTrusted() else {
+            throw E2EFailure("Grant Accessibility to the terminal or driver in the disposable macOS test session.")
+        }
+        let environment = ProcessInfo.processInfo.environment
+        func required(_ name: String) throws -> String {
+            guard let value = environment[name], !value.isEmpty else { throw E2EFailure("Missing \(name).") }
+            return value
+        }
+        guard let base = URL(string: try required("MM_TEST_URL")),
+              ["http", "https"].contains(base.scheme ?? ""),
+              ["localhost", "127.0.0.1", "[::1]"].contains(base.host ?? ""),
+              base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
+              base.path.isEmpty || base.path == "/" else {
+            throw E2EFailure("Use a disposable loopback Mattermost fixture.")
+        }
+        let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
+            throw E2EFailure("Expected an unmodified fixture scenario.")
+        }
+        let older = environment["MM_TEST_OLDER_ONLY"] == "1"
+        let perf = environment["MM_TEST_LONG_ONLY"] == "1"
+        let realTotp = environment["MM_TEST_TOTP_ONLY"] == "1"
+        let relayMfa = environment["MM_TEST_MFA_ONLY"] == "1"
+        guard !(realTotp && relayMfa) else {
+            throw E2EFailure("Use a direct enrolled fixture or the MFA relay as separate scenarios.")
+        }
+        let totp = realTotp ? try FixtureTOTP(environment: environment) : nil
+        let mfa = relayMfa || realTotp
+        let tokenOnly = environment["MM_TEST_TOKEN_ONLY"] == "1"
+        guard !(mfa && tokenOnly) else {
+            throw E2EFailure("Use the password and access-token scenarios in separate runs.")
+        }
+        let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
+        let peerBase: URL
+        if reconnect {
+            guard let bypass = URL(string: try required("MM_TEST_PEER_URL")),
+                  bypass.scheme == "http", bypass.host == "127.0.0.1",
+                  bypass.user == nil, bypass.password == nil, bypass.query == nil, bypass.fragment == nil,
+                  bypass.path.isEmpty || bypass.path == "/", base != bypass else {
+                throw E2EFailure("Expected separate loopback server and gated client addresses.")
+            }
+            peerBase = bypass
+        } else {
+            peerBase = base
+        }
+        let peer = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_B"))
+        _ = try await peer.posts(in: scenario.channelID)
+
+        let app = URL(fileURLWithPath: args[1])
+        let appBundle = Bundle(url: app)
+        let notificationPermission = environment["MM_TEST_NOTIFICATION_PERMISSION"]
+        let installPhase = environment["MM_TEST_INSTALL_PHASE"]
+        let installService = environment["MM_TEST_INSTALL_SERVICE"] ?? ""
+        let installHome = environment["MM_TEST_INSTALL_HOME"] ?? ""
+        let productionID = "io.github.ivaseeq.postroom"
+        let bundleID = appBundle?.bundleIdentifier ?? ""
+        let disposableID = bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]notification-test-[a-z0-9]+$", options: .regularExpression) != nil
+        let isDisposablePermissionTest = disposableID && ["allow", "deny"].contains(notificationPermission ?? "")
+        let isDisposableLinkTest = disposableID && notificationPermission == nil && (environment["MM_TEST_LINK_ONLY"] == "1" || reconnect || environment["MM_TEST_LAYOUT_ONLY"] == "1" || mfa || tokenOnly || perf || older || environment["MM_TEST_CORE_ONLY"] == "1")
+        let isInstallTest = ["seed", "upgrade", "rollback"].contains(installPhase ?? "")
+            && bundleID.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]install-smoke-[a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-install[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && URL(fileURLWithPath: installHome).standardizedFileURL.path.hasPrefix("/tmp/postroom-install.")
+            && FileManager.default.fileExists(atPath: installHome)
+        let isOlderProfile = older && disposableID
+            && installService.range(of: "^io[.]github[.]ivaseeq[.]postroom[.]test[.]postroom-older[.][a-zA-Z0-9]+$", options: .regularExpression) != nil
+            && URL(fileURLWithPath: installHome).standardizedFileURL.path.hasPrefix("/tmp/postroom-older.")
+            && FileManager.default.fileExists(atPath: installHome)
+        let isolatedProfile = isInstallTest || isOlderProfile
+        if older && !isOlderProfile { throw E2EFailure("Use the compiled, isolated pagination test credential profile.") }
+        guard (notificationPermission == nil && bundleID == productionID) || isDisposablePermissionTest || isDisposableLinkTest || isInstallTest,
+              NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
+              NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ivaseeq.postroom").isEmpty else {
+            throw E2EFailure("Use a packaged Postroom.app in a fresh synthetic macOS profile with no other Postroom open.")
+        }
+        if isolatedProfile {
+            guard let executable = appBundle?.executableURL,
+                  let binary = try? Data(contentsOf: executable, options: .mappedIfSafe),
+                  binary.range(of: Data(installService.utf8)) != nil,
+                  binary.range(of: Data("io.github.ivaseeq.postroom.session.v1".utf8)) == nil else {
+                throw E2EFailure("Test package is not compiled for the isolated synthetic credential namespace.")
+            }
+        }
+        try requireNoSavedPostroomSession(service: isolatedProfile ? installService : nil)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.addsToRecentItems = false
+        configuration.createsNewApplicationInstance = true
+        if isolatedProfile {
+            // The temporary HOME covers Postroom's draft/outbox profile. A
+            // test-only service is compiled into the two scratch packages,
+            // not selected by data from the user or environment at runtime.
+            configuration.environment = ["HOME": installHome]
+        }
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        defer {
+            if environment["MM_TEST_KEEP_WINDOW"] != "1" {
+                let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
+                running.terminate()
+                if ownedForeground { previousApp?.activate() }
+            }
+        }
+        let ui = PostroomWindow(pid: running.processIdentifier)
+
+        let serverNames = ["Server address", "Server URL", "server", "server-address", "Mattermost server"]
+        let usernameNames = ["Username", "Email or username", "Username or email", "Login", "login-name", "username"]
+        let passwordNames = ["Password", "password", "password-input"]
+        let searchNames = ["Channel search", "Find a channel", "Search channels", "Filter channels", "Search conversations", "channel-search"]
+        let composerNames = ["Message", "Write a message", "Message draft", "channel-composer", "composer"]
+        let replyNames = ["Reply message", "Write a reply", "Reply", "Reply draft", "thread-composer", "reply-composer"]
+        if mfa {
+            _ = try await ui.wait("honest sign-in browser explanation") {
+                $0.displays("Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.")
+            }
+            try await ui.fill(ui.input(serverNames), "https://example.invalid@127.0.0.1")
+            try ui.click(await ui.action(["Open workspace in browser"]))
+            _ = try await ui.wait("invalid pasted browser URL stays in Postroom") {
+                $0.displays("Enter a Mattermost server address without credentials, query or fragment.")
+            }
+        }
+        try await ui.fill(ui.input(serverNames), base.absoluteString)
+        if tokenOnly {
+            try ui.click(await ui.action(["Access token"]))
+            _ = try await ui.wait("token use limited by organization policy") {
+                $0.displays("Use a personal access token only if your organization allows it.")
+            }
+            try await ui.fill(ui.input(["Personal access token"]), try required("MM_TEST_TOKEN_A"), secret: true)
+        } else {
+            try await ui.fill(ui.input(usernameNames), try required("MM_TEST_USER_A"))
+            try await ui.fill(ui.input(passwordNames), try required("MM_TEST_PASSWORD_A"), secret: true)
+        }
+        let loginStarted = ContinuousClock.now
+        try ui.click(await ui.action(["Sign in", "Log in"]))
+        if mfa {
+            let labels = ["Verification code"]
+            let code = try await ui.input(labels)
+            _ = try await until("keyboard focus enters the challenged verification field") {
+                ui.isFocused(code) ? true : nil
+            }
+            try await ui.fill(code, try totp?.rejectedCode() ?? "111111", secret: true)
+            try ui.click(await ui.action(["Verify and sign in"]))
+            _ = try await ui.wait("rejected MFA code error") {
+                $0.displays("Mattermost could not verify that code. Try a current code.")
+            }
+            if relayMfa {
+                try ui.click(await ui.action(["Start over"]))
+                let password = try await ui.input(passwordNames)
+                let server = try await ui.input(serverNames)
+                let username = try await ui.input(usernameNames)
+                let expectedUsername = try required("MM_TEST_USER_A")
+                _ = try await until("password focus and disabled sign-in after starting over") {
+                    ui.find({ $0.isInput && $0.named(labels) }) == nil
+                        && ui.find({ $0.named(["Sign in"]) && ui.isAction($0) }) == nil
+                        && ((password.attribute(kAXValueAttribute) as String?) ?? "").isEmpty
+                        && (server.attribute(kAXValueAttribute) as String?) == base.absoluteString
+                        && (username.attribute(kAXValueAttribute) as String?) == expectedUsername
+                        && ui.isFocused(password) ? true : nil
+                }
+                try await ui.fill(password, try required("MM_TEST_PASSWORD_A"), secret: true)
+                try ui.click(await ui.action(["Sign in"]))
+            }
+            let retryCode = try await ui.input(labels)
+            let verification: String
+            if let totp {
+                verification = totp.code(at: try await totp.freshStep())
+            } else {
+                verification = "012345"
+            }
+            try await ui.fill(retryCode, verification, secret: true)
+            try ui.click(await ui.action(["Verify and sign in"]))
+        }
+        let search = try await ui.input(searchNames)
+        let loginToSearchMs = milliseconds(since: loginStarted)
+        if isInstallTest {
+            let version = appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            let expected = try required("MM_TEST_INSTALL_VERSION")
+            guard version == expected else { throw E2EFailure("The installed fixture bundle has the wrong version.") }
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            let composer = try await ui.input(composerNames)
+            if installPhase == "seed" {
+                guard (composer.attribute(kAXValueAttribute) as String?) ?? "" == "" else {
+                    throw E2EFailure("Fresh profile unexpectedly had a draft.")
+                }
+                try await ui.fill(composer, scenario.draft)
+            } else {
+                _ = try await until("exact saved draft after \(installPhase ?? "")", seconds: 12) {
+                    (composer.attribute(kAXValueAttribute) as String?) == scenario.draft ? true : nil
+                }
+            }
+            let profile = URL(fileURLWithPath: installHome)
+            _ = try await until("draft write under the disposable HOME", seconds: 10) {
+                profileContainsDraft(profile, draft: scenario.draft) ? true : nil
+            }
+            let before = try await peer.posts(in: scenario.channelID)
+            guard before.allSatisfy({ $0.message != scenario.draft }) else {
+                throw E2EFailure("A synthetic upgrade unexpectedly posted the draft.")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            if installPhase == "rollback" {
+                try await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+            }
+            print("Launched \(version); phase \(installPhase ?? "unknown"): exact local draft verified and never sent.")
+            return
+        }
+
+
+        if older {
+            let previousPointer = CGEvent(source: nil)?.location
+            defer { if let previousPointer { CGWarpMouseCursorPosition(previousPointer) } }
+            do {
+                func select(_ name: String, _ notes: String) async throws {
+                    try await ui.fill(search, name)
+                    try ui.click(await ui.roomAction(name))
+                    _ = try await until("visible timeline " + notes) {
+                        ui.timelineMarkers(notes).isEmpty ? nil : true
+                    }
+                }
+                try await select(scenario.channel, "COAST")
+                FileHandle.standardOutput.write(Data("History: initial room visible.\n".utf8))
+                try ui.click(await ui.action(["Load older posts"]))
+                _ = try await ui.action(["Retry older posts"])
+                FileHandle.standardOutput.write(Data("History: injected rejection reached Retry.\n".utf8))
+                try ui.click(await ui.action(["Retry older posts"]))
+                if let witness = environment["MM_TEST_HISTORY_WITNESS"] {
+                    _ = try await until("relay received and delayed the older request", seconds: 4) {
+                        FileManager.default.fileExists(atPath: witness) ? true : nil
+                    }
+                }
+                try await select(scenario.alternate, "DESIGN")
+                try await Task.sleep(for: .milliseconds(1_700))
+                guard ui.timelineMarkers("COAST").isEmpty else {
+                    throw E2EFailure("A stale history request crossed a channel switch.")
+                }
+                _ = try await ui.action(["Load older posts"])
+                FileHandle.standardOutput.write(Data("History: other channel did not receive stale rows.\n".utf8))
+                try await select(scenario.channel, "COAST")
+                try await Task.sleep(for: .milliseconds(350))
+                try await ui.dragTimeline(0.87, 0.53)
+                guard let anchor = ui.timelineMarkers("COAST").first else {
+                    throw E2EFailure("No visible pre-insertion anchor.")
+                }
+                try ui.click(await ui.action(["Load older posts"]))
+                async let peerAppend: Void = peer.send(in: scenario.channelID, text: "PERF COAST 133")
+                _ = try await ui.wait("history page merged without leaving the room") {
+                    $0.named(["Load older posts"]) && ui.isAction($0)
+                }
+                try await peerAppend
+                try await Task.sleep(for: .milliseconds(1_250))
+                guard let same = ui.timelineMarkers("COAST").first(where: { $0.0 == anchor.0 }) else {
+                    throw E2EFailure("The exact visible post was lost while prepending.")
+                }
+                let drift = abs(same.1 - anchor.1)
+                guard drift <= 12 else { throw E2EFailure("History prepend drift was \(drift) pt.") }
+                FileHandle.standardOutput.write(Data("Exact historical prepend anchor \(anchor.0) drift \(Int(drift)) pt.\n".utf8))
+                // After two pages the 132 seeded messages plus their
+                // fixture setup posts must expose the actual beginning.
+                try ui.click(await ui.action(["Load older posts"]))
+                _ = try await ui.wait("beginning after the final short page") { $0.displays("Beginning of channel") }
+                for _ in 0..<4 {
+                    try await ui.dragTimeline(0.98, 0.02)
+                    if ui.find({ $0.displays("PERF COAST 004") }) != nil { break }
+                }
+                _ = try await ui.wait("old post in the native history beyond the initial sixty") { $0.displays("PERF COAST 004") }
+                let all = try await peer.posts(in: scenario.channelID, perPage: 140)
+                guard all.filter({ $0.message.hasPrefix("PERF COAST ") }).count == 133,
+                      all.filter({ $0.message == "PERF COAST 133" }).count == 1 else {
+                    throw E2EFailure("The concurrent peer append was missing or duplicated.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                try await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+                print("Older pages recovered from error, ignored stale response, retained anchor and exposed the beginning.")
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames, credentialService: installService)
+                throw error
+            }
+            return
+        }
+
+        if perf {
+            let previousPointer = CGEvent(source: nil)?.location
+            defer { if let previousPointer { CGWarpMouseCursorPosition(previousPointer) } }
+            do {
+                func switchTo(_ room: String, tag: String) async throws -> Int64 {
+                    try await ui.fill(search, room)
+                    let row = try await ui.roomAction(room)
+                    let sample = ContinuousClock.now
+                    try ui.click(row)
+                    _ = try await until("visible timeline of " + tag, pollMs: 15) {
+                        ui.timelineMarkers(tag).isEmpty ? nil : true
+                    }
+                    return milliseconds(since: sample)
+                }
+                let first = try await switchTo(scenario.channel, tag: "COAST")
+                var switches = [first]
+                for _ in 0..<4 {
+                    switches.append(try await switchTo(scenario.alternate, tag: "DESIGN"))
+                    switches.append(try await switchTo(scenario.channel, tag: "COAST"))
+                }
+                FileHandle.standardOutput.write(Data("Switch to visible timeline ms \(switches)\n".utf8))
+                try await Task.sleep(for: .milliseconds(350))
+                let bottom = ui.timelineMarkers("COAST").first?.0
+                var before = [(String, Double)]()
+                for _ in 0..<3 {
+                    try await ui.dragTimeline(0.87, 0.56)
+                    let markers = ui.timelineMarkers("COAST")
+                    if let first = markers.first, first.0 != bottom {
+                        before = markers
+                        break
+                    }
+                }
+                guard !before.isEmpty else { throw E2EFailure("The scrollbar did not reveal older posts.") }
+                try await Task.sleep(for: .milliseconds(200))
+                _ = try await switchTo(scenario.alternate, tag: "DESIGN")
+                _ = try await switchTo(scenario.channel, tag: "COAST")
+                try await Task.sleep(for: .milliseconds(430))
+                let back = ui.timelineMarkers("COAST")
+                FileHandle.standardOutput.write(Data("Reading markers before and after switch: \(before.map(\.0)) → \(back.map(\.0))\n".utf8))
+                guard let same = before.first,
+                      let restored = back.first(where: { $0.0 == same.0 }) else {
+                    throw E2EFailure("No previously visible post survived the switch back.")
+                }
+                let drift = abs(restored.1 - same.1)
+                FileHandle.standardOutput.write(Data("Switch-back anchor drift \(Int(drift)) pt\n".utf8))
+                let live = "PERF COAST 121"
+                try await peer.send(in: scenario.channelID, text: live)
+                try await Task.sleep(for: .milliseconds(1600))
+                let after = ui.timelineMarkers("COAST")
+                guard let surviving = after.first(where: { $0.0 == same.0 }) else {
+                    throw E2EFailure("New post unexpectedly displaced the reading marker.")
+                }
+                let liveDrift = abs(surviving.1 - restored.1)
+                FileHandle.standardOutput.write(Data("Rolling-page live anchor drift \(Int(liveDrift)) pt\n".utf8))
+                guard drift <= 12, liveDrift <= 12 else {
+                    throw E2EFailure("Reading anchor moved more than 12 points.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                for _ in 0..<4 {
+                    if ui.find({ $0.displays(live) }) != nil { break }
+                    try await ui.dragTimeline(0.05, 0.98)
+                }
+                _ = try await until("live post received in the UI at the tail", seconds: 8) {
+                    ui.find({ $0.displays(live) }) != nil ? true : nil
+                }
+                if environment["MM_TEST_OBSERVE_HISTORY_LIMIT"] == "1" {
+                    let stored = try await peer.posts(in: scenario.channelID, perPage: 130)
+                    let peerCount = stored.filter { $0.message.hasPrefix("PERF COAST ") }.count
+                    guard peerCount == 121, stored.contains(where: { $0.message.hasPrefix("PERF COAST 001") }) else {
+                        throw E2EFailure("The server fixture is missing its deterministic history.")
+                    }
+                    let latestPage = try await peer.posts(in: scenario.channelID, perPage: 60)
+                    guard latestPage.count == 60,
+                          latestPage.allSatisfy({ !$0.message.hasPrefix("PERF COAST 001") }) else {
+                        throw E2EFailure("The pinned API did not enforce the observed latest-page boundary.")
+                    }
+                    FileHandle.standardOutput.write(Data("Confirmed latest-page API: 60 of 121 seeded messages; scroll pagination is separate.\n".utf8))
+                }
+
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
+            return
+        }
+
+        if mfa {
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await ui.wait("valid code completed the workspace connection") {
+                $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            if realTotp {
+                print("Mattermost-validated TOTP passed. The app retried after rejection, opened the fixture channel and signed out.")
+            } else {
+                print("Simulated MFA passed. The app handled rejection and cancellation, opened the fixture channel and signed out.")
+            }
+            return
+        }
+        if tokenOnly {
+            try await ui.fill(search, scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await ui.wait("personal access token completed the workspace connection") {
+                $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Synthetic personal access token sign-in reached the workspace; signed out.")
+            return
+        }
+        let footprintOnly = environment["MM_TEST_FOOTPRINT_ONLY"] == "1"
+        let mentionsOnly = environment["MM_TEST_MENTIONS_ONLY"] == "1"
+        let unreadOnly = environment["MM_TEST_UNREAD_ONLY"] == "1"
+        let threadsOnly = environment["MM_TEST_THREADS_ONLY"] == "1"
+        let linkOnly = environment["MM_TEST_LINK_ONLY"] == "1"
+        if isDisposablePermissionTest {
+            try ui.click(await ui.action(["Workspace menu"]))
+            try ui.click(await ui.action(["Notifications…"]))
+            _ = try await ui.wait("no previews and off by default") { $0.displays("Off for this sign-in") && $0.displays("Message previews off") }
+            try ui.click(await ui.action(["Enable alerts"]))
+            let expected = notificationPermission == "allow"
+                ? "On for this sign-in" : "Check System Settings → Notifications"
+            FileHandle.standardOutput.write(Data("Awaiting the disposable application's macOS permission decision.\n".utf8))
+            _ = try await ui.wait("macOS notification permission reflected in Postroom", seconds: 60) { $0.displays(expected) }
+            if notificationPermission == "allow" {
+                try ui.click(await ui.action(["Disable alerts"]))
+                _ = try await ui.wait("local alert withdrawal") { $0.displays("Off for this sign-in") }
+            }
+            try ui.click(await ui.action(["Done"]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Disposable macOS permission decision was reflected; signed out.")
+            return
+        }
+
+        if reconnect {
+            let outage = URL(fileURLWithPath: try required("MM_TEST_OUTAGE_PATH"))
+            let observed = outage.deletingPathExtension().appendingPathExtension("observed")
+            defer { try? FileManager.default.removeItem(at: outage) }
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic reconnect root is missing.") }
+            let anchored = "Before disconnect: " + scenario.reply
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: anchored)
+            guard let target = try await peer.posts(in: scenario.alternateID).first(where: { $0.message == anchored }) else {
+                throw E2EFailure("The synthetic anchor reply is missing.")
+            }
+            let draft = "Unsent during outage: " + scenario.draft
+            do {
+                try ui.click(await ui.action(["Search messages"]))
+                try ui.click(await ui.action(["Open a message link"]))
+                try await ui.fill(ui.input(["Open message link"]), base.appendingPathComponent("_redirect/pl/\(target.id)").absoluteString)
+                try ui.key(36)
+                _ = try await ui.wait("exact linked reply before going offline") { $0.displays(anchored) }
+                try await ui.fill(ui.input(replyNames), draft)
+                try Data().write(to: outage)
+                _ = try await until("relay closed existing client sockets") {
+                    FileManager.default.fileExists(atPath: observed.path) ? true : nil
+                }
+                _ = try await ui.wait("Postroom notices lost live connection", seconds: 10) { $0.displays("Reconnecting…") }
+                try await peer.delete(target.id)
+                try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+                let offlinePosts = try await peer.posts(in: scenario.alternateID)
+                guard offlinePosts.filter({ $0.message == scenario.reply }).count == 1 else {
+                    throw E2EFailure("Peer reply was not committed exactly once while client was offline.")
+                }
+                try FileManager.default.removeItem(at: outage)
+                _ = try await ui.wait("peer reply appears once native reconnect catches up", seconds: 22) {
+                    $0.displays(scenario.reply)
+                }
+                _ = try await ui.wait("surviving thread keeps the unsent draft") {
+                    $0.isInput && $0.named(replyNames) && ($0.attribute(kAXValueAttribute) as String?) == draft
+                }
+                guard ui.find({ $0.displays(anchored) }) == nil else {
+                    throw E2EFailure("A deleted reply remained visible.")
+                }
+                let posts = try await peer.posts(in: scenario.alternateID)
+                guard posts.filter({ $0.message == scenario.reply }).count == 1,
+                      posts.allSatisfy({ $0.message != draft }) else {
+                    throw E2EFailure("Reconnect duplicated a reply or submitted the unsent draft.")
+                }
+                try ui.screenshot(URL(fileURLWithPath: args[3]))
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+                print("Loopback outage: surviving thread caught up after linked reply deletion, draft stayed unsent; signed out.")
+            } catch {
+                try? FileManager.default.removeItem(at: outage)
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
+            return
+        }
+
+        let layoutOnly = environment["MM_TEST_LAYOUT_ONLY"] == "1"
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly
+            && environment["MM_TEST_CORE_ONLY"] != "1" { _ = try await ui.roomAction(scenario.alternate) }
+        try await ui.fill(search, scenario.search)
+        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
+            _ = try await until("the unrelated channel to leave the filtered results") {
+                ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
+            }
+        }
+        try ui.click(await ui.roomAction(scenario.channel))
+        _ = try await ui.wait("seeded channel history") {
+            $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+        }
+        if layoutOnly {
+            do {
+                let capture = URL(fileURLWithPath: args[3]).deletingPathExtension()
+                let compare = environment["MM_TEST_ASSERT_COMPACT"] == "1"
+                for width in [1180.0, 920.0, 670.0] {
+                    try await ui.resize(width: width, height: 780)
+                    let textWidth = try await ui.widthOfHeading(scenario.channel)
+                    print("window \(Int(width)) pt: channel heading \(Int(textWidth)) pt")
+                    try ui.screenshot(capture.appendingPathExtension("\(Int(width)).png"))
+                    if compare && width == 1180 {
+                        for label in ["Search messages", "Recent mentions", "Followed threads", "Saved messages", "Refresh"] {
+                            _ = try await ui.action([label])
+                        }
+                    }
+                    if compare && width < 1000 {
+                        guard textWidth >= (width == 670 ? 270 : 340) else {
+                            throw E2EFailure("Compact actions squeezed the channel heading below the layout budget.")
+                        }
+                        let inbox = try await ui.action(["Inbox"])
+                        try await ui.focus(inbox)
+                        try ui.key(36)
+                        let mentions = try await ui.action(["Recent mentions"])
+                        _ = try await until("Inbox keyboard focus enters the first action") { ui.isFocused(mentions) ? true : nil }
+                        try ui.key(53)
+                        _ = try await until("Escape restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Close message panel"]))
+                        _ = try await until("Closing Mentions restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Saved messages"]))
+                        try ui.click(await ui.action(["Close message panel"]))
+                        _ = try await until("Closing Saved restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        try ui.key(36)
+                        try ui.click(await ui.action(["Followed threads"]))
+                        try ui.click(await ui.action(["Close followed threads"]))
+                        _ = try await until("Closing Threads restores Inbox focus") { ui.isFocused(inbox) ? true : nil }
+                        _ = try await ui.action(["Search messages"])
+                        try ui.click(await ui.action(["Workspace menu"]))
+                        try ui.click(await ui.action(["Refresh conversations"]))
+                        _ = try await until("Manual refresh closes Workspace menu") {
+                            ui.find({ $0.named(["Refresh conversations"]) && ui.isAction($0) }) == nil ? true : nil
+                        }
+                    }
+                }
+                try await signOut(ui: ui, running: running, serverNames: serverNames)
+            } catch {
+                try? await signOut(ui: ui, running: running, serverNames: serverNames)
+                throw error
+            }
+            return
+        }
+        if footprintOnly {
+            let report = try required("MM_TEST_FOOTPRINT_CSV")
+            let script = try required("MM_TEST_FOOTPRINT_SCRIPT")
+            let geometry = try ui.windowSize()
+            try await Task.sleep(for: .seconds(10))
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier else {
+                throw E2EFailure("Postroom is not foreground after the benchmark settle.")
+            }
+            try ui.sampleFootprint(script: script, report: report)
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("window: \(geometry.width) × \(geometry.height) pt")
+            return
+        }
+        if linkOnly {
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic link root is missing.") }
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+            guard let reply = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == scenario.reply
+            }) else { throw E2EFailure("The synthetic link reply is missing.") }
+            try ui.click(await ui.action(["Search messages"]))
+            try ui.click(await ui.action(["Open a message link"]))
+            let input = try await ui.input(["Open message link"])
+            _ = try await until("focus moves to the link entry") { ui.isFocused(input) ? true : nil }
+            try await ui.fill(input, "https://other-workspace.invalid/team/pl/\(reply.id)")
+            try ui.key(36)
+            _ = try await ui.wait("foreign workspace rejected inline") {
+                $0.displays("This link belongs to a different Mattermost server.")
+            }
+            try await ui.fill(input, base.appendingPathComponent("_redirect/pl/aaaaaaaaaaaaaaaaaaaaaaaaaa").absoluteString)
+            try ui.key(36)
+            _ = try await ui.wait("missing post rejected without navigation") {
+                $0.displays("This message is no longer available to this account.")
+            }
+            try ui.click(await ui.action(["Search messages"]))
+            try ui.click(await ui.action(["Open a message link"]))
+            try await ui.fill(ui.input(["Open message link"]), base.appendingPathComponent("_redirect/pl/\(reply.id)").absoluteString)
+            try ui.key(36)
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("exact reply in other channel") { $0.displays(scenario.reply) }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Message link rejected another workspace and missing post, then opened exact reply; signed out.")
+            return
+        }
+        if mentionsOnly {
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == "The reading notes are ready. Keep follow-up questions in this channel."
+            }) else { throw E2EFailure("The synthetic mention root is missing.") }
+            let mention = "@\(try required("MM_TEST_USER_A")) \(scenario.reply)"
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: mention)
+            try ui.click(await ui.action(["Recent mentions"]))
+            try ui.click(await ui.openOriginalAction(for: mention))
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("the exact mention in its native thread") { $0.displays(mention) }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Native mention result opened the exact reply from the other channel; signed out.")
+            return
+        }
+        if unreadOnly {
+            let reader = Peer(base: base, token: try required("MM_TEST_TOKEN_A"))
+            _ = try await until("the initial read receipt on the server") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) == 0 ? true : nil
+            }
+            let text = "Yes. I'll run the smoke tests against our preview workspace this afternoon."
+            try ui.click(await ui.actionAboveMessage(text, labels: ["More message actions"]))
+            try ui.click(await ui.action(["Mark as unread"]))
+            _ = try await until("the explicit unread on the server") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) > 0 ? true : nil
+            }
+            try await Task.sleep(for: .seconds(3))
+            guard try await reader.unread(in: scenario.channelID) > 0 else {
+                throw E2EFailure("Automatic receipts cleared the deliberate unread in the same visit.")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try await ui.fill(ui.input(searchNames), scenario.alternate)
+            try ui.click(await ui.roomAction(scenario.alternate))
+            _ = try await ui.wait("alternate channel history") {
+                $0.displays("The reading notes are ready. Keep follow-up questions in this channel.")
+            }
+            try await ui.fill(ui.input(searchNames), scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await until("the read receipt after leaving and returning") { () -> Bool? in
+                try await reader.unread(in: scenario.channelID) == 0 ? true : nil
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Explicit channel unread persisted while open, then cleared after leaving and returning.")
+            return
+        }
+        if threadsOnly {
+            try await ui.fill(ui.input(searchNames), scenario.alternate)
+            try ui.click(await ui.roomAction(scenario.alternate))
+            let rootText = "The reading notes are ready. Keep follow-up questions in this channel."
+            guard let root = try await peer.posts(in: scenario.alternateID).first(where: {
+                $0.message == rootText
+            }) else { throw E2EFailure("The followed-thread fixture root is missing.") }
+            let existingReply = "First synthetic reply."
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: existingReply)
+            try ui.click(await ui.threadAction(for: rootText, id: root.id))
+            try ui.click(await ui.action(["Follow thread"]))
+            _ = try await ui.action(["Unfollow thread"])
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: scenario.reply)
+            try ui.click(await ui.action(["Close thread"]))
+            try await ui.fill(ui.input(searchNames), scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            try ui.click(await ui.action(["Followed threads"]))
+            let openLabel = "Open followed thread: " + scenario.alternate + " · " + rootText
+            let markLabel = "Mark thread read: " + scenario.alternate + " · " + rootText
+            let reader = Peer(base: base, token: try required("MM_TEST_TOKEN_A"))
+            let team = try required("MM_TEST_TEAM")
+            _ = try await ui.action([openLabel])
+            _ = try await ui.wait("the server's unread reply badge") { $0.displays("1 unread reply") }
+            try ui.click(await ui.action([markLabel]))
+            _ = try await ui.wait("confirmation of the explicit thread read") { $0.displays("Thread marked read.") }
+            guard try await reader.unreadReplies(team: team, root: root.id) == 0 else {
+                throw E2EFailure("Mark read did not clear the thread counter on the server.")
+            }
+            let row = try await ui.action([openLabel])
+            guard ui.isFocused(row) else { throw E2EFailure("Mark read did not preserve focus in its row.") }
+
+            let later = "New while the inbox is open. " + scenario.reply
+            try await peer.reply(to: root.id, in: scenario.alternateID, text: later)
+            _ = try await ui.action([markLabel]) // incoming unread action reappears without reopening the inbox
+            guard try await reader.unreadReplies(team: team, root: root.id) == 1 else {
+                throw E2EFailure("The later reply did not remain unread.")
+            }
+            try ui.screenshot(URL(fileURLWithPath: args[3]))
+            try ui.click(await ui.action([openLabel]))
+            _ = try await ui.input(replyNames)
+            _ = try await ui.wait("the exact followed-thread reply in its original channel") {
+                $0.displays(later)
+            }
+            guard try await reader.unreadReplies(team: team, root: root.id) == 1 else {
+                throw E2EFailure("Opening the thread acknowledged an unread reply.")
+            }
+            try ui.click(await ui.action(["Unfollow thread"]))
+            _ = try await ui.action(["Follow thread"])
+            try ui.click(await ui.action(["Followed threads"]))
+            _ = try await until("the unfollowed thread to leave the inbox") { () -> Bool? in
+                guard ui.find({ $0.displays("Loading threads…") }) == nil else { return nil }
+                return ui.find({ $0.named(["Open followed thread: " + scenario.alternate + " · " + rootText]) && ui.isAction($0) }) == nil ? true : nil
+            }
+            try ui.click(await ui.action(["Close followed threads"]))
+            try await signOut(ui: ui, running: running, serverNames: serverNames)
+            print("Follow, explicit read with focus, live unread refresh, exact original thread and Unfollow passed.")
+            return
+        }
+        let composer = try await ui.input(composerNames)
+        try await ui.fill(composer, scenario.sent)
+        try ui.key(36) // Plain Return inserts a line break.
+        _ = try await until("a line break without posting", seconds: 4) { () -> Bool? in
+            guard let value: String = composer.attribute(kAXValueAttribute) else { return nil }
+            // The native AX value setter does not promise a caret position.
+            // Require one real line break and preserve every other character.
+            let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
+            return lines.count == 2 && lines.joined() == scenario.sent ? true : nil
+        }
+        guard !(try await peer.posts(in: scenario.channelID)).contains(where: {
+            $0.message.trimmingCharacters(in: .whitespacesAndNewlines) == scenario.sent
+        }) else {
+            throw E2EFailure("Plain Return sent the channel draft.")
+        }
+        try await ui.fill(composer, scenario.sent)
+        try ui.pointerClick(await ui.action(["Send message", "Send"]))
+        let root = try await until("the peer to read the UI-created post") {
+            try await peer.posts(in: scenario.channelID).first { $0.message == scenario.sent }
+        }
+
+        let opener = try await ui.threadAction(for: scenario.sent, id: root.id)
+        try ui.click(opener)
+        _ = try await ui.input(replyNames)
+        let replyStarted = ContinuousClock.now
+        try await peer.reply(to: root.id, in: scenario.channelID, text: scenario.reply)
+        _ = try await ui.wait("the peer reply in the open thread") { $0.displays(scenario.reply) }
+        let peerToVisibleMs = milliseconds(since: replyStarted)
+        try ui.pointerClick(await ui.action(["Close thread"]))
+        let afterClick = try await ui.threadAction(for: scenario.sent, id: root.id)
+        _ = try await until("focus on the original thread opener after clicking Close") {
+            ui.isFocused(afterClick) ? true : nil
+        }
+        try ui.key(36) // Return reopens the thread on the focused button.
+        try await ui.focus(ui.input(replyNames))
+        _ = try await ui.wait("the original thread reply after Return") { $0.displays(scenario.reply) }
+        try ui.key(53) // Escape dismisses the thread from its editor.
+        let afterEscape = try await ui.threadAction(for: scenario.sent, id: root.id)
+        _ = try await until("focus on the original thread opener after Escape") {
+            ui.isFocused(afterEscape) ? true : nil
+        }
+
+        try await ui.fill(ui.input(composerNames), scenario.draft)
+        try await ui.fill(ui.input(searchNames), "")
+        try ui.click(await ui.roomAction(scenario.alternate))
+        _ = try await ui.wait("alternate channel history") {
+            $0.displays("The reading notes are ready. Keep follow-up questions in this channel.")
+        }
+        let returnStarted = ContinuousClock.now
+        try ui.click(await ui.roomAction(scenario.channel))
+        _ = try await ui.wait("the restored channel draft") {
+            $0.isInput && $0.named(composerNames) && ($0.attribute(kAXValueAttribute) as String?) == scenario.draft
+        }
+        let returnToDraftMs = milliseconds(since: returnStarted)
+        guard !(try await peer.posts(in: scenario.channelID)).contains(where: { $0.message == scenario.draft }) else {
+            throw E2EFailure("The unsent draft reached the server.")
+        }
+
+        let finalPosts = try await peer.posts(in: scenario.channelID)
+        guard finalPosts.filter({ $0.message == scenario.sent }).count == 1 else {
+            throw E2EFailure("The explicit Send produced more than one channel post.")
+        }
+        try ui.click(await ui.threadAction(for: scenario.sent, id: root.id))
+        _ = try await ui.wait("the visible synthetic conversation for the screenshot") { $0.displays(scenario.reply) }
+        try ui.screenshot(URL(fileURLWithPath: args[3]))
+        try await Task.sleep(for: .seconds(2))
+        var rss: [Int] = []
+        for _ in 0..<5 {
+            rss.append(try ui.rssKiB())
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        if let report = environment["MM_TEST_FOOTPRINT_CSV"] {
+            let script = try required("MM_TEST_FOOTPRINT_SCRIPT")
+            try ui.click(await ui.action(["Close thread"]))
+            try await ui.fill(ui.input(composerNames), "")
+            try await Task.sleep(for: .seconds(10))
+            try ui.sampleFootprint(script: script, report: report)
+        }
+
+        let receipt: [String: Any] = [
+            "productVersion": appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            "serverVersion": scenario.serverVersion,
+            "loginToChannelSearchMs": loginToSearchMs,
+            "peerPostToVisibleReplyMs": peerToVisibleMs,
+            "warmChannelReturnToDraftMs": returnToDraftMs,
+            "rssKiBSamples": rss,
+            "surface": "packaged Postroom.app",
+            "verified": ["password sign-in", "channel search", "channel send", "peer reply in thread", "Return in editor", "explicit pointer Send", "thread-close focus with pointer and Escape", "Return reopens the focused thread", "unsent draft restoration"],
+        ]
+        let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+        try await signOut(ui: ui, running: running, serverNames: serverNames)
+        print(String(decoding: json, as: UTF8.self))
+    }
+
+    @MainActor
+    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String], credentialService: String? = nil) async throws {
+        // Sampling can let another window take focus. Restore only this disposable
+        // instance before querying its accessibility window and opening its menu.
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != running.processIdentifier {
+            running.activate()
+            _ = try await until("the fixture application to regain focus", seconds: 5) {
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier ? true : nil
+            }
+        }
+        if ui.find({ $0.named(["Sign out", "Log out"]) && ui.isAction($0) }) == nil {
+            try ui.click(await ui.action(["Workspace menu"]))
+        }
+        try ui.click(await ui.action(["Sign out", "Log out"]))
+        _ = try await ui.input(serverNames)
+        try requireNoSavedPostroomSession(service: credentialService)
+    }
+
+    private static func profileContainsDraft(_ profile: URL, draft: String) -> Bool {
+        guard let entries = FileManager.default.enumerator(at: profile, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            return false
+        }
+        for case let file as URL in entries {
+            if file.pathComponents.contains("drafts-v1"),
+               (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+               let record = try? String(contentsOf: file, encoding: .utf8), record.contains(draft) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func requireNoSavedPostroomSession(service: String? = nil) throws {
+        // Query presence only. Never read or display the credential value.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service ?? "io.github.ivaseeq.postroom.session.v1",
+            kSecAttrAccount as String: "last-session",
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        guard status == errSecItemNotFound else {
+            throw E2EFailure("The Postroom credential is present or cannot be verified. Use a fresh macOS test profile.")
+        }
+    }
+
+    static func milliseconds(since start: ContinuousClock.Instant) -> Int64 {
+        let time = start.duration(to: .now).components
+        return time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000
+    }
+}

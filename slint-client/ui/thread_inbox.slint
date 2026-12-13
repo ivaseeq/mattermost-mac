@@ -1,0 +1,293 @@
+import { Feedback } from "feedback.slint";
+import { Paper } from "theme.slint";
+import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+
+export struct FollowedRow {
+    id: string,
+    author: string,
+    room: string,
+
+    body: string,
+    unread-replies: int,
+    unread-mentions: int,
+    has-replies: bool,
+}
+
+export global ThreadInbox {
+    in-out property <bool> visible;
+    in-out property <bool> busy;
+    in-out property <bool> more;
+    in-out property <string> error-text;
+    in-out property <string> notice;
+    in-out property <string> marking;
+    in-out property <string> follow-state;
+    in-out property <[FollowedRow]> rows;
+    in-out property <string> filter-key: "all";
+    in-out property <string> receipt-focus;
+    in-out property <int> focus-index: -1;
+    in-out property <int> focus-revision;
+    callback set-filter(string);
+    public pure function unread-label(replies: int, mentions: int) -> string {
+        if mentions > 0 {
+            let mention-count = @tr("{n} mention" | "{n} mentions" % mentions);
+            return replies > 0 ? @tr("{n} unread" | "{n} unread" % replies) + " · " + mention-count
+                : mention-count;
+        }
+        replies > 0 ? @tr("{n} unread reply" | "{n} unread replies" % replies) : ""
+    }
+    callback show(string);
+    callback close();
+    callback load-more();
+    callback refresh();
+    callback mark-read(string);
+    callback mark-unread(string);
+    callback open(string);
+    callback adjacent-unread(int, int) -> int;
+    callback context(string, string);
+    callback toggle(string, string);
+}
+
+export component FollowedThreadsPane inherits Rectangle {
+    background: Paper.canvas;
+    private property <string> pending-focus;
+    private property <string> filter-key: ThreadInbox.filter-key;
+    private property <int> focus-revision: ThreadInbox.focus-revision;
+
+    changed filter-key => {
+        root.pending-focus = "";
+        if ThreadInbox.rows.length > 0 {
+            rows.ensure-row-visible(0, ScrollBehavior.instant);
+        }
+    }
+    changed focus-revision => {
+        if ThreadInbox.focus-index >= 0 {
+            root.focus-row(ThreadInbox.focus-index);
+        } else if ThreadInbox.filter-key == "unread" {
+            unread-filter.take-focus();
+        } else if ThreadInbox.filter-key == "mentions" {
+            mentions-filter.take-focus();
+        } else {
+            all-filter.take-focus();
+        }
+    }
+
+    function focus-row(index: int) {
+        if index >= 0 && index < ThreadInbox.rows.length {
+            rows.ensure-row-visible(index, ScrollBehavior.instant);
+            root.pending-focus = ThreadInbox.rows[index].id;
+        }
+    }
+
+    function move-unread(from: int, direction: int) {
+        let next = ThreadInbox.adjacent-unread(from, direction);
+        if next >= 0 {
+            ThreadInbox.receipt-focus = "";
+            root.focus-row(next);
+        }
+    }
+
+    function enter-list(direction: int) -> bool {
+        root.move-unread(direction > 0 ? -1 : ThreadInbox.rows.length, direction);
+        return true;
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                ThreadInbox.receipt-focus = "";
+            }
+            reject
+        }
+        VerticalBox {
+            width: parent.width;
+            height: parent.height;
+            padding: 14px;
+            spacing: 8px;
+            HorizontalBox {
+                padding: 0px;
+                alignment: space-between;
+                Text {
+                    text: @tr("Followed threads");
+                    color: Paper.ink;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                ActionButton {
+                    text: @tr("Refresh");
+                    a11y-label: @tr("Refresh followed threads");
+                    enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
+                    clicked => { ThreadInbox.refresh(); }
+                }
+                close-button := ActionButton {
+                    text: @tr("Close");
+                    a11y-label: @tr("Close followed threads");
+                    vertical-navigation(direction) => { return root.enter-list(direction); }
+                    clicked => { ThreadInbox.close(); }
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                alignment: start;
+                spacing: 6px;
+                all-filter := ActionButton {
+                    text: @tr("All");
+                    horizontal-padding: 8px;
+                    checkable: true;
+                    selected: ThreadInbox.filter-key == "all";
+                    vertical-navigation(direction) => { return root.enter-list(direction); }
+                    clicked => { ThreadInbox.set-filter("all"); }
+                }
+                unread-filter := ActionButton {
+                    text: @tr("Unread");
+                    horizontal-padding: 8px;
+                    checkable: true;
+                    selected: ThreadInbox.filter-key == "unread";
+                    vertical-navigation(direction) => { return root.enter-list(direction); }
+                    clicked => { ThreadInbox.set-filter("unread"); }
+                }
+                mentions-filter := ActionButton {
+                    text: @tr("Mentions");
+                    horizontal-padding: 8px;
+                    checkable: true;
+                    selected: ThreadInbox.filter-key == "mentions";
+                    vertical-navigation(direction) => { return root.enter-list(direction); }
+                    clicked => { ThreadInbox.set-filter("mentions"); }
+                }
+            }
+            // Repeated pane children can be instantiated before the popup has
+            // taken focus. Set the entry target on the next event-loop tick.
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.running = false; close-button.take-focus(); }
+            }
+            if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: @tr("Loading threads…"); color: Paper.muted; }
+            if ThreadInbox.notice != "" : Text {
+                text: Feedback.threads(ThreadInbox.notice);
+                color: Paper.muted;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if ThreadInbox.error-text != "" : Text {
+                text: Feedback.threads(ThreadInbox.error-text);
+                color: Paper.ember;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if ThreadInbox.rows.length == 0 && !ThreadInbox.busy && ThreadInbox.error-text == "" : Text {
+                text: ThreadInbox.more ? @tr("No matches in loaded threads. Load more to keep looking.")
+                    : ThreadInbox.filter-key == "unread" ? @tr("No unread followed threads in this team.")
+                    : ThreadInbox.filter-key == "mentions" ? @tr("No mentions in followed threads in this team.")
+                    : @tr("No followed threads in this team.");
+                color: Paper.muted;
+                wrap: word-wrap;
+            }
+            if ThreadInbox.rows.length > 0 : Text {
+                text: ThreadInbox.filter-key == "all"
+                    ? @tr("↑ ↓ Jump between unread threads · Enter opens the focused action")
+                    : @tr("↑ ↓ Move between matching threads · Enter opens the focused action");
+                color: Paper.muted;
+                wrap: word-wrap;
+            }
+            rows := ListView {
+                vertical-stretch: 1;
+                for result[index] in ThreadInbox.rows : entry := Rectangle {
+                    private property <bool> unread: result.unread-replies > 0 || result.unread-mentions > 0;
+                    private property <string> snippet: result.body == "" ? @tr("Thread without text") : result.body;
+                    property <bool> requested: root.pending-focus != "" && root.pending-focus == result.id;
+                    function fulfill-focus() {
+                        if self.requested {
+                            open-thread.take-focus();
+                            root.pending-focus = "";
+                        }
+                    }
+                    init => { self.fulfill-focus(); }
+                    changed requested => { self.fulfill-focus(); }
+                    // A fixed height keeps keyboard jumps stable across virtualized rows.
+                    height: 94px;
+                    background: Paper.surface;
+                    VerticalBox {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 5px;
+                        padding-bottom: 4px;
+                        spacing: 2px;
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 8px;
+                            Text {
+                                text: result.room + " · " + result.author;
+                                color: Paper.ink;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            if entry.unread : Text {
+                                text: ThreadInbox.unread-label(result.unread-replies, result.unread-mentions);
+                                color: Paper.ember;
+                                font-weight: 700;
+                                overflow: elide;
+                                horizontal-stretch: 0;
+                            }
+                        }
+                        Text {
+                            text: entry.snippet;
+                            color: Paper.ink;
+                            min-height: 0px;
+                            vertical-stretch: 1;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                        HorizontalBox {
+                            padding: 0px;
+                            alignment: start;
+                            spacing: 8px;
+                            open-thread := ActionButton {
+                                text: @tr("Open thread");
+                                height: 28px;
+                                quiet: true;
+                                vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
+                                a11y-label: @tr("Open followed thread: {} · {}", result.room, entry.snippet);
+                                clicked => { ThreadInbox.open(result.id); }
+                            }
+                            if entry.unread || result.has-replies : ActionButton {
+                                text: ThreadInbox.marking == result.id ? @tr("Marking…") :
+                                    !entry.unread ? @tr("Mark unread") : @tr("Mark read");
+                                height: 28px;
+                                quiet: true;
+                                vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
+                                a11y-label: !entry.unread
+                                    ? @tr("Mark thread unread · {} · {}", result.room, entry.snippet)
+                                    : @tr("Mark thread read · {} · {}", result.room, entry.snippet);
+                                enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
+                                clicked => {
+                                    open-thread.take-focus();
+                                    ThreadInbox.receipt-focus = result.id;
+                                    if !entry.unread { ThreadInbox.mark-unread(result.id); }
+                                    else { ThreadInbox.mark-read(result.id); }
+                                }
+                            }
+                        }
+                    }
+                    if index + 1 < ThreadInbox.rows.length : Rectangle {
+                        x: 8px;
+                        y: parent.height - self.height;
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: Paper.line;
+                    }
+                }
+            }
+            if ThreadInbox.more : ActionButton {
+                text: @tr("Load more");
+                enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
+                clicked => { ThreadInbox.load-more(); }
+            }
+        }
+    }
+}

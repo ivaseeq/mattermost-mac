@@ -1,0 +1,5 @@
+{
+  "aarch64-apple-darwin": "eb908124462efc3df4b294704f83a934579d5be12fb53f06ad577e5716b6fbbb",
+  "x86_64-pc-windows-msvc": "9a434780a4ddfd186907f0f28331614443511f3531c4d52b5f947e1804b7b33b",
+  "x86_64-unknown-linux-gnu": "9a29af7a1d03171ee5d15d7b166faa2484835abfc796e22cb58da054a8ee93f7"
+}

@@ -1,0 +1,60 @@
+[package]
+name = "postroom"
+version = "0.3.0-alpha.2"
+edition = "2024"
+rust-version = "1.95"
+description = "A native desktop workspace for Mattermost"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "postroom"
+path = "src/main.rs"
+
+[workspace]
+members = ["crates/mm-client", "crates/local-state"]
+resolver = "3"
+
+[dependencies]
+emojis = "=0.9.1"
+i-slint-core = { version = "=1.19.1", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+local-state = { path = "crates/local-state" }
+mm-client = { path = "crates/mm-client" }
+pulldown-cmark = { version = "0.13", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-18", "unstable-winit-030"] }
+sys-locale = "0.3.2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+unicode-segmentation = "1.14"
+url = "2"
+webbrowser = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = "0.3"
+raw-window-handle = "0.6"
+slint = { version = "=1.19.1", default-features = false, features = ["raw-window-handle-06"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSView", "NSWindow", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSString", "NSURL"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNNotificationSettings", "UNNotificationSound"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = "debuginfo"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+serde_json = "1"
+tempfile = "3"

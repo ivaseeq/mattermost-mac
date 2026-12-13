@@ -1,0 +1,46 @@
+import { BodyBlock } from "rich_body.slint";
+import { FileRow } from "media.slint";
+
+export struct RoomRow {
+    id: string,
+    name: string,
+    detail: string,
+    unread: int,
+    mentions: int,
+    direct: bool,
+    favorite: bool,
+    selected: bool,
+}
+
+export struct PostRow {
+    id: string,
+    author: string,
+    body: string,
+    formatted: [BodyBlock],
+    files: [FileRow],
+    month: int,
+    day: int,
+    time: string,
+    initials: string,
+    replies: int,
+    mine: bool,
+    pinned: bool,
+    edited: bool,
+    system: bool,
+}
+
+export struct TeamRow {
+    id: string,
+    name: string,
+}
+
+export struct ReadingAnchor {
+    post-id: string,
+    row: int,
+    relative-y: float,
+}
+
+export struct DeliveryState {
+    attempt: string,
+    busy: bool,
+}

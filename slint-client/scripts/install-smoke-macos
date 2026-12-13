@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Exercise local archive verification and mise selection without touching any
+# installed app, real mise configuration, Keychain, or default URL handler.
+set -euo pipefail
+umask 077
+
+baseline_profile=()
+if [[ ${1:-} == --legacy-baseline ]]; then
+    baseline_profile=(--legacy-baseline)
+    shift
+fi
+if [[ $# != 3 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    printf 'Usage on Apple Silicon: %s [--legacy-baseline] BASELINE.zip CANDIDATE.zip NEW_SCRATCH_PATH\n' "$0" >&2
+    exit 1
+fi
+self=$(cd "$(dirname "$0")" && pwd)
+mise_bin=${POSTROOM_MISE_BIN:-$(command -v mise)}
+[[ "$mise_bin" == /* && -x "$mise_bin" ]]
+baseline="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+candidate="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+"$self/verify-macos" "${baseline_profile[@]+${baseline_profile[@]}}" "$baseline"
+"$self/verify-macos" "$candidate"
+mkdir "$3"
+prefix=$(cd "$3" && pwd)
+mkdir "$prefix"/{home,config,active,staging,metadata,archives}
+: > "$prefix/global.toml"
+: > "$prefix/system.toml"
+
+tool='http:postroom-install-smoke'
+version() { local file; file=$(basename "$1"); printf '%s\n' "${file#Postroom-}" | sed 's/-macos-arm64\.zip$//'; }
+expected_hash() { awk 'NR == 1 { print $1 }' "$1.sha256"; }
+baseline_version=$(version "$baseline")
+candidate_version=$(version "$candidate")
+if [[ $baseline_version == "$candidate_version" ]]; then
+    printf 'Supply distinct package versions for an update smoke test.\n' >&2
+    exit 1
+fi
+baseline_hash=$(expected_hash "$baseline")
+candidate_hash=$(expected_hash "$candidate")
+baseline_archive="$prefix/archives/$(basename "$baseline")"
+candidate_archive="$prefix/archives/$(basename "$candidate")"
+cp "$baseline" "$baseline_archive"
+cp "$candidate" "$candidate_archive"
+
+# Sanitize inherited process settings: only this new scratch tree can be
+# trusted, and global/system configs and version directories are isolated.
+run_mise() (
+    local workspace=$1
+    shift
+    cd "$workspace"
+    env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$prefix/home" \
+        MISE_CONFIG_DIR="$prefix/config" \
+        MISE_DATA_DIR="$prefix/data" MISE_CACHE_DIR="$prefix/cache" MISE_STATE_DIR="$prefix/state" \
+        MISE_GLOBAL_CONFIG_FILE="$prefix/global.toml" MISE_SYSTEM_CONFIG_FILE="$prefix/system.toml" \
+        MISE_TRUSTED_CONFIG_PATHS="$prefix/active:$prefix/staging" \
+        "$mise_bin" "$@"
+)
+
+write_config() {
+    local destination=$1 version=$2 file=$3 hash=$4
+    # Use an encoded file URL and TOML-compatible JSON string quoting. The
+    # same pinned-checksum extraction path is used for already-downloaded ZIPs.
+    python3 - "$destination" "$version" "$file" "$hash" "$tool" <<'PY'
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+dest, version, archive, digest, tool = sys.argv[1:]
+target = pathlib.Path(dest)
+with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as f:
+    f.write("[tools]\n" + json.dumps(tool) + " = {version = " + json.dumps(version) +
+        ", url = " + json.dumps(pathlib.Path(archive).as_uri()) +
+        ', checksum = "sha256:' + digest + '", bin_path = "Postroom.app/Contents/MacOS"}\n')
+os.replace(f.name, target)
+PY
+}
+
+installed() {
+    local workspace=$1 expected=$2 path bin got
+    path=$(run_mise "$workspace" where "$tool")
+    case "$path" in "$prefix"/data/installs/*) ;; *) echo 'Installation escaped scratch prefix.' >&2; exit 1 ;; esac
+    bin="$path/Postroom.app/Contents/MacOS/postroom"
+    [[ -x $bin ]]
+    codesign --verify --deep --strict "$path/Postroom.app"
+    got=$(plutil -extract CFBundleShortVersionString raw -o - "$path/Postroom.app/Contents/Info.plist")
+    [[ $got == "${expected%%[-+]*}" ]]
+    printf '%s\n' "$path/Postroom.app"
+}
+
+write_config "$prefix/active/mise.toml" "$baseline_version" "$baseline_archive" "$baseline_hash"
+run_mise "$prefix/active" install "$tool"
+active_before=$(installed "$prefix/active" "$baseline_version")
+active_digest=$(shasum -a 256 "$active_before/Contents/MacOS/postroom" | awk '{print $1}')
+cp "$prefix/active/mise.toml" "$prefix/metadata/baseline.toml"
+printf '%s\n' "$active_before" > "$prefix/metadata/baseline.app"
+
+# Prove a bad update cannot move the active pin or disturb the baseline.
+# Alter only our own copy, retaining the candidate's authentic expected hash.
+printf 'tamper' >> "$candidate_archive"
+write_config "$prefix/staging/mise.toml" "$candidate_version" "$candidate_archive" "$candidate_hash"
+if run_mise "$prefix/staging" install "$tool" > "$prefix/metadata/rejected.log" 2>&1; then
+    echo 'Expected mise to reject the corrupt candidate.' >&2
+    exit 1
+fi
+if ! grep -Ei 'checksum|digest' "$prefix/metadata/rejected.log" >/dev/null; then
+    cat "$prefix/metadata/rejected.log" >&2
+    exit 1
+fi
+cmp -s "$prefix/active/mise.toml" "$prefix/metadata/baseline.toml"
+[[ $(installed "$prefix/active" "$baseline_version") == "$active_before" ]]
+[[ $(shasum -a 256 "$active_before/Contents/MacOS/postroom" | awk '{print $1}') == "$active_digest" ]]
+printf '%s\n' 'Corrupt candidate rejected; selected baseline remains unchanged.'
+
+# Use a fresh source path after the rejection; the rejected cache is never
+# used as the release source for this positive check.
+candidate_valid="$prefix/archives/verified-$(basename "$candidate")"
+cp "$candidate" "$candidate_valid"
+write_config "$prefix/staging/mise.toml" "$candidate_version" "$candidate_valid" "$candidate_hash"
+run_mise "$prefix/staging" install "$tool"
+active_after=$(installed "$prefix/staging" "$candidate_version")
+[[ "$active_before" != "$active_after" ]]
+write_config "$prefix/active/mise.toml" "$candidate_version" "$candidate_valid" "$candidate_hash"
+[[ $(installed "$prefix/active" "$candidate_version") == "$active_after" ]]
+printf '%s\n' "$active_after" > "$prefix/metadata/candidate.app"
+
+write_config "$prefix/active/mise.toml" "$baseline_version" "$baseline_archive" "$baseline_hash"
+[[ $(installed "$prefix/active" "$baseline_version") == "$active_before" ]]
+[[ $(shasum -a 256 "$active_before/Contents/MacOS/postroom" | awk '{print $1}') == "$active_digest" ]]
+printf 'Verified clean %s install, upgrade to %s, and rollback to %s.\n' \
+    "$baseline_version" "$candidate_version" "$baseline_version"
+printf 'Scratch selection is rolled back. Verified bundle paths are in %s/metadata.\n' "$prefix"

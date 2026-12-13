@@ -1,0 +1,2219 @@
+# Postroom desktop interface.
+# SPDX-License-Identifier: MIT
+msgid ""
+msgstr ""
+"Project-Id-Version: postroom\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ru\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "1 hour"
+msgstr "1 час"
+
+msgid "30 minutes"
+msgstr "30 минут"
+
+msgid "4 hours"
+msgstr "4 часа"
+
+msgid "6 digits from your authenticator"
+msgstr "6 цифр из приложения"
+
+msgid "A local draft or send record couldn’t be read."
+msgstr "Не удалось прочитать один из черновиков или запись об отправке."
+
+msgid "Accept the highlighted suggestion"
+msgstr "Принять выбранную подсказку"
+
+msgid "Accepts the visible suggestion first. If suggestions are loading, press again after they finish."
+msgstr "Сначала выбирает подсказку. Если список загружается, повторите после загрузки."
+
+msgid "Access changed while opening the message. Try again."
+msgstr "Во время перехода изменился доступ. Попробуйте открыть сообщение ещё раз."
+
+msgid "Access token"
+msgstr "Токен доступа"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Add members"
+msgstr "Добавить участников"
+
+msgid "Add or remove reactions"
+msgstr "Добавить или убрать реакцию"
+
+msgid "Add to Favorites"
+msgstr "В избранное"
+
+msgid "Add {}"
+msgstr "Добавить {}"
+
+msgid "Alert sound off"
+msgstr "Звук выключен"
+
+msgid "All"
+msgstr "Все"
+
+msgid "All conversations"
+msgstr "Все чаты"
+
+msgid "Also works in the message editor when no input method is composing."
+msgstr "Работает и в редакторе после подтверждения ввода."
+
+msgid "An unread update is already queued. Try again in a moment."
+msgstr "Счётчик непрочитанных ещё обновляется. Повторите попытку чуть позже."
+
+msgid "Appearance"
+msgstr "Оформление"
+
+msgid "Appearance…"
+msgstr "Оформление…"
+
+msgid "Apply"
+msgstr "Применить"
+
+msgid "Apply availability"
+msgstr "Применить статус"
+
+msgid "Apr {}, {}"
+msgstr "{} апр., {}"
+
+msgid "Attach file"
+msgstr "Прикрепить файл"
+
+msgid "Attach file to reply"
+msgstr "Прикрепить файл к ответу"
+
+msgid "Attach to channel"
+msgstr "Прикрепить в канале"
+
+msgid "Attach to thread reply"
+msgstr "Прикрепить к ответу в треде"
+
+msgid "Attachments in one page of channel history. Load older posts to see more."
+msgstr "Здесь вложения с одной страницы истории. Загрузите предыдущие сообщения, чтобы увидеть больше."
+
+msgid "Attachments or delivery are busy. Try again when they finish."
+msgstr "Дождитесь завершения загрузки файлов или отправки сообщения."
+
+msgid "Aug {}, {}"
+msgstr "{} авг., {}"
+
+msgid "Author"
+msgstr "Автор"
+
+msgid "Availability"
+msgstr "Статус"
+
+msgid "Availability changed. Choose again to apply."
+msgstr "Статус изменился. Выберите его заново."
+
+msgid "Availability confirmed."
+msgstr "Статус подтверждён."
+
+msgid "Availability · {}"
+msgstr "Статус · {}"
+
+msgid "Away"
+msgstr "Нет на месте"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Back to Appearance"
+msgstr "Назад к оформлению"
+
+msgid "Back to availability"
+msgstr "Вернуться к выбору статуса"
+
+msgid "Back to file search"
+msgstr "К поиску файлов"
+
+msgid "Back to members"
+msgstr "К участникам"
+
+msgid "Back to message search"
+msgstr "К поиску сообщений"
+
+msgid "Back to search results"
+msgstr "Вернуться к результатам поиска"
+
+msgid "Back to workspace menu"
+msgstr "Назад в меню рабочего пространства"
+
+msgid "Beginning of channel"
+msgstr "Начало переписки"
+
+msgid "Bold"
+msgstr "Полужирный"
+
+msgid "Browse"
+msgstr "Обзор"
+
+msgid "Browse channels"
+msgstr "Обзор каналов"
+
+msgid "Browse files in this channel"
+msgstr "Смотреть файлы этого канала"
+
+msgid "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser."
+msgstr "При едином входе сессия остаётся в браузере. Если он обязателен, откройте Mattermost в браузере."
+
+msgid "By name · current team"
+msgstr "По имени в этой команде"
+
+msgid "Calendar emoji"
+msgstr "Эмодзи «Календарь»"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Cancel channel upload"
+msgstr "Отменить загрузку файлов в канал"
+
+msgid "Cancel edit"
+msgstr "Отменить правку"
+
+msgid "Cancel reply upload"
+msgstr "Отменить загрузку файлов к ответу"
+
+msgid "Cancel upload"
+msgstr "Отменить загрузку"
+
+msgid "Can’t send until this account’s draft storage is available."
+msgstr "Отправка приостановлена до восстановления доступа к черновикам."
+
+msgid "Category name"
+msgstr "Название категории"
+
+msgid "Change availability for {}"
+msgstr "Сменить статус для {}"
+
+msgid "Change expiry. Current choice: {}"
+msgstr "Изменить срок. Сейчас выбрано «{}»"
+
+msgid "Channel URL name"
+msgstr "Имя канала в ссылке"
+
+msgid "Channel admin"
+msgstr "Администратор канала"
+
+msgid "Channel categories"
+msgstr "Категории каналов"
+
+msgid "Channel description"
+msgstr "Описание канала"
+
+msgid "Channel details"
+msgstr "О канале"
+
+msgid "Channel details are no longer available."
+msgstr "Сведения о канале больше недоступны."
+
+msgid "Channel details saved."
+msgstr "Сведения о канале сохранены."
+
+msgid "Channel files"
+msgstr "Файлы канала"
+
+msgid "Channel header"
+msgstr "Заголовок канала"
+
+msgid "Channel info"
+msgstr "Сведения о канале"
+
+msgid "Channel moves must preserve Favorites, mute and other channel placements."
+msgstr "Перенос должен сохранить избранное, настройки уведомлений и расположение других каналов."
+
+msgid "Channel mute is off"
+msgstr "Обычный режим"
+
+msgid "Channel mute status unavailable"
+msgstr "Режим уведомлений канала недоступен"
+
+msgid "Channel muted"
+msgstr "Канал приглушён"
+
+msgid "Channel name"
+msgstr "Название канала"
+
+msgid "Channel search"
+msgstr "Поиск по каналам"
+
+msgid "Channel: {}"
+msgstr "Канал: {}"
+
+msgid "Channels"
+msgstr "Каналы"
+
+msgid "Check"
+msgstr "Проверить"
+
+msgid "Check System Settings → Notifications"
+msgstr "Проверьте «Системные настройки» → «Уведомления»"
+
+msgid "Check access"
+msgstr "Проверить доступ"
+
+msgid "Check delivery"
+msgstr "Проверить доставку"
+
+msgid "Check the available disk space and try again. Quitting now may lose your latest edits."
+msgstr "Проверьте свободное место на диске и повторите попытку. Если выйти сейчас, последние правки могут потеряться."
+
+msgid "Check the macOS permission prompt"
+msgstr "Проверьте запрос разрешения в macOS"
+
+msgid "Checking access…"
+msgstr "Проверяем доступ…"
+
+msgid "Checking attachments…"
+msgstr "Проверяем вложения…"
+
+msgid "Checking availability…"
+msgstr "Проверяем статус…"
+
+msgid "Checking channel access…"
+msgstr "Проверяем доступ к каналу…"
+
+msgid "Checking channel mute…"
+msgstr "Проверяем режим канала…"
+
+msgid "Checking custom status…"
+msgstr "Проверяем статус…"
+
+msgid "Checking draft access…"
+msgstr "Проверяем доступ к черновикам…"
+
+msgid "Checking…"
+msgstr "Проверяем…"
+
+msgid "Choice applies for this session only"
+msgstr "Выбор действует до конца сеанса"
+
+msgid "Choose a conversation"
+msgstr "Выберите чат"
+
+msgid "Choose a new expiry."
+msgstr "Выберите новый срок."
+
+msgid "Choose an emoji from the list."
+msgstr "Выберите эмодзи из списка."
+
+msgid "Choose another public channel in this team. Add your comment in its editor, then use Send. Only the link and your comment will be sent."
+msgstr "Выберите другой открытый канал этой команды. В редакторе можно добавить комментарий. Кнопка «Отправить» отправит только ссылку и ваш комментарий."
+
+msgid "Choose emoji"
+msgstr "Выбрать эмодзи"
+
+msgid "Choose expiry"
+msgstr "Выберите срок"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Clear custom status"
+msgstr "Удалить свой статус"
+
+msgid "Clear search field"
+msgstr "Очистить поле поиска"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Close Appearance"
+msgstr "Закрыть настройки оформления"
+
+msgid "Close channel categories"
+msgstr "Закрыть категории каналов"
+
+msgid "Close channel panel"
+msgstr "Закрыть панель канала"
+
+msgid "Close channels"
+msgstr "Закрыть каналы"
+
+msgid "Close drafts"
+msgstr "Закрыть черновики"
+
+msgid "Close followed threads"
+msgstr "Закрыть треды по подписке"
+
+msgid "Close image preview"
+msgstr "Закрыть просмотр изображения"
+
+msgid "Close message panel"
+msgstr "Закрыть панель сообщений"
+
+msgid "Close reading mode"
+msgstr "Закрыть режим чтения"
+
+msgid "Close suggestions or the active panel"
+msgstr "Закрыть подсказки или открытую панель"
+
+msgid "Close thread"
+msgstr "Закрыть тред"
+
+msgid "Code"
+msgstr "Код"
+
+msgid "Code block"
+msgstr "Блок кода"
+
+msgid "Code copied"
+msgstr "Код скопирован"
+
+msgid "Collapse {}"
+msgstr "Свернуть {}"
+
+msgid "Comfortable"
+msgstr "Обычная"
+
+msgid "Compact"
+msgstr "Компактная"
+
+msgid "Composer suggestions"
+msgstr "Подсказки при вводе"
+
+msgid "Confirm deletion"
+msgstr "Подтвердить удаление"
+
+msgid "Confirm leave"
+msgstr "Да, выйти"
+
+msgid "Confirm move"
+msgstr "Подтвердить перенос"
+
+msgid "Confirm removal"
+msgstr "Да, удалить"
+
+msgid "Connect to your workspace"
+msgstr "Вход в рабочее пространство"
+
+msgid "Connected"
+msgstr "Подключено"
+
+msgid "Connecting…"
+msgstr "Подключение…"
+
+msgid "Conversations"
+msgstr "Чаты"
+
+msgid "Copy code"
+msgstr "Копировать код"
+
+msgid "Copy link"
+msgstr "Копировать ссылку"
+
+msgid "Copy message link"
+msgstr "Скопировать ссылку на сообщение"
+
+msgid "Copy message text"
+msgstr "Копировать текст сообщения"
+
+msgid "Could not confirm Mark read."
+msgstr "Не удалось подтвердить прочтение."
+
+msgid "Could not confirm Mark unread."
+msgstr "Не удалось подтвердить отметку «В непрочитанные»."
+
+msgid "Could not confirm the change. Refresh to check."
+msgstr "Изменение не подтверждено. Нажмите «Обновить»."
+
+msgid "Could not confirm the change. Reload to check."
+msgstr "Нет подтверждения. Обновите статус для проверки."
+
+msgid "Could not copy code"
+msgstr "Не удалось скопировать код"
+
+msgid "Could not copy message text"
+msgstr "Не удалось скопировать текст сообщения"
+
+msgid "Could not load custom status. Reload to try again."
+msgstr "Не удалось загрузить статус. Нажмите «Обновить»."
+
+msgid "Could not load followed threads."
+msgstr "Не удалось загрузить треды по подписке."
+
+msgid "Could not load saved appearance settings."
+msgstr "Не удалось загрузить настройки оформления."
+
+msgid "Could not load this conversation. Try again."
+msgstr "Не удалось загрузить переписку. Повторите переход."
+
+msgid "Could not open the default browser."
+msgstr "Не удалось открыть браузер по умолчанию."
+
+msgid "Could not open this conversation in the browser."
+msgstr "Не удалось открыть чат в браузере."
+
+msgid "Could not open your workspace in the browser."
+msgstr "Не удалось открыть рабочее пространство в браузере."
+
+msgid "Could not reach the Mattermost server. Check the connection and try again."
+msgstr "Не удалось подключиться к Mattermost. Проверьте соединение и повторите попытку."
+
+msgid "Could not read availability. Refresh to try again."
+msgstr "Не удалось получить статус. Нажмите «Обновить»."
+
+msgid "Could not save appearance settings."
+msgstr "Не удалось сохранить настройки оформления."
+
+msgid "Could not start the thread receipt request."
+msgstr "Не удалось изменить отметку прочтения."
+
+msgid "Couldn’t confirm sign-out. The server session may still be active."
+msgstr "Сервер не подтвердил выход. Сессия может оставаться активной."
+
+msgid "Couldn’t discard this draft. Refresh and check its current state."
+msgstr "Не удалось удалить черновик. Обновите список и проверьте его состояние."
+
+msgid "Couldn’t open this draft’s attachment storage."
+msgstr "Не удалось открыть хранилище вложений черновика."
+
+msgid "Couldn’t read pending sends. New messages require working draft storage."
+msgstr "Не удалось прочитать незавершённые отправки. Для новых сообщений нужно доступное хранилище черновиков."
+
+msgid "Couldn’t read saved drafts."
+msgstr "Не удалось прочитать сохранённые черновики."
+
+msgid "Couldn’t read the saved session. You can sign in again."
+msgstr "Не удалось прочитать сохранённую сессию. Войдите ещё раз."
+
+msgid "Couldn’t read this draft from disk."
+msgstr "Не удалось прочитать черновик с диска."
+
+msgid "Couldn’t read this draft. Refresh and try again."
+msgstr "Не удалось прочитать черновик. Обновите список."
+
+msgid "Couldn’t remove the saved send attempt. The draft is still available."
+msgstr "Не удалось удалить запись об отправке. Черновик сохранён."
+
+msgid "Couldn’t save a draft to disk. The text is still in the editor."
+msgstr "Не удалось сохранить черновик на диске. Текст остался в редакторе."
+
+msgid "Couldn’t save drafts before opening the list."
+msgstr "Не удалось сохранить черновики перед открытием списка."
+
+msgid "Couldn’t save the current editor before opening the draft."
+msgstr "Не удалось сохранить текст перед открытием черновика."
+
+msgid "Couldn’t save the send attempt. The message was kept in the editor."
+msgstr "Не удалось записать попытку отправки. Сообщение осталось в редакторе."
+
+msgid "Couldn’t save this draft to disk. The text is still in the editor."
+msgstr "Не удалось сохранить черновик на диске. Текст остался в редакторе."
+
+msgid "Couldn’t start draft storage. Sending is paused for this session."
+msgstr "Не удалось открыть хранилище черновиков. Отправка на время этой сессии приостановлена."
+
+msgid "Couldn’t verify access to this draft. Refresh and try again."
+msgstr "Не удалось проверить доступ к черновику. Обновите список."
+
+msgid "Create"
+msgstr "Создать"
+
+msgid "Create a channel"
+msgstr "Создание канала"
+
+msgid "Create category"
+msgstr "Создать категорию"
+
+msgid "Create channel"
+msgstr "Создать канал"
+
+msgid "Creating…"
+msgstr "Создаём…"
+
+msgid "Current availability is unknown."
+msgstr "Текущий статус неизвестен."
+
+msgid "Current custom status is unknown."
+msgstr "Текущий статус неизвестен."
+
+msgid "Current: {}"
+msgstr "Сейчас · {}"
+
+msgid "Custom emoji"
+msgstr "Свои эмодзи"
+
+msgid "Custom status"
+msgstr "Свой статус"
+
+msgid "Custom status cleared."
+msgstr "Статус удалён."
+
+msgid "Custom status confirmed."
+msgstr "Статус сохранён."
+
+msgid "Custom status is disabled on this server."
+msgstr "На этом сервере нельзя задать свой статус."
+
+msgid "Custom status…"
+msgstr "Свой статус…"
+
+msgid "DM"
+msgstr "ЛС"
+
+msgid "DM · {}"
+msgstr "ЛС · {}"
+
+msgid "Dark"
+msgstr "Тёмная"
+
+msgid "Dec {}, {}"
+msgstr "{} дек., {}"
+
+msgid "Default"
+msgstr "Обычный"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Delete category"
+msgstr "Удалить категорию"
+
+msgid "Delete message"
+msgstr "Удалить сообщение"
+
+msgid "Delete message?"
+msgstr "Удалить сообщение?"
+
+msgid "Delete message…"
+msgstr "Удалить сообщение…"
+
+msgid "Delete the category “{}”?"
+msgstr "Удалить категорию «{}»?"
+
+msgid "Deleting…"
+msgstr "Удаляем…"
+
+msgid "Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one."
+msgstr "Доставка не подтверждена. Можно проверить, появилось ли сообщение на сервере, без повторной отправки."
+
+msgid "Description"
+msgstr "Описание"
+
+msgid "Description (up to 250 characters)"
+msgstr "Описание (до 250 знаков)"
+
+msgid "Direct messages"
+msgstr "Личные сообщения"
+
+msgid "Direct or group message"
+msgstr "Личное или групповое сообщение"
+
+msgid "Disable alerts"
+msgstr "Отключить уведомления"
+
+msgid "Discard attempt"
+msgstr "Отменить попытку"
+
+msgid "Discard draft"
+msgstr "Удалить черновик"
+
+msgid "Discard draft: {} · {}"
+msgstr "Удалить черновик: {} · {}"
+
+msgid "Discard pending send"
+msgstr "Сбросить попытку отправки"
+
+msgid "Discard pending send options"
+msgstr "Варианты отмены отправки"
+
+msgid "Discard this local draft and its attachments? {}"
+msgstr "Удалить черновик вместе с вложениями? {}"
+
+msgid "Discard…"
+msgstr "Удалить…"
+
+msgid "Dismiss search results"
+msgstr "Закрыть результаты поиска"
+
+msgid "Display name"
+msgstr "Отображаемое имя"
+
+msgid "Do not disturb"
+msgstr "Не беспокоить"
+
+msgid "Dock bounce off"
+msgstr "Значок в Dock не прыгает"
+
+msgid "Dock bounce on"
+msgstr "Значок в Dock прыгает"
+
+msgid "Dock unread count off"
+msgstr "Счётчик в Dock выключен"
+
+msgid "Dock unread count on"
+msgstr "Счётчик в Dock включён"
+
+msgid "Done"
+msgstr "Готово"
+
+msgid "Draft discarded."
+msgstr "Черновик удалён."
+
+msgid "Draft only. Sending is unavailable."
+msgstr "Черновик. Отправка недоступна."
+
+msgid "Draft storage is unavailable. Your drafts have been kept."
+msgstr "Хранилище недоступно. Ваши черновики сохранены."
+
+msgid "Draft storage is unavailable. Your message stays in the editor."
+msgstr "Хранилище черновиков недоступно. Сообщение осталось в редакторе."
+
+msgid "Drafts"
+msgstr "Черновики"
+
+msgid "Drafts can’t be saved on this device for this session."
+msgstr "В этой сессии не удастся сохранить черновики на устройстве."
+
+msgid "Drop at most five files at a time."
+msgstr "Перетащите не больше пяти файлов за раз."
+
+msgid "Edit channel details"
+msgstr "Изменить сведения о канале"
+
+msgid "Edit custom status"
+msgstr "Изменить свой статус"
+
+msgid "Edit details"
+msgstr "Изменить"
+
+msgid "Edit message"
+msgstr "Изменить"
+
+msgid "Edited"
+msgstr "Изменено"
+
+msgid "Emoji"
+msgstr "Эмодзи"
+
+msgid "Emoji name"
+msgstr "Название эмодзи"
+
+msgid "Enable alerts"
+msgstr "Включить уведомления"
+
+msgid "English"
+msgstr "English"
+
+msgid "Enter"
+msgstr "Enter"
+
+msgid "Enter a Mattermost server address without credentials, query or fragment."
+msgstr "Укажите адрес сервера Mattermost без имени пользователя, пароля, параметров или фрагмента."
+
+msgid "Enter a file name with a letter or number, up to 256 characters."
+msgstr "Введите до 256 символов имени файла, включая хотя бы одну букву или цифру."
+
+msgid "Enter a message or choose an emoji."
+msgstr "Напишите текст или выберите эмодзи."
+
+msgid "Enter a valid access token."
+msgstr "Введите действительный токен доступа."
+
+msgid "Enter a valid date in YYYY-MM-DD format."
+msgstr "Укажите существующую дату в формате ГГГГ-ММ-ДД."
+
+msgid "Enter one Mattermost username."
+msgstr "Укажите имя одного пользователя Mattermost."
+
+msgid "Enter search text, an author, or a date."
+msgstr "Введите текст, укажите автора или дату."
+
+msgid "Enter the six-digit code from your authenticator app."
+msgstr "Введите шестизначный код из приложения для аутентификации."
+
+msgid "Enter the verification code from your authenticator app."
+msgstr "Введите код из приложения для аутентификации."
+
+msgid "Enter up to 100 characters on one line."
+msgstr "Введите до 100 знаков в одну строку."
+
+msgid "Enter your username and password."
+msgstr "Введите имя пользователя и пароль."
+
+msgid "Error details"
+msgstr "Подробности ошибки"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Expand {}"
+msgstr "Развернуть {}"
+
+msgid "Expired (UTC): {}"
+msgstr "Срок истёк {} (UTC)"
+
+msgid "Expires (UTC): {}"
+msgstr "До {} (UTC)"
+
+msgid "Expiry: {}"
+msgstr "Срок — {}"
+
+msgid "F6 or Shift+F6 moves focus to the channel editor"
+msgstr "F6 или Shift+F6 переводит фокус в редактор канала"
+
+msgid "F6 or Shift+F6 moves focus to the thread editor"
+msgstr "F6 или Shift+F6 переводит фокус в редактор треда"
+
+msgid "F6 ↔"
+msgstr "F6 ↔"
+
+msgid "Favorite. "
+msgstr "В избранном. "
+
+msgid "Favorites"
+msgstr "Избранное"
+
+msgid "Feb {}, {}"
+msgstr "{} февр., {}"
+
+msgid "File search is unavailable. Select a team and check whether file search is enabled on its server."
+msgstr "Поиск файлов недоступен. Выберите команду и проверьте, включён ли поиск файлов на сервере."
+
+msgid "File · {}"
+msgstr "Файл · {}"
+
+msgid "Files"
+msgstr "Файлы"
+
+msgid "Filters"
+msgstr "Фильтры"
+
+msgid "Filters on"
+msgstr "Фильтры включены"
+
+msgid "Find a conversation"
+msgstr "Найти чат"
+
+msgid "Finish input-method composition before using editor shortcuts."
+msgstr "Если используете IME, сначала подтвердите или отмените ввод."
+
+msgid "Fit"
+msgstr "Вписать"
+
+msgid "Fit image to window"
+msgstr "Вписать изображение в окно"
+
+msgid "Follow"
+msgstr "Подписаться"
+
+msgid "Follow after first reply"
+msgstr "Подписка после первого ответа"
+
+msgid "Follow the editor’s Return setting"
+msgstr "Действие зависит от настройки редактора"
+
+msgid "Followed threads"
+msgstr "Треды по подписке"
+
+msgid "Format a link"
+msgstr "Вставить ссылку"
+
+msgid "Forward message link"
+msgstr "Переслать ссылку на сообщение"
+
+msgid "Full message text"
+msgstr "Полный текст сообщения"
+
+msgid "Go back in history (Alt+Left)"
+msgstr "Назад по истории (Alt+←)"
+
+msgid "Go back in history (Command+[)"
+msgstr "Назад по истории (⌘[)"
+
+msgid "Go back or forward in history"
+msgstr "Назад или вперёд по истории"
+
+msgid "Go forward in history (Alt+Right)"
+msgstr "Вперёд по истории (Alt+→)"
+
+msgid "Go forward in history (Command+])"
+msgstr "Вперёд по истории (⌘])"
+
+msgid "Guest"
+msgstr "Гость"
+
+msgid "Header"
+msgstr "Заголовок"
+
+msgid "Header (up to 1024 characters)"
+msgstr "Заголовок (до 1024 знаков)"
+
+msgid "Hide Markdown formatting"
+msgstr "Скрыть панель форматирования"
+
+msgid "Hide reactions"
+msgstr "Скрыть реакции"
+
+msgid "History window full · Search for older posts"
+msgstr "Более ранние сообщения доступны через поиск"
+
+msgid "Image attachment"
+msgstr "Вложенное изображение"
+
+msgid "Image preview unavailable."
+msgstr "Не удалось показать изображение."
+
+msgid "Images"
+msgstr "Изображения"
+
+msgid "In the workspace, outside the message editor."
+msgstr "Работает вне редактора сообщений."
+
+msgid "Inbox"
+msgstr "Входящие"
+
+msgid "Increase contrast"
+msgstr "Повысить контрастность"
+
+msgid "Insert a new line"
+msgstr "Перенести строку"
+
+msgid "Italic"
+msgstr "Курсив"
+
+msgid "Jan {}, {}"
+msgstr "{} янв., {}"
+
+msgid "Join"
+msgstr "Вступить"
+
+msgid "Join a workspace team to open this conversation."
+msgstr "Чтобы открыть чат, вступите в команду."
+
+msgid "Jul {}, {}"
+msgstr "{} июл., {}"
+
+msgid "Jun {}, {}"
+msgstr "{} июн., {}"
+
+msgid "Keep editing"
+msgstr "Продолжить редактирование"
+
+msgid "Keep expiry"
+msgstr "Без изменений"
+
+msgid "Keyboard shortcuts"
+msgstr "Сочетания клавиш"
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "Large"
+msgstr "Крупный"
+
+msgid "Latest posts"
+msgstr "Последние сообщения"
+
+msgid "Leave channel"
+msgstr "Выйти из канала"
+
+msgid "Leave {}?"
+msgstr "Выйти из канала «{}»?"
+
+msgid "Light"
+msgstr "Светлая"
+
+msgid "Limit loaded results to {}"
+msgstr "Показать загруженные результаты только из {}"
+
+msgid "Limit to channel"
+msgstr "Только этот канал"
+
+msgid "Link"
+msgstr "Ссылка"
+
+msgid "List"
+msgstr "Список"
+
+msgid "Load more"
+msgstr "Показать ещё"
+
+msgid "Load more search results"
+msgstr "Загрузить ещё результаты"
+
+msgid "Load older posts"
+msgstr "Загрузить предыдущие сообщения"
+
+msgid "Load older posts for channel files"
+msgstr "Показать вложения из более ранних сообщений"
+
+msgid "Load the latest posts to view attachments."
+msgstr "Загрузите последние сообщения, чтобы увидеть вложения."
+
+msgid "Loading conversations…"
+msgstr "Загружаем чаты…"
+
+msgid "Loading image preview…"
+msgstr "Загружаем изображение…"
+
+msgid "Loading messages…"
+msgstr "Загружаем сообщения…"
+
+msgid "Loading older posts…"
+msgstr "Загружаем сообщения…"
+
+msgid "Loading pinned messages…"
+msgstr "Загружаем закреплённые…"
+
+msgid "Loading saved messages…"
+msgstr "Загружаем сохранённые…"
+
+msgid "Loading threads…"
+msgstr "Загружаем треды…"
+
+msgid "Loading thread…"
+msgstr "Загружаем тред…"
+
+msgid "Loading…"
+msgstr "Загрузка…"
+
+msgid "Local date"
+msgstr "Дата"
+
+msgid "Local sign-out only. The server token was left unchanged."
+msgstr "Выполнен выход на этом устройстве. Токен на сервере остался действительным."
+
+msgid "Looking up mentions…"
+msgstr "Ищем упоминания…"
+
+msgid "Lunch emoji"
+msgstr "Эмодзи «Обед»"
+
+msgid "Make admin"
+msgstr "Назначить администратором"
+
+msgid "Manage"
+msgstr "Управление"
+
+msgid "Mar {}, {}"
+msgstr "{} мар., {}"
+
+msgid "Mark as unread"
+msgstr "В непрочитанные"
+
+msgid "Mark read"
+msgstr "Отметить прочитанным"
+
+msgid "Mark thread read · {} · {}"
+msgstr "Отметить тред прочитанным · {} · {}"
+
+msgid "Mark thread unread · {} · {}"
+msgstr "Отметить тред непрочитанным · {} · {}"
+
+msgid "Mark unread"
+msgstr "Отметить непрочитанным"
+
+msgid "Markdown table"
+msgstr "Таблица Markdown"
+
+msgid "Marked earlier replies read. Newer replies remain unread."
+msgstr "Предыдущие ответы прочитаны. Более новые остались непрочитанными."
+
+msgid "Marked unread for this visit"
+msgstr "Отмечено непрочитанным"
+
+msgid "Marking…"
+msgstr "Отмечаем…"
+
+msgid "Mattermost could not find that resource."
+msgstr "В Mattermost не удалось найти запрошенные данные."
+
+msgid "Mattermost could not verify that code. Try a current code."
+msgstr "Код не подошёл. Введите текущий код из приложения."
+
+msgid "Mattermost denied access to availability."
+msgstr "Mattermost запретил просмотр статуса."
+
+msgid "Mattermost denied access to custom status."
+msgstr "Нет доступа к своему статусу."
+
+msgid "Mattermost denied access to that operation."
+msgstr "Недостаточно прав для этого действия."
+
+msgid "Mattermost denied the availability change."
+msgstr "Mattermost запретил менять статус."
+
+msgid "Mattermost did not accept the credentials or the session expired."
+msgstr "Проверьте данные для входа. Возможно, срок действия сессии истёк."
+
+msgid "Mattermost did not return an API session token."
+msgstr "Сервер не вернул токен сессии."
+
+msgid "Mattermost for desktop"
+msgstr "Mattermost для компьютера"
+
+msgid "Mattermost is rate limiting requests. Try again shortly."
+msgstr "Слишком много запросов. Повторите попытку чуть позже."
+
+msgid "May {}, {}"
+msgstr "{} мая, {}"
+
+msgid "Member"
+msgstr "Участник"
+
+msgid "Members"
+msgstr "Участники"
+
+msgid "Mentions"
+msgstr "Упоминания"
+
+msgid "Message"
+msgstr "Сообщение"
+
+msgid "Message Return behavior"
+msgstr "Клавиша Enter в сообщении"
+
+msgid "Message access confirmed by the server."
+msgstr "Сервер подтвердил доступ к сообщениям."
+
+msgid "Message editor"
+msgstr "Редактор сообщений"
+
+msgid "Message link copied"
+msgstr "Ссылка скопирована"
+
+msgid "Message previews off"
+msgstr "Текст сообщений скрыт"
+
+msgid "Message previews on"
+msgstr "Текст сообщений виден"
+
+msgid "Message text"
+msgstr "Текст сообщения"
+
+msgid "Message text copied"
+msgstr "Текст сообщения скопирован"
+
+msgid "Message text size"
+msgstr "Размер текста сообщений"
+
+msgid "Message with attachments"
+msgstr "Сообщение с вложениями"
+
+msgid "Message with no text"
+msgstr "Сообщение без текста"
+
+msgid "Messages"
+msgstr "Сообщения"
+
+msgid "More"
+msgstr "Ещё"
+
+msgid "More emoji"
+msgstr "Другие эмодзи"
+
+msgid "More message actions by {}"
+msgstr "Действия с сообщением от {}"
+
+msgid "Move category down"
+msgstr "Переместить категорию ниже"
+
+msgid "Move category up"
+msgstr "Переместить категорию выше"
+
+msgid "Move channel"
+msgstr "Перенести канал"
+
+msgid "Move down"
+msgstr "Ниже"
+
+msgid "Move through conversations in the switcher"
+msgstr "Выбрать чат в списке"
+
+msgid "Move through suggestions"
+msgstr "Перейти к другой подсказке"
+
+msgid "Move up"
+msgstr "Выше"
+
+msgid "Move “{}” to “{}”?"
+msgstr "Перенести «{}» в «{}»?"
+
+msgid "Mute channel"
+msgstr "Приглушить канал"
+
+msgid "Name or username"
+msgstr "Имя или логин"
+
+msgid "Navigation"
+msgstr "Навигация"
+
+msgid "New"
+msgstr "Создать"
+
+msgid "New channel"
+msgstr "Новый канал"
+
+msgid "New message"
+msgstr "Новое сообщение"
+
+msgid "Next"
+msgstr "Далее"
+
+msgid "Next image"
+msgstr "Следующее изображение"
+
+msgid "No available attachments in these messages."
+msgstr "В этих сообщениях нет доступных вложений."
+
+msgid "No available drafts."
+msgstr "Нет доступных черновиков."
+
+msgid "No conversations active in the past seven days."
+msgstr "За последние семь дней в чатах не было активности."
+
+msgid "No conversations available."
+msgstr "Нет доступных чатов."
+
+msgid "No conversations found."
+msgstr "Чаты не найдены."
+
+msgid "No conversations with unread mentions."
+msgstr "Непрочитанных упоминаний нет."
+
+msgid "No custom status"
+msgstr "Статус не задан"
+
+msgid "No description"
+msgstr "Без описания"
+
+msgid "No emoji"
+msgstr "Без эмодзи"
+
+msgid "No followed threads in this team."
+msgstr "В этой команде вы пока не подписаны на треды."
+
+msgid "No further files. Some servers only return the first page."
+msgstr "Больше файлов нет. Некоторые серверы возвращают только первую страницу."
+
+msgid "No header"
+msgstr "Без заголовка"
+
+msgid "No matches found."
+msgstr "Ничего не найдено."
+
+msgid "No matches in loaded threads. Load more to keep looking."
+msgstr "В загруженных тредах совпадений нет. Загрузите ещё."
+
+msgid "No matching conversations."
+msgstr "Таких чатов нет."
+
+msgid "No matching file names."
+msgstr "Файлов с таким именем нет."
+
+msgid "No matching mentions."
+msgstr "Упоминания не найдены."
+
+msgid "No matching messages."
+msgstr "Сообщения не найдены."
+
+msgid "No members found."
+msgstr "Участники не найдены."
+
+msgid "No mentions in followed threads in this team."
+msgstr "В тредах по подписке нет упоминаний."
+
+msgid "No messages yet"
+msgstr "Здесь пока нет сообщений"
+
+msgid "No older posts in this history view."
+msgstr "В этой истории нет более ранних сообщений."
+
+msgid "No other joined public channels in this team."
+msgstr "В этой команде вы не состоите в других открытых каналах."
+
+msgid "No pinned messages in this conversation."
+msgstr "В этом чате нет закреплённых сообщений."
+
+msgid "No public channels found."
+msgstr "Открытые каналы не найдены."
+
+msgid "No replies yet"
+msgstr "Ответов пока нет"
+
+msgid "No saved messages."
+msgstr "Сохранённых сообщений пока нет."
+
+msgid "No unread conversations."
+msgstr "Все чаты прочитаны."
+
+msgid "No unread followed threads in this team."
+msgstr "В этой команде нет непрочитанных тредов по подписке."
+
+msgid "No unread replies were reported. Refresh the thread list to check its state."
+msgstr "Сервер не показал непрочитанных ответов. Обновите список тредов."
+
+msgid "No visible matches on the loaded pages."
+msgstr "На загруженных страницах нет доступных сообщений."
+
+msgid "Notifications"
+msgstr "Уведомления"
+
+msgid "Notifications…"
+msgstr "Уведомления…"
+
+msgid "Nov {}, {}"
+msgstr "{} нояб., {}"
+
+msgid "Numbered list"
+msgstr "Нумерованный список"
+
+msgid "Oct {}, {}"
+msgstr "{} окт., {}"
+
+msgid "Off for this sign-in"
+msgstr "Отключены для этой сессии"
+
+msgid "Offline"
+msgstr "Не в сети"
+
+msgid "Older posts"
+msgstr "Ранние сообщения"
+
+msgid "On for this sign-in"
+msgstr "Включены для этой сессии"
+
+msgid "On the Russian layout, use ⌘Х and ⌘Ъ."
+msgstr "В русской раскладке используйте ⌘Х и ⌘Ъ."
+
+msgid "On the Russian layout, Л maps to K, И to B, Ш to I and М to V for these shortcuts."
+msgstr "На русской раскладке используйте Л для K, И для B, Ш для I и М для V."
+
+msgid "Online"
+msgstr "В сети"
+
+msgid "Online · checking for updates"
+msgstr "В сети · проверяем обновления"
+
+msgid "Only HTTP and HTTPS web links can be opened."
+msgstr "Можно открыть только веб-ссылки HTTP и HTTPS."
+
+msgid "Only invited members can access this channel."
+msgstr "В этот канал можно войти только по приглашению."
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Open Mattermost in browser"
+msgstr "Открыть в браузере"
+
+msgid "Open a message link"
+msgstr "Перейти по ссылке на сообщение"
+
+msgid "Open draft: {} · {}"
+msgstr "Открыть черновик: {} · {}"
+
+msgid "Open editor with link"
+msgstr "Открыть редактор со ссылкой"
+
+msgid "Open file message"
+msgstr "К сообщению"
+
+msgid "Open filters again for the active team."
+msgstr "Откройте фильтры заново для текущей команды."
+
+msgid "Open followed thread: {} · {}"
+msgstr "Открыть тред по подписке: {} · {}"
+
+msgid "Open link…"
+msgstr "Открыть ссылку…"
+
+msgid "Open message for {}"
+msgstr "Открыть сообщение с файлом {}"
+
+msgid "Open message link"
+msgstr "Открыть ссылку на сообщение"
+
+msgid "Open original"
+msgstr "К сообщению"
+
+msgid "Open original by {}"
+msgstr "Открыть сообщение от {}"
+
+msgid "Open the highlighted conversation"
+msgstr "Открыть выбранный чат"
+
+msgid "Open thread"
+msgstr "К треду"
+
+msgid "Open thread by {}"
+msgstr "Открыть тред от {}"
+
+msgid "Open workspace in browser"
+msgstr "Открыть рабочее пространство в браузере"
+
+msgid "Opening message…"
+msgstr "Открываем сообщение…"
+
+msgid "Optional if generated from the display name"
+msgstr "Можно оставить пустым"
+
+msgid "Other conversations"
+msgstr "Другие чаты"
+
+msgid "Out of office"
+msgstr "Вне офиса"
+
+msgid "Out of office is managed in Mattermost."
+msgstr "Режим «Вне офиса» настраивается в Mattermost."
+
+msgid "Outside text fields."
+msgstr "Вне полей ввода."
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "Paste"
+msgstr "Вставить"
+
+msgid "Paste a Mattermost message link"
+msgstr "Вставьте ссылку на сообщение Mattermost"
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Pause GIF"
+msgstr "Приостановить GIF"
+
+msgid "People on this team can find and join this channel."
+msgstr "Участники команды смогут найти канал и вступить в него."
+
+msgid "Personal access token"
+msgstr "Личный токен доступа"
+
+msgid "Personal categories are unavailable. Refresh to check again."
+msgstr "Личные категории недоступны. Обновите список, чтобы повторить проверку."
+
+msgid "Pick a channel or direct message to start reading."
+msgstr "Выберите канал или личную переписку."
+
+msgid "Pin to conversation"
+msgstr "Закрепить"
+
+msgid "Pinned"
+msgstr "Закреплено"
+
+msgid "Pinned messages"
+msgstr "Закреплённые"
+
+msgid "Play"
+msgstr "Пуск"
+
+msgid "Play GIF"
+msgstr "Воспроизвести GIF"
+
+msgid "Play server-enabled sound"
+msgstr "Звук по настройкам сервера"
+
+msgid "Posting"
+msgstr "Отправка"
+
+msgid "Posting permission is checked when you send a message."
+msgstr "Сервер проверит права при отправке сообщения."
+
+msgid "Preparing attachments…"
+msgstr "Готовим вложения…"
+
+msgid "Preview"
+msgstr "Просмотр"
+
+msgid "Preview image {}"
+msgstr "Открыть изображение {}"
+
+msgid "Preview unavailable. Close it and use Save file to download the attachment."
+msgstr "Просмотр недоступен. Закройте окно и нажмите «Сохранить файл»."
+
+msgid "Previews share message text with macOS. Dock bounce is independent of Focus."
+msgstr "Для предпросмотра macOS получает текст сообщений. Значок в Dock может прыгать и в режиме фокусирования."
+
+msgid "Previous"
+msgstr "Назад"
+
+msgid "Previous image"
+msgstr "Предыдущее изображение"
+
+msgid "Private"
+msgstr "Закрытый"
+
+msgid "Public"
+msgstr "Открытый"
+
+msgid "Quick switch conversation"
+msgstr "Быстрый переход к чату"
+
+msgid "Quit without saving"
+msgstr "Выйти без сохранения"
+
+msgid "Quote"
+msgstr "Цитата"
+
+msgid "React"
+msgstr "Реакция"
+
+msgid "Read full message"
+msgstr "Читать целиком"
+
+msgid "Reading"
+msgstr "Чтение"
+
+msgid "Reading mode"
+msgstr "Режим чтения"
+
+msgid "Recent"
+msgstr "Недавние"
+
+msgid "Recent activity"
+msgstr "Недавняя активность"
+
+msgid "Recent mentions"
+msgstr "Недавние упоминания"
+
+msgid "Recently used"
+msgstr "Недавние"
+
+msgid "Recheck"
+msgstr "Проверить"
+
+msgid "Recheck posting access"
+msgstr "Проверить право отправлять сообщения"
+
+msgid "Reconnecting…"
+msgstr "Восстанавливаем связь…"
+
+msgid "Reduce motion"
+msgstr "Уменьшить движение"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Refresh availability"
+msgstr "Обновить статус"
+
+msgid "Refresh conversations"
+msgstr "Обновить чаты"
+
+msgid "Refresh drafts"
+msgstr "Обновить черновики"
+
+msgid "Refresh followed threads"
+msgstr "Обновить треды по подписке"
+
+msgid "Refresh pinned messages"
+msgstr "Обновить закреплённые сообщения"
+
+msgid "Refreshing categories…"
+msgstr "Обновляем категории…"
+
+msgid "Reload"
+msgstr "Обновить"
+
+msgid "Reload custom status"
+msgstr "Обновить свой статус"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Remove admin role"
+msgstr "Снять роль администратора"
+
+msgid "Remove attachment {}"
+msgstr "Убрать вложение {}"
+
+msgid "Remove from Favorites"
+msgstr "Из избранного"
+
+msgid "Remove member"
+msgstr "Удалить участника"
+
+msgid "Remove saved message"
+msgstr "Убрать из сохранённых"
+
+msgid "Remove the matching author or date operator from the search field first."
+msgstr "Сначала удалите из запроса оператор с тем же условием по автору или дате."
+
+msgid "Remove {}"
+msgstr "Удалить {}"
+
+msgid "Remove {} from this channel?"
+msgstr "Удалить участника {} из канала?"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Rename category"
+msgstr "Переименовать категорию"
+
+msgid "Replies are read. Mattermost still reports unread mentions."
+msgstr "Ответы прочитаны. По данным Mattermost, остались непрочитанные упоминания."
+
+msgid "Reply"
+msgstr "Ответить"
+
+msgid "Reply Return behavior"
+msgstr "Клавиша Enter в ответе"
+
+msgid "Reply message"
+msgstr "Ответ в треде"
+
+msgid "Reply to this thread…"
+msgstr "Ответить в треде…"
+
+msgid "Requesting permission…"
+msgstr "Запрашиваем разрешение…"
+
+msgid "Restoring session…"
+msgstr "Восстанавливаем сессию…"
+
+msgid "Retry"
+msgstr "Повторить"
+
+msgid "Retry access check"
+msgstr "Проверить доступ ещё раз"
+
+msgid "Retry channel files page"
+msgstr "Повторить загрузку файлов канала"
+
+msgid "Retry follow"
+msgstr "Подписаться снова"
+
+msgid "Retry older posts"
+msgstr "Загрузить ещё раз"
+
+msgid "Retry search page"
+msgstr "Повторить загрузку страницы"
+
+msgid "Return"
+msgstr "Return"
+
+msgid "Return inserts a new line"
+msgstr "Enter переносит строку"
+
+msgid "Return sends"
+msgstr "Enter отправляет"
+
+msgid "Return sends. Shift+Return inserts a new line"
+msgstr "Enter отправляет, Shift+Enter переносит строку"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Save attachment {}"
+msgstr "Сохранить вложение {}"
+
+msgid "Save category"
+msgstr "Сохранить категорию"
+
+msgid "Save changes"
+msgstr "Сохранить"
+
+msgid "Save channel details"
+msgstr "Сохранить сведения о канале"
+
+msgid "Save custom status"
+msgstr "Сохранить свой статус"
+
+msgid "Save file"
+msgstr "Сохранить файл"
+
+msgid "Save message"
+msgstr "Сохранить"
+
+msgid "Save selected image"
+msgstr "Сохранить выбранное изображение"
+
+msgid "Saved"
+msgstr "Сохранённые"
+
+msgid "Saved messages"
+msgstr "Сохранённые сообщения"
+
+msgid "Saving category changes…"
+msgstr "Сохраняем категории…"
+
+msgid "Saving…"
+msgstr "Сохраняем…"
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Search by file name"
+msgstr "Поиск по имени файла"
+
+msgid "Search by name to find people."
+msgstr "Введите имя участника."
+
+msgid "Search files"
+msgstr "Поиск файлов"
+
+msgid "Search filters"
+msgstr "Фильтры поиска"
+
+msgid "Search instead"
+msgstr "Перейти к поиску"
+
+msgid "Search messages"
+msgstr "Поиск сообщений"
+
+msgid "Search people"
+msgstr "Поиск людей"
+
+msgid "Search public channels"
+msgstr "Поиск открытых каналов"
+
+msgid "Search the active team. Dates use the system time zone."
+msgstr "Поиск в текущей команде. Даты указаны по местному времени."
+
+msgid "Searching…"
+msgstr "Ищем…"
+
+msgid "Select"
+msgstr "Выбрать"
+
+msgid "Select a public channel"
+msgstr "Выберите открытый канал"
+
+msgid "Select team"
+msgstr "Выберите команду"
+
+msgid "Selected"
+msgstr "Выбрано"
+
+msgid "Selected public channel: {} · #{}"
+msgstr "Выбран открытый канал {} · #{}"
+
+msgid "Selected · {} of 7"
+msgstr "Выбрано · {} из 7"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Send reply"
+msgstr "Ответить"
+
+msgid "Send the message"
+msgstr "Отправить сообщение"
+
+msgid "Sep {}, {}"
+msgstr "{} сент., {}"
+
+msgid "Server address"
+msgstr "Адрес сервера"
+
+msgid "Server confirmed sign-out."
+msgstr "Сервер подтвердил выход."
+
+msgid "Shift+Return for a new line"
+msgstr "Shift+Enter для переноса"
+
+msgid "Show Markdown formatting"
+msgstr "Показать панель форматирования"
+
+msgid "Sign in"
+msgstr "Войти"
+
+msgid "Sign in with your Mattermost account."
+msgstr "Используйте учётную запись Mattermost."
+
+msgid "Sign out"
+msgstr "Выйти"
+
+msgid "Sign-in form"
+msgstr "Форма входа"
+
+msgid "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential."
+msgstr "Не удалось завершить выход. При следующей попытке входа Postroom повторит удаление локальных данных и ключа этой учётной записи."
+
+msgid "Signed in for this session. The sign-in could not be saved."
+msgstr "Вы вошли до закрытия приложения. Сохранить сессию не удалось."
+
+msgid "Signing in…"
+msgstr "Входим…"
+
+msgid "Signing out on the server…"
+msgstr "Завершаем сессию на сервере…"
+
+msgid "Small"
+msgstr "Мелкий"
+
+msgid "Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue."
+msgstr "Часть вложений из сообщений с одинаковым временем может быть пропущена. Для продолжения выберите «Ранние сообщения»."
+
+msgid "Some draft changes could not be saved."
+msgstr "Не удалось сохранить изменения в черновиках."
+
+msgid "Some drafts couldn’t be checked. Refresh to try again."
+msgstr "Не все черновики удалось проверить. Обновите список."
+
+msgid "Speech balloon emoji"
+msgstr "Эмодзи «Реплика»"
+
+msgid "Start direct message"
+msgstr "Открыть чат"
+
+msgid "Start group message"
+msgstr "Создать групповой чат"
+
+msgid "Start over"
+msgstr "Начать заново"
+
+msgid "Start the conversation with a message."
+msgstr "Напишите первое сообщение."
+
+msgid "Status changed elsewhere. Reload before editing."
+msgstr "Статус изменён на другом устройстве. Сначала обновите его."
+
+msgid "Status message"
+msgstr "Текст статуса"
+
+msgid "Strike"
+msgstr "Зачёркнутый"
+
+msgid "Switch between the channel and reply editors"
+msgstr "Переключиться между сообщением и ответом"
+
+msgid "Switch conversation"
+msgstr "Перейти к чату"
+
+msgid "Switch conversation  Ctrl+K"
+msgstr "Перейти к чату  Ctrl+K"
+
+msgid "Switch conversation  ⌘K"
+msgstr "Перейти к чату  ⌘K"
+
+msgid "Switch team"
+msgstr "Сменить команду"
+
+msgid "System"
+msgstr "Как в системе"
+
+msgid "Table header"
+msgstr "Заголовок таблицы"
+
+msgid "Table row {}"
+msgstr "Строка таблицы {}"
+
+msgid "That channel already has a draft, attachments, or a pending send. Choose another channel or finish that draft first."
+msgstr "В канале есть черновик, вложения или незавершённая отправка. Завершите отправку или выберите другой канал."
+
+msgid "The categories changed. Select the action again."
+msgstr "Категории изменились. Выберите действие ещё раз."
+
+msgid "The channel details changed on the server. Cancel to reload the latest details."
+msgstr "Канал изменили на сервере. Нажмите «Отмена», чтобы загрузить новые данные."
+
+msgid "The channel filter narrows the loaded pages."
+msgstr "Фильтр канала применяется только к загруженным результатам."
+
+msgid "The conversation changed while checking the attachment. Choose Save again from the original message."
+msgstr "Пока шла проверка вложения, переписка изменилась. Ещё раз выберите «Сохранить файл» в исходном сообщении."
+
+msgid "The conversation is no longer visible."
+msgstr "Чат больше не отображается."
+
+msgid "The draft changed. Refresh and try again."
+msgstr "Черновик изменился. Обновите список и повторите попытку."
+
+msgid "The draft is busy or has changed. Refresh and try again."
+msgstr "Черновик занят или изменился. Обновите список и повторите попытку."
+
+msgid "The dropped files could not be read as one local selection."
+msgstr "Не удалось получить все файлы. Перетащите их заново или выберите через скрепку."
+
+msgid "The editor can attach supported clipboard files or images."
+msgstr "Можно прикрепить файл или изображение из буфера обмена."
+
+msgid "The message editor handles this before the conversation switcher."
+msgstr "В редакторе это сочетание вставляет ссылку вместо перехода к чату."
+
+msgid "The message link is unavailable"
+msgstr "Ссылка на сообщение недоступна"
+
+msgid "The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate."
+msgstr "Возможно, сообщение уже отправлено. После отмены черновик сохранится. При повторной отправке может появиться копия."
+
+msgid "The message was sent, but the server omitted an attachment."
+msgstr "Сообщение отправлено, но в нём отсутствует вложение."
+
+msgid "The message will be removed for everyone. Deleting a thread’s first message also removes its replies."
+msgstr "Сообщение исчезнет у всех. При удалении первого сообщения треда удалятся и ответы."
+
+msgid "The post may be delivered. Couldn’t confirm the saved attempt."
+msgstr "Сообщение могло быть доставлено. Подтвердить отправку не удалось."
+
+msgid "The search results are no longer available."
+msgstr "Результаты поиска больше недоступны."
+
+msgid "The selected attachment is no longer available."
+msgstr "Выбранное вложение больше недоступно."
+
+msgid "The server did not return a valid Mattermost response."
+msgstr "Сервер вернул ответ в неизвестном формате."
+
+msgid "The server redirected an API request. Use the final Mattermost server address."
+msgstr "Сервер перенаправил запрос. Укажите конечный адрес Mattermost."
+
+msgid "The server returned an unpaged result list."
+msgstr "Сервер вернул результаты одним списком."
+
+msgid "The server returned no additional results."
+msgstr "Сервер не вернул других результатов."
+
+msgid "The server returned the same page. Search again to refresh results."
+msgstr "Сервер повторил страницу. Запустите поиск заново, чтобы обновить список."
+
+msgid "The source or destination changed. Close this panel and open it again from the message."
+msgstr "Один из каналов изменился. Закройте окно и снова откройте его из сообщения."
+
+msgid "The source or destination is unavailable. Forwarding requires access to both public channels."
+msgstr "Для пересылки нужен доступ к обоим открытым каналам. Один из них недоступен."
+
+msgid "Theme"
+msgstr "Тема"
+
+msgid "This category contains the current channel."
+msgstr "Текущий канал уже в этой категории."
+
+msgid "This channel"
+msgstr "В этом канале"
+
+msgid "This channel is archived."
+msgstr "Канал в архиве."
+
+msgid "This channel is read-only."
+msgstr "Канал доступен только для чтения."
+
+msgid "This conversation changed. Try again."
+msgstr "Содержимое разговора изменилось. Повторите переход."
+
+msgid "This conversation is no longer available."
+msgstr "Чат больше недоступен."
+
+msgid "This draft changed or has a pending send. Refresh and try again."
+msgstr "Черновик изменился или ожидает подтверждения отправки. Обновите список."
+
+msgid "This draft is no longer saved. Refresh the list."
+msgstr "Черновик больше не сохранён. Обновите список."
+
+msgid "This draft’s conversation is no longer available."
+msgstr "Чат этого черновика больше недоступен."
+
+msgid "This draft’s team is no longer available."
+msgstr "Команда этого черновика больше недоступна."
+
+msgid "This language is unavailable in this build."
+msgstr "В этой сборке нет выбранного языка."
+
+msgid "This local date has an ambiguous or unavailable midnight."
+msgstr "В этом часовом поясе полночь в выбранный день пропущена или повторяется."
+
+msgid "This message is no longer available to this account."
+msgstr "Это сообщение больше недоступно для вашей учётной записи."
+
+msgid "This thread does not accept replies."
+msgstr "Ответы в этом треде закрыты."
+
+msgid "This thread is no longer available."
+msgstr "Тред больше недоступен."
+
+msgid "Thread"
+msgstr "Тред"
+
+msgid "Thread by {}"
+msgstr "Тред · {}"
+
+msgid "Thread marked read."
+msgstr "Тред отмечен прочитанным."
+
+msgid "Thread marked unread."
+msgstr "Тред отмечен непрочитанным."
+
+msgid "Thread reply"
+msgstr "Ответ в треде"
+
+msgid "Thread without text"
+msgstr "Тред без текста"
+
+msgid "Thread: {}"
+msgstr "Тред: {}"
+
+msgid "Threads"
+msgstr "Треды"
+
+msgid "Timed Do not disturb is active."
+msgstr "Включён режим «Не беспокоить» по таймеру."
+
+msgid "Timeline spacing"
+msgstr "Плотность ленты"
+
+msgid "Toggle named reaction"
+msgstr "Добавить или убрать реакцию по имени"
+
+msgid "Toggle thumbs up reaction"
+msgstr "Добавить или убрать реакцию «Палец вверх»"
+
+msgid "Toggle {} reaction"
+msgstr "Добавить или убрать реакцию «{}»"
+
+msgid "Try again"
+msgstr "Повторить попытку"
+
+msgid "Type :name to find more emoji"
+msgstr "Введите :имя для поиска эмодзи"
+
+msgid "Unfollow"
+msgstr "Отписаться"
+
+msgid "Unknown"
+msgstr "Неизвестно"
+
+msgid "Unmute channel"
+msgstr "Вернуть обычный режим"
+
+msgid "Unpin"
+msgstr "Открепить"
+
+msgid "Unpin from conversation"
+msgstr "Открепить от чата"
+
+msgid "Unpin message by {}"
+msgstr "Открепить сообщение от {}"
+
+msgid "Unread"
+msgstr "Новые"
+
+msgid "Unread conversations"
+msgstr "Непрочитанные чаты"
+
+msgid "Until cleared"
+msgstr "Пока не удалю"
+
+msgid "Up to 100 characters"
+msgstr "До 100 знаков"
+
+msgid "Updating Favorites…"
+msgstr "Обновляем избранное…"
+
+msgid "Updating reaction…"
+msgstr "Меняем реакцию…"
+
+msgid "Upload stopped"
+msgstr "Загрузка остановлена"
+
+msgid "Upload stopped because an attachment couldn’t be saved in the draft."
+msgstr "Загрузка остановлена. Не удалось сохранить вложение в черновике."
+
+msgid "Upload stopped because the destination is no longer available."
+msgstr "Загрузка остановлена. Чат или тред больше недоступен."
+
+msgid "Upload stopped because the session ended."
+msgstr "Загрузка остановлена. Сессия завершена."
+
+msgid "Upload stopped because this conversation is no longer available."
+msgstr "Загрузка остановлена. Чат больше недоступен."
+
+msgid "Upload stopped because this thread is no longer available."
+msgstr "Загрузка остановлена. Тред больше недоступен."
+
+msgid "Upload stopped because this thread was deleted."
+msgstr "Загрузка остановлена. Тред удалён."
+
+msgid "Upload stopped while conversation access was being rechecked. Choose the remaining files again."
+msgstr "Загрузка остановлена для проверки доступа к чату. Выберите оставшиеся файлы ещё раз."
+
+msgid "Uploading {} of {}: {}"
+msgstr "Загрузка {} из {} · {}"
+
+msgid "Use HTTPS for remote Mattermost servers."
+msgstr "Для удалённого сервера Mattermost нужен HTTPS."
+
+msgid "Use Left and Right to scroll the columns"
+msgstr "Для прокрутки столбцов используйте стрелки влево и вправо"
+
+msgid "Use a personal access token only if your organization allows it."
+msgstr "Используйте личный токен, только если это разрешено в вашей организации."
+
+msgid "Use system accessibility settings"
+msgstr "Как в настройках системы"
+
+msgid "Username"
+msgstr "Имя пользователя"
+
+msgid "Username or email"
+msgstr "Логин или почта"
+
+msgid "Verification code"
+msgstr "Код подтверждения"
+
+msgid "Verify and sign in"
+msgstr "Подтвердить и войти"
+
+msgid "Verify your sign-in"
+msgstr "Подтвердите вход"
+
+msgid "Verifying code…"
+msgstr "Проверяем код…"
+
+msgid "Verifying…"
+msgstr "Проверяем…"
+
+msgid "Visibility"
+msgstr "Видимость"
+
+msgid "Waiting for delivery confirmation…"
+msgstr "Ждём подтверждение доставки…"
+
+msgid "Waiting for delivery…"
+msgstr "Ждём доставку…"
+
+msgid "Waiting…"
+msgstr "Подождите…"
+
+msgid "When both editors are visible and no suggestion is open or loading."
+msgstr "Оба поля должны быть видны. Дождитесь загрузки подсказок и закройте их."
+
+msgid "Workspace"
+msgstr "Меню"
+
+msgid "Workspace menu"
+msgstr "Меню рабочего пространства"
+
+msgid "Write a message…"
+msgstr "Написать сообщение…"
+
+msgid "YYYY-MM-DD"
+msgstr "ГГГГ-ММ-ДД"
+
+msgid "You"
+msgstr "Вы"
+
+msgid "Your edit is paused until access is confirmed."
+msgstr "Продолжить правку можно после проверки доступа."
+
+msgid "Your edits are kept while Postroom checks channel access."
+msgstr "Postroom сохранит ваш ввод на время проверки доступа к каналу."
+
+msgid "Your session expired. Sign in again to continue your saved drafts."
+msgstr "Сессия истекла. Войдите снова, чтобы продолжить работу с черновиками."
+
+msgid "Zoom in"
+msgstr "Увеличить"
+
+msgid "Zoom out"
+msgstr "Уменьшить"
+
+msgid "celebration"
+msgstr "праздник"
+
+msgid "check mark"
+msgstr "галочка"
+
+msgid "eyes"
+msgstr "глаза"
+
+msgid "heart"
+msgstr "сердце"
+
+msgid "{} / Tab"
+msgstr "{} / Tab"
+
+msgid "{} of {}"
+msgstr "{} из {}"
+
+msgid "{} sends after suggestions close"
+msgstr "{} отправляет после закрытия подсказок"
+
+msgid "{} thread"
+msgstr "{} · тред"
+
+msgid "{} · #{} · Public channel"
+msgstr "{} · #{} · Открытый канал"
+
+msgid "{} · Delivery unconfirmed"
+msgstr "{} · Доставка не подтверждена"
+
+msgid "{}, Return inserts a new line"
+msgstr "{}, Enter переносит строку"
+
+msgid "{}, Return sends"
+msgstr "{}, Enter отправляет"
+
+msgid "↑ ↓  Select      Return  Open      Esc  Cancel"
+msgstr "↑ ↓  Выбор      Enter  Открыть      Esc  Отмена"
+
+msgid "↑ ↓ Jump between unread threads · Enter opens the focused action"
+msgstr "↑ ↓ К непрочитанным тредам · Enter выполнить действие"
+
+msgid "↑ ↓ Move between matching threads · Enter opens the focused action"
+msgstr "↑ ↓ По результатам · Enter выполнить действие"
+
+msgid "Attach {n} dropped file"
+msgid_plural "Attach {n} dropped files"
+msgstr[0] "Прикрепить {n} файл"
+msgstr[1] "Прикрепить {n} файла"
+msgstr[2] "Прикрепить {n} файлов"
+
+msgid "{n} attachment"
+msgid_plural "{n} attachments"
+msgstr[0] "{n} вложение"
+msgstr[1] "{n} вложения"
+msgstr[2] "{n} вложений"
+
+msgid "{n} mention"
+msgid_plural "{n} mentions"
+msgstr[0] "{n} упоминание"
+msgstr[1] "{n} упоминания"
+msgstr[2] "{n} упоминаний"
+
+msgid "{n} mention. "
+msgid_plural "{n} mentions. "
+msgstr[0] "{n} упоминание. "
+msgstr[1] "{n} упоминания. "
+msgstr[2] "{n} упоминаний. "
+
+msgid "{n} more emoji"
+msgid_plural "{n} more emoji"
+msgstr[0] "Ещё {n} эмодзи"
+msgstr[1] "Ещё {n} эмодзи"
+msgstr[2] "Ещё {n} эмодзи"
+
+msgid "{n} more emoji in message actions"
+msgid_plural "{n} more emoji in message actions"
+msgstr[0] "Ещё {n} эмодзи в меню сообщения"
+msgstr[1] "Ещё {n} эмодзи в меню сообщения"
+msgstr[2] "Ещё {n} эмодзи в меню сообщения"
+
+msgid "{n} reaction"
+msgid_plural "{n} reactions"
+msgstr[0] "{n} реакция"
+msgstr[1] "{n} реакции"
+msgstr[2] "{n} реакций"
+
+msgid "{n} reply"
+msgid_plural "{n} replies"
+msgstr[0] "{n} ответ"
+msgstr[1] "{n} ответа"
+msgstr[2] "{n} ответов"
+
+msgid "{n} unread"
+msgid_plural "{n} unread"
+msgstr[0] "{n} новый"
+msgstr[1] "{n} новых"
+msgstr[2] "{n} новых"
+
+msgid "{n} unread reply"
+msgid_plural "{n} unread replies"
+msgstr[0] "{n} непрочитанный ответ"
+msgstr[1] "{n} непрочитанных ответа"
+msgstr[2] "{n} непрочитанных ответов"
+
+msgid "{n} unread. "
+msgid_plural "{n} unread. "
+msgstr[0] "{n} непрочитанное. "
+msgstr[1] "{n} непрочитанных. "
+msgstr[2] "{n} непрочитанных. "

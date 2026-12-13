@@ -1,0 +1,749 @@
+import { Feedback } from "feedback.slint";
+import { ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { ActionButton, AuthorStamp } from "controls.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
+import { PostRow, ReadingAnchor } from "models.slint";
+import { PostActions } from "post_actions.slint";
+import { BodyBlock, PostLinks, RichBody } from "rich_body.slint";
+import { PostReactions, Reactions, ReactionState } from "reactions.slint";
+import { FileList } from "media.slint";
+
+export component InlineNotice inherits Rectangle {
+    in property <string> message;
+    in property <bool> refresh-enabled: true;
+    callback refresh();
+
+    // Measure at the actual text width and keep spare height in the timeline.
+    height: max(28px, details.height) + 16px;
+    vertical-stretch: 0;
+    background: Paper.ember-light;
+    border-width: Paper.high-contrast ? 1px : 0px;
+    border-color: Paper.ember;
+    border-radius: Paper.pixel-radius;
+
+    Image {
+        source: @image-url("assets/pixel-warning.png");
+        image-rendering: pixelated;
+        colorize: Paper.ember;
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        accessible-role: none;
+    }
+
+    details := FocusScope {
+        property <bool> scrollable: content.preferred-height > self.height;
+        x: 36px;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, refresh-button.x - self.x - 10px);
+        height: min(96px, content.preferred-height);
+        focus-on-tab-navigation: self.scrollable;
+        accessible-role: groupbox;
+        accessible-label: @tr("Error details");
+        key-pressed(event) => {
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                let offset = event.text == Key.UpArrow ? 16px : -16px;
+                message-scroll.content-y = clamp(message-scroll.content-y + offset,
+                    min(0px, message-scroll.visible-height - message-scroll.content-height), 0px);
+                return accept;
+            }
+            reject
+        }
+
+        message-scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+
+            content := Text {
+                x: 0px;
+                y: 0px;
+                // A stable gutter avoids rewrapping when the scrollbar appears.
+                width: max(0px, details.width - 16px);
+                height: self.preferred-height;
+                text: root.message;
+                color: Paper.ember;
+                font-size: max(13px, Paper.message-font-size - 2px);
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: root.message;
+                accessible-live-region: polite;
+            }
+        }
+        if self.has-focus : Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-width: Paper.focus-width;
+            border-color: Paper.focus;
+            border-radius: Paper.pixel-radius;
+        }
+    }
+
+    refresh-button := ActionButton {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: self.min-width;
+        height: 28px;
+        text: @tr("Refresh");
+        enabled: root.refresh-enabled;
+        clicked => { root.refresh(); }
+    }
+}
+
+export component WaitingState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> loading;
+
+    alignment: center;
+    padding-left: 22px;
+    padding-right: 22px;
+    spacing: 8px;
+    if root.loading : HorizontalLayout {
+        alignment: center;
+        if !Paper.reduce-motion : Spinner { width: 20px; height: 20px; }
+        if Paper.reduce-motion : Image {
+            width: 20px;
+            height: 20px;
+            source: @image-url("assets/pixel-refresh.png");
+            image-rendering: pixelated;
+            colorize: Paper.muted;
+            accessible-role: none;
+        }
+    }
+    Text {
+        text: root.title;
+        color: Paper.ink;
+        font-size: 23px;
+        font-weight: 650;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+    if root.detail != "" : Text {
+        text: root.detail;
+        color: Paper.muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+export component MessageActionsButton inherits Rectangle {
+    in property <PostRow> message;
+    in property <bool> threading;
+    in property <bool> copy-visible-body;
+    in property <string> reading-source;
+    private property <int> access-revision: PostActions.access-revision;
+    private property <string> message-id: root.message.id;
+    private property <string> opened-id;
+    private property <int> opened-revision;
+    private property <bool> body-current: root.opened-id != ""
+        && root.opened-id == root.message-id && root.opened-revision == root.access-revision
+        && root.message.formatted.length > 0;
+    private property <bool> copy-current: root.copy-visible-body && root.body-current;
+    private property <bool> reader-current: root.reading-source != "" && root.body-current;
+
+    changed access-revision => {
+        if post-menu.is-open {
+            post-menu.close();
+        }
+    }
+    changed message-id => {
+        if post-menu.is-open {
+            post-menu.close();
+        }
+    }
+
+    width: 32px;
+    height: 26px;
+    more-button := ActionButton {
+        width: parent.width;
+        height: parent.height;
+        text: @tr("More");
+        icon: @image-url("assets/pixel-more.png");
+        icon-only: true;
+        horizontal-padding: 6px;
+        a11y-label: @tr("More message actions by {}", root.message.author);
+        quiet: true;
+        clicked => {
+            root.opened-id = root.message-id;
+            root.opened-revision = root.access-revision;
+            post-menu.show();
+        }
+    }
+    post-menu := PopupWindow {
+        x: parent.width - self.width;
+        y: parent.height + 3px;
+        width: 310px;
+        height: min(332px, post-options.preferred-height + 16px);
+        close-policy: close-on-click-outside;
+
+        menu-content := Rectangle {
+            private property <string> copy-notice;
+            private property <[BodyBlock]> opened-blocks;
+            private property <string> opened-body;
+            init => {
+                self.opened-blocks = root.message.formatted;
+                self.opened-body = root.message.body;
+            }
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: Paper.surface;
+            border-width: 1px;
+            border-color: Paper.line;
+            border-radius: 8px;
+
+            FocusScope {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        post-menu.close();
+                        more-button.take-focus();
+                        return accept;
+                    }
+                    reject
+                }
+                ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, post-options.preferred-height + 16px);
+                    post-options := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: self.preferred-height;
+                        spacing: 6px;
+                        ActionButton {
+                            text: @tr("Save message");
+                            quiet: true;
+                            init => { self.take-focus(); }
+                            clicked => {
+                                PostActions.save-post(root.message.id);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        if root.copy-current : ActionButton {
+                            text: @tr("Copy message text");
+                            quiet: true;
+                            clicked => {
+                                if post-menu.is-open && root.copy-current {
+                                    menu-content.copy-notice = PostLinks.copy-message-text(
+                                        root.opened-id, root.opened-revision, menu-content.opened-blocks)
+                                        ? @tr("Message text copied") : @tr("Could not copy message text");
+                                }
+                            }
+                        }
+                        if root.reader-current : ActionButton {
+                            text: @tr("Read full message");
+                            quiet: true;
+                            clicked => {
+                                if !post-menu.is-open || !root.reader-current { return; }
+                                // The conditional item loses its parent on close. Capture the
+                                // entire address first. Slint restores focus to the More button.
+                                let source = root.reading-source;
+                                let id = root.opened-id;
+                                let revision = root.opened-revision;
+                                let blocks = menu-content.opened-blocks;
+                                post-menu.close();
+                                PostLinks.read-message(source, id, revision, blocks);
+                            }
+                        }
+                        if root.reading-source != "" : ActionButton {
+                            text: @tr("Forward message link");
+                            quiet: true;
+                            clicked => {
+                                if !post-menu.is-open || root.opened-id == ""
+                                    || root.opened-id != root.message-id
+                                    || root.opened-revision != root.access-revision {
+                                    return;
+                                }
+                                let source = root.reading-source;
+                                let id = root.opened-id;
+                                let revision = root.opened-revision;
+                                let body = menu-content.opened-body;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostLinks.forward-message(source, id, revision, body);
+                            }
+                        }
+                        if menu-content.copy-notice != "" : Text {
+                            text: menu-content.copy-notice;
+                            color: Paper.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                        if root.threading : ActionButton {
+                            text: @tr("Mark as unread");
+                            quiet: true;
+                            clicked => {
+                                PostActions.mark-unread(root.message.id);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        if root.message.mine && !root.message.system : ActionButton {
+                            text: @tr("Edit message");
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                let message = root.message;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostActions.edit-message(message);
+                            }
+                        }
+                        if root.message.mine && !root.message.system : ActionButton {
+                            text: @tr("Delete message…");
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                let message = root.message;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostActions.delete-message(message);
+                            }
+                        }
+                        if !root.message.system : ActionButton {
+                            text: root.message.pinned ? @tr("Unpin from conversation") : @tr("Pin to conversation");
+                            enabled: !PostActions.mutating;
+                            quiet: true;
+                            clicked => {
+                                PostActions.pin-message(root.message.id, !root.message.pinned);
+                                post-menu.close();
+                                more-button.take-focus();
+                            }
+                        }
+                        PostReactions { post-id: root.message.id; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MessageIndicators inherits Text {
+    in property <PostRow> message;
+    text: (root.message.pinned ? @tr("Pinned") : "") +
+        (root.message.pinned && root.message.edited ? " · " : "") +
+        (root.message.edited ? @tr("Edited") : "");
+    color: Paper.muted;
+    font-size: 11px;
+}
+
+export component MessageItem inherits Rectangle {
+    in property <PostRow> message;
+    in property <bool> threading;
+    in property <bool> allow-save: true;
+    in property <string> reading-source;
+    callback open-thread(PostRow);
+    callback download-file(string);
+
+    in property <int> focus-request;
+    in property <int> measure-request;
+    in property <length> viewport-top;
+    callback focused();
+    callback measured(length, length);
+    private property <[ReactionState]> reaction-states: Reactions.state-for(root.message.id, Reactions.revision);
+    private property <ReactionState> reactions: root.reaction-states.length > 0 ? root.reaction-states[0] : { };
+    accessible-role: groupbox;
+    accessible-id: "post-" + root.message.id;
+    private property <string> local-time: Feedback.post-time(root.message.month, root.message.day, root.message.time);
+    accessible-label: root.message.author + " " + root.local-time;
+    changed focus-request => { root.restore-focus(); }
+    changed measure-request => { root.measure(); }
+    init => {
+        root.restore-focus();
+        root.measure();
+    }
+
+    function restore-focus() {
+        if root.focus-request > 0 && root.threading {
+            thread-action.take-focus();
+            root.focused();
+        }
+    }
+
+    function measure() {
+        if root.measure-request > 0 {
+            root.measured(root.absolute-position.y - root.viewport-top, root.height);
+        }
+    }
+
+    height: max(Paper.compact-timeline ? 45px : 58px,
+        post-content.preferred-height + (Paper.compact-timeline ? 10px : 15px));
+
+    content := Rectangle {
+        width: min(parent.width - 24px, 718px);
+        x: (parent.width - self.width) / 2;
+        y: 4px;
+        height: parent.height - 8px;
+
+        AuthorStamp {
+            x: 0px;
+            y: 3px;
+            name: root.message.author;
+            initials: root.message.initials;
+            mine: root.message.mine;
+            system-message: root.message.system;
+        }
+
+        post-content := VerticalLayout {
+            x: 42px;
+            width: parent.width - 42px;
+            height: self.preferred-height;
+            spacing: Paper.compact-timeline ? 3px : 5px;
+
+            HorizontalLayout {
+                height: 26px;
+                spacing: 7px;
+                author-caption := Text {
+                    width: min(self.preferred-width, max(48px, parent.width - (root.threading ? 172px : 108px)));
+                    text: root.message.author;
+                    color: Paper.ink;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                time-caption := Text {
+                    width: max(39px, self.preferred-width);
+                    text: root.local-time;
+                    color: Paper.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                thread-action := ActionButton {
+                    collapsed: !root.threading;
+                    enabled: root.threading;
+                    icon: @image-url("assets/pixel-reply.png");
+                    icon-only: root.message.replies == 0;
+                    accent: root.message.replies > 0;
+                    horizontal-padding: 7px;
+                    horizontal-stretch: 0;
+                    text: root.message.replies == 0 ? @tr("Reply")
+                        : @tr("{n} reply" | "{n} replies" % root.message.replies);
+                    a11y-label: @tr("Open thread by {}", root.message.author);
+                    quiet: true;
+                    height: 24px;
+                    clicked => { root.open-thread(root.message); }
+                }
+                if root.allow-save : MessageActionsButton {
+                    message: root.message;
+                    threading: root.threading;
+                    copy-visible-body: root.message.body != "";
+                    reading-source: root.reading-source;
+                }
+            }
+
+            if root.message.pinned || root.message.edited : MessageIndicators {
+                message: root.message;
+            }
+            if root.message.body != "" : RichBody {
+                blocks: root.message.formatted;
+            }
+            if root.message.files.length > 0 : FileList {
+                files: root.message.files;
+                activate(id) => { root.download-file(id); }
+            }
+            if root.reactions.chips.length > 0 : HorizontalLayout {
+                alignment: start;
+                spacing: 5px;
+                ActionButton {
+                    text: root.reactions.chips[0].symbol + " " + root.reactions.chips[0].count;
+                    a11y-label: (root.reactions.chips[0].mine ? @tr("Remove {}", root.reactions.chips[0].emoji) : @tr("Add {}", root.reactions.chips[0].emoji))
+                        + ", " + @tr("{n} reaction" | "{n} reactions" % root.reactions.chips[0].count);
+                    selected: root.reactions.chips[0].mine;
+                    enabled: !root.reactions.pending;
+                    height: 24px;
+                    clicked => { Reactions.toggle(root.message.id, root.reactions.chips[0].emoji); }
+                }
+                if root.reactions.chips.length > 1 : Text {
+                    text: "+" + (root.reactions.chips.length - 1);
+                    color: Paper.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    accessible-label: @tr("{n} more emoji in message actions" | "{n} more emoji in message actions" % (root.reactions.chips.length - 1));
+                }
+            }
+        }
+    }
+}
+
+export component MessageList inherits Rectangle {
+    in property <[PostRow]> messages;
+    in property <string> address;
+    in property <bool> threading;
+    in property <bool> allow-save: true;
+    in property <string> reading-source;
+    in property <bool> reader-open;
+    in property <int> history-restore;
+    in property <string> history-focus-post;
+
+    callback open-thread(PostRow);
+    callback find-post-row(string) -> int;
+    callback download-file(string);
+    callback save-position(string, float);
+    callback restore-position(string) -> float;
+    callback remember-anchor(string, ReadingAnchor);
+    callback recall-anchor(string) -> ReadingAnchor;
+
+    out property <bool> at-latest: list.content-height + list.content-y - list.visible-height <= 24px;
+    out property <float> reading-offset: -list.content-y / 1px;
+
+    private property <bool> follow-latest: true;
+    private property <float> saved-offset;
+    private property <ReadingAnchor> anchor;
+    private property <ReadingAnchor> capture;
+    private property <bool> capture-is-complete;
+    private property <int> measure-epoch;
+    private property <bool> correcting;
+    private property <bool> capturing;
+    private property <bool> measured-anchor;
+    private property <float> measured-anchor-y;
+    private property <int> correction-round;
+    private property <int> message-count: root.messages.length;
+    private property <string> appearance-layout: AppearanceSettings.density + "/"
+        + AppearanceSettings.message-size + "/" + AppearanceSettings.language;
+    private property <string> latest-post-id: root.message-count > 0
+        ? root.messages[root.message-count - 1].id : "";
+    private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
+    private property <int> focus-epoch;
+    private property <string> focus-id;
+    private property <string> pending-focus-id;
+    private property <string> focus-address;
+
+    public function focus-post(id: string) {
+        root.pending-focus-id = id;
+        root.focus-address = root.address;
+        focus-timer.start();
+    }
+
+    changed address => { root.restore-bookmark(); }
+    changed history-restore => {
+        root.restore-bookmark();
+        focus-timer.running = false;
+        root.pending-focus-id = "";
+        root.focus-id = root.history-focus-post;
+        if root.history-focus-post != "" {
+            root.focus-epoch += 1;
+        }
+    }
+
+    function restore-bookmark() {
+        root.focus-id = "";
+        root.cancel-measurements();
+        root.saved-offset = root.address == "" ? 0 : root.restore-position(root.address);
+        root.anchor = root.address == "" ? { } : root.recall-anchor(root.address);
+        root.follow-latest = root.saved-offset <= 0 && root.anchor.post-id == "";
+        root.schedule-restore();
+    }
+    changed message-count => { root.schedule-restore(); }
+    // A rolling page can replace its tail without changing length or height.
+    changed latest-post-id => { if root.follow-latest { root.schedule-restore(); } }
+    changed messages => { root.schedule-restore(); }
+    changed viewport-end => { if root.follow-latest { root.schedule-restore(); } }
+    changed appearance-layout => {
+        root.cancel-measurements();
+        root.schedule-restore();
+    }
+
+    function schedule-restore() {
+        if root.message-count > 0 && !capture-timer.running && !root.capturing && !root.correcting {
+            restore-timer.start();
+        }
+    }
+
+    function cancel-measurements() {
+        capture-timer.running = false;
+        capture-commit.running = false;
+        correction-measure.running = false;
+        correction-commit.running = false;
+        root.capturing = false;
+        root.correcting = false;
+    }
+
+    function consider-row(id: string, index: int, relative-top: length, row-height: length) {
+        let relative-y = relative-top / 1px;
+        if root.correcting && id == root.anchor.post-id && index == root.anchor.row {
+            root.measured-anchor = true;
+            root.measured-anchor-y = relative-y;
+            return;
+        }
+        if !root.capturing || relative-top >= list.visible-height || relative-top + row-height <= 0px {
+            return;
+        }
+        let complete = relative-top >= 0px && relative-top + row-height <= list.visible-height;
+        if root.capture.post-id == "" || (complete && !root.capture-is-complete)
+            || (complete == root.capture-is-complete && relative-y < root.capture.relative-y) {
+            root.capture = { post-id: id, relative-y: relative-y, row: index };
+            root.capture-is-complete = complete;
+        }
+    }
+
+    restore-timer := Timer {
+        interval: 25ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.follow-latest {
+                if root.reader-open { return; }
+                list.ensure-row-visible(root.message-count - 1, ScrollBehavior.instant);
+                list.content-y = root.viewport-end;
+            } else {
+                let remembered = root.recall-anchor(root.address);
+                if remembered.post-id == root.anchor.post-id && remembered.post-id != "" {
+                    root.anchor = remembered;
+                }
+                let index = root.anchor.row;
+                if root.anchor.post-id != "" && root.messages[index].id == root.anchor.post-id {
+                    root.correcting = true;
+                    root.correction-round = 0;
+                    list.ensure-row-visible(index, ScrollBehavior.instant);
+                    correction-measure.start();
+                } else {
+                    root.correcting = false;
+                    list.content-y = clamp(-(root.saved-offset - 1) * 1px, root.viewport-end, 0px);
+                }
+            }
+        }
+    }
+
+    // A scrollbar jump can remount differently sized rows over more than
+    // one layout pass. Read geometry after the estimated scroll is applied,
+    // then adjust it on a later tick (not inside a row's measurement).
+    correction-measure := Timer {
+        interval: 35ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.measured-anchor = false;
+            root.measure-epoch += 1;
+            correction-commit.start();
+        }
+    }
+
+    correction-commit := Timer {
+        interval: 26ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.correcting { return; }
+            root.correction-round += 1;
+            if root.measured-anchor {
+                let delta = (root.anchor.relative-y - root.measured-anchor-y) * 1px;
+                if abs(delta / 1px) <= 1 || root.correction-round >= 4 {
+                    root.correcting = false;
+                } else {
+                    list.content-y = clamp(list.content-y + delta, root.viewport-end, 0px);
+                    correction-measure.start();
+                }
+            } else if root.correction-round < 4
+                && root.anchor.row >= 0
+                && root.messages[root.anchor.row].id == root.anchor.post-id {
+                list.ensure-row-visible(root.anchor.row, ScrollBehavior.instant);
+                correction-measure.start();
+            } else {
+                root.correcting = false;
+            }
+        }
+    }
+
+    capture-timer := Timer {
+        interval: 45ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.capture = { };
+            root.capture-is-complete = false;
+            root.capturing = true;
+            root.measure-epoch += 1;
+            capture-commit.start();
+        }
+    }
+
+    capture-commit := Timer {
+        interval: 26ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.capturing = false;
+            if root.address != "" && root.capture.post-id != "" {
+                root.anchor = root.capture;
+                root.remember-anchor(root.address, root.anchor);
+            }
+        }
+    }
+
+    focus-timer := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            let id = root.pending-focus-id;
+            root.pending-focus-id = "";
+            if id == "" || root.address != root.focus-address { return; }
+            // History may have changed while the thread was open. Resolve the
+            // opener against the current model before mounting its row.
+            let index = root.find-post-row(id);
+            if index < 0 || index >= root.message-count || root.messages[index].id != id { return; }
+            restore-timer.running = false;
+            root.cancel-measurements();
+            list.ensure-row-visible(index, ScrollBehavior.instant);
+            root.focus-id = id;
+            root.focus-epoch += 1;
+        }
+    }
+
+    list := ListView {
+        width: parent.width;
+        height: parent.height;
+        horizontal-scrollbar-policy: always-off;
+        scrolled => {
+            restore-timer.running = false;
+            root.cancel-measurements();
+            root.follow-latest = root.at-latest;
+            root.saved-offset = root.follow-latest ? 0 : 1 - self.content-y / 1px;
+            if root.address != "" {
+                root.save-position(root.address, root.saved-offset);
+                if root.follow-latest {
+                    capture-timer.running = false;
+                    root.anchor = { };
+                    root.remember-anchor(root.address, root.anchor);
+                } else {
+                    capture-timer.start();
+                }
+            }
+        }
+
+        for post[index] in root.messages : MessageItem {
+            width: list.visible-width;
+            message: post;
+            threading: root.threading;
+            allow-save: root.allow-save;
+            reading-source: root.reading-source;
+            focus-request: post.id == root.focus-id ? root.focus-epoch : 0;
+            measure-request: root.measure-epoch;
+            viewport-top: list.absolute-position.y;
+            focused => { root.focus-id = ""; }
+            measured(relative-top, row-height) => { root.consider-row(post.id, index, relative-top, row-height); }
+            open-thread(row) => { root.open-thread(row); }
+            download-file(id) => { root.download-file(id); }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+import { Palette } from "std-widgets.slint";
+
+export global AppearanceSettings {
+    in property <bool> ready;
+    in property <string> theme: "system";
+    in property <string> density: "comfortable";
+    in property <string> message-size: "default";
+    in property <string> language: "system";
+    in property <string> contrast: "system";
+    in property <string> motion: "system";
+    in property <bool> system-high-contrast;
+    in property <bool> system-reduce-motion;
+    in property <bool> language-unavailable;
+    in property <bool> load-failed;
+    in property <bool> save-failed;
+    callback select(string, string);
+}
+
+export global Paper {
+    out property <bool> dark: AppearanceSettings.theme == "dark"
+        || (AppearanceSettings.theme == "system" && Palette.color-scheme == ColorScheme.dark);
+    out property <bool> high-contrast: AppearanceSettings.contrast == "on"
+        || (AppearanceSettings.contrast == "system" && AppearanceSettings.system-high-contrast);
+    out property <bool> reduce-motion: AppearanceSettings.motion == "on"
+        || (AppearanceSettings.motion == "system" && AppearanceSettings.system-reduce-motion);
+    out property <length> focus-width: high-contrast ? 3px : 2px;
+
+    out property <bool> compact-timeline: AppearanceSettings.density == "compact";
+    out property <length> message-font-size: AppearanceSettings.message-size == "large" ? 18px
+        : AppearanceSettings.message-size == "small" ? 13px : 15px;
+
+    out property <color> canvas: high-contrast ? (dark ? #0d1812 : #fff8e9) : (dark ? #15211c : #faf5e8);
+    out property <color> surface: high-contrast ? (dark ? #18291f : #fffdf6) : (dark ? #1e2d25 : #fffbf1);
+    out property <color> ink: high-contrast ? (dark ? #fffdf5 : #121c15) : (dark ? #f1f2e8 : #203029);
+    out property <color> muted: high-contrast ? (dark ? #d5e3d8 : #374738) : (dark ? #b0c4b6 : #4f6257);
+    out property <color> line: high-contrast ? (dark ? #93ac99 : #627360) : (dark ? #42564a : #d5cdba);
+    out property <color> soft: dark ? #2a3d32 : #efe7d6;
+    out property <color> field-line: high-contrast ? line : (dark ? #708c7c : #818778);
+
+    out property <color> forest: dark ? #0e241b : #143125;
+    out property <color> forest-raised: high-contrast ? #1b3528 : (dark ? #19372a : #244636);
+    out property <color> forest-selected: high-contrast ? #244132 : (dark ? #234937 : #2b5140);
+    out property <color> forest-line: high-contrast ? #a1b8a7 : (dark ? #385a49 : #496b57);
+    out property <color> forest-field-line: high-contrast ? forest-line : #779783;
+    out property <color> light: #fff5e2;
+    out property <color> light-muted: high-contrast ? #e2efe6 : #c2d8c9;
+    out property <color> apricot: #ffbc91;
+    out property <color> badge-ink: #2a211b;
+
+    out property <color> primary: high-contrast ? (dark ? #ffd0ad : #77331c) : (dark ? #f0b18c : #a44226);
+    out property <color> primary-hover: high-contrast ? (dark ? #ffe0c8 : #632711) : (dark ? #f9c19e : #8d351c);
+    out property <color> primary-ink: dark ? #2e1a12 : #fffaf1;
+    out property <color> primary-edge: dark ? #b87556 : #74321f;
+    out property <color> ember: high-contrast ? (dark ? #ffdbbf : #792c16) : (dark ? #ffbf9e : #963a24);
+    out property <color> ember-light: dark ? #452b24 : #faeae0;
+    out property <color> focus: high-contrast ? (dark ? #bdffe0 : #144839) : (dark ? #a3dbbf : #27634e);
+    out property <color> forest-focus: high-contrast ? #d8ffe7 : #b3e5ca;
+    out property <color> link: high-contrast ? (dark ? #bdffe0 : #144839) : (dark ? #a9dbc4 : #28634f);
+
+    out property <color> avatar: dark ? #563a29 : #f6dbbd;
+    out property <color> avatar-blue: dark ? #30465b : #dbe8ef;
+    out property <color> avatar-lilac: dark ? #49394f : #eadcf0;
+    out property <color> system-avatar: dark ? #38473e : #e4e8dc;
+    out property <color> own-avatar: dark ? #295844 : #d4ead7;
+    out property <color> avatar-ink: dark ? #fff5e9 : #293830;
+    out property <color> brand-on-forest: #d6f1de;
+    out property <color> image-backdrop: dark ? #45464a : #efede8;
+    out property <color> scrim: dark ? #050a08a6 : #152d2670;
+    out property <length> room-row-height: 36px;
+    out property <length> pixel-radius: 2px;
+    out property <string> display-face: "";
+}

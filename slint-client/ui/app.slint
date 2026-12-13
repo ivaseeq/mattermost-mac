@@ -1,0 +1,1753 @@
+import { Feedback } from "feedback.slint";
+import { ExitWarning } from "exit_warning.slint";
+import { NotificationSettings } from "notification_settings.slint";
+import { Availability, AvailabilityPane } from "presence.slint";
+import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress } from "composer.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
+import { AppearancePane } from "appearance.slint";
+import { ActionButton } from "controls.slint";
+import { SignInScreen } from "login.slint";
+import { WorkspaceSidebar } from "sidebar.slint";
+import { CategoryEntry, CategoryOption, SidebarCategoryPanel, SidebarCategoryPane } from "sidebar_categories.slint";
+import { QuickSwitch } from "quick_switch.slint";
+import { ChannelDetails, ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
+import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
+import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
+import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
+import { Drafts, DraftRow, DraftsPane } from "drafts.slint";
+import { PostActions, PostActionsPane, MessageMutationPane } from "post_actions.slint";
+import { Reactions } from "reactions.slint";
+import { FileRow, MediaPreview, ImagePreview } from "media.slint";
+import { BodyBlock, PostLinks } from "rich_body.slint";
+import { ReadingPane } from "reading_mode.slint";
+import { ForwardPane, ForwardRow } from "forward.slint";
+import { NavigationButtons, NavigationHistory, HistoryRestore } from "navigation_history.slint";
+
+export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
+export { Drafts, DraftRow, SidebarCategoryPanel, CategoryEntry, CategoryOption, ForwardRow }
+export { Availability }
+export { AppearanceSettings, Paper }
+export { NavigationHistory, HistoryRestore }
+
+component SendRecovery inherits VerticalLayout {
+    in property <DeliveryState> delivery;
+    private property <string> confirmed-target;
+    property <bool> confirming: root.confirmed-target != "" && root.confirmed-target == root.delivery.attempt && !root.delivery.busy;
+    callback discard(string);
+    spacing: 5px;
+    vertical-stretch: 0;
+    max-height: self.preferred-height;
+
+    changed delivery => {
+        if root.delivery.busy || root.delivery.attempt != root.confirmed-target { root.confirmed-target = ""; }
+    }
+    if root.delivery.attempt != "" : VerticalLayout {
+        spacing: 5px;
+        Text {
+            text: root.delivery.busy ? @tr("Waiting for delivery confirmation…")
+                : root.confirming
+                ? @tr("The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate.")
+                : @tr("Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one.");
+            wrap: word-wrap;
+            color: Paper.ember;
+            font-size: 12px;
+            accessible-live-region: polite;
+        }
+        if !root.delivery.busy : HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            discard-options := ActionButton {
+                text: root.confirming ? @tr("Discard attempt") : @tr("Discard…");
+                a11y-label: root.confirming ? @tr("Discard pending send") : @tr("Discard pending send options");
+                height: 28px;
+                clicked => {
+                    if root.confirming {
+                        root.discard(root.confirmed-target);
+                        root.confirmed-target = "";
+                    } else {
+                        root.confirmed-target = root.delivery.attempt;
+                        cancel-discard.take-focus();
+                    }
+                }
+            }
+            cancel-discard := ActionButton {
+                text: @tr("Cancel");
+                collapsed: !root.confirming;
+                height: 28px;
+                clicked => { root.confirmed-target = ""; discard-options.take-focus(); }
+            }
+        }
+    }
+}
+
+component WorkspaceMenuItem inherits ActionButton {
+    menu-item: true;
+    horizontal-padding: 10px;
+    height: root.collapsed ? 0px : 34px;
+}
+
+export component Postroom inherits Window {
+    title: "Postroom";
+    background: Paper.canvas;
+    default-font-size: 14px;
+    min-width: 640px;
+    min-height: 500px;
+    preferred-width: 1180px;
+    preferred-height: 790px;
+
+    // All normal close paths use the same ordered draft check.
+    callback request-quit();
+    callback abandon-unsaved-edits();
+    in-out property <bool> checking-drafts;
+    out property <bool> exit-warning-open: quit-dialog.is-open;
+    out property <string> exit-failure: @tr("Some draft changes could not be saved.");
+    out property <string> exit-resolution: @tr("Check the available disk space and try again. Quitting now may lose your latest edits.");
+    out property <string> exit-anyway: @tr("Quit without saving");
+    out property <string> exit-retry: @tr("Try again");
+    public function warn-before-quit() {
+        if !quit-dialog.is-open { quit-dialog.show(); }
+    }
+
+    quit-dialog := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: warning;
+        warning := ExitWarning {
+            width: parent.width;
+            height: parent.height;
+            title: root.exit-failure;
+            hint: root.exit-resolution;
+            retry: root.exit-retry;
+            discard: root.exit-anyway;
+            stay => { quit-dialog.close(); }
+            check => { quit-dialog.close(); root.request-quit(); }
+            exit => { quit-dialog.close(); root.abandon-unsaved-edits(); }
+        }
+    }
+
+    in property <bool> signed-in;
+    in property <bool> busy;
+    in property <bool> history-visible;
+    in property <bool> history-loading;
+    in property <bool> history-can-load;
+    in property <string> history-label;
+    callback load-older();
+    in property <bool> mfa-required;
+    in-out property <string> browser-sign-in-error;
+    in property <string> account-label;
+    in property <string> team-label;
+    in property <string> channel-name;
+    in property <string> status-text;
+    in property <string> error-text;
+    in-out property <string> file-chooser-feedback;
+    callback cancel-file-drop();
+    out property <string> drop-cancel-label: @tr("Cancel");
+    out property <string> drop-channel-label: @tr("Attach to channel");
+    out property <string> drop-reply-label: @tr("Attach to thread reply");
+    out property <string> drop-limit-notice: @tr("Drop at most five files at a time.");
+    out property <string> drop-invalid-notice: @tr("The dropped files could not be read as one local selection.");
+    public pure function drop-title(count: int) -> string {
+        return @tr("Attach {n} dropped file" | "Attach {n} dropped files" % count);
+    }
+    public pure function drop-channel-context(room: string) -> string {
+        return @tr("Channel: {}", room);
+    }
+    public pure function drop-reply-context(parent-post: string) -> string {
+        return @tr("Thread: {}", parent-post);
+    }
+    Timer {
+        interval: 5s;
+        running: root.file-chooser-feedback != "";
+        triggered => { root.file-chooser-feedback = ""; }
+    }
+    in property <string> selected-team;
+    in property <string> selected-room;
+    in property <string> thread-root;
+    changed selected-team => {
+        PostActions.search-team-changed();
+        root.file-chooser-feedback = "";
+        ThreadInbox.close();
+        ThreadInbox.context(root.selected-team, root.thread-root);
+    }
+    in property <PostRow> thread-parent;
+    in property <[TeamRow]> teams;
+    in property <[RoomRow]> rooms;
+    in property <[RoomRow]> activity-rooms;
+    in property <bool> can-favorite;
+    in property <bool> selected-favorite;
+    in property <bool> favorite-pending;
+    callback set-favorite(string, bool);
+    in-out property <bool> unread-only;
+    in-out property <bool> mentions-only;
+    in-out property <bool> activity-only;
+    in-out property <string> room-query;
+    pure callback filter-rooms([RoomRow], bool, bool, string) -> [RoomRow];
+    callback refresh-activity();
+    changed activity-only => { root.refresh-activity(); }
+    Timer {
+        interval: 60s;
+        running: root.signed-in && root.activity-only;
+        triggered => { root.refresh-activity(); }
+    }
+    private property <[RoomRow]> sidebar-source: root.activity-only ? root.activity-rooms : root.rooms;
+    private property <bool> filter-unread: !root.activity-only && root.unread-only;
+    private property <bool> filter-mentions: !root.activity-only && root.mentions-only;
+    private property <[RoomRow]> sidebar-rooms: !root.filter-unread && !root.filter-mentions && root.room-query == ""
+        ? root.sidebar-source
+        : root.filter-rooms(root.sidebar-source, root.filter-unread, root.filter-mentions, root.room-query.to-lowercase());
+    in property <[PostRow]> posts;
+    in property <[PostRow]> replies;
+    in-out property <string> draft;
+    in-out property <string> reply-draft;
+    in-out property <string> server-address;
+    in property <[FileRow]> draft-files;
+    in property <[FileRow]> reply-files;
+    in property <bool> draft-uploading;
+    in property <bool> reply-uploading;
+    in property <UploadProgress> draft-upload;
+    in property <UploadProgress> reply-upload;
+    in property <string> cancelled-upload;
+    in property <DeliveryState> channel-delivery;
+    in property <DeliveryState> thread-delivery;
+
+    callback login(string, string, string);
+    callback verify-code(string);
+    callback cancel-verification();
+    callback open-browser-sign-in(string);
+    callback select-room(string);
+    callback select-team(string);
+    callback send-post(string);
+    callback open-thread(string);
+    callback close-thread();
+    callback find-post-row([PostRow], string) -> int;
+    callback send-reply(string);
+    callback change-draft(string, bool);
+    callback refresh();
+    callback sign-out();
+    in property <bool> supports-notifications;
+    in property <string> notification-status;
+    in property <string> notification-action;
+    in property <bool> notification-pending;
+    in property <bool> notification-preview;
+    in property <bool> notification-sound;
+    in property <bool> notification-bounce;
+    in property <bool> notification-dock;
+    callback toggle-notifications();
+    callback change-notification-option(string, bool);
+    callback save-reading-position(string, float);
+    callback restore-reading-position(string) -> float;
+    callback remember-reading-anchor(string, ReadingAnchor);
+    callback recall-reading-anchor(string) -> ReadingAnchor;
+    callback download-file(string);
+    callback attach-file(bool);
+    callback remove-file(string, bool);
+    callback cancel-upload(string, bool);
+    callback discard-send(bool, string);
+    callback check-delivery(bool, string);
+    callback open-web-workspace();
+    in property <bool> quick-switch-captures-shortcut;
+    pure callback filter-quick-rooms([RoomRow], string) -> [RoomRow];
+    pure callback find-quick-room([RoomRow], string) -> int;
+    callback quick-switch-shortcut-allowed() -> bool;
+    callback quick-switch-current(string) -> bool;
+
+    private property <bool> compact: root.width < 850px;
+    // At intermediate widths the sidebar remains visible, leaving less
+    // room for the conversation title than a narrower overlay layout.
+    private property <bool> condensed-toolbar: root.width < 1040px;
+    private property <bool> sidebar-open;
+    private property <bool> docked-thread: root.width >= 1110px;
+    private property <bool> drop-editors-unobstructed: root.signed-in && !root.busy && !root.forward-open
+        && root.selected-room != "" && !root.channel-panel-open
+        && root.active-inbox-overlay == "" && !quick-switch-overlay.is-open && !root.appearance-open
+        && MediaPreview.file == "" && !(root.compact && root.sidebar-open);
+    out property <bool> drop-channel-visible: root.drop-editors-unobstructed
+        && (root.thread-root == "" || root.docked-thread);
+    out property <bool> drop-reply-visible: root.drop-editors-unobstructed && root.thread-root != "";
+    in property <string> channel-posting-restriction;
+    in property <string> reply-posting-restriction;
+    callback refresh-posting();
+    private property <bool> posting-editors-visible: root.drop-editors-unobstructed
+        && !root.reading-open && !workspace-menu.is-open && !inbox-menu.is-open;
+    out property <bool> channel-posting-visible: root.posting-editors-visible
+        && (root.thread-root == "" || root.docked-thread);
+    out property <bool> reply-posting-visible: root.posting-editors-visible
+        && root.thread-root != "" && root.parent-post.id == root.thread-root;
+    callback posting-surface-changed();
+    changed channel-posting-visible => { root.posting-surface-changed(); }
+    changed reply-posting-visible => { root.posting-surface-changed(); }
+    private property <bool> can-switch-editor: root.signed-in && !root.busy && !root.forward-open && root.docked-thread
+        && root.selected-room != "" && root.thread-root != ""
+        && !root.channel-panel-open && !PostActions.visible && root.active-inbox-overlay == ""
+        && !quick-switch-overlay.is-open && !root.appearance-open && MediaPreview.file == ""
+        && !workspace-menu.is-open && !inbox-menu.is-open;
+    private property <{ serial: int, destination: string, thread: string }> editor-focus-request;
+
+    function switch-editor(from-reply: bool) {
+        if root.can-switch-editor {
+            let channel = root.selected-team + "/" + root.selected-room;
+            root.editor-focus-request = {
+                serial: root.editor-focus-request.serial + 1,
+                destination: from-reply ? channel : channel + "/" + root.thread-root,
+                thread: root.thread-root,
+            };
+        }
+    }
+    private property <PostRow> opened-post;
+    private property <PostRow> parent-post: root.thread-parent.id == root.thread-root ? root.thread-parent
+        : root.opened-post.id == root.thread-root ? root.opened-post : { };
+    private property <bool> thread-has-replies: root.parent-post.replies > 0 || root.replies.length > 0;
+    changed thread-has-replies => {
+        if root.thread-has-replies && root.thread-root != "" {
+            ThreadInbox.context(root.selected-team, root.thread-root);
+        }
+    }
+    private property <string> thread-opener;
+    private property <string> action-focus;
+    out property <bool> reading-open: reading-overlay.is-open;
+    in property <bool> reader-access;
+    out property <PostRow> reading-post;
+    out property <string> reading-source;
+    private property <bool> reader-source-visible: root.can-read-message(root.reading-source);
+    changed reader-source-visible => {
+        if !root.reader-source-visible && root.reading-open { root.invalidate-reading-mode(); }
+    }
+    changed reading-open => {
+        if !root.reading-open { root.invalidate-reading-mode(); }
+    }
+
+    public pure function can-read-message(source: string) -> bool {
+        return root.reader-access && root.signed-in && root.selected-room != "" && !root.channel-panel-open
+            && root.active-inbox-overlay == "" && !root.appearance-open && !quick-switch-overlay.is-open
+            && MediaPreview.file == "" && !(root.compact && root.sidebar-open)
+            && (source == "channel" ? root.thread-root == "" || root.docked-thread
+                : (source == "reply" || source == "parent") && root.thread-root != "");
+    }
+
+    public function show-reading-mode(post: PostRow, source: string) {
+        if root.can-read-message(source) && !root.reading-open {
+            // Keep the saved search, but don't let a late Back take focus
+            // from a message opened after the request started.
+            if PostActions.checking-return { PostActions.reload(); }
+            root.reading-post = post;
+            root.reading-source = source;
+            reading-overlay.show();
+        }
+    }
+
+    public function invalidate-reading-mode() {
+        if reading-overlay.is-open { reading-overlay.close(); }
+        root.reading-post = { };
+        root.reading-source = "";
+    }
+
+    in-out property <[ForwardRow]> forward-rows;
+    in-out property <bool> forward-busy;
+    in-out property <int> forward-issue;
+    in-out property <string> forward-source;
+    out property <bool> forward-open: forward-overlay.is-open;
+    private property <int> forward-editor-focus;
+    private property <bool> forward-source-visible: root.can-read-message(root.forward-source)
+        && !root.reading-open;
+    callback confirm-forward(string);
+    callback cancel-forward();
+
+    changed forward-source-visible => {
+        if root.forward-open && !root.forward-source-visible { root.cancel-forward(); }
+    }
+
+    changed forward-open => {
+        if !root.forward-open && root.forward-source != "" { root.cancel-forward(); }
+    }
+
+    public function show-forward() {
+        if root.forward-source-visible && !root.forward-open {
+            if PostActions.checking-return { PostActions.reload(); }
+            forward-overlay.show();
+        }
+    }
+
+    public function clear-forward() {
+        root.forward-source = "";
+        if root.forward-open { forward-overlay.close(); }
+        root.forward-rows = [];
+        root.forward-busy = false;
+        root.forward-issue = 0;
+    }
+
+    public function focus-forward-editor() {
+        root.forward-editor-focus += 1;
+    }
+
+    out property <bool> appearance-open: appearance-overlay.is-open;
+    out property <bool> channel-readable: root.signed-in && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
+        && !PostActions.visible && PostActions.mutation-mode == ""
+        && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
+        && !root.appearance-open && !(root.compact && root.sidebar-open)
+        && (root.thread-root == "" || root.docked-thread)
+        && timeline.at-latest;
+    out property <bool> notification-thread-readable: root.signed-in && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
+        && !root.channel-panel-open && !PostActions.visible && PostActions.mutation-mode == ""
+        && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
+        && !root.appearance-open && !(root.compact && root.sidebar-open)
+        && thread-list.at-latest;
+    out property <float> channel-reading-offset: timeline.reading-offset;
+    out property <float> thread-reading-offset: thread-list.reading-offset;
+
+    changed signed-in => {
+        if root.exit-warning-open { quit-dialog.close(); }
+        root.appearance-requested = false;
+        if root.appearance-open { appearance-overlay.close(); }
+        root.file-chooser-feedback = "";
+        if !root.signed-in && MediaPreview.file != "" { MediaPreview.close(false); }
+        if root.signed-in {
+            sign-in.clear-secret();
+            search-button.take-focus();
+        } else {
+            root.sidebar-open = false;
+            sign-in.take-focus();
+        }
+    }
+
+    changed selected-room => {
+        PostActions.context-changed(true);
+        root.file-chooser-feedback = "";
+        if MediaPreview.file != "" { MediaPreview.close(false); }
+        root.opened-post = { };
+        root.thread-opener = "";
+    }
+
+    changed thread-root => {
+        PostActions.context-changed(false);
+        root.file-chooser-feedback = "";
+        if MediaPreview.file != "" { MediaPreview.close(false); }
+        ThreadInbox.context(root.selected-team, root.thread-root);
+        if root.thread-root == "" && root.thread-opener != "" {
+            timeline.focus-post(root.thread-opener);
+            root.thread-opener = "";
+        }
+    }
+
+    function open-inbox-page(page: string) {
+        if page == "threads" {
+            PostActions.close();
+            ThreadInbox.show(root.selected-team);
+        } else {
+            root.action-focus = page;
+            ThreadInbox.close();
+            if page == "mentions" { PostActions.show-mentions(); }
+            else { PostActions.show-saved(); }
+        }
+    }
+
+    // A nested menu item is destroyed on close. Open the sibling popup
+    // from the window after dismissal, and cancel it on scope changes.
+    private property <bool> switch-requested;
+    changed switch-requested => {
+        if root.switch-requested {
+            root.switch-requested = false;
+            workspace-menu-button.take-focus();
+            root.open-quick-switch();
+        }
+    }
+
+    public function close-quick-switch() {
+        root.switch-requested = false;
+        if quick-switch-overlay.is-open { quick-switch-overlay.close(); }
+    }
+
+    private property <bool> appearance-requested;
+    private property <bool> appearance-shortcuts-open;
+    changed appearance-requested => {
+        if root.appearance-requested {
+            root.appearance-requested = false;
+            workspace-menu-button.take-focus();
+            root.open-appearance();
+        }
+    }
+
+    public function open-appearance() {
+        if !root.appearance-open {
+            root.appearance-shortcuts-open = false;
+            appearance-overlay.show();
+        }
+    }
+
+    function escape-appearance() {
+        if root.appearance-shortcuts-open { root.appearance-shortcuts-open = false; }
+        else { root.close-appearance(); }
+    }
+
+    function close-appearance() {
+        appearance-overlay.close();
+        if root.signed-in { workspace-menu-button.take-focus(); }
+        else { sign-in.take-appearance-focus(); }
+    }
+
+    function open-quick-switch() -> bool {
+        if !root.signed-in || root.busy || root.selected-team == "" || quick-switch-overlay.is-open
+            || root.channel-panel-open || root.active-inbox-overlay != "" || MediaPreview.file != "" || root.appearance-open
+            || !root.quick-switch-current("") {
+            return false;
+        }
+        root.invalidate-reading-mode();
+        quick-switch-overlay.show();
+        return true;
+    }
+
+    function quick-switch-key(event: KeyEvent) -> bool {
+        // Slint's logical control modifier is Command on Apple platforms.
+        return !root.forward-open && !event.repeat && event.modifiers.control && !event.modifiers.meta
+            && !event.modifiers.alt && !event.modifiers.shift && ComposerTools.shortcut-key(event.text) == "k"
+            && root.quick-switch-shortcut-allowed() && root.open-quick-switch();
+    }
+
+    function history-key(event: KeyEvent, apple: bool) -> bool {
+        if !root.signed-in || event.repeat || event.modifiers.shift || event.modifiers.meta
+            || root.channel-panel-open || root.active-inbox-overlay != "" || root.reading-open || root.forward-open
+            || root.appearance-open || quick-switch-overlay.is-open || MediaPreview.file != ""
+            || workspace-menu.is-open || inbox-menu.is-open || (root.compact && root.sidebar-open) {
+            return false;
+        }
+        let backward = apple ? (event.text == "[" || event.text == "х" || event.text == "Х") : event.text == Key.LeftArrow;
+        let forward = apple ? (event.text == "]" || event.text == "ъ" || event.text == "Ъ") : event.text == Key.RightArrow;
+        return (backward || forward) && event.modifiers.control == apple
+            && event.modifiers.alt != apple && NavigationHistory.shortcut-allowed(apple)
+            && NavigationHistory.step(forward);
+    }
+
+    function close-modal() {
+        if root.forward-open {
+            root.cancel-forward();
+        } else if root.reading-open {
+            root.invalidate-reading-mode();
+        } else if MediaPreview.file != "" {
+            MediaPreview.close(true);
+        } else if Drafts.visible {
+            if Drafts.confirmation != "" { Drafts.cancel(Drafts.confirmation); }
+            else { Drafts.close(); }
+        } else if PostActions.mutation-mode != "" {
+            PostActions.cancel-mutation();
+        } else if ThreadInbox.visible {
+            ThreadInbox.close();
+        } else if PostActions.visible {
+            PostActions.close();
+        } else if root.compact && root.sidebar-open {
+            root.sidebar-open = false;
+            channels-button.take-focus();
+        } else if root.thread-root != "" {
+            root.close-thread();
+        }
+    }
+
+    forward-focus: key-router;
+    key-router := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        init => { if !root.signed-in { sign-in.take-focus(); } }
+        capture-key-pressed(event) => {
+            if root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
+            if root.quick-switch-captures-shortcut && root.history-key(event, true) { return accept; }
+            reject
+        }
+        key-pressed(event) => {
+            if root.appearance-open && event.text == Key.Escape {
+                if !event.repeat { root.escape-appearance(); }
+                return accept;
+            }
+            if !root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
+            if !root.quick-switch-captures-shortcut && root.history-key(event, false) { return accept; }
+            if !root.signed-in && root.mfa-required && !root.busy && event.text == Key.Escape {
+                sign-in.start-over();
+                return accept;
+            }
+            if root.signed-in && event.text == Key.Escape && !event.repeat &&
+                (root.forward-open || root.reading-open || MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                root.close-modal();
+                return accept;
+            }
+            reject
+        }
+
+        sign-in := SignInScreen {
+            width: parent.width;
+            height: parent.height;
+            visible: !root.signed-in;
+            busy: root.busy;
+            error-text: Feedback.error(root.error-text);
+            status-text: Feedback.status(root.status-text);
+            mfa-required: root.mfa-required;
+            browser-error <=> root.browser-sign-in-error;
+            server-address <=> root.server-address;
+            login(server, user, secret) => { root.login(server, user, secret); }
+            verify-code(code) => { root.verify-code(code); }
+            cancel-verification => { root.cancel-verification(); }
+            open-browser(server) => { root.open-browser-sign-in(server); }
+            open-appearance => { root.open-appearance(); }
+        }
+
+        appearance-overlay := PopupWindow {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            close-policy: no-auto-close;
+            forward-focus: appearance-pane;
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: Paper.scrim;
+                FocusScope {
+                    width: parent.width;
+                    height: parent.height;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            if !event.repeat { root.escape-appearance(); }
+                            return accept;
+                        }
+                        reject
+                    }
+                    TouchArea { clicked => { root.close-appearance(); } }
+                    appearance-pane := AppearancePane {
+                        width: min(444px, parent.width - 28px);
+                        height: min(self.content-height, parent.height - 28px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        apple-shortcuts: root.quick-switch-captures-shortcut;
+                        signed-in: root.signed-in;
+                        shortcuts-open: root.appearance-shortcuts-open;
+                        show-shortcuts(open) => { root.appearance-shortcuts-open = open; }
+                        dismiss => { root.close-appearance(); }
+                    }
+                }
+            }
+        }
+
+        workspace := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            visible: root.signed-in;
+
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                if !root.compact : WorkspaceSidebar {
+                    width: 232px;
+                    account-label: root.account-label;
+                    team-label: root.team-label;
+                    status-text: Feedback.status(root.status-text);
+                    selected-room: root.selected-room;
+                    selected-team: root.selected-team;
+                    rooms: root.sidebar-rooms;
+                    can-favorite: root.can-favorite;
+                    selected-favorite: root.selected-favorite;
+                    favorite-pending: root.favorite-pending;
+                    set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
+                    has-rooms: root.rooms.length > 0;
+                    unread-only <=> root.unread-only;
+                    mentions-only <=> root.mentions-only;
+                    activity-only <=> root.activity-only;
+                    filter <=> root.room-query;
+                    teams: root.teams;
+                    busy: root.busy;
+                    select-room(id) => { root.select-room(id); }
+                    select-team(id) => { root.select-team(id); }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
+
+                    Rectangle {
+                        height: 62px;
+                        background: Paper.surface;
+
+                        HorizontalLayout {
+                            height: 34px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            padding-left: 15px;
+                            padding-right: 16px;
+                            spacing: 8px;
+
+                            channels-button := ActionButton {
+                                text: @tr("Channels");
+                                icon: @image-url("assets/pixel-channels.png");
+                                horizontal-padding: 8px;
+                                visible: root.compact;
+                                width: root.compact ? self.min-width : 0px;
+                                enabled: root.compact;
+                                clicked => { root.sidebar-open = true; }
+                            }
+                            if !root.condensed-toolbar : NavigationButtons {
+                                apple: root.quick-switch-captures-shortcut;
+                            }
+                            Text {
+                                text: root.channel-name != "" ? root.channel-name : @tr("Conversations");
+                                font-size: root.compact ? 20px : 23px;
+                                font-weight: 650;
+                                color: Paper.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            switch-button := ActionButton {
+                                text: root.quick-switch-captures-shortcut ? "⌘K" : "Ctrl+K";
+                                a11y-label: @tr("Quick switch conversation");
+                                icon: @image-url("assets/pixel-keys.png");
+                                horizontal-padding: 7px;
+                                horizontal-stretch: 0;
+                                enabled: root.selected-team != "" && !root.busy;
+                                clicked => { root.open-quick-switch(); }
+                            }
+                            search-button := ActionButton {
+                                text: @tr("Search");
+                                horizontal-stretch: 0;
+                                quiet: true;
+                                a11y-label: @tr("Search messages");
+                                icon: @image-url("assets/pixel-search.png");
+                                horizontal-padding: 8px;
+                                clicked => {
+                                    root.action-focus = "search";
+                                    ThreadInbox.close();
+                                    PostActions.show-search();
+                                }
+                            }
+                            HorizontalLayout {
+                                horizontal-stretch: 0;
+                                spacing: 0px;
+                                HorizontalLayout {
+                                    horizontal-stretch: 0;
+                                    spacing: root.condensed-toolbar ? 0px : 4px;
+                                    mentions-button := ActionButton {
+                                        text: @tr("Mentions");
+                                        icon: @image-url("assets/pixel-mention.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
+                                        a11y-label: @tr("Recent mentions");
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar;
+                                        clicked => { root.open-inbox-page("mentions"); }
+                                    }
+                                    threads-button := ActionButton {
+                                        text: @tr("Threads");
+                                        icon: @image-url("assets/pixel-thread.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
+                                        a11y-label: @tr("Followed threads");
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar && root.selected-team != "";
+                                        clicked => { root.open-inbox-page("threads"); }
+                                    }
+                                    saved-button := ActionButton {
+                                        text: @tr("Saved");
+                                        icon: @image-url("assets/pixel-bookmark.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
+                                        a11y-label: @tr("Saved messages");
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar;
+                                        clicked => { root.open-inbox-page("saved"); }
+                                    }
+                                    ActionButton {
+                                        text: @tr("Refresh");
+                                        icon: @image-url("assets/pixel-refresh.png");
+                                        icon-only: true;
+                                        quiet: true;
+                                        horizontal-padding: 9px;
+                                        horizontal-stretch: 0;
+                                        collapsed: root.condensed-toolbar;
+                                        enabled: !root.condensed-toolbar && !root.busy;
+                                        clicked => { root.refresh(); }
+                                    }
+                                }
+                                inbox-menu-host := Rectangle {
+                                    visible: root.condensed-toolbar;
+                                    width: root.condensed-toolbar ? 64px : 0px;
+                                    height: 34px;
+                                    inbox-button := ActionButton {
+                                        width: parent.width;
+                                        text: @tr("Inbox");
+                                        enabled: root.condensed-toolbar;
+                                        clicked => { inbox-menu.show(); }
+                                    }
+                                    inbox-menu := PopupWindow {
+                                        width: 174px;
+                                        height: 132px;
+                                        x: parent.width - self.width;
+                                        y: parent.height + 5px;
+                                        close-policy: close-on-click-outside;
+                                        Rectangle {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            background: Paper.surface;
+                                            border-width: 1px;
+                                            border-color: Paper.line;
+                                            border-radius: Paper.pixel-radius;
+                                            FocusScope {
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Escape {
+                                                        inbox-menu.close();
+                                                        inbox-button.take-focus();
+                                                        return accept;
+                                                    }
+                                                    reject
+                                                }
+                                                VerticalLayout {
+                                                    padding: 8px;
+                                                    spacing: 7px;
+                                                    ActionButton {
+                                                        text: @tr("Recent mentions");
+                                                        init => { self.take-focus(); }
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("mentions");
+                                                        }
+                                                    }
+                                                    ActionButton {
+                                                        text: @tr("Followed threads");
+                                                        enabled: root.selected-team != "";
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("threads");
+                                                        }
+                                                    }
+                                                    ActionButton {
+                                                        text: @tr("Saved messages");
+                                                        clicked => {
+                                                            inbox-menu.close();
+                                                            root.open-inbox-page("saved");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            workspace-actions := Rectangle {
+                                property <bool> showing-notifications: false;
+                                property <bool> returning-to-account;
+                                property <bool> menu-open: workspace-menu.is-open;
+                                changed menu-open => {
+                                    if !self.menu-open {
+                                        Availability.close();
+                                        self.returning-to-account = false;
+                                    }
+                                }
+                                width: 92px;
+                                height: 34px;
+                                workspace-menu-button := ActionButton {
+                                    width: parent.width;
+                                    text: @tr("Workspace");
+                                    a11y-label: @tr("Workspace menu");
+                                    clicked => {
+                                        workspace-actions.showing-notifications = false;
+                                        workspace-menu.show();
+                                    }
+                                }
+                                workspace-menu := PopupWindow {
+                                    width: 270px;
+                                    height: Availability.visible ? 350px : workspace-actions.showing-notifications ? 338px
+                                        // 16px inset, two 5px dividers and seven permanent actions.
+                                        : 26px + (root.account-label == "" && !root.condensed-toolbar ? 0px : 34px)
+                                        + 34px * (7 + (root.supports-notifications ? 1 : 0)
+                                                + (root.condensed-toolbar ? 1 : 0)
+                                                + (ChannelDirectory.info-available ? 1 : 0)
+                                                + (root.selected-room == "" ? 0 : 1));
+                                    x: parent.width - self.width;
+                                    y: min(parent.height + 5px, root.height - self.height - 20px);
+                                    close-policy: close-on-click-outside;
+                                    if !workspace-actions.showing-notifications && !Availability.visible : Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        background: Paper.surface;
+                                        border-width: 1px;
+                                        border-color: Paper.line;
+                                        border-radius: Paper.pixel-radius;
+                                        menu-keys := FocusScope {
+                                            // Slint saves and clears the opener's focus while showing a popup.
+                                            // Set the first focus after that transfer has completed.
+                                            Timer {
+                                                interval: 1ms;
+                                                running: true;
+                                                triggered => {
+                                                    self.stop();
+                                                    if workspace-menu.is-open {
+                                                        if workspace-actions.returning-to-account && !item-account.collapsed {
+                                                            item-account.take-focus();
+                                                        } else { item-drafts.take-focus(); }
+                                                        workspace-actions.returning-to-account = false;
+                                                    }
+                                                }
+                                            }
+                                            function move-item(from: int, direction: int) -> bool {
+                                                if direction > 0 {
+                                                    if from < 0 { item-drafts.take-focus(); return true; }
+                                                    if from < 1 && item-members.enabled { item-members.take-focus(); return true; }
+                                                    if from < 2 && !item-info.collapsed { item-info.take-focus(); return true; }
+                                                    if from < 3 && item-switch.enabled { item-switch.take-focus(); return true; }
+                                                    if from < 4 { item-browser.take-focus(); return true; }
+                                                    if from < 5 && item-categories.enabled { item-categories.take-focus(); return true; }
+                                                    if from < 6 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from < 7 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from < 8 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from < 9 { item-appearance.take-focus(); return true; }
+                                                    if from < 10 && item-signout.enabled { item-signout.take-focus(); return true; }
+                                                } else {
+                                                    if from > 9 { item-appearance.take-focus(); return true; }
+                                                    if from > 8 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from > 7 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from > 6 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from > 5 && item-categories.enabled { item-categories.take-focus(); return true; }
+                                                    if from > 4 { item-browser.take-focus(); return true; }
+                                                    if from > 3 && item-switch.enabled { item-switch.take-focus(); return true; }
+                                                    if from > 2 && !item-info.collapsed { item-info.take-focus(); return true; }
+                                                    if from > 1 && item-members.enabled { item-members.take-focus(); return true; }
+                                                    if from == 0 && !item-account.collapsed {
+                                                        item-account.take-focus();
+                                                        return true;
+                                                    }
+                                                    if from <= 0 {
+                                                        if item-signout.enabled { item-signout.take-focus(); }
+                                                        else { item-appearance.take-focus(); }
+                                                        return true;
+                                                    }
+                                                }
+                                                if !item-account.collapsed { item-account.take-focus(); }
+                                                else { item-drafts.take-focus(); }
+                                                return true;
+                                            }
+                                            key-pressed(event) => {
+                                                if event.text == Key.Escape {
+                                                    workspace-menu.close();
+                                                    workspace-menu-button.take-focus();
+                                                    return accept;
+                                                }
+                                                reject
+                                            }
+                                            VerticalLayout {
+                                                padding: 8px;
+                                                spacing: 0px;
+                                                Rectangle {
+                                                    height: root.account-label == "" && !root.condensed-toolbar ? 0px : 34px;
+                                                    clip: true;
+                                                    item-account := WorkspaceMenuItem {
+                                                        x: 0px;
+                                                        width: parent.width - (root.condensed-toolbar ? 74px : 0px);
+                                                        height: self.collapsed ? 0px : 32px;
+                                                        collapsed: root.account-label == "";
+                                                        enabled: !self.collapsed;
+                                                        text: @tr("Availability · {}", root.account-label);
+                                                        a11y-label: @tr("Change availability for {}", root.account-label);
+                                                        icon: @image-url("assets/pixel-envelope.png");
+                                                        vertical-navigation(direction) => { return menu-keys.move-item(-1, direction); }
+                                                        clicked => {
+                                                            workspace-actions.returning-to-account = true;
+                                                            Availability.open();
+                                                        }
+                                                    }
+                                                    if root.condensed-toolbar : NavigationButtons {
+                                                        x: parent.width - 70px;
+                                                        width: 66px;
+                                                        button-height: 30px;
+                                                        apple: root.quick-switch-captures-shortcut;
+                                                        stepped => { workspace-menu.close(); }
+                                                    }
+                                                    Rectangle { y: parent.height - 2px; height: 1px; background: Paper.line; }
+                                                }
+                                                item-drafts := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-compose.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(0, direction); }
+                                                    text: @tr("Drafts");
+                                                    clicked => {
+                                                        Drafts.show();
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-members := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-people.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(1, direction); }
+                                                    text: @tr("Members");
+                                                    enabled: root.selected-room != "";
+                                                    clicked => {
+                                                        ChannelDirectory.show("members");
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-info := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-info.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(2, direction); }
+                                                    collapsed: !ChannelDirectory.info-available;
+                                                    text: @tr("Channel info");
+                                                    clicked => {
+                                                        ChannelDirectory.show("info");
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-switch := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-keys.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(3, direction); }
+                                                    text: root.quick-switch-captures-shortcut ? @tr("Switch conversation  ⌘K") : @tr("Switch conversation  Ctrl+K");
+                                                    a11y-label: @tr("Switch conversation");
+                                                    enabled: root.selected-team != "" && !root.busy;
+                                                    clicked => {
+                                                        root.switch-requested = true;
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-browser := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-open.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(4, direction); }
+                                                    text: @tr("Open Mattermost in browser");
+                                                    clicked => {
+                                                        root.open-web-workspace();
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-categories := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-channels.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(5, direction); }
+                                                    text: @tr("Channel categories");
+                                                    enabled: root.selected-team != "" && !root.busy;
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        SidebarCategoryPanel.action("open", "", "", "");
+                                                    }
+                                                }
+                                                item-pinned := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-pin.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(6, direction); }
+                                                    collapsed: root.selected-room == "";
+                                                    text: @tr("Pinned messages");
+                                                    clicked => {
+                                                        root.action-focus = "pinned";
+                                                        ThreadInbox.close();
+                                                        PostActions.show-pinned();
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    height: 5px;
+                                                    Rectangle { y: 2px; height: 1px; background: Paper.line; }
+                                                }
+                                                item-refresh := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-refresh.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(7, direction); }
+                                                    collapsed: !root.condensed-toolbar;
+                                                    text: @tr("Refresh conversations");
+                                                    enabled: !root.busy;
+                                                    clicked => {
+                                                        root.refresh();
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                item-alerts := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-bell.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(8, direction); }
+                                                    collapsed: !root.supports-notifications;
+                                                    text: @tr("Notifications…");
+                                                    clicked => { workspace-actions.showing-notifications = true; }
+                                                }
+                                                item-appearance := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-palette.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(9, direction); }
+                                                    text: @tr("Appearance…");
+                                                    clicked => {
+                                                        root.appearance-requested = true;
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    height: 5px;
+                                                    Rectangle { y: 2px; height: 1px; background: Paper.line; }
+                                                }
+                                                item-signout := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-exit.svg");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(10, direction); }
+                                                    text: @tr("Sign out");
+                                                    enabled: !root.busy;
+                                                    clicked => {
+                                                        root.sign-out();
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if Availability.visible : AvailabilityPane {
+                                        width: parent.width;
+                                        height: parent.height;
+                                    }
+                                    if workspace-actions.showing-notifications && !Availability.visible : NotificationSettings {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        action: Feedback.alerts(root.notification-action);
+                                        status: Feedback.alerts(root.notification-status);
+                                        pending: root.notification-pending;
+                                        preview: root.notification-preview;
+                                        sound: root.notification-sound;
+                                        bounce: root.notification-bounce;
+                                        dock: root.notification-dock;
+                                        toggle => { root.toggle-notifications(); }
+                                        change-option(option, value) => {
+                                            root.change-notification-option(option, value);
+                                        }
+                                        close => {
+                                            workspace-menu.close();
+                                            workspace-menu-button.take-focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Paper.line; }
+
+                    if PostActions.can-return-to-results && root.active-inbox-overlay == "" : HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 6px;
+                        ActionButton {
+                            text: PostActions.opening-original ? @tr("Opening message…")
+                                : PostActions.checking-return ? @tr("Checking access…") : @tr("Back to search results");
+                            icon: @image-url("assets/pixel-back.svg");
+                            horizontal-stretch: 0;
+                            enabled: !PostActions.opening-original && !PostActions.checking-return;
+                            clicked => { PostActions.return-to-results(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionButton {
+                            text: "×";
+                            a11y-label: @tr("Dismiss search results");
+                            quiet: true;
+                            width: 34px;
+                            horizontal-padding: 4px;
+                            clicked => {
+                                PostActions.close();
+                                search-button.take-focus();
+                            }
+                        }
+                    }
+
+                    // Workspace feedback belongs to the visible conversation
+                    // surface, including a thread that replaces the channel.
+                    if root.error-text != "" : Rectangle {
+                        height: notice.height + 13px;
+                        vertical-stretch: 0;
+                        notice := InlineNotice {
+                            x: 12px;
+                            y: 13px;
+                            width: parent.width - 24px;
+                            message: Feedback.error(root.error-text);
+                            refresh-enabled: !root.busy;
+                            refresh => { root.refresh(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            visible: root.thread-root == "" || root.docked-thread;
+                            // A collapsed pane still participates in Slint layout.
+                            // Its zero-width labels must not stretch the visible pane.
+                            min-height: 0px;
+                            min-width: 0px;
+                            max-width: self.visible ? 10000px : 0px;
+                            padding-top: root.error-text == "" ? 13px : 8px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 13px;
+                            spacing: 8px;
+
+                            if root.posts.length == 0 : WaitingState {
+                                vertical-stretch: 1;
+                                loading: root.busy;
+                                title: root.busy ? @tr("Loading messages…") : root.selected-room == ""
+                                    ? @tr("Choose a conversation") : @tr("No messages yet");
+                                detail: root.busy || root.error-text != "" ? "" : root.selected-room == ""
+                                    ? @tr("Pick a channel or direct message to start reading.")
+                                    : @tr("Start the conversation with a message.");
+                            }
+                            if root.history-visible : HorizontalLayout {
+                                alignment: center;
+                                if root.history-can-load || root.history-loading : ActionButton {
+                                    text: Feedback.history(root.history-label);
+                                    enabled: root.history-can-load && !root.history-loading;
+                                    clicked => { root.load-older(); }
+                                }
+                                if !root.history-can-load && !root.history-loading : Text {
+                                    text: Feedback.history(root.history-label);
+                                    height: 34px;
+                                    color: Paper.muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    accessible-live-region: polite;
+                                }
+                            }
+                            timeline := MessageList {
+                                history-restore: NavigationHistory.restore.serial;
+                                history-focus-post: NavigationHistory.restore.post;
+                                reading-source: root.reader-access ? "channel" : "";
+                                reader-open: root.reading-open;
+                                visible: root.posts.length > 0;
+                                vertical-stretch: 1;
+                                address: root.selected-room;
+                                messages: root.posts;
+                                threading: true;
+                                open-thread(row) => {
+                                    root.opened-post = row;
+                                    root.thread-opener = row.id;
+                                    root.open-thread(row.id);
+                                }
+                                find-post-row(id) => { root.find-post-row(root.posts, id); }
+                                save-position(room, offset) => { root.save-reading-position(room, offset); }
+                                restore-position(room) => { root.restore-reading-position(room) }
+                                remember-anchor(room, anchor) => { root.remember-reading-anchor(room, anchor); }
+                                recall-anchor(room) => { root.recall-reading-anchor(room) }
+                                download-file(id) => { root.download-file(id); }
+                            }
+                            SendRecovery {
+                                delivery: root.channel-delivery;
+                                discard(id) => { root.discard-send(false, id); }
+                            }
+                            if root.selected-room != "" : Composer {
+                                private property <int> forward-focus-request: root.forward-editor-focus;
+                                changed forward-focus-request => {
+                                    if root.thread-root == "" && !root.forward-open { self.take-focus(); }
+                                }
+                                history-restore: NavigationHistory.restore;
+                                remember-history-selection(destination, anchor, cursor) => {
+                                    NavigationHistory.remember-editor(destination, anchor, cursor);
+                                }
+                                text <=> root.draft;
+                                recipient: root.channel-name;
+                                destination: root.selected-team + "/" + root.selected-room;
+                                can-switch-editor: root.can-switch-editor;
+                                paired-thread: root.thread-root;
+                                focus-request: root.editor-focus-request;
+                                switch-editor => { root.switch-editor(false); }
+                                posting-restriction: root.channel-posting-restriction;
+                                refresh-posting => { root.refresh-posting(); }
+                                delivery: root.channel-delivery;
+                                check-delivery(id) => { root.check-delivery(false, id); }
+                                files: root.draft-files;
+                                uploading: root.draft-uploading;
+                                upload-progress: root.draft-upload;
+                                cancelled-upload: root.cancelled-upload;
+                                enabled: !root.busy;
+                                submit(text) => { root.send-post(text); }
+                                edited(text) => { root.change-draft(text, false); }
+                                attach => { root.attach-file(false); }
+                                remove-file(id) => { root.remove-file(id, false); }
+                                cancel-upload(id) => { root.cancel-upload(id, false); }
+                            }
+                        }
+
+                        if root.thread-root != "" && root.docked-thread : Rectangle {
+                            width: 1px;
+                            background: Paper.line;
+                        }
+
+                        VerticalLayout {
+                            visible: root.thread-root != "";
+                            min-height: 0px;
+                            min-width: root.thread-root == "" ? 0px : root.docked-thread ? 330px : 0px;
+                            max-width: root.thread-root == "" ? 0px : root.docked-thread ? 356px : 10000px;
+                            horizontal-stretch: root.docked-thread ? 0 : 1;
+                            padding: root.thread-root == "" ? 0px : 12px;
+                            spacing: 9px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                if !root.docked-thread : ActionButton {
+                                    text: @tr("Back");
+                                    a11y-label: @tr("Close thread");
+                                    icon: @image-url("assets/pixel-back.svg");
+                                    horizontal-stretch: 0;
+                                    clicked => { root.close-thread(); }
+                                }
+                                Text {
+                                    text: @tr("Thread");
+                                    color: Paper.ink;
+                                    font-size: 20px;
+                                    font-weight: 650;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    horizontal-stretch: 0;
+                                    text: !root.thread-has-replies ? @tr("Follow after first reply")
+                                        : ThreadInbox.follow-state == "followed" ? @tr("Unfollow")
+                                        : ThreadInbox.follow-state == "not-followed" ? @tr("Follow")
+                                        : ThreadInbox.follow-state == "error" ? @tr("Retry follow")
+                                        : @tr("Checking…");
+                                    a11y-label: @tr("{} thread", self.text);
+                                    enabled: root.thread-has-replies && (ThreadInbox.follow-state == "followed" || ThreadInbox.follow-state == "not-followed" || ThreadInbox.follow-state == "error");
+                                    clicked => { ThreadInbox.toggle(root.selected-team, root.thread-root); }
+                                }
+                                if root.docked-thread : ActionButton {
+                                    horizontal-stretch: 0;
+                                    text: @tr("Close");
+                                    a11y-label: @tr("Close thread");
+                                    clicked => { root.close-thread(); }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Paper.line; }
+                            if root.parent-post.id != "" : root-post-preview := Rectangle {
+                                height: root-preview.preferred-height + 16px;
+                                background: Paper.soft;
+                                border-radius: 7px;
+                                root-preview := VerticalLayout {
+                                    x: 9px;
+                                    y: 8px;
+                                    width: parent.width - 18px;
+                                    height: self.preferred-height;
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: root.parent-post.author + "  "
+                                                + Feedback.post-time(root.parent-post.month, root.parent-post.day, root.parent-post.time);
+                                            color: Paper.ink;
+                                            font-size: 12px;
+                                            font-weight: 650;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        MessageActionsButton {
+                                            message: root.parent-post;
+                                            reading-source: root.reader-access && root.thread-parent.id == root.thread-root
+                                                ? "parent" : "";
+                                        }
+                                    }
+                                    if root.parent-post.pinned || root.parent-post.edited : MessageIndicators {
+                                        message: root.parent-post;
+                                    }
+                                    root-preview-body := Text {
+                                        text: PostLinks.plain-text(root.parent-post.formatted);
+                                        color: Paper.muted;
+                                        font-size: Paper.message-font-size - 2px;
+                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        height: min(self.preferred-height, 64px);
+                                    }
+                                }
+                            }
+                            if root.replies.length == 0 : WaitingState {
+                                vertical-stretch: 1;
+                                loading: root.busy;
+                                title: root.busy ? @tr("Loading thread…") : @tr("No replies yet");
+                            }
+                            thread-list := MessageList {
+                                history-restore: NavigationHistory.restore.serial;
+                                reading-source: root.reader-access ? "reply" : "";
+                                reader-open: root.reading-open;
+                                visible: root.replies.length > 0;
+                                vertical-stretch: 1;
+                                address: root.thread-root == "" ? "" : "thread:" + root.thread-root;
+                                messages: root.replies;
+                                save-position(id, offset) => { root.save-reading-position(id, offset); }
+                                restore-position(id) => { root.restore-reading-position(id) }
+                                remember-anchor(id, anchor) => { root.remember-reading-anchor(id, anchor); }
+                                recall-anchor(id) => { root.recall-reading-anchor(id) }
+                                download-file(id) => { root.download-file(id); }
+                            }
+                            SendRecovery {
+                                delivery: root.thread-delivery;
+                                discard(id) => { root.discard-send(true, id); }
+                            }
+                            if root.thread-root != "" : Composer {
+                                history-restore: NavigationHistory.restore;
+                                remember-history-selection(destination, anchor, cursor) => {
+                                    NavigationHistory.remember-editor(destination, anchor, cursor);
+                                }
+                                text <=> root.reply-draft;
+                                recipient: root.parent-post.author;
+                                narrow-actions: root.docked-thread;
+                                destination: root.selected-team + "/" + root.selected-room + "/" + root.thread-root;
+                                can-switch-editor: root.can-switch-editor;
+                                paired-thread: root.thread-root;
+                                focus-request: root.editor-focus-request;
+                                switch-editor => { root.switch-editor(true); }
+                                posting-restriction: root.reply-posting-restriction;
+                                refresh-posting => { root.refresh-posting(); }
+                                delivery: root.thread-delivery;
+                                check-delivery(id) => { root.check-delivery(true, id); }
+                                files: root.reply-files;
+                                uploading: root.reply-uploading;
+                                upload-progress: root.reply-upload;
+                                cancelled-upload: root.cancelled-upload;
+                                reply: true;
+                                enabled: !root.busy;
+                                submit(text) => { root.send-reply(text); }
+                                edited(text) => { root.change-draft(text, true); }
+                                attach => { root.attach-file(true); }
+                                remove-file(id) => { root.remove-file(id, true); }
+                                cancel-upload(id) => { root.cancel-upload(id, true); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.file-chooser-feedback != "" : Rectangle {
+                z: 2;
+                width: min(parent.width - 30px, 365px);
+                height: chooser-feedback.preferred-height + 18px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 112px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paper.line;
+                background: Paper.surface;
+                chooser-feedback := Text {
+                    x: 10px;
+                    y: 9px;
+                    width: parent.width - 20px;
+                    color: Paper.ink;
+                    text: root.file-chooser-feedback;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+            }
+
+            if root.compact && root.sidebar-open && !PostActions.visible : Rectangle {
+                z: 3;
+                width: parent.width;
+                height: parent.height;
+                background: Paper.scrim;
+                TouchArea {
+                    clicked => {
+                        root.sidebar-open = false;
+                        channels-button.take-focus();
+                    }
+                }
+                WorkspaceSidebar {
+                    x: 0px;
+                    y: 0px;
+                    width: 282px;
+                    height: parent.height;
+                    narrow: true;
+                    account-label: root.account-label;
+                    team-label: root.team-label;
+                    status-text: Feedback.status(root.status-text);
+                    selected-room: root.selected-room;
+                    selected-team: root.selected-team;
+                    rooms: root.sidebar-rooms;
+                    can-favorite: root.can-favorite;
+                    selected-favorite: root.selected-favorite;
+                    favorite-pending: root.favorite-pending;
+                    set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
+                    has-rooms: root.rooms.length > 0;
+                    unread-only <=> root.unread-only;
+                    mentions-only <=> root.mentions-only;
+                    activity-only <=> root.activity-only;
+                    filter <=> root.room-query;
+                    teams: root.teams;
+                    busy: root.busy;
+                    dismiss => {
+                        root.sidebar-open = false;
+                        channels-button.take-focus();
+                    }
+                    select-room(id) => {
+                        root.sidebar-open = false;
+                        root.select-room(id);
+                        channels-button.take-focus();
+                    }
+                    select-team(id) => { root.select-team(id); }
+                }
+            }
+
+            forward-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: forward-pane;
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    forward-pane := ForwardPane {
+                        width: min(parent.width - 24px, 520px);
+                        height: min(parent.height - 24px, 490px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        rows: root.forward-rows;
+                        busy: root.forward-busy;
+                        issue: root.forward-issue;
+                        confirm(id) => { root.confirm-forward(id); }
+                        dismiss => { root.cancel-forward(); }
+                    }
+                }
+            }
+
+            reading-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: reading-pane;
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    reading-pane := ReadingPane {
+                        width: min(parent.width - 24px, 680px);
+                        height: min(parent.height - 24px, self.natural-height);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        author: root.reading-post.author;
+                        initials: root.reading-post.initials;
+                        mine: root.reading-post.mine;
+                        system-message: root.reading-post.system;
+                        time: Feedback.post-time(root.reading-post.month,
+                            root.reading-post.day, root.reading-post.time);
+                        private property <string> visible-text: PostLinks.plain-text(root.reading-post.formatted);
+                        body: self.visible-text == "" ? root.reading-post.body : self.visible-text;
+                        dismiss => { root.invalidate-reading-mode(); }
+                    }
+                }
+            }
+
+            image-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    TouchArea { clicked => { MediaPreview.close(true); } }
+                    ImagePreview {
+                        width: min(parent.width - 36px, 780px);
+                        height: min(parent.height - 36px, 550px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        save(id) => { root.download-file(id); }
+                    }
+                }
+            }
+
+            quick-switch-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: switcher;
+                switcher := QuickSwitch {
+                    width: parent.width;
+                    height: parent.height;
+                    rooms: root.rooms;
+                    filter(rooms, query) => { root.filter-quick-rooms(rooms, query) }
+                    find-room(rooms, id) => { root.find-quick-room(rooms, id) }
+                    dismiss => { root.close-quick-switch(); }
+                    choose(id) => {
+                        if id != "" && root.quick-switch-current(id) {
+                            root.close-quick-switch();
+                            if id != root.selected-room {
+                                root.sidebar-open = false;
+                                root.select-room(id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            categories-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: categories-pane;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    categories-pane := SidebarCategoryPane {
+                        width: min(510px, parent.width - 28px);
+                        height: min(500px, parent.height - 28px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+
+            channel-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: channel-pane;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                ChannelDirectory.show("");
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        channel-pane := ChannelDirectoryPane {
+                            width: min(520px, parent.width - 28px);
+                            height: min(ChannelDirectory.page == "info" ? self.info-content-height : 620px,
+                                min(620px, parent.height - 28px));
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+
+            // Slint treats a popup as its own focus tree, including when it
+            // is drawn inside the existing native window. The scrim stays
+            // visually identical, but Tab wraps among the live pane controls.
+            inbox-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.close-modal();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        TouchArea { clicked => { root.close-modal(); } }
+                        if Drafts.visible : DraftsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                        if ThreadInbox.visible && !Drafts.visible : FollowedThreadsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                        if PostActions.mutation-mode != "" && !Drafts.visible : MessageMutationPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: PostActions.mutation-mode == "delete" ? 222px : parent.height;
+                        }
+                        if PostActions.visible && !ThreadInbox.visible && !Drafts.visible && PostActions.mutation-mode == "" : PostActionsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private property <bool> image-preview-open: root.signed-in && MediaPreview.file != "";
+    private property <bool> image-overlay-visible: image-overlay.is-open;
+    changed image-preview-open => {
+        if root.image-preview-open { image-overlay.show(); }
+        else if image-overlay.is-open { image-overlay.close(); }
+    }
+    changed image-overlay-visible => {
+        if !root.image-overlay-visible && root.image-preview-open {
+            MediaPreview.close(false);
+        }
+    }
+
+    private property <bool> categories-open: root.signed-in && SidebarCategoryPanel.open;
+    private property <bool> directory-open: root.signed-in && ChannelDirectory.page != "" && !root.categories-open;
+    private property <bool> channel-panel-open: root.directory-open || root.categories-open;
+    private property <bool> member-panel;
+    changed categories-open => {
+        if root.categories-open {
+            root.sidebar-open = false;
+            categories-overlay.show();
+        } else if categories-overlay.is-open {
+            categories-overlay.close();
+            if root.signed-in && !root.directory-open { workspace-menu-button.take-focus(); }
+        }
+    }
+    changed directory-open => {
+        if root.directory-open {
+            root.member-panel = ChannelDirectory.page == "members" || ChannelDirectory.page == "info";
+            if root.member-panel { root.sidebar-open = false; }
+            channel-overlay.show();
+        } else if channel-overlay.is-open {
+            channel-overlay.close();
+            if root.signed-in && !root.categories-open {
+                if root.member-panel { workspace-menu-button.take-focus(); }
+                else if root.compact { channels-button.take-focus(); root.sidebar-open = false; }
+                else { search-button.take-focus(); }
+            }
+        }
+    }
+
+    property <string> active-inbox-overlay:
+        !root.signed-in ? "" : Drafts.visible ? "drafts" : PostActions.mutation-mode != "" ? "mutation" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
+    private property <string> opened-inbox-overlay;
+    changed active-inbox-overlay => {
+        if root.active-inbox-overlay != "" {
+            if !inbox-overlay.is-open { inbox-overlay.show(); }
+            root.opened-inbox-overlay = root.active-inbox-overlay;
+        } else if inbox-overlay.is-open {
+            inbox-overlay.close();
+            if root.signed-in {
+                if root.opened-inbox-overlay == "threads" {
+                    if root.condensed-toolbar { inbox-button.take-focus(); }
+                    else { threads-button.take-focus(); }
+                } else if root.opened-inbox-overlay == "drafts" {
+                    workspace-menu-button.take-focus();
+                } else if root.opened-inbox-overlay == "mutation" {
+                    // Popup restores the message action that opened it.
+                } else if root.action-focus == "pinned" { workspace-menu-button.take-focus(); }
+                else if root.action-focus == "search" { search-button.take-focus(); }
+                else if root.condensed-toolbar { inbox-button.take-focus(); }
+                else if root.action-focus == "saved" { saved-button.take-focus(); }
+                else if root.action-focus == "mentions" { mentions-button.take-focus(); }
+            }
+            root.opened-inbox-overlay = "";
+        }
+    }
+}

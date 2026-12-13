@@ -1,0 +1,268 @@
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct FileRow {
+    id: string,
+    name: string,
+    detail: string,
+    previewable: bool,
+    animated-gif: bool,
+}
+
+export global MediaPreview {
+    in-out property <string> file;
+    in-out property <string> post;
+    in-out property <string> draft-source;
+    in-out property <string> name;
+    in-out property <string> state;
+    in-out property <image> pixels;
+    in-out property <string> return-focus;
+    in-out property <int> position;
+    in-out property <int> count;
+    in-out property <bool> can-save;
+    in-out property <bool> animated;
+    in-out property <bool> playing;
+    callback open(string);
+    callback open-draft(string, bool);
+    callback close(bool);
+    callback step(int);
+    callback toggle-playback();
+    callback selected-for-save() -> string;
+}
+
+export component ImagePreview inherits Rectangle {
+    callback save(string);
+    private property <float> zoom: 1;
+    private property <string> selected: MediaPreview.file;
+    private property <bool> ready: MediaPreview.state == "ready";
+    private property <float> fit-scale: min(
+        max(0px, picture.width - 1px) / (max(1, MediaPreview.pixels.width) * 1px),
+        max(0px, picture.height - 1px) / (max(1, MediaPreview.pixels.height) * 1px)
+    );
+    private property <length> image-width: MediaPreview.pixels.width * 1px * root.fit-scale * root.zoom;
+    private property <length> image-height: MediaPreview.pixels.height * 1px * root.fit-scale * root.zoom;
+
+    changed selected => { root.fit(); }
+
+    function fit() {
+        root.zoom = 1;
+        picture.content-x = 0px;
+        picture.content-y = 0px;
+    }
+
+    background: Paper.surface;
+    border-radius: Paper.pixel-radius;
+    TouchArea { }
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt
+                || event.modifiers.shift { return reject; }
+            if event.text == Key.Escape {
+                if !event.repeat { MediaPreview.close(true); }
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                if !event.repeat { MediaPreview.step(event.text == Key.LeftArrow ? -1 : 1); }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: MediaPreview.name == "" ? @tr("Images") : MediaPreview.name;
+                    color: Paper.ink;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if MediaPreview.animated : ActionButton {
+                    text: MediaPreview.playing ? @tr("Pause") : @tr("Play");
+                    a11y-label: MediaPreview.playing ? @tr("Pause GIF") : @tr("Play GIF");
+                    horizontal-stretch: 0;
+                    clicked => { MediaPreview.toggle-playback(); }
+                }
+                ActionButton {
+                    text: @tr("Close");
+                    a11y-label: @tr("Close image preview");
+                    horizontal-stretch: 0;
+                    init => { self.take-focus(); }
+                    clicked => { MediaPreview.close(true); }
+                }
+            }
+            // Stable viewport independent of decoded image dimensions or failure.
+            Rectangle {
+                vertical-stretch: 1;
+                background: Paper.image-backdrop;
+                picture := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.ready;
+                    content-width: max(self.visible-width, root.image-width);
+                    content-height: max(self.visible-height, root.image-height);
+                    Image {
+                        x: (picture.content-width - self.width) / 2;
+                        y: (picture.content-height - self.height) / 2;
+                        width: root.image-width;
+                        height: root.image-height;
+                        source: MediaPreview.pixels;
+                        image-fit: contain;
+                        accessible-role: image;
+                        accessible-label: MediaPreview.name == "" ? @tr("Image attachment") : MediaPreview.name;
+                    }
+                }
+                if !root.ready : Text {
+                    width: parent.width - 16px;
+                    x: 8px;
+                    height: parent.height;
+                    text: MediaPreview.state == "error"
+                        ? @tr("Image preview unavailable.")
+                        : @tr("Loading image preview…");
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    color: Paper.muted;
+                    accessible-live-region: polite;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                if MediaPreview.draft-source == "" : ActionButton {
+                    text: @tr("Previous");
+                    a11y-label: @tr("Previous image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.position > 1;
+                    clicked => { MediaPreview.step(-1); }
+                }
+                if MediaPreview.draft-source == "" : Text {
+                    text: @tr("{} of {}", MediaPreview.position, MediaPreview.count);
+                    color: Paper.muted;
+                    vertical-alignment: center;
+                    accessible-live-region: polite;
+                }
+                if MediaPreview.draft-source == "" : ActionButton {
+                    text: @tr("Next");
+                    a11y-label: @tr("Next image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.position < MediaPreview.count;
+                    clicked => { MediaPreview.step(1); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ActionButton {
+                    text: "−";
+                    a11y-label: @tr("Zoom out");
+                    horizontal-padding: 8px;
+                    enabled: root.ready && root.zoom > 1;
+                    clicked => {
+                        if root.zoom <= 1.5 { root.fit(); }
+                        else { root.zoom -= 0.5; }
+                    }
+                }
+                ActionButton {
+                    text: @tr("Fit");
+                    a11y-label: @tr("Fit image to window");
+                    horizontal-padding: 7px;
+                    enabled: root.ready && root.zoom > 1;
+                    clicked => { root.fit(); }
+                }
+                ActionButton {
+                    text: "+";
+                    a11y-label: @tr("Zoom in");
+                    horizontal-padding: 8px;
+                    enabled: root.ready && root.zoom < 3;
+                    clicked => { root.zoom += 0.5; }
+                }
+                if MediaPreview.draft-source == "" : ActionButton {
+                    text: @tr("Save file");
+                    a11y-label: @tr("Save selected image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.can-save;
+                    clicked => {
+                        let id = MediaPreview.selected-for-save();
+                        if id != "" { root.save(id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AttachFileButton inherits ActionButton {
+    callback activated();
+    text: @tr("Attach file");
+    clicked => { root.activated(); }
+}
+
+export component FileList inherits VerticalLayout {
+    in property <[FileRow]> files;
+    in property <bool> removable;
+    in property <bool> draft-reply;
+    in property <bool> preview-enabled: true;
+    private property <string> draft-source: root.draft-reply ? "reply" : "channel";
+    callback activate(string);
+
+    spacing: 4px;
+
+    for file in root.files : HorizontalLayout {
+        spacing: 8px;
+        alignment: stretch;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            Text {
+                text: file.name;
+                color: Paper.ink;
+                font-size: 13px;
+                overflow: elide;
+            }
+            if file.detail != "" : Text {
+                text: file.detail;
+                color: Paper.muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if file.previewable || (!root.removable && file.animated-gif) : ActionButton {
+            property <string> focus-key: !root.removable ? file.id
+                : root.draft-source + ":" + file.id;
+            property <bool> restoring: MediaPreview.return-focus == self.focus-key;
+            changed restoring => {
+                if self.restoring { self.take-focus(); MediaPreview.return-focus = ""; }
+            }
+            text: @tr("Preview");
+            a11y-label: @tr("Preview image {}", file.name);
+            horizontal-padding: 8px;
+            horizontal-stretch: 0;
+            max-width: self.min-width;
+            enabled: root.preview-enabled;
+            clicked => {
+                if root.removable { MediaPreview.open-draft(file.id, root.draft-reply); }
+                else { MediaPreview.open(file.id); }
+            }
+        }
+        ActionButton {
+            text: root.removable ? @tr("Remove") : @tr("Save file");
+            a11y-label: root.removable ? @tr("Remove attachment {}", file.name) : @tr("Save attachment {}", file.name);
+            horizontal-padding: 8px;
+            horizontal-stretch: 0;
+            max-width: self.min-width;
+            clicked => {
+                if root.removable && MediaPreview.draft-source == root.draft-source
+                    && MediaPreview.file == file.id {
+                    MediaPreview.close(false);
+                }
+                root.activate(file.id);
+            }
+        }
+    }
+}

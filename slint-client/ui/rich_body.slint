@@ -1,0 +1,223 @@
+import { ScrollView } from "std-widgets.slint";
+import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
+
+export struct MarkdownTableCell {
+    text: styled-text,
+    source: string,
+    alignment: int,
+}
+
+export struct MarkdownTableRow {
+    cells: [MarkdownTableCell],
+}
+
+export struct BodyBlock {
+    text: styled-text,
+    source: string,
+    code: bool,
+    copy-source: string,
+    language: string,
+    list-depth: int,
+    quote-depth: int,
+    table-rows: [MarkdownTableRow],
+    table-word-chars: int,
+}
+
+export global PostLinks {
+    callback open(string);
+    callback copy-code(string) -> bool;
+    pure callback plain-text([BodyBlock]) -> string;
+    callback copy-message-text(string, int, [BodyBlock]) -> bool;
+    callback read-message(string, string, int, [BodyBlock]);
+    callback forward-message(string, string, int, string);
+}
+
+component MarkdownTable inherits Rectangle {
+    in property <[MarkdownTableRow]> rows;
+    in property <int> word-chars;
+
+    private property <int> columns: root.rows.length > 0 ? max(1, root.rows[0].cells.length) : 1;
+    private property <length> frame-width: max(0px, root.width - 2px);
+    private property <length> dividers: (root.columns - 1) * 1px;
+    private property <length> column-width: max(
+        clamp((root.frame-width - root.dividers) / root.columns, 108px, 264px),
+        root.word-chars * Paper.message-font-size + 16px);
+    private property <length> grid-width: root.columns * root.column-width + root.dividers;
+    private property <length> scroll-end: min(0px, root.frame-width - root.grid-width);
+    private property <bool> scrollable: root.scroll-end < 0px;
+
+    min-width: 0px;
+    min-height: root.preferred-height;
+    preferred-height: grid.preferred-height + 2px + (root.scrollable ? 20px : 0px);
+    background: Paper.surface;
+    border-width: 1px;
+    border-color: keys.has-focus ? Paper.focus : Paper.line;
+
+    changed scroll-end => { scroll.content-x = clamp(scroll.content-x, root.scroll-end, 0px); }
+    changed rows => { scroll.content-x = 0px; }
+
+    keys := FocusScope {
+        x: 1px;
+        y: 1px;
+        width: root.frame-width;
+        height: parent.height - 2px;
+        focus-on-tab-navigation: root.scrollable;
+        accessible-role: table;
+        accessible-label: @tr("Markdown table");
+        accessible-description: root.scrollable ? @tr("Use Left and Right to scroll the columns") : "";
+        key-pressed(event) => {
+            if !root.scrollable || event.modifiers.control || event.modifiers.meta
+                || event.modifiers.shift || event.modifiers.alt {
+                return reject;
+            }
+            let step = min(root.frame-width * 0.8, root.column-width + 1px);
+            if event.text == Key.RightArrow {
+                scroll.content-x = max(root.scroll-end, scroll.content-x - step);
+            } else if event.text == Key.LeftArrow {
+                scroll.content-x = min(0px, scroll.content-x + step);
+            } else if event.text == Key.Home {
+                scroll.content-x = 0px;
+            } else if event.text == Key.End {
+                scroll.content-x = root.scroll-end;
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: root.scrollable ? always-on : always-off;
+            vertical-scrollbar-policy: always-off;
+            content-width: root.grid-width;
+            content-height: max(self.visible-height, grid.preferred-height);
+
+            Rectangle {
+                width: scroll.content-width;
+                height: grid.preferred-height;
+                background: Paper.line;
+
+                grid := VerticalLayout {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 1px;
+                    for row[row-index] in root.rows : Rectangle {
+                        height: row-content.preferred-height;
+                        accessible-role: groupbox;
+                        accessible-label: row-index == 0 ? @tr("Table header") : @tr("Table row {}", row-index);
+                        row-content := HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 1px;
+                            for cell[column] in row.cells : Rectangle {
+                                width: root.column-width;
+                                min-height: cell-content.preferred-height;
+                                background: row-index == 0 ? Paper.soft : Paper.surface;
+                                cell-content := VerticalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
+                                    StyledText {
+                                        text: cell.text;
+                                        horizontal-alignment: cell.alignment == 2 ? right : cell.alignment == 1 ? center : left;
+                                        vertical-alignment: top;
+                                        default-font-size: Paper.message-font-size;
+                                        default-color: Paper.ink;
+                                        link-color: Paper.link;
+                                        selectable: true;
+                                        selection-background-color: Paper.forest-raised;
+                                        selection-foreground-color: Paper.light;
+                                        accessible-role: text;
+                                        accessible-label: cell.source;
+                                        accessible-description: row-index == 0 ? "" : root.rows[0].cells[column].source;
+                                        link-clicked(link) => { PostLinks.open(link); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RichBody inherits VerticalLayout {
+    in property <[BodyBlock]> blocks;
+    spacing: Paper.compact-timeline ? 4px : 6px;
+
+    for block in root.blocks : block-view := Rectangle {
+        private property <string> copy-notice;
+        private property <string> copy-payload: block.copy-source;
+        changed copy-payload => { self.copy-notice = ""; }
+        border-radius: Paper.pixel-radius;
+        background: block.code ? Paper.soft : transparent;
+        private property <int> quote-rails: min(block.quote-depth, 4);
+        private property <length> indent: min(block.list-depth, 5) * 10px;
+        private property <length> code-padding: block.code ? (Paper.compact-timeline ? 5px : 8px) : 0px;
+
+        for rail in block-view.quote-rails : Rectangle {
+            x: block-view.indent + block-view.code-padding + rail * 6px;
+            width: 2px;
+            height: parent.height;
+            background: Paper.field-line;
+        }
+
+        VerticalLayout {
+            padding: block-view.code-padding;
+            padding-left: block-view.code-padding + block-view.indent + block-view.quote-rails * 6px;
+            spacing: block.code ? (Paper.compact-timeline ? 2px : 4px) : 0px;
+            if block.code : HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: block-view.copy-notice == "" ? block.language : block-view.copy-notice;
+                    color: Paper.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+                ActionButton {
+                    text: @tr("Copy code");
+                    enabled: block-view.copy-payload != "";
+                    height: Paper.compact-timeline ? 24px : 27px;
+                    horizontal-padding: 6px;
+                    clicked => {
+                        block-view.copy-notice = PostLinks.copy-code(block-view.copy-payload)
+                            ? @tr("Code copied") : @tr("Could not copy code");
+                        copy-timer.restart();
+                    }
+                }
+                copy-timer := Timer {
+                    interval: 3s;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        block-view.copy-notice = "";
+                    }
+                }
+            }
+            if block.table-rows.length > 0 : MarkdownTable {
+                rows: block.table-rows;
+                word-chars: block.table-word-chars;
+            }
+            if block.table-rows.length == 0 : StyledText {
+                text: block.text;
+                default-font-size: Paper.message-font-size - (block.code ? 1px : 0px);
+                default-font-family: block.code ? "Menlo" : "";
+                default-color: Paper.ink;
+                link-color: Paper.link;
+                selectable: true;
+                accessible-role: text;
+                accessible-label: block.source;
+                link-clicked(link) => { PostLinks.open(link); }
+            }
+        }
+    }
+}

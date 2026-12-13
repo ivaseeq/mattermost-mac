@@ -1,0 +1,646 @@
+import { Feedback } from "feedback.slint";
+import { ActionButton, MultilineField } from "controls.slint";
+import { PostRow } from "models.slint";
+import { Paper } from "theme.slint";
+import { SearchFiltersPane, SearchFilterLabels } from "search_filters.slint";
+import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct ActionRow {
+    id: string,
+    channel-id: string,
+    room: string,
+    direct: bool,
+    month: int,
+    day: int,
+    time: string,
+    filename: string,
+    file-count: int,
+    author: string,
+    body: string,
+    thread-reply: bool,
+    saved: bool,
+}
+
+export global PostActions {
+    in-out property <bool> visible;
+    in-out property <int> access-revision;
+    in-out property <bool> saved-mode;
+    in-out property <bool> mentions-mode;
+    in-out property <bool> pinned-mode;
+    in-out property <string> mutation-mode;
+    in-out property <string> mutation-error;
+    in-out property <string> edit-text;
+    in-out property <bool> edit-suspended;
+    in-out property <bool> edit-checking;
+    in-out property <bool> edit-has-files;
+    in-out property <bool> mutating;
+    in-out property <bool> link-mode;
+    in-out property <bool> file-mode;
+    in-out property <bool> channel-files-mode;
+    in-out property <bool> channel-files-available;
+    in-out property <bool> channel-file-unavailable;
+    in-out property <bool> channel-files-may-skip;
+    in-out property <bool> file-unavailable;
+    in-out property <bool> file-input-error;
+    in-out property <float> file-scroll-offset;
+    in-out property <int> file-scroll-revision;
+    in-out property <bool> busy;
+    in-out property <bool> saving;
+    in-out property <bool> has-more;
+    in-out property <bool> searched;
+    in-out property <string> search-page-error;
+    in-out property <bool> retry-search;
+    in-out property <string> search-page-stop;
+    in-out property <string> query;
+    in-out property <bool> filters-open;
+    in-out property <bool> filters-available;
+    in-out property <bool> filters-active;
+    in-out property <bool> filter-use-channel;
+    in-out property <bool> filter-channel-available;
+    in-out property <string> filter-channel-label;
+    in-out property <string> filter-author;
+    in-out property <string> filter-date;
+    in-out property <string> filter-error;
+    in-out property <bool> can-return-to-results;
+    in-out property <bool> opening-original;
+    in-out property <bool> checking-return;
+    in-out property <float> search-scroll;
+    in-out property <float> return-scroll;
+    in-out property <string> return-focus-id;
+    in-out property <int> return-focus-index: -1;
+    in-out property <string> error-text;
+    in-out property <string> notice;
+    in-out property <[ActionRow]> rows;
+    callback show-search();
+    callback select-file-tab(bool);
+    callback toggle-channel-files();
+    callback load-channel-files(bool);
+    callback show-saved();
+    callback show-mentions();
+    callback show-pinned();
+    callback reload();
+    callback context-changed(bool);
+    callback edit-message(PostRow);
+    callback delete-message(PostRow);
+    callback pin-message(string, bool);
+    callback cancel-mutation();
+    callback confirm-mutation();
+    callback recheck-edit();
+    callback close();
+    callback return-to-results();
+    callback membership-changed(bool, bool, string);
+    callback submit-search(string);
+    callback search-edited(string);
+    callback search-team-changed();
+    callback open-filters();
+    callback cancel-filters();
+    callback apply-filters();
+    callback clear-search-field();
+    callback toggle-link-mode();
+    callback load-more();
+    callback open-result(string);
+    callback save-post(string);
+    callback mark-unread(string);
+    callback set-saved(string, bool);
+}
+
+export component PostActionsPane inherits Rectangle {
+    background: Paper.canvas;
+    min-width: 300px;
+    preferred-width: 420px;
+    private property <bool> search-mode: !PostActions.saved-mode && !PostActions.mentions-mode
+        && !PostActions.pinned-mode && !PostActions.link-mode;
+    private property <string> pending-focus;
+    private property <length> result-height: 106px;
+    private property <int> file-scroll-revision: PostActions.file-scroll-revision;
+    changed file-scroll-revision => { file-scroll-timer.running = true; }
+    private property <bool> editing-filters: PostActions.filters-open;
+    changed editing-filters => {
+        if !root.editing-filters && PostActions.visible && root.search-mode && !PostActions.file-mode {
+            filter-button.take-focus();
+        }
+    }
+
+    VerticalBox {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalBox {
+            padding: 0px;
+            alignment: space-between;
+            spacing: 8px;
+            Text {
+                text: PostActions.pinned-mode ? @tr("Pinned messages") : PostActions.saved-mode ? @tr("Saved messages") : PostActions.mentions-mode ? @tr("Recent mentions") : PostActions.link-mode ? @tr("Open message link") : PostActions.channel-files-mode ? @tr("Channel files") : PostActions.file-mode ? @tr("Search files") : @tr("Search messages");
+                color: Paper.ink;
+                font-weight: 700;
+                font-size: 18px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            filter-button := ActionButton {
+                text: PostActions.filters-active ? @tr("Filters on") : @tr("Filters");
+                a11y-label: @tr("Search filters");
+                collapsed: !root.search-mode || PostActions.file-mode;
+                enabled: PostActions.filters-available;
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                selected: root.editing-filters || PostActions.filters-active;
+                checkable: true;
+                clicked => {
+                    if root.editing-filters { PostActions.cancel-filters(); }
+                    else { PostActions.open-filters(); }
+                }
+            }
+            close-button := ActionButton {
+                text: @tr("Close");
+                a11y-label: @tr("Close message panel");
+                horizontal-stretch: 0;
+                clicked => { PostActions.close(); }
+            }
+        }
+        Timer {
+            interval: 1ms;
+            running: PostActions.saved-mode || PostActions.mentions-mode || PostActions.pinned-mode;
+            triggered => { self.running = false; close-button.take-focus(); }
+        }
+        if root.search-mode && !root.editing-filters : HorizontalBox {
+            padding: 0px;
+            alignment: start;
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Messages");
+                checkable: true;
+                selected: !PostActions.file-mode;
+                clicked => { PostActions.select-file-tab(false); }
+            }
+            ActionButton {
+                text: @tr("Files");
+                checkable: true;
+                selected: PostActions.file-mode;
+                clicked => { PostActions.select-file-tab(true); }
+            }
+            if PostActions.file-mode : ActionButton {
+                text: PostActions.channel-files-mode ? @tr("Back to file search") : @tr("This channel");
+                a11y-label: PostActions.channel-files-mode ? self.text : @tr("Browse files in this channel");
+                enabled: PostActions.channel-files-available;
+                quiet: true;
+                clicked => { PostActions.toggle-channel-files(); }
+            }
+        }
+        if PostActions.channel-files-mode : Text {
+            text: PostActions.channel-files-may-skip
+                ? @tr("Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue.")
+                : @tr("Attachments in one page of channel history. Load older posts to see more.");
+            font-size: 13px;
+            color: PostActions.channel-files-may-skip ? Paper.ember : Paper.muted;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+        if !PostActions.channel-files-mode && !PostActions.pinned-mode && !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            field := Rectangle {
+                height: 34px;
+                min-width: 100px;
+                horizontal-stretch: 1;
+                border-radius: Paper.pixel-radius;
+                border-width: input.has-focus ? 2px : 1px;
+                border-color: input.has-focus ? Paper.focus : Paper.field-line;
+                background: Paper.surface;
+                forward-focus: input;
+                property <string> hint: PostActions.link-mode ? @tr("Paste a Mattermost message link") : PostActions.file-mode ? @tr("Search by file name") : @tr("Search messages");
+                property <bool> can-clear: (PostActions.query != "" || (!PostActions.file-mode && PostActions.filters-active))
+                    && input.preedit-text == "" && !root.editing-filters;
+                if PostActions.query == "" && input.preedit-text == "" : Text {
+                    text: field.hint;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    color: Paper.muted;
+                    font-size: 14px;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    x: 10px;
+                    width: parent.width - (field.can-clear ? 46px : 20px);
+                    height: parent.height;
+                    single-line: true;
+                    enabled: !root.editing-filters;
+                    vertical-alignment: center;
+                    font-size: 14px;
+                    text <=> PostActions.query;
+                    color: Paper.ink;
+                    selection-background-color: Paper.forest-raised;
+                    selection-foreground-color: Paper.light;
+                    accessible-label: PostActions.link-mode ? @tr("Open message link") : field.hint;
+                    accessible-placeholder-text: field.hint;
+                    key-pressed(event) => {
+                        if self.preedit-text != "" && (event.text == Key.Return || event.text == Key.Escape) {
+                            return accept;
+                        }
+                        reject
+                    }
+                    accepted => { if self.preedit-text == "" { PostActions.submit-search(self.text); } }
+                    edited => { PostActions.search-edited(self.text); }
+                }
+                if field.can-clear : ActionButton {
+                    x: parent.width - 34px;
+                    y: 2px;
+                    height: 30px;
+                    width: 32px;
+                    horizontal-padding: 4px;
+                    quiet: true;
+                    text: "×";
+                    a11y-label: @tr("Clear search field");
+                    clicked => {
+                        input.focus();
+                        PostActions.clear-search-field();
+                    }
+                }
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => {
+                    self.running = false;
+                    if PostActions.return-focus-id == "" { input.focus(); }
+                }
+            }
+            ActionButton {
+                text: PostActions.link-mode ? @tr("Open") : @tr("Search");
+                horizontal-stretch: 0;
+                enabled: !root.editing-filters && (PostActions.query != "" || (!PostActions.file-mode && PostActions.filters-active));
+                clicked => { PostActions.submit-search(PostActions.query); }
+            }
+            ActionButton {
+                collapsed: PostActions.file-mode;
+                text: PostActions.link-mode ? @tr("Search instead") : @tr("Open link…");
+                a11y-label: PostActions.link-mode ? @tr("Back to message search") : @tr("Open a message link");
+                quiet: true;
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                enabled: !root.editing-filters;
+                clicked => { PostActions.toggle-link-mode(); input.focus(); }
+            }
+        }
+        if root.editing-filters : SearchFiltersPane {
+            channel-label: PostActions.filter-channel-label;
+            channel-available: PostActions.filter-channel-available;
+            use-channel <=> PostActions.filter-use-channel;
+            author <=> PostActions.filter-author;
+            date <=> PostActions.filter-date;
+            error-code: PostActions.filter-error;
+            apply => { PostActions.apply-filters(); }
+            cancel => { PostActions.cancel-filters(); }
+        }
+        if !root.editing-filters && !PostActions.file-mode && PostActions.filter-error != "" : Text {
+            text: SearchFilterLabels.error(PostActions.filter-error);
+            color: Paper.ember;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if PostActions.file-mode && !PostActions.channel-files-mode
+            && (PostActions.file-unavailable || PostActions.file-input-error) : Text {
+            text: PostActions.file-input-error ? @tr("Enter a file name with a letter or number, up to 256 characters.")
+                : @tr("File search is unavailable. Select a team and check whether file search is enabled on its server.");
+            wrap: word-wrap;
+            color: Paper.ember;
+            accessible-live-region: polite;
+        }
+        if PostActions.error-text != "" : Text {
+            text: Feedback.api(PostActions.error-text);
+            wrap: word-wrap;
+            color: Paper.ember;
+        }
+        if PostActions.mutation-error != "" : Text {
+            text: PostActions.mutation-error;
+            wrap: word-wrap;
+            color: Paper.ember;
+            accessible-live-region: polite;
+        }
+        if PostActions.notice != "" : Text {
+            text: PostActions.notice;
+            wrap: word-wrap;
+            color: Paper.muted;
+        }
+        if PostActions.busy && !root.search-mode : Text {
+            text: PostActions.pinned-mode ? @tr("Loading pinned messages…") : PostActions.saved-mode ? @tr("Loading saved messages…") : PostActions.mentions-mode ? @tr("Looking up mentions…") : @tr("Searching…");
+            color: Paper.muted;
+        }
+        if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0
+            && PostActions.error-text == "" && !PostActions.retry-search && PostActions.search-page-stop == "" : Text {
+            text: PostActions.channel-files-mode ? @tr("No available attachments in these messages.")
+                : root.search-mode && PostActions.has-more ? @tr("No visible matches on the loaded pages.")
+                : PostActions.pinned-mode ? @tr("No pinned messages in this conversation.")
+                : PostActions.saved-mode ? @tr("No saved messages.")
+                : PostActions.mentions-mode ? @tr("No matching mentions.")
+                : PostActions.file-mode ? @tr("No matching file names.")
+                : @tr("No matching messages.");
+            color: Paper.muted;
+        }
+        Timer {
+            interval: 25ms;
+            running: PostActions.return-focus-id != "";
+            triggered => {
+                self.running = false;
+                let index = PostActions.return-focus-index;
+                let id = PostActions.return-focus-id;
+                if id == "" { return; }
+                if index < 0 || index >= PostActions.rows.length || PostActions.rows[index].id != id {
+                    close-button.take-focus();
+                    return;
+                }
+                rows.content-y = clamp(-PostActions.return-scroll * 1px,
+                    min(0px, rows.visible-height - rows.content-height), 0px);
+                // A resize while away can put the action outside the saved viewport.
+                let bottom = (index + 1) * root.result-height + rows.content-y;
+                if bottom < 0px || bottom - 25px > rows.visible-height {
+                    rows.ensure-row-visible(index, ScrollBehavior.instant);
+                }
+                root.pending-focus = id;
+            }
+        }
+        file-scroll-timer := Timer {
+            interval: 25ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                if PostActions.file-mode && PostActions.visible && !PostActions.busy {
+                    rows.content-y = clamp(-PostActions.file-scroll-offset * 1px,
+                        min(0px, rows.visible-height - rows.content-height), 0px);
+                }
+            }
+        }
+        rows := ListView {
+            vertical-stretch: 1;
+            for result in PostActions.rows : entry := Rectangle {
+                height: root.result-height;
+                background: Paper.surface;
+                private property <string> location: result.room == "" ? ""
+                    : result.direct ? @tr("DM · {}", result.room) : "#" + result.room;
+                private property <string> timestamp: Feedback.post-time(result.month, result.day, result.time);
+                private property <string> summary: PostActions.file-mode ? result.filename
+                    : result.body != "" ? result.body
+                    : result.file-count == 1 && result.filename != "" ? @tr("File · {}", result.filename)
+                    : result.file-count > 0 ? @tr("{n} attachment" | "{n} attachments" % result.file-count)
+                    : @tr("Message with no text");
+                Rectangle { y: parent.height - 1px; height: 1px; background: Paper.line; }
+                property <bool> requested: root.pending-focus == result.id
+                    && PostActions.return-focus-id == result.id;
+                function fulfill-focus() {
+                    if self.requested {
+                        open-original.take-focus();
+                        root.pending-focus = "";
+                    }
+                }
+                init => { self.fulfill-focus(); }
+                changed requested => { self.fulfill-focus(); }
+                VerticalBox {
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalBox {
+                        padding: 0px;
+                        spacing: 7px;
+                        Text {
+                            text: result.author;
+                            color: Paper.ink;
+                            font-weight: 600;
+                            max-width: entry.location != "" ? entry.width * 0.34 : entry.width * 0.57;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: entry.location;
+                            color: Paper.link;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: entry.timestamp;
+                            color: Paper.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
+                    }
+                    Text {
+                        text: entry.summary;
+                        color: Paper.ink;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                    }
+                    HorizontalBox {
+                        padding: 0px;
+                        spacing: 6px;
+                        alignment: start;
+                        open-original := ActionButton {
+                            text: PostActions.file-mode ? @tr("Open file message") : @tr("Open original");
+                            a11y-label: PostActions.file-mode ? @tr("Open message for {}", result.filename)
+                                : root.search-mode ? @tr("Open original by {}", result.author) : self.text;
+                            a11y-description: entry.location + (entry.location != "" && entry.timestamp != "" ? " · " : "")
+                                + entry.timestamp + (result.thread-reply ? " · " + @tr("Thread reply") : "");
+                            enabled: !root.editing-filters && (!root.search-mode || !PostActions.busy);
+                            clicked => {
+                                PostActions.search-scroll = -rows.content-y / 1px;
+                                PostActions.open-result(result.id);
+                            }
+                        }
+                        if PostActions.pinned-mode : ActionButton {
+                            text: @tr("Unpin");
+                            a11y-label: @tr("Unpin message by {}", result.author);
+                            enabled: !PostActions.mutating;
+                            clicked => { PostActions.pin-message(result.id, false); }
+                        }
+                        if !PostActions.pinned-mode && !PostActions.file-mode : ActionButton {
+                            text: result.saved ? @tr("Remove saved message") : @tr("Save message");
+                            quiet: root.search-mode;
+                            enabled: !root.editing-filters && !PostActions.saving;
+                            clicked => { PostActions.set-saved(result.id, !result.saved); }
+                        }
+                        if result.thread-reply : Text {
+                            text: "↳ " + @tr("Thread reply");
+                            color: Paper.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+        if PostActions.pinned-mode : ActionButton {
+            text: @tr("Refresh pinned messages");
+            enabled: !PostActions.busy;
+            clicked => { PostActions.reload(); }
+        }
+        // Keep the search viewport the same size while a page loads or fails.
+        if PostActions.channel-files-mode : VerticalLayout {
+            height: 74px;
+            padding: 0px;
+            spacing: 4px;
+            Text {
+                height: 36px;
+                font-size: 13px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+                color: PostActions.search-page-error != "" || PostActions.channel-file-unavailable
+                    ? Paper.ember : Paper.muted;
+                text: PostActions.search-page-error != "" ? Feedback.api(PostActions.search-page-error)
+                    : PostActions.channel-file-unavailable ? @tr("The selected attachment is no longer available.")
+                    : PostActions.busy ? @tr("Checking attachments…")
+                    : PostActions.searched && !PostActions.has-more ? @tr("No older posts in this history view.")
+                    : !PostActions.searched ? @tr("Load the latest posts to view attachments.")
+                    : "";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                ActionButton {
+                    text: @tr("Latest posts");
+                    enabled: !PostActions.busy;
+                    clicked => { PostActions.load-channel-files(false); }
+                }
+                ActionButton {
+                    text: PostActions.retry-search ? @tr("Retry") : @tr("Older posts");
+                    a11y-label: PostActions.retry-search ? @tr("Retry channel files page") : @tr("Load older posts for channel files");
+                    enabled: !PostActions.busy && (PostActions.has-more || PostActions.retry-search);
+                    clicked => { PostActions.load-channel-files(true); }
+                }
+            }
+        }
+        if !PostActions.channel-files-mode && root.search-mode
+            && (PostActions.busy || PostActions.searched || PostActions.retry-search) : HorizontalBox {
+            height: 64px;
+            padding: 0px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                accessible-live-region: polite;
+                color: PostActions.search-page-error != "" ? Paper.ember : Paper.muted;
+                text: PostActions.search-page-error != "" ? Feedback.api(PostActions.search-page-error)
+                    : PostActions.search-page-stop == "repeated" ? @tr("The server returned the same page. Search again to refresh results.")
+                    : PostActions.search-page-stop == "unpaged" ? @tr("The server returned an unpaged result list.")
+                    : PostActions.search-page-stop == "empty" && PostActions.file-mode
+                        ? @tr("No further files. Some servers only return the first page.")
+                    : PostActions.search-page-stop == "empty" ? @tr("The server returned no additional results.")
+                    : PostActions.busy ? @tr("Searching…")
+                    : "";
+            }
+            if PostActions.has-more || PostActions.retry-search : VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ActionButton {
+                    text: PostActions.retry-search ? @tr("Retry") : @tr("Load more");
+                    a11y-label: PostActions.retry-search ? @tr("Retry search page") : @tr("Load more search results");
+                    enabled: !root.editing-filters && !PostActions.saving;
+                    clicked => {
+                        if !PostActions.busy {
+                            if PostActions.file-mode && !PostActions.retry-search {
+                                PostActions.search-scroll = -rows.content-y / 1px;
+                            }
+                            PostActions.load-more();
+                        }
+                    }
+                }
+            }
+        }
+        if !root.search-mode && PostActions.has-more : ActionButton {
+            text: @tr("Load more");
+            enabled: !PostActions.busy && !PostActions.saving;
+            clicked => { PostActions.load-more(); }
+        }
+    }
+}
+
+export component MessageMutationPane inherits Rectangle {
+    background: Paper.surface;
+    private property <bool> deleting: PostActions.mutation-mode == "delete";
+
+    VerticalBox {
+        padding: 14px;
+        spacing: 10px;
+        Text {
+            text: root.deleting ? @tr("Delete message?") : @tr("Edit message");
+            color: Paper.ink;
+            font-size: 18px;
+            font-weight: 700;
+        }
+        if root.deleting : Text {
+            text: PostActions.edit-text != "" ? PostActions.edit-text
+                : PostActions.edit-has-files ? @tr("Message with attachments") : @tr("Message with no text");
+            color: Paper.muted;
+            max-height: 44px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        if root.deleting : Text {
+            text: @tr("The message will be removed for everyone. Deleting a thread’s first message also removes its replies.");
+            color: Paper.ink;
+            wrap: word-wrap;
+        }
+        if !root.deleting && !PostActions.edit-suspended : VerticalLayout {
+            vertical-stretch: 1;
+            editor := MultilineField {
+                text <=> PostActions.edit-text;
+                label: @tr("Message text");
+                read-only: PostActions.mutating;
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.running = false; editor.focus(); }
+            }
+        }
+        if PostActions.edit-suspended : Text {
+            text: PostActions.edit-checking ? @tr("Checking access…") : @tr("Your edit is paused until access is confirmed.");
+            wrap: word-wrap;
+            color: Paper.muted;
+            accessible-live-region: polite;
+        }
+        if PostActions.mutation-error != "" : Text {
+            text: PostActions.mutation-error;
+            color: Paper.ember;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            alignment: end;
+            cancel := ActionButton {
+                text: PostActions.mutating ? @tr("Close") : @tr("Cancel");
+                clicked => { PostActions.cancel-mutation(); }
+            }
+            Timer {
+                interval: 1ms;
+                running: root.deleting;
+                triggered => { self.running = false; cancel.take-focus(); }
+            }
+            if PostActions.edit-suspended : ActionButton {
+                text: @tr("Check access");
+                enabled: !PostActions.edit-checking && !PostActions.mutating;
+                clicked => { PostActions.recheck-edit(); }
+            }
+            if !PostActions.edit-suspended : ActionButton {
+                emphasized: root.deleting;
+                text: PostActions.mutating ? (root.deleting ? @tr("Deleting…") : @tr("Saving…")) :
+                    (root.deleting ? @tr("Delete message") : @tr("Save changes"));
+                enabled: !PostActions.mutating && (root.deleting || PostActions.edit-text != "" || PostActions.edit-has-files);
+                clicked => { PostActions.confirm-mutation(); }
+            }
+        }
+    }
+}

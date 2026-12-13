@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run only in a disposable Debian x86-64 runtime with no X11 socket.
+set -euo pipefail
+if [[ $# != 1 || $(uname -s) != Linux || $(uname -m) != x86_64 || -e /tmp/.X11-unix ]]; then
+    printf 'In an isolated x86-64 Linux guest with no X11, run: %s trusted-archive.tar.gz\n' "$0" >&2
+    exit 1
+fi
+
+archive_dir=$(cd "$(dirname "$1")" && pwd)
+archive=$(basename "$1")
+[[ "$archive" == Postroom-*-linux-amd64.tar.gz ]]
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -m 700 "$scratch/home" "$scratch/runtime" "$scratch/unpack"
+cd "$archive_dir"
+sha256sum --check "$archive.sha256"
+tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$scratch/unpack"
+app="$scratch/unpack/Postroom/postroom"
+test -x "$app"
+
+export HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime"
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+export XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache"
+unset DISPLAY DBUS_SESSION_BUS_ADDRESS WINIT_UNIX_BACKEND
+export SLINT_BACKEND=winit-software XDG_SESSION_TYPE=wayland
+export WAYLAND_DISPLAY=postroom-smoke LIBGL_ALWAYS_SOFTWARE=1
+
+timeout 30s bash -ec '
+    app=$1
+    work=$2
+    unset WAYLAND_DEBUG
+    weston --backend=headless-backend.so --shell=kiosk-shell.so --use-pixman \
+        --width=1280 --height=900 --socket="$WAYLAND_DISPLAY" --idle-time=0 \
+        --no-config --log="$work/weston.log" >"$work/weston-output.log" 2>&1 &
+    compositor=$!
+    pid=
+    stop() {
+        if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+        kill "$compositor" 2>/dev/null || true
+        wait "$compositor" 2>/dev/null || true
+    }
+    trap stop EXIT
+    for ((attempt=0; attempt<40; attempt++)); do
+        if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then break; fi
+        sleep .15
+    done
+    if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+        cat "$work/weston.log" "$work/weston-output.log" >&2
+        exit 1
+    fi
+    WAYLAND_DEBUG=client "$app" >"$work/client.log" 2>&1 & pid=$!
+    for ((attempt=0; attempt<40; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null || ! kill -0 "$compositor" 2>/dev/null; then break; fi
+        # Check the rendered buffer is attached to the xdg toplevel surface,
+        # not to a different surface such as a cursor or decoration.
+        if awk "
+          /xdg_wm_base@[0-9]+\\.get_xdg_surface/ {
+            for (i=1;i<=NF;i++) {
+              if (\$i ~ /^xdg_surface@[0-9]+,/) { xdg=\$i; sub(/,/, \"\", xdg) }
+              if (\$i ~ /^wl_surface@[0-9]+\\)/) { surf=\$i; sub(/\\)/, \"\", surf) }
+            }
+          }
+          xdg && index(\$0, xdg \".ack_configure(\") { configured=1 }
+          /xdg_toplevel@[0-9]+\\.set_title\\(\"Postroom\"\\)/ { titled=1 }
+          surf && index(\$0, surf \".attach(wl_buffer@\") && configured && titled { rendered=1 }
+          END { exit !rendered }
+        " "$work/client.log"; then
+            printf "%s\n" "Postroom rendered its xdg_toplevel on headless Weston; no X11 socket"
+            exit 0
+        fi
+        sleep .2
+    done
+    cat "$work/weston.log" "$work/weston-output.log" >&2
+    tail -n 60 "$work/client.log" >&2
+    exit 1
+' bash "$app" "$scratch"

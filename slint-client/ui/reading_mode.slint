@@ -1,0 +1,119 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, AuthorStamp } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export component ReadingPane inherits Rectangle {
+    in property <string> author;
+    in property <string> initials;
+    in property <bool> mine;
+    in property <bool> system-message;
+    in property <string> time;
+    in property <string> body;
+    out property <length> natural-height: max(136px, layout.preferred-height);
+    callback dismiss();
+
+    background: Paper.surface;
+    border-width: 1px;
+    border-color: Paper.line;
+    border-radius: Paper.pixel-radius;
+    accessible-role: groupbox;
+    accessible-label: @tr("Reading mode");
+    forward-focus: reader-text;
+    init => { reader-text.focus(); }
+
+    keys := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.Escape {
+                if !event.repeat { root.dismiss(); }
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if reader-text.has-focus { close.take-focus(); }
+                else { reader-text.focus(); }
+                return accept;
+            }
+            if !event.modifiers.shift && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                let page = max(24px, document.visible-height - 24px);
+                let delta = event.text == Key.PageUp ? page : -page;
+                document.content-y = clamp(document.content-y + delta,
+                    min(0px, document.visible-height - document.content-height), 0px);
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                height: 34px;
+                AuthorStamp {
+                    name: root.author;
+                    initials: root.initials;
+                    system-message: root.system-message;
+                    mine: root.mine;
+                }
+                Text {
+                    text: root.author;
+                    color: Paper.ink;
+                    font-size: Paper.message-font-size;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.time;
+                    color: Paper.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+                close := ActionButton {
+                    text: @tr("Close");
+                    horizontal-stretch: 0;
+                    a11y-label: @tr("Close reading mode");
+                    clicked => { root.dismiss(); }
+                }
+            }
+            Rectangle { height: 1px; background: Paper.line; }
+            document := ScrollView {
+                min-height: 0px;
+                preferred-height: reader-text.preferred-height + 4px;
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, reader-text.preferred-height + 3px);
+                reader-text := TextInput {
+                    // Reserve a constant gutter so a scrollbar never changes
+                    // wrapping while the pane's natural height is calculated.
+                    width: max(1px, root.width - 48px);
+                    height: document.content-height;
+                    text: root.body;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: Paper.ink;
+                    font-size: Paper.message-font-size;
+                    selection-background-color: Paper.forest-raised;
+                    selection-foreground-color: Paper.light;
+                    accessible-label: @tr("Full message text");
+                    cursor-position-changed(pos) => {
+                        if pos.y + Paper.message-font-size > document.visible-height - document.content-y {
+                            document.content-y = min(0px,
+                                document.visible-height - pos.y - Paper.message-font-size);
+                        } else if pos.y < -document.content-y {
+                            document.content-y = -pos.y;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

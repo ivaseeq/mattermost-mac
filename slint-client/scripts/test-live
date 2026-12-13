@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Run Rust server contracts against a fresh, loopback-only Compose project.
+set -euo pipefail
+umask 077
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-live.XXXXXXXX")
+project="slint-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+fixture="$scratch/fixture.env"
+enrolled_test=enrolled_totp_accepts_only_a_current_code
+
+# Public stock versions shared with the SSO fixture. An explicitly supplied
+# digest can exercise an approved alternative on an isolated test host.
+export MM_TEST_SERVER_IMAGE="${MM_TEST_SERVER_IMAGE:-mattermost/mattermost-team-edition:12.0.1@sha256:8ca1050cb8a2ec1ec0be5aff90ee40aa03e134f48443f7526b7b2b18872cf31b}"
+export MM_TEST_DATABASE_IMAGE="${MM_TEST_DATABASE_IMAGE:-postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6}"
+unset MM_TEST_PUBLISHED_PORT MM_TEST_FORWARDED_PORT
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+export MM_SERVICESETTINGS_ENABLECUSTOMEMOJI=true
+
+cleanup() {
+    local result=$?
+    local name
+    for name in "$project" "$project-totp"; do
+        if ! python3 "$repo/integration/fixture.py" down "$name" "$fixture" >"$scratch/cleanup.log" 2>&1; then
+            printf 'Could not remove the disposable fixture project %s.\n' "$name" >&2
+            result=1
+        fi
+    done
+    rm -rf "$scratch"
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+start_fixture() {
+    local name=$1
+    shift
+    if ! python3 "$repo/integration/fixture.py" up "$name" "$fixture" "$@" >"$scratch/setup.log" 2>&1; then
+        printf '%s\n' 'Disposable Mattermost setup failed.' >&2
+        return 1
+    fi
+    source "$fixture"
+    [[ "$MM_TEST_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+}
+
+seed() {
+    if ! MM_TEST_OLDER_ONLY="$1" MM_TEST_LONG_ONLY=0 MM_TEST_LAYOUT_ONLY=0 \
+        python3 "$repo/slint-client/e2e/seed.py" > "$scratch/scenario.json" 2>"$scratch/seed.log"; then
+        printf '%s\n' 'Disposable channel setup failed.' >&2
+        return 1
+    fi
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["channelID"])' < "$scratch/scenario.json"
+}
+
+run_contracts() {
+    local result=0
+    "$@" >"$scratch/test.log" 2>&1 || result=$?
+    # Failure diagnostics can include generated credentials and response bodies.
+    LC_ALL=C awk '/^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$/ || /^test result: (ok|FAILED)\./' "$scratch/test.log"
+    if (( result != 0 )); then
+        printf '%s\n' 'Mattermost contract checks failed. Test transcripts are private.' >&2
+    fi
+    return "$result"
+}
+
+cd "$repo/slint-client"
+cargo test --release --locked -p mm-client --tests --no-run \
+    --message-format=json-render-diagnostics >"$scratch/build.jsonl"
+mfa_binary=$(python3 - "$scratch/build.jsonl" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    artifacts = (json.loads(line) for line in source)
+    binaries = [
+        artifact["executable"] for artifact in artifacts
+        if artifact.get("reason") == "compiler-artifact"
+        and artifact["target"]["name"] == "mfa"
+        and artifact["target"]["kind"] == ["test"]
+        and artifact.get("executable")
+    ]
+if len(binaries) != 1:
+    raise SystemExit("Expected one compiled MFA contract executable")
+print(binaries[0])
+PY
+)
+test -x "$mfa_binary"
+export CARGO_NET_OFFLINE=true
+(
+    start_fixture "$project" --channel-directory
+    MM_TEST_OLDER_CHANNEL=$(seed 1)
+    MM_TEST_CHANNEL=$(seed 0)
+    export MM_TEST_OLDER_CHANNEL MM_TEST_CHANNEL
+    run_contracts cargo test --release --locked -p mm-client --tests -- \
+        --ignored --test-threads=1 --skip "$enrolled_test"
+)
+python3 "$repo/integration/fixture.py" down "$project" "$fixture" >"$scratch/cleanup.log" 2>&1
+(
+    start_fixture "$project-totp" --totp
+    # Run the precompiled test directly so a concurrent Cargo build cannot
+    # hold this short-lived code past its window.
+    read -r MM_TEST_TOTP_CURRENT_CODE MM_TEST_TOTP_INVALID_CODE < <(
+        PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/integration" python3 - <<'PY'
+from base64 import b64decode
+import os
+import time
+
+from fixture import totp_code
+
+secret = b64decode(os.environ["MM_TEST_TOTP_KEY"])
+enrolled = int(os.environ["MM_TEST_TOTP_ENROLLMENT_STEP"])
+deadline = time.monotonic() + 55
+while time.monotonic() < deadline:
+    step, elapsed = divmod(int(time.time()), 30)
+    if step > enrolled and elapsed < 8:
+        recent = {totp_code(secret, n) for n in range(step - 3, step + 4)}
+        invalid = next(f"{n:06d}" for n in range(100) if f"{n:06d}" not in recent)
+        print(totp_code(secret, step), invalid)
+        break
+    time.sleep(0.25)
+else:
+    raise SystemExit("No fresh authenticator code interval")
+PY
+    )
+    export MM_TEST_TOTP_CURRENT_CODE MM_TEST_TOTP_INVALID_CODE
+    run_contracts "$mfa_binary" "$enrolled_test" --ignored --exact
+    grep -Fxq "test $enrolled_test ... ok" "$scratch/test.log"
+)
