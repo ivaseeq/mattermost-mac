@@ -928,6 +928,87 @@ async fn emoji_history_records_only_current_confirmed_delivery_and_accessible_re
 }
 
 #[tokio::test]
+async fn emoji_history_omits_a_late_post_ack_after_team_loss_but_clears_the_outbox() {
+    let (server, client) = logout_fixture(false).await;
+    let base = tempfile::tempdir().unwrap();
+    let origin = client.server().to_owned();
+    let open = || LocalState::open_at(base.path(), &origin, USER).unwrap();
+    let mut controller = Controller::default();
+    controller.install_directory(tests::directory_fixture("alpha", &[ROOM]));
+    controller.client = Some(client);
+    controller.store = Some(open());
+    controller.writer = Some(DraftWriter::start(open(), || {}).unwrap());
+    controller.remember_emoji(&["🎉"]);
+
+    let key = controller.workspace.selection.destination(false).unwrap();
+    controller.command(Command::Send(
+        controller.epoch,
+        key.clone(),
+        Draft {
+            text: "message in the old team 🚀".into(),
+            edit: 1,
+        },
+        Vec::new(),
+    ));
+    let (mut held_ack, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+    let (line, body) = request(&mut held_ack).await;
+    assert!(line.starts_with("POST /chat/api/v4/posts "));
+    let payload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["channel_id"], ROOM);
+    assert_eq!(payload["message"], "message in the old team 🚀");
+    assert!(open().pending_send(ROOM, None).unwrap().is_some());
+
+    controller.refresh_directory();
+    get_draft_fixture(
+        &server,
+        "/chat/api/v4/users/me/teams",
+        json!([{"id":"beta","display_name":"Second","name":"beta"}]),
+    )
+    .await;
+    finish(&mut controller).await;
+    assert!(!controller.workspace.known_rooms.contains(ROOM));
+    assert!(
+        !controller.denied.contains_key(ROOM),
+        "team loss is not a room denial"
+    );
+
+    for _ in 0..2 {
+        let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        let (line, _) = request(&mut conn).await;
+        let body = match line.split_whitespace().nth(1).unwrap() {
+            "/chat/api/v4/users/me/channels" => {
+                json!([{"id":"allowed","team_id":"beta","type":"O","name":"current","display_name":"Current"}])
+            }
+            "/chat/api/v4/users/me/teams/beta/channels/members" => json!([]),
+            _ => panic!("unexpected request while loading the remaining team: {line}"),
+        };
+        json_reply(conn, body).await;
+    }
+    finish(&mut controller).await;
+    assert_eq!(controller.workspace.selection.team, "beta");
+    assert_eq!(
+        controller.workspace.selection.room.as_deref(),
+        Some("allowed")
+    );
+
+    json_reply(
+        held_ack,
+        json!({
+            "id":"sent-in-old-room", "channel_id":ROOM, "user_id":USER,
+            "message":payload["message"], "create_at":9, "props":payload["props"]
+        }),
+    )
+    .await;
+    finish(&mut controller).await;
+    assert!(controller.writer.as_ref().unwrap().fence());
+    assert!(!controller.workspace.drafts.attempts.contains_key(&key));
+    assert!(open().pending_send(ROOM, None).unwrap().is_none());
+    assert!(open().try_draft(ROOM, None).unwrap().is_empty());
+    assert_eq!(controller.snapshot().recent_emoji, ["🎉"]);
+    assert_eq!(open().recent_emoji().unwrap(), ["🎉"]);
+}
+
+#[tokio::test]
 async fn queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}/", server.local_addr().unwrap());

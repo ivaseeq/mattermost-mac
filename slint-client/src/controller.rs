@@ -692,11 +692,7 @@ impl Controller {
                     .iter()
                     .chain(&self.workspace.replies)
                     .chain(&self.root_post)
-                    .any(|post| {
-                        post.id == id
-                            && self.workspace.known_rooms.contains(&post.channel_id)
-                            && !self.denied.contains_key(&post.channel_id)
-                    });
+                    .any(|post| post.id == id && self.can_remember_emoji_in(&post.channel_id));
                 if accessible {
                     self.remember_emoji(&[glyph]);
                 }
@@ -2283,7 +2279,7 @@ impl Controller {
                 };
                 match store.confirm_send(proof) {
                     Ok(Some(completed)) => {
-                        if !self.denied.contains_key(&key.room) {
+                        if self.can_remember_emoji_in(&key.room) {
                             let glyphs = self
                                 .workspace
                                 .drafts
@@ -2469,6 +2465,11 @@ impl Controller {
             let result = client.recover_send(&key.room, &id).await;
             Job::Delivery(epoch, key, id, result, true)
         });
+    }
+
+    fn can_remember_emoji_in(&self, room: &str) -> bool {
+        // Team removal can retire a room without an explicit room denial.
+        self.workspace.known_rooms.contains(room) && !self.denied.contains_key(room)
     }
 
     fn remember_emoji(&mut self, glyphs: &[&'static str]) {

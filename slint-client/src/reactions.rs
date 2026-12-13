@@ -43,6 +43,22 @@ struct Completion {
     counts: Result<Vec<ReactionCount>, Error>,
 }
 
+impl Completion {
+    fn emoji_for_history(&self) -> Option<&'static str> {
+        // This read follows the write. An explicit denial retires the emoji
+        // even before the controller receives a membership event.
+        let access_lost = matches!(
+            self.counts.as_ref().err().copied().and_then(Error::status),
+            Some(403 | 404)
+        );
+        crate::composer::emoji_history::acknowledged_reaction(
+            &self.emoji,
+            self.present,
+            self.write.is_ok() && !access_lost,
+        )
+    }
+}
+
 pub(crate) fn wire_reactions(
     ui: &Postroom,
     runtime: Handle,
@@ -291,11 +307,7 @@ fn finish_reaction(state: &mut State, completed: Completion) {
         row.publish();
         return;
     }
-    let used = crate::composer::emoji_history::acknowledged_reaction(
-        &completed.emoji,
-        completed.present,
-        completed.write.is_ok(),
-    );
+    let used = completed.emoji_for_history();
     row.notice = match (&completed.write, &completed.counts) {
         (Err(error), _) => format!("Could not confirm the reaction change. {error}").into(),
         (Ok(()), Err(_)) => {
@@ -334,5 +346,32 @@ fn finish_reaction(state: &mut State, completed: Completion) {
     row.publish();
     if let (Some(glyph), Some(confirm)) = (used, &state.on_confirmed_emoji) {
         confirm(completed.epoch, completed.post, glyph);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emoji_history_respects_access_denial_on_the_read_after_a_successful_reaction_write() {
+        let mut completed = Completion {
+            post: "fixture-post".into(),
+            identity: 1,
+            epoch: 1,
+            emoji: "heart".into(),
+            present: true,
+            write: Ok(()),
+            counts: Ok(Vec::new()),
+        };
+        assert_eq!(completed.emoji_for_history(), Some("❤️"));
+
+        for status in ["403", "404"] {
+            completed.counts = Err(Error::Http(status.parse().unwrap()));
+            assert_eq!(completed.emoji_for_history(), None, "GET status {status}");
+        }
+
+        completed.counts = Err(Error::Transport);
+        assert_eq!(completed.emoji_for_history(), Some("❤️"));
     }
 }
