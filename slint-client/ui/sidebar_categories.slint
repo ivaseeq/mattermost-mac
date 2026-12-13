@@ -1,0 +1,351 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, Field } from "controls.slint";
+import { Feedback } from "feedback.slint";
+import { RoomRow } from "models.slint";
+import { Paper } from "theme.slint";
+
+export struct CategoryEntry {
+    heading: bool,
+    id: string,
+    text: string,
+    kind: string,
+    collapsed: bool,
+    can-collapse: bool,
+    unread: int,
+    mentions: int,
+    room: RoomRow,
+}
+
+export struct CategoryOption {
+    id: string,
+    text: string,
+    kind: string,
+    personal: bool,
+    contains-room: bool,
+    can-move: bool,
+    can-raise: bool,
+    can-lower: bool,
+}
+
+export global SidebarCategoryPanel {
+    in property <[CategoryEntry]> entries;
+    in property <[CategoryOption]> choices;
+    in property <bool> open;
+    in property <bool> ready;
+    in property <bool> loading;
+    in property <bool> saving;
+    in property <string> error;
+    in property <string> inline-error;
+    in property <string> stamp;
+    in property <string> applied;
+    in property <string> room-id;
+    in property <string> room-name;
+    callback action(string, string, string, string);
+    pure callback find-choice([CategoryOption], string) -> CategoryOption;
+
+    public pure function caption(kind: string, name: string) -> string {
+        return kind == "favorites" ? @tr("Favorites")
+            : kind == "channels" ? @tr("Channels")
+            : kind == "direct_messages" ? @tr("Direct messages") : name;
+    }
+}
+
+export component CategoryHeading inherits Rectangle {
+    in property <CategoryEntry> entry;
+    private property <string> caption: SidebarCategoryPanel.caption(root.entry.kind, root.entry.text);
+    private property <bool> enabled: root.entry.can-collapse && SidebarCategoryPanel.ready;
+    private property <string> counts: (root.entry.unread > 0
+        ? @tr("{n} unread. " | "{n} unread. " % root.entry.unread) : "")
+        + (root.entry.mentions > 0 ? @tr("{n} mention" | "{n} mentions" % root.entry.mentions) : "");
+    height: 32px;
+    border-radius: Paper.pixel-radius;
+    background: Paper.forest;
+
+    function toggle() {
+        if root.enabled {
+            SidebarCategoryPanel.action("collapse", root.entry.id,
+                root.entry.collapsed ? "false" : "true", SidebarCategoryPanel.stamp);
+        }
+    }
+
+    if !root.entry.can-collapse : Rectangle {
+        accessible-role: text;
+        accessible-label: root.caption;
+        accessible-description: root.counts;
+    }
+    if root.entry.can-collapse : keys := FocusScope {
+        accessible-role: button;
+        accessible-label: root.entry.collapsed ? @tr("Expand {}", root.caption) : @tr("Collapse {}", root.caption);
+        accessible-description: root.counts;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.toggle(); }
+        Rectangle {
+            border-width: keys.has-focus ? 2px : 0px;
+            border-color: Paper.forest-focus;
+            border-radius: Paper.pixel-radius;
+            background: pointer.has-hover && root.enabled ? Paper.forest-raised : Paper.forest;
+            pointer := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { keys.focus(); root.toggle(); }
+            }
+        }
+        key-pressed(event) => {
+            if root.enabled && !event.repeat && (event.text == Key.Return || event.text == " ") {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 6px;
+        if root.entry.can-collapse : Text {
+            text: root.entry.collapsed ? "▸" : "▾";
+            color: Paper.light-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.caption;
+            accessible-role: none;
+            color: Paper.light;
+            font-size: 12px;
+            font-weight: 650;
+            horizontal-stretch: 1;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.entry.unread > 0 : Text {
+            text: root.entry.unread > 99 ? "99+" : "\{root.entry.unread}";
+            color: Paper.light;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        if root.entry.mentions > 0 : Text {
+            text: root.entry.mentions > 99 ? "@99+" : "@\{root.entry.mentions}";
+            color: Paper.apricot;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+}
+
+export component SidebarCategoryPane inherits Rectangle {
+    private property <string> selected-id;
+    private property <CategoryOption> selected: SidebarCategoryPanel.find-choice(SidebarCategoryPanel.choices, root.selected-id);
+    private property <string> applied: SidebarCategoryPanel.applied;
+    private property <string> form;
+    private property <string> name;
+    private property <string> form-stamp;
+    private property <string> form-room;
+    private property <bool> stale: root.form != "" && root.form-stamp != SidebarCategoryPanel.stamp;
+    private property <bool> selected-current: root.selected.id != "" && root.selected-id == root.selected.id;
+    private property <bool> waiting: SidebarCategoryPanel.loading || SidebarCategoryPanel.saving;
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: Paper.pixel-radius;
+    forward-focus: close-button;
+
+    function begin(action: string, name: string) {
+        root.form-stamp = SidebarCategoryPanel.stamp;
+        root.form-room = SidebarCategoryPanel.room-id;
+        root.name = name;
+        root.form = action;
+    }
+
+    function close() {
+        SidebarCategoryPanel.action("close", "", "", "");
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        forward-focus: close-button;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if event.repeat { return accept; }
+                if root.form != "" && !SidebarCategoryPanel.saving {
+                    root.form = "";
+                    close-button.take-focus();
+                } else {
+                    root.close();
+                }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 9px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Channel categories");
+                    color: Paper.ink;
+                    font-family: Paper.display-face;
+                    font-size: 23px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                ActionButton {
+                    text: @tr("Refresh");
+                    enabled: !root.waiting;
+                    clicked => { SidebarCategoryPanel.action("refresh", "", "", ""); }
+                }
+                close-button := ActionButton {
+                    text: @tr("Close");
+                    a11y-label: @tr("Close channel categories");
+                    clicked => { root.close(); }
+                }
+            }
+            if SidebarCategoryPanel.error != "" || root.waiting || root.stale : Text {
+                text: SidebarCategoryPanel.saving ? @tr("Saving category changes…")
+                    : SidebarCategoryPanel.loading ? @tr("Refreshing categories…")
+                    : SidebarCategoryPanel.error != "" ? Feedback.api(SidebarCategoryPanel.error)
+                    : @tr("The categories changed. Select the action again.");
+                color: SidebarCategoryPanel.error != "" || root.stale ? Paper.ember : Paper.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if !SidebarCategoryPanel.ready && !root.waiting && SidebarCategoryPanel.choices.length == 0 : Text {
+                text: @tr("Personal categories are unavailable. Refresh to check again.");
+                color: Paper.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.form == "" : VerticalLayout {
+                spacing: 8px;
+                min-height: 0px;
+                vertical-stretch: 1;
+                choices := ListView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    for item in SidebarCategoryPanel.choices : ActionButton {
+                        width: choices.visible-width;
+                        text: SidebarCategoryPanel.caption(item.kind, item.text);
+                        selected: item.id == root.selected-id;
+                        checkable: true;
+                        clicked => { root.selected-id = item.id; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ActionButton {
+                        text: @tr("Create");
+                        a11y-label: @tr("Create category");
+                        enabled: SidebarCategoryPanel.ready;
+                        clicked => { root.begin("create", ""); }
+                    }
+                    ActionButton {
+                        text: @tr("Rename");
+                        a11y-label: @tr("Rename category");
+                        enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.personal;
+                        clicked => { root.begin("rename", root.selected.text); }
+                    }
+                    ActionButton {
+                        text: @tr("Delete");
+                        a11y-label: @tr("Delete category");
+                        enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.personal;
+                        clicked => { root.begin("delete", ""); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ActionButton {
+                        text: @tr("Move up");
+                        a11y-label: @tr("Move category up");
+                        horizontal-padding: 8px;
+                        enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.can-raise;
+                        clicked => { SidebarCategoryPanel.action("up", root.selected-id, "", SidebarCategoryPanel.stamp); }
+                    }
+                    ActionButton {
+                        text: @tr("Move down");
+                        a11y-label: @tr("Move category down");
+                        horizontal-padding: 8px;
+                        enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.can-lower;
+                        clicked => { SidebarCategoryPanel.action("down", root.selected-id, "", SidebarCategoryPanel.stamp); }
+                    }
+                    ActionButton {
+                        text: @tr("Move channel");
+                        horizontal-padding: 8px;
+                        enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.can-move
+                            && SidebarCategoryPanel.room-id != "";
+                        clicked => { root.begin("move", ""); }
+                    }
+                }
+                Text {
+                    text: root.selected.contains-room ? @tr("This category contains the current channel.")
+                        : @tr("Channel moves must preserve Favorites, mute and other channel placements.");
+                    color: Paper.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            if root.form != "" : VerticalLayout {
+                spacing: 9px;
+                if root.form == "delete" || root.form == "move" : Text {
+                    text: root.form == "delete" ? @tr("Delete the category “{}”?", root.selected.text)
+                        : @tr("Move “{}” to “{}”?", SidebarCategoryPanel.room-name,
+                            SidebarCategoryPanel.caption(root.selected.kind, root.selected.text));
+                    color: Paper.ink;
+                    font-size: 16px;
+                    wrap: word-wrap;
+                }
+                if root.form == "create" || root.form == "rename" : VerticalLayout {
+                    name-field := Field {
+                        label: @tr("Category name");
+                        value <=> root.name;
+                    }
+                    Timer {
+                        interval: 1ms;
+                        running: true;
+                        triggered => { self.running = false; name-field.take-focus(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    cancel := ActionButton {
+                        text: @tr("Cancel");
+                        clicked => {
+                            root.form = "";
+                            close-button.take-focus();
+                        }
+                    }
+                    ActionButton {
+                        text: root.form == "delete" ? @tr("Confirm deletion")
+                            : root.form == "move" ? @tr("Confirm move") : @tr("Save category");
+                        emphasized: true;
+                        enabled: SidebarCategoryPanel.ready && !root.stale
+                            && (root.form != "move" || root.form-room == SidebarCategoryPanel.room-id)
+                            && ((root.form != "create" && root.form != "rename") || root.name != "");
+                        clicked => {
+                            SidebarCategoryPanel.action(root.form, root.selected-id,
+                                root.form == "move" ? root.form-room : root.name, root.form-stamp);
+                        }
+                    }
+                    Timer {
+                        interval: 1ms;
+                        running: root.form == "delete" || root.form == "move";
+                        triggered => { self.running = false; cancel.take-focus(); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+
+    changed applied => {
+        if root.form != "" {
+            root.form = "";
+            close-button.take-focus();
+        }
+    }
+}

@@ -234,7 +234,10 @@ fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
             vec![LiveEvent::MembershipChanged(revoked_room)]
         }
         Some(
-            "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_created",
+            "sidebar_category_updated"
+            | "sidebar_category_deleted"
+            | "sidebar_category_created"
+            | "sidebar_category_order_updated",
         ) if nonempty(&broadcast["user_id"]) == Some(viewer) => {
             vec![LiveEvent::FavoritesChanged(
                 nonempty(&broadcast["team_id"]).map(str::to_owned),
@@ -306,6 +309,22 @@ mod tests {
             [LiveEvent::RoomsChanged]
         );
         assert!(invalidations(&json!({"event":"typing"}), "viewer").is_empty());
+    }
+
+    #[test]
+    fn sidebar_category_reorder_refreshes_only_the_viewers_team() {
+        let mut event = json!({
+            "event": "sidebar_category_order_updated",
+            "broadcast": {"user_id": "viewer", "team_id": "alpha"},
+            "data": {"order": ["two", "one"]}
+        });
+        assert_eq!(
+            invalidations(&event, "viewer"),
+            [LiveEvent::FavoritesChanged(Some("alpha".into()))]
+        );
+        assert!(invalidations(&event, "other").is_empty());
+        event["broadcast"]["user_id"] = json!("");
+        assert!(invalidations(&event, "viewer").is_empty());
     }
 
     #[test]

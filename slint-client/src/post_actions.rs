@@ -3,12 +3,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use mm_client::{ActionPage, Client, Post};
+use mm_client::{ActionPage, Client, FileSearchHit, Post};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
 use crate::{ActionRow, PostActions, Postroom};
 
+mod file_search;
 mod filters;
 mod mutations;
 mod search_return;
@@ -22,6 +23,7 @@ use search_return::SearchReturn;
 #[derive(Clone)]
 enum Query {
     Search(String),
+    Files(String),
     Saved,
     Mentions,
     Pinned(String),
@@ -68,6 +70,10 @@ struct ViewState {
     read: Option<AbortHandle>,
     saved_revision: u64,
     rows: Vec<Post>,
+    file_rows: Vec<FileSearchHit>,
+    file_candidates: HashSet<String>,
+    message_draft: SharedString,
+    file_draft: SharedString,
     saved: HashSet<String>,
     saving: bool,
     editor: Option<MutationTarget>,
@@ -135,11 +141,18 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_apply_filters(move || handler.apply_filters());
     let handler = actions.clone();
+    global.on_select_file_tab(move |files| handler.switch_file_tab(files));
+    let handler = actions.clone();
     global.on_clear_search_field(move || {
         if let Some(window) = handler.window.upgrade() {
-            window.global::<PostActions>().set_query("".into());
+            let global = window.global::<PostActions>();
+            global.set_query("".into());
+            global.set_file_unavailable(false);
+            global.set_file_input_error(false);
+            if !global.get_file_mode() {
+                handler.clear_filters();
+            }
         }
-        handler.clear_filters();
         handler.clear_search();
     });
     let handler = actions.clone();
@@ -153,9 +166,12 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_search_edited(move |text| {
         if let Some(window) = handler.window.upgrade() {
-            window.global::<PostActions>().set_filter_error("".into());
+            let global = window.global::<PostActions>();
+            global.set_filter_error("".into());
+            global.set_file_input_error(false);
+            global.set_file_unavailable(false);
         }
-        if matches!(&handler.state.borrow().query, Some(Query::Search(terms)) if terms != text.trim()) {
+        if matches!(&handler.state.borrow().query, Some(Query::Search(terms) | Query::Files(terms)) if terms != text.trim()) {
             handler.clear_search();
         }
     });
@@ -165,6 +181,19 @@ pub fn wire_actions(
             window
                 .global::<PostActions>()
                 .set_filters_available(!window.get_selected_team().is_empty());
+        }
+        {
+            let mut state = handler.state.borrow_mut();
+            state.file_draft = "".into();
+            state.message_draft = "".into();
+        }
+        if let Some(window) = handler.window.upgrade() {
+            let global = window.global::<PostActions>();
+            if global.get_file_mode() {
+                global.set_query("".into());
+                global.set_file_unavailable(false);
+                global.set_file_input_error(false);
+            }
         }
         handler.clear_filters();
         handler.clear_search();
@@ -219,6 +248,8 @@ impl ViewState {
         self.cancel_read();
         self.search_return = None;
         self.rows.clear();
+        self.file_rows.clear();
+        self.file_candidates.clear();
         self.has_more = false;
         self.next_page = 0;
         self.search = SearchPages::default();
@@ -290,7 +321,7 @@ impl ViewState {
         if access_denied {
             self.clear_results();
         }
-        if !matches!(self.query, Some(Query::Search(_))) {
+        if !matches!(self.query, Some(Query::Search(_) | Query::Files(_))) {
             return false;
         }
         self.search.retry_page = Some(if access_denied { 0 } else { page });
@@ -346,7 +377,9 @@ impl Actions {
         }
         let discard = {
             let state = self.state.borrow();
-            state.search_return.is_some() || state.filters.active()
+            state.search_return.is_some()
+                || state.filters.active()
+                || matches!(state.query, Some(Query::Files(_)))
         };
         if discard {
             self.close();
@@ -399,12 +432,13 @@ impl Actions {
 
     fn close(&self) {
         self.clear_filters();
-        let discarded_return = {
+        let (discarded_return, message_draft) = {
             let mut state = self.state.borrow_mut();
             let discarded = state.search_return.is_some();
             state.clear_results();
             state.query = None;
-            discarded
+            state.file_draft = "".into();
+            (discarded, std::mem::take(&mut state.message_draft))
         };
         self.model.set_vec(Vec::new());
         if let Some(window) = self.window.upgrade() {
@@ -415,7 +449,12 @@ impl Actions {
             global.set_return_focus_id("".into());
             if discarded_return {
                 global.set_query("".into());
+            } else if global.get_file_mode() {
+                global.set_query(message_draft);
             }
+            global.set_file_mode(false);
+            global.set_file_unavailable(false);
+            global.set_file_input_error(false);
             global.set_pinned_mode(false);
             global.set_mutation_error("".into());
             global.set_error_text("".into());
@@ -437,7 +476,7 @@ impl Actions {
         };
         {
             let mut state = self.state.borrow_mut();
-            if !matches!(state.query, Some(Query::Search(_))) {
+            if !matches!(state.query, Some(Query::Search(_) | Query::Files(_))) {
                 return;
             }
             state.clear_results();
@@ -484,6 +523,7 @@ impl Actions {
         };
         let global = window.global::<PostActions>();
         if !global.get_visible()
+            || global.get_file_mode()
             || global.get_saved_mode()
             || global.get_mentions_mode()
             || global.get_pinned_mode()
@@ -535,6 +575,10 @@ impl Actions {
         if self.state.borrow().filter_draft.is_some() {
             return;
         }
+        if global.get_file_mode() {
+            self.submit_files(&window, terms);
+            return;
+        }
         if let Err(error) = self.state.borrow().filters.prepare(terms) {
             global.set_filter_error(error.into());
             return;
@@ -555,7 +599,7 @@ impl Actions {
     fn load_more(self: &Rc<Self>) {
         let next = self.state.borrow().next_request();
         if let Some((query, page)) = next {
-            if let Query::Search(terms) = &query
+            if let Query::Search(terms) | Query::Files(terms) = &query
                 && self.window.upgrade().is_some_and(|window| {
                     terms != window.global::<PostActions>().get_query().trim()
                 })
@@ -568,6 +612,10 @@ impl Actions {
     }
 
     fn fetch(self: &Rc<Self>, query: Query, page: u32) {
+        if let Query::Files(terms) = query {
+            self.fetch_files(terms, page);
+            return;
+        }
         let Some(fetch) = self.begin_fetch(query, page) else {
             return;
         };
@@ -631,6 +679,7 @@ impl Actions {
         let (access_updates, mut pending_access) = mpsc::channel(8);
         let task = self.runtime.spawn(async move {
             match query {
+                Query::Files(_) => unreachable!("file search uses its own reader"),
                 Query::Search(_) => {
                     let plan = plan.expect("search query has a validated plan");
                     let ((mut page, retained), saved) = tokio::join!(
@@ -802,7 +851,7 @@ impl Actions {
         }
     }
 
-    fn open(&self, id: String) {
+    fn open(self: &Rc<Self>, id: String) {
         if self.session().is_none() {
             return;
         }
@@ -810,6 +859,10 @@ impl Actions {
             return;
         };
         let global = window.global::<PostActions>();
+        if global.get_file_mode() {
+            self.open_file(&id);
+            return;
+        }
         let is_search = {
             let state = self.state.borrow();
             if !global.get_visible() || !state.rows.iter().any(|post| post.id == id) {
@@ -840,6 +893,11 @@ impl Actions {
             if self.state.borrow().loading {
                 self.invalidate_pending_return();
             }
+            return;
+        }
+        let file_search = matches!(self.state.borrow().query, Some(Query::Files(_)));
+        if file_search {
+            self.clear_search();
             return;
         }
         let (query, request) = {
@@ -1008,7 +1066,15 @@ impl Actions {
             return;
         }
         let saved_view = global.get_saved_mode();
-        let rows = result_rows(window, &state.rows, &state.saved, saved_view);
+        let rows = if global.get_file_mode() {
+            if state.loading || state.search.retry_page.is_some() {
+                Vec::new()
+            } else {
+                file_search::file_rows(window, &state.file_rows)
+            }
+        } else {
+            result_rows(window, &state.rows, &state.saved, saved_view)
+        };
         let has_more = state.has_more;
         let search_stop = state.search.stop.unwrap_or_default();
         drop(state);

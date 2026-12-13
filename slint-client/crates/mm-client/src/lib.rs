@@ -7,6 +7,7 @@ mod composer;
 mod drafts;
 mod favorites;
 mod files;
+mod forward;
 mod live;
 mod message_mutations;
 mod mfa;
@@ -15,7 +16,7 @@ mod presence;
 mod reactions;
 mod threads;
 
-pub use actions::{ActionPage, OpenOriginal};
+pub use actions::{ActionPage, FileSearchHit, FileSearchPage, FileSearchTarget, OpenOriginal};
 pub use channels::{
     ChannelEdit, ChannelMemberPermissions, ChannelPage, ChannelText, ChannelVisibility,
     CheckedChannelEdit, RosterMember, RosterPage,
@@ -27,6 +28,7 @@ pub use favorites::{
     SidebarCategoryUpdate,
 };
 pub use files::{FileError, FileInfo, MAX_PASTED_ATTACHMENT_BYTES, MAX_POST_FILES};
+pub use forward::{ForwardError, ForwardPost, ForwardTarget};
 pub use live::LiveEvent;
 pub use notifications::{
     MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,

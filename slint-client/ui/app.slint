@@ -7,6 +7,7 @@ import { AppearancePane } from "appearance.slint";
 import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
+import { CategoryEntry, CategoryOption, SidebarCategoryPanel, SidebarCategoryPane } from "sidebar_categories.slint";
 import { QuickSwitch } from "quick_switch.slint";
 import { ChannelDetails, ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
 import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
@@ -18,11 +19,12 @@ import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 import { ReadingPane } from "reading_mode.slint";
+import { ForwardPane, ForwardRow } from "forward.slint";
 import { NavigationButtons, NavigationHistory, HistoryRestore } from "navigation_history.slint";
 
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
-export { Drafts, DraftRow }
+export { Drafts, DraftRow, SidebarCategoryPanel, CategoryEntry, CategoryOption, ForwardRow }
 export { Availability }
 export { AppearanceSettings, Paper }
 export { NavigationHistory, HistoryRestore }
@@ -81,7 +83,7 @@ component SendRecovery inherits VerticalLayout {
 component WorkspaceMenuItem inherits ActionButton {
     menu-item: true;
     horizontal-padding: 10px;
-    height: root.collapsed ? 0px : 36px;
+    height: root.collapsed ? 0px : 34px;
 }
 
 export component Postroom inherits Window {
@@ -225,16 +227,16 @@ export component Postroom inherits Window {
     private property <bool> condensed-toolbar: root.width < 1040px;
     private property <bool> sidebar-open;
     private property <bool> docked-thread: root.width >= 1110px;
-    private property <bool> drop-editors-unobstructed: root.signed-in && !root.busy
-        && root.selected-room != "" && ChannelDirectory.page == ""
+    private property <bool> drop-editors-unobstructed: root.signed-in && !root.busy && !root.forward-open
+        && root.selected-room != "" && !root.channel-panel-open
         && root.active-inbox-overlay == "" && !quick-switch-overlay.is-open && !root.appearance-open
         && MediaPreview.file == "" && !(root.compact && root.sidebar-open);
     out property <bool> drop-channel-visible: root.drop-editors-unobstructed
         && (root.thread-root == "" || root.docked-thread);
     out property <bool> drop-reply-visible: root.drop-editors-unobstructed && root.thread-root != "";
-    private property <bool> can-switch-editor: root.signed-in && !root.busy && root.docked-thread
+    private property <bool> can-switch-editor: root.signed-in && !root.busy && !root.forward-open && root.docked-thread
         && root.selected-room != "" && root.thread-root != ""
-        && ChannelDirectory.page == "" && !PostActions.visible && root.active-inbox-overlay == ""
+        && !root.channel-panel-open && !PostActions.visible && root.active-inbox-overlay == ""
         && !quick-switch-overlay.is-open && !root.appearance-open && MediaPreview.file == ""
         && !workspace-menu.is-open && !inbox-menu.is-open;
     private property <{ serial: int, destination: string, thread: string }> editor-focus-request;
@@ -273,7 +275,7 @@ export component Postroom inherits Window {
     }
 
     public pure function can-read-message(source: string) -> bool {
-        return root.reader-access && root.signed-in && root.selected-room != "" && ChannelDirectory.page == ""
+        return root.reader-access && root.signed-in && root.selected-room != "" && !root.channel-panel-open
             && root.active-inbox-overlay == "" && !root.appearance-open && !quick-switch-overlay.is-open
             && MediaPreview.file == "" && !(root.compact && root.sidebar-open)
             && (source == "channel" ? root.thread-root == "" || root.docked-thread
@@ -297,15 +299,53 @@ export component Postroom inherits Window {
         root.reading-source = "";
     }
 
+    in-out property <[ForwardRow]> forward-rows;
+    in-out property <bool> forward-busy;
+    in-out property <int> forward-issue;
+    in-out property <string> forward-source;
+    out property <bool> forward-open: forward-overlay.is-open;
+    private property <int> forward-editor-focus;
+    private property <bool> forward-source-visible: root.can-read-message(root.forward-source)
+        && !root.reading-open;
+    callback confirm-forward(string);
+    callback cancel-forward();
+
+    changed forward-source-visible => {
+        if root.forward-open && !root.forward-source-visible { root.cancel-forward(); }
+    }
+
+    changed forward-open => {
+        if !root.forward-open && root.forward-source != "" { root.cancel-forward(); }
+    }
+
+    public function show-forward() {
+        if root.forward-source-visible && !root.forward-open {
+            if PostActions.checking-return { PostActions.reload(); }
+            forward-overlay.show();
+        }
+    }
+
+    public function clear-forward() {
+        root.forward-source = "";
+        if root.forward-open { forward-overlay.close(); }
+        root.forward-rows = [];
+        root.forward-busy = false;
+        root.forward-issue = 0;
+    }
+
+    public function focus-forward-editor() {
+        root.forward-editor-focus += 1;
+    }
+
     out property <bool> appearance-open: appearance-overlay.is-open;
-    out property <bool> channel-readable: root.signed-in && !root.reading-open && ChannelDirectory.page == ""
+    out property <bool> channel-readable: root.signed-in && !root.reading-open && !root.forward-open && !root.channel-panel-open
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
-    out property <bool> notification-thread-readable: root.signed-in && !root.reading-open && root.thread-root != ""
-        && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
+    out property <bool> notification-thread-readable: root.signed-in && !root.reading-open && !root.forward-open && root.thread-root != ""
+        && !root.channel-panel-open && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && thread-list.at-latest;
@@ -403,7 +443,7 @@ export component Postroom inherits Window {
 
     function open-quick-switch() -> bool {
         if !root.signed-in || root.busy || root.selected-team == "" || quick-switch-overlay.is-open
-            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || MediaPreview.file != "" || root.appearance-open
+            || root.channel-panel-open || root.active-inbox-overlay != "" || MediaPreview.file != "" || root.appearance-open
             || !root.quick-switch-current("") {
             return false;
         }
@@ -414,14 +454,14 @@ export component Postroom inherits Window {
 
     function quick-switch-key(event: KeyEvent) -> bool {
         // Slint's logical control modifier is Command on Apple platforms.
-        return !event.repeat && event.modifiers.control && !event.modifiers.meta
+        return !root.forward-open && !event.repeat && event.modifiers.control && !event.modifiers.meta
             && !event.modifiers.alt && !event.modifiers.shift && ComposerTools.shortcut-key(event.text) == "k"
             && root.quick-switch-shortcut-allowed() && root.open-quick-switch();
     }
 
     function history-key(event: KeyEvent, apple: bool) -> bool {
         if !root.signed-in || event.repeat || event.modifiers.shift || event.modifiers.meta
-            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || root.reading-open
+            || root.channel-panel-open || root.active-inbox-overlay != "" || root.reading-open || root.forward-open
             || root.appearance-open || quick-switch-overlay.is-open || MediaPreview.file != ""
             || workspace-menu.is-open || inbox-menu.is-open || (root.compact && root.sidebar-open) {
             return false;
@@ -434,7 +474,9 @@ export component Postroom inherits Window {
     }
 
     function close-modal() {
-        if root.reading-open {
+        if root.forward-open {
+            root.cancel-forward();
+        } else if root.reading-open {
             root.invalidate-reading-mode();
         } else if MediaPreview.file != "" {
             MediaPreview.close(true);
@@ -479,7 +521,7 @@ export component Postroom inherits Window {
                 return accept;
             }
             if root.signed-in && event.text == Key.Escape && !event.repeat &&
-                (root.reading-open || MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (root.forward-open || root.reading-open || MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }
@@ -772,14 +814,14 @@ export component Postroom inherits Window {
                                 workspace-menu := PopupWindow {
                                     width: 270px;
                                     height: Availability.visible ? 350px : workspace-actions.showing-notifications ? 338px
-                                        // 16px inset, two 5px dividers and six permanent actions.
+                                        // 16px inset, two 5px dividers and seven permanent actions.
                                         : 26px + (root.account-label == "" && !root.condensed-toolbar ? 0px : 34px)
-                                            + 36px * (6 + (root.supports-notifications ? 1 : 0)
+                                        + 34px * (7 + (root.supports-notifications ? 1 : 0)
                                                 + (root.condensed-toolbar ? 1 : 0)
                                                 + (ChannelDirectory.info-available ? 1 : 0)
                                                 + (root.selected-room == "" ? 0 : 1));
                                     x: parent.width - self.width;
-                                    y: parent.height + 5px;
+                                    y: min(parent.height + 5px, root.height - self.height - 20px);
                                     close-policy: close-on-click-outside;
                                     if !workspace-actions.showing-notifications && !Availability.visible : Rectangle {
                                         width: parent.width;
@@ -811,16 +853,18 @@ export component Postroom inherits Window {
                                                     if from < 2 && !item-info.collapsed { item-info.take-focus(); return true; }
                                                     if from < 3 && item-switch.enabled { item-switch.take-focus(); return true; }
                                                     if from < 4 { item-browser.take-focus(); return true; }
-                                                    if from < 5 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
-                                                    if from < 6 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
-                                                    if from < 7 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
-                                                    if from < 8 { item-appearance.take-focus(); return true; }
-                                                    if from < 9 && item-signout.enabled { item-signout.take-focus(); return true; }
+                                                    if from < 5 && item-categories.enabled { item-categories.take-focus(); return true; }
+                                                    if from < 6 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from < 7 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from < 8 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from < 9 { item-appearance.take-focus(); return true; }
+                                                    if from < 10 && item-signout.enabled { item-signout.take-focus(); return true; }
                                                 } else {
-                                                    if from > 8 { item-appearance.take-focus(); return true; }
-                                                    if from > 7 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
-                                                    if from > 6 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
-                                                    if from > 5 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from > 9 { item-appearance.take-focus(); return true; }
+                                                    if from > 8 && !item-alerts.collapsed { item-alerts.take-focus(); return true; }
+                                                    if from > 7 && !item-refresh.collapsed && item-refresh.enabled { item-refresh.take-focus(); return true; }
+                                                    if from > 6 && !item-pinned.collapsed { item-pinned.take-focus(); return true; }
+                                                    if from > 5 && item-categories.enabled { item-categories.take-focus(); return true; }
                                                     if from > 4 { item-browser.take-focus(); return true; }
                                                     if from > 3 && item-switch.enabled { item-switch.take-focus(); return true; }
                                                     if from > 2 && !item-info.collapsed { item-info.take-focus(); return true; }
@@ -926,9 +970,19 @@ export component Postroom inherits Window {
                                                         workspace-menu.close();
                                                     }
                                                 }
+                                                item-categories := WorkspaceMenuItem {
+                                                    icon: @image-url("assets/pixel-channels.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(5, direction); }
+                                                    text: @tr("Channel categories");
+                                                    enabled: root.selected-team != "" && !root.busy;
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        SidebarCategoryPanel.action("open", "", "", "");
+                                                    }
+                                                }
                                                 item-pinned := WorkspaceMenuItem {
                                                     icon: @image-url("assets/pixel-pin.svg");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(5, direction); }
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(6, direction); }
                                                     collapsed: root.selected-room == "";
                                                     text: @tr("Pinned messages");
                                                     clicked => {
@@ -944,7 +998,7 @@ export component Postroom inherits Window {
                                                 }
                                                 item-refresh := WorkspaceMenuItem {
                                                     icon: @image-url("assets/pixel-refresh.png");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(6, direction); }
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(7, direction); }
                                                     collapsed: !root.condensed-toolbar;
                                                     text: @tr("Refresh conversations");
                                                     enabled: !root.busy;
@@ -955,14 +1009,14 @@ export component Postroom inherits Window {
                                                 }
                                                 item-alerts := WorkspaceMenuItem {
                                                     icon: @image-url("assets/pixel-bell.svg");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(7, direction); }
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(8, direction); }
                                                     collapsed: !root.supports-notifications;
                                                     text: @tr("Notifications…");
                                                     clicked => { workspace-actions.showing-notifications = true; }
                                                 }
                                                 item-appearance := WorkspaceMenuItem {
                                                     icon: @image-url("assets/pixel-palette.svg");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(8, direction); }
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(9, direction); }
                                                     text: @tr("Appearance…");
                                                     clicked => {
                                                         root.appearance-requested = true;
@@ -975,7 +1029,7 @@ export component Postroom inherits Window {
                                                 }
                                                 item-signout := WorkspaceMenuItem {
                                                     icon: @image-url("assets/pixel-exit.svg");
-                                                    vertical-navigation(direction) => { return menu-keys.move-item(9, direction); }
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(10, direction); }
                                                     text: @tr("Sign out");
                                                     enabled: !root.busy;
                                                     clicked => {
@@ -1118,6 +1172,10 @@ export component Postroom inherits Window {
                                 discard(id) => { root.discard-send(false, id); }
                             }
                             if root.selected-room != "" : Composer {
+                                private property <int> forward-focus-request: root.forward-editor-focus;
+                                changed forward-focus-request => {
+                                    if root.thread-root == "" && !root.forward-open { self.take-focus(); }
+                                }
                                 history-restore: NavigationHistory.restore;
                                 remember-history-selection(destination, anchor, cursor) => {
                                     NavigationHistory.remember-editor(destination, anchor, cursor);
@@ -1358,6 +1416,32 @@ export component Postroom inherits Window {
                 }
             }
 
+            forward-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: forward-pane;
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    forward-pane := ForwardPane {
+                        width: min(parent.width - 24px, 520px);
+                        height: min(parent.height - 24px, 490px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        rows: root.forward-rows;
+                        busy: root.forward-busy;
+                        issue: root.forward-issue;
+                        confirm(id) => { root.confirm-forward(id); }
+                        dismiss => { root.cancel-forward(); }
+                    }
+                }
+            }
+
             reading-overlay := PopupWindow {
                 x: 0px;
                 y: 0px;
@@ -1431,6 +1515,26 @@ export component Postroom inherits Window {
                                 root.select-room(id);
                             }
                         }
+                    }
+                }
+            }
+
+            categories-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: categories-pane;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    categories-pane := SidebarCategoryPane {
+                        width: min(510px, parent.width - 28px);
+                        height: min(500px, parent.height - 28px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                     }
                 }
             }
@@ -1531,16 +1635,27 @@ export component Postroom inherits Window {
         }
     }
 
-    private property <bool> channel-panel-open: root.signed-in && ChannelDirectory.page != "";
+    private property <bool> categories-open: root.signed-in && SidebarCategoryPanel.open;
+    private property <bool> directory-open: root.signed-in && ChannelDirectory.page != "" && !root.categories-open;
+    private property <bool> channel-panel-open: root.directory-open || root.categories-open;
     private property <bool> member-panel;
-    changed channel-panel-open => {
-        if root.channel-panel-open {
+    changed categories-open => {
+        if root.categories-open {
+            root.sidebar-open = false;
+            categories-overlay.show();
+        } else if categories-overlay.is-open {
+            categories-overlay.close();
+            if root.signed-in && !root.directory-open { workspace-menu-button.take-focus(); }
+        }
+    }
+    changed directory-open => {
+        if root.directory-open {
             root.member-panel = ChannelDirectory.page == "members" || ChannelDirectory.page == "info";
             if root.member-panel { root.sidebar-open = false; }
             channel-overlay.show();
         } else if channel-overlay.is-open {
             channel-overlay.close();
-            if root.signed-in {
+            if root.signed-in && !root.categories-open {
                 if root.member-panel { workspace-menu-button.take-focus(); }
                 else if root.compact { channels-button.take-focus(); root.sidebar-open = false; }
                 else { search-button.take-focus(); }

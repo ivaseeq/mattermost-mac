@@ -1,8 +1,10 @@
 pub(crate) mod channel_directory;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
+pub(crate) mod forward;
 #[path = "navigation_history/controller.rs"]
 mod navigation_history;
+pub(crate) mod sidebar_categories;
 mod uploads;
 use uploads::Uploads;
 pub(crate) use uploads::{AttachmentScope, UploadStatus};
@@ -98,6 +100,8 @@ impl VisibleRoom {
 }
 
 pub(crate) enum Command {
+    SidebarCategories(u64, String, sidebar_categories::Action),
+    Forward(forward::Action),
     DraftPanel(u64, u64, drafts_panel::Action),
     Resume,
     Login {
@@ -185,6 +189,8 @@ pub(crate) struct PostLine {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
+    pub sidebar_categories: sidebar_categories::Panel,
+    pub forward: forward::Panel,
     pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,
     pub intent: u64,
@@ -262,6 +268,8 @@ struct SidebarTarget {
 }
 
 enum Job {
+    SidebarCategories(sidebar_categories::Completion),
+    Forward(forward::Completion),
     DraftPanel(drafts_panel::Completion),
     Channel(channel_directory::Completion),
     Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
@@ -431,7 +439,9 @@ struct Controller {
     directory_id: u64,
     channels: channel_directory::State,
     draft_panel: drafts_panel::State,
+    forward: forward::State,
     directory_job: Option<AbortHandle>,
+    sidebar_categories: sidebar_categories::State,
     favorites: Option<Vec<String>>,
     favorites_job: Option<AbortHandle>,
     favorites_generation: u64,
@@ -498,7 +508,9 @@ impl Default for Controller {
             directory_id: 0,
             channels: channel_directory::State::default(),
             draft_panel: drafts_panel::State::default(),
+            forward: forward::State::default(),
             directory_job: None,
+            sidebar_categories: sidebar_categories::State::default(),
             favorites: None,
             favorites_job: None,
             favorites_generation: 0,
@@ -579,7 +591,9 @@ pub(crate) async fn run(
         if changed {
             controller.cancel_inaccessible_upload();
             controller.close_channel_panel_if_moved();
+            controller.reconcile_sidebar_categories();
             controller.reconcile_draft_panel();
+            controller.reconcile_forward();
             controller.restore_visible_attachments();
             let view = controller.snapshot();
             if last.as_deref() != Some(&view) {
@@ -594,6 +608,7 @@ pub(crate) async fn run(
 impl Controller {
     fn command(&mut self, command: Command) {
         match command {
+            Command::Forward(action) => self.forward_action(action),
             Command::DraftPanel(epoch, intent, action) => {
                 self.draft_panel_action(epoch, intent, action)
             }
@@ -725,6 +740,9 @@ impl Controller {
                     self.remember_emoji(&[glyph]);
                 }
             }
+            Command::SidebarCategories(epoch, team, action) => {
+                self.sidebar_categories_action(epoch, team, action);
+            }
             Command::SetFavorite(epoch, team, room, favorite) if self.current(epoch) => {
                 self.set_favorite(team, room, favorite);
             }
@@ -803,6 +821,7 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        self.forward.close();
         self.close_draft_panel();
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
@@ -834,6 +853,7 @@ impl Controller {
         *self.slot.lock().unwrap() = None;
         *self.visibility.lock().unwrap() = None;
         self.directory_job = None;
+        self.sidebar_categories.retire();
         self.favorites = None;
         self.favorites_job = None;
         self.favorite_pending = false;
@@ -912,7 +932,9 @@ impl Controller {
 
     fn complete(&mut self, job: Job) {
         match job {
+            Job::Forward(completion) => self.complete_forward(completion),
             Job::History(completion) => self.complete_history(completion),
+            Job::SidebarCategories(completion) => self.complete_sidebar_categories(completion),
             Job::DraftPanel(completion) => self.complete_draft_panel(completion),
             Job::Channel(completion) => {
                 let joined_upload_room = self
@@ -1028,6 +1050,7 @@ impl Controller {
                         _ => {}
                     }
                 }
+                self.sidebar_categories.invalidate();
                 self.refresh_favorites();
             }
             Job::TeamsRemoved(epoch, id, teams, selected)
@@ -1206,6 +1229,7 @@ impl Controller {
                 self.status = "Connected".into();
                 self.favorites = None;
                 self.cancel_favorites_read();
+                self.sidebar_categories.invalidate();
                 self.invalidate_directory();
                 self.backfill_view();
                 self.reconcile();
@@ -1226,6 +1250,7 @@ impl Controller {
                 true
             }
             Some(LiveEvent::MembershipChanged(revoked_room)) => {
+                self.sidebar_categories.invalidate();
                 self.invalidate_directory();
                 self.cancel_favorites_read();
                 if let Some(room) = revoked_room {
@@ -1239,6 +1264,7 @@ impl Controller {
                 true
             }
             Some(LiveEvent::PostChanged(room)) => {
+                self.forward_source_changed(room.as_deref());
                 self.mark_history_changed(room.as_deref());
                 self.draft_post_changed(room.as_deref());
                 self.post_revision = self.post_revision.wrapping_add(1);
@@ -1253,6 +1279,8 @@ impl Controller {
                     .is_none_or(|id| id == &self.workspace.selection.team)
                 {
                     self.refresh_favorites();
+                    self.sidebar_categories.invalidate();
+                    return true;
                 }
                 false
             }
@@ -1272,6 +1300,7 @@ impl Controller {
                 false
             }
             Some(LiveEvent::ChannelChanged(ref id)) => {
+                let forward_changed = self.forward_channel_changed(id);
                 self.directory_dirty = true;
                 self.mark_history_tail_changed(id);
                 if self.workspace.selection.room.as_ref() == Some(id) {
@@ -1279,7 +1308,7 @@ impl Controller {
                     self.receipt_needs_refresh = true;
                     *self.visibility.lock().unwrap() = None;
                 }
-                false
+                forward_changed
             }
             Some(LiveEvent::ThreadChanged(ref id)) => {
                 self.thread_revision = self.thread_revision.wrapping_add(1);
@@ -1389,6 +1418,7 @@ impl Controller {
 
     fn set_favorite(&mut self, team: String, room: String, favorite: bool) {
         if self.favorite_pending
+            || self.categories_writing()
             || self.favorites.is_none()
             || self.workspace.selection.team != team
             || self.workspace.selection.room.as_deref() != Some(&room)
@@ -2664,6 +2694,8 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
+            sidebar_categories: self.sidebar_categories_panel(),
+            forward: self.forward_panel(),
             draft_panel: self.draft_panel(),
             recent_emoji: self.recent_emoji.clone(),
             epoch: self.epoch,

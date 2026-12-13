@@ -151,6 +151,9 @@ msgstr "Обзор каналов"
 msgid "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser."
 msgstr "При едином входе сессия остаётся в браузере. Если он обязателен, откройте Mattermost в браузере."
 
+msgid "By name · current team"
+msgstr "По имени в этой команде"
+
 msgid "Calendar emoji"
 msgstr "Эмодзи «Календарь»"
 
@@ -169,6 +172,9 @@ msgstr "Отменить загрузку"
 msgid "Can’t send until this account’s draft storage is available."
 msgstr "Отправка приостановлена до восстановления доступа к черновикам."
 
+msgid "Category name"
+msgstr "Название категории"
+
 msgid "Change availability for {}"
 msgstr "Сменить статус для {}"
 
@@ -180,6 +186,9 @@ msgstr "Имя канала в ссылке"
 
 msgid "Channel admin"
 msgstr "Администратор канала"
+
+msgid "Channel categories"
+msgstr "Категории каналов"
 
 msgid "Channel description"
 msgstr "Описание канала"
@@ -198,6 +207,9 @@ msgstr "Заголовок канала"
 
 msgid "Channel info"
 msgstr "Сведения о канале"
+
+msgid "Channel moves must preserve Favorites, mute and other channel placements."
+msgstr "Перенос должен сохранить избранное, настройки уведомлений и расположение других каналов."
 
 msgid "Channel mute is off"
 msgstr "Обычный режим"
@@ -268,6 +280,9 @@ msgstr "Выберите новый срок."
 msgid "Choose an emoji from the list."
 msgstr "Выберите эмодзи из списка."
 
+msgid "Choose another public channel in this team. Add your comment in its editor, then use Send. Only the link and your comment will be sent."
+msgstr "Выберите другой открытый канал этой команды. В редакторе можно добавить комментарий. Кнопка «Отправить» отправит только ссылку и ваш комментарий."
+
 msgid "Choose emoji"
 msgstr "Выбрать эмодзи"
 
@@ -285,6 +300,9 @@ msgstr "Закрыть"
 
 msgid "Close Appearance"
 msgstr "Закрыть настройки оформления"
+
+msgid "Close channel categories"
+msgstr "Закрыть категории каналов"
 
 msgid "Close channel panel"
 msgstr "Закрыть панель канала"
@@ -322,6 +340,9 @@ msgstr "Блок кода"
 msgid "Code copied"
 msgstr "Код скопирован"
 
+msgid "Collapse {}"
+msgstr "Свернуть {}"
+
 msgid "Comfortable"
 msgstr "Обычная"
 
@@ -331,8 +352,14 @@ msgstr "Компактная"
 msgid "Composer suggestions"
 msgstr "Подсказки при вводе"
 
+msgid "Confirm deletion"
+msgstr "Подтвердить удаление"
+
 msgid "Confirm leave"
 msgstr "Да, выйти"
+
+msgid "Confirm move"
+msgstr "Подтвердить перенос"
 
 msgid "Confirm removal"
 msgstr "Да, удалить"
@@ -460,8 +487,14 @@ msgstr "Не удалось открыть хранилище черновико
 msgid "Couldn’t verify access to this draft. Refresh and try again."
 msgstr "Не удалось проверить доступ к черновику. Обновите список."
 
+msgid "Create"
+msgstr "Создать"
+
 msgid "Create a channel"
 msgstr "Создание канала"
+
+msgid "Create category"
+msgstr "Создать категорию"
 
 msgid "Create channel"
 msgstr "Создать канал"
@@ -511,6 +544,12 @@ msgstr "{} дек., {}"
 msgid "Default"
 msgstr "Обычный"
 
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Delete category"
+msgstr "Удалить категорию"
+
 msgid "Delete message"
 msgstr "Удалить сообщение"
 
@@ -519,6 +558,9 @@ msgstr "Удалить сообщение?"
 
 msgid "Delete message…"
 msgstr "Удалить сообщение…"
+
+msgid "Delete the category “{}”?"
+msgstr "Удалить категорию «{}»?"
 
 msgid "Deleting…"
 msgstr "Удаляем…"
@@ -531,6 +573,9 @@ msgstr "Описание"
 
 msgid "Description (up to 250 characters)"
 msgstr "Описание (до 250 знаков)"
+
+msgid "Direct messages"
+msgstr "Личные сообщения"
 
 msgid "Direct or group message"
 msgstr "Личное или групповое сообщение"
@@ -586,6 +631,9 @@ msgstr "Готово"
 msgid "Draft discarded."
 msgstr "Черновик удалён."
 
+msgid "Draft storage is unavailable. Your drafts have been kept."
+msgstr "Хранилище недоступно. Ваши черновики сохранены."
+
 msgid "Draft storage is unavailable. Your message stays in the editor."
 msgstr "Хранилище черновиков недоступно. Сообщение осталось в редакторе."
 
@@ -631,6 +679,9 @@ msgstr "Enter"
 msgid "Enter a Mattermost server address without credentials, query or fragment."
 msgstr "Укажите адрес сервера Mattermost без имени пользователя, пароля, параметров или фрагмента."
 
+msgid "Enter a file name with a letter or number, up to 256 characters."
+msgstr "Введите до 256 символов имени файла, включая хотя бы одну букву или цифру."
+
 msgid "Enter a message or choose an emoji."
 msgstr "Напишите текст или выберите эмодзи."
 
@@ -664,6 +715,9 @@ msgstr "Подробности ошибки"
 msgid "Esc"
 msgstr "Esc"
 
+msgid "Expand {}"
+msgstr "Развернуть {}"
+
 msgid "Expired (UTC): {}"
 msgstr "Срок истёк {} (UTC)"
 
@@ -682,14 +736,23 @@ msgstr "F6 или Shift+F6 переводит фокус в редактор т�
 msgid "F6 ↔"
 msgstr "F6 ↔"
 
+msgid "Favorite. "
+msgstr "В избранном. "
+
 msgid "Favorites"
 msgstr "Избранное"
 
 msgid "Feb {}, {}"
 msgstr "{} февр., {}"
 
+msgid "File search is unavailable. Select a team and check whether file search is enabled on its server."
+msgstr "Поиск файлов недоступен. Выберите команду и проверьте, включён ли поиск файлов на сервере."
+
 msgid "File · {}"
 msgstr "Файл · {}"
+
+msgid "Files"
+msgstr "Файлы"
 
 msgid "Filters"
 msgstr "Фильтры"
@@ -723,6 +786,9 @@ msgstr "Треды по подписке"
 
 msgid "Format a link"
 msgstr "Вставить ссылку"
+
+msgid "Forward message link"
+msgstr "Переслать ссылку на сообщение"
 
 msgid "Full message text"
 msgstr "Полный текст сообщения"
@@ -994,6 +1060,9 @@ msgstr "Сообщение с вложениями"
 msgid "Message with no text"
 msgstr "Сообщение без текста"
 
+msgid "Messages"
+msgstr "Сообщения"
+
 msgid "More"
 msgstr "Ещё"
 
@@ -1003,11 +1072,29 @@ msgstr "Другие эмодзи"
 msgid "More message actions by {}"
 msgstr "Действия с сообщением от {}"
 
+msgid "Move category down"
+msgstr "Переместить категорию ниже"
+
+msgid "Move category up"
+msgstr "Переместить категорию выше"
+
+msgid "Move channel"
+msgstr "Перенести канал"
+
+msgid "Move down"
+msgstr "Ниже"
+
 msgid "Move through conversations in the switcher"
 msgstr "Выбрать чат в списке"
 
 msgid "Move through suggestions"
 msgstr "Перейти к другой подсказке"
+
+msgid "Move up"
+msgstr "Выше"
+
+msgid "Move “{}” to “{}”?"
+msgstr "Перенести «{}» в «{}»?"
 
 msgid "Mute channel"
 msgstr "Приглушить канал"
@@ -1060,6 +1147,9 @@ msgstr "Без эмодзи"
 msgid "No followed threads in this team."
 msgstr "В этой команде вы пока не подписаны на треды."
 
+msgid "No further files. Some servers only return the first page."
+msgstr "Больше файлов нет. Некоторые серверы возвращают только первую страницу."
+
 msgid "No header"
 msgstr "Без заголовка"
 
@@ -1071,6 +1161,9 @@ msgstr "В загруженных тредах совпадений нет. За
 
 msgid "No matching conversations."
 msgstr "Таких чатов нет."
+
+msgid "No matching file names."
+msgstr "Файлов с таким именем нет."
 
 msgid "No matching mentions."
 msgstr "Упоминания не найдены."
@@ -1086,6 +1179,9 @@ msgstr "В тредах по подписке нет упоминаний."
 
 msgid "No messages yet"
 msgstr "Здесь пока нет сообщений"
+
+msgid "No other joined public channels in this team."
+msgstr "В этой команде вы не состоите в других открытых каналах."
 
 msgid "No pinned messages in this conversation."
 msgstr "В этом чате нет закреплённых сообщений."
@@ -1165,6 +1261,12 @@ msgstr "Перейти по ссылке на сообщение"
 msgid "Open draft: {} · {}"
 msgstr "Открыть черновик: {} · {}"
 
+msgid "Open editor with link"
+msgstr "Открыть редактор со ссылкой"
+
+msgid "Open file message"
+msgstr "К сообщению"
+
 msgid "Open filters again for the active team."
 msgstr "Откройте фильтры заново для текущей команды."
 
@@ -1173,6 +1275,9 @@ msgstr "Открыть тред по подписке: {} · {}"
 
 msgid "Open link…"
 msgstr "Открыть ссылку…"
+
+msgid "Open message for {}"
+msgstr "Открыть сообщение с файлом {}"
 
 msgid "Open message link"
 msgstr "Открыть ссылку на сообщение"
@@ -1233,6 +1338,9 @@ msgstr "Участники команды смогут найти канал и 
 
 msgid "Personal access token"
 msgstr "Личный токен доступа"
+
+msgid "Personal categories are unavailable. Refresh to check again."
+msgstr "Личные категории недоступны. Обновите список, чтобы повторить проверку."
 
 msgid "Pick a channel or direct message to start reading."
 msgstr "Выберите канал или личную переписку."
@@ -1342,6 +1450,9 @@ msgstr "Обновить треды по подписке"
 msgid "Refresh pinned messages"
 msgstr "Обновить закреплённые сообщения"
 
+msgid "Refreshing categories…"
+msgstr "Обновляем категории…"
+
 msgid "Reload"
 msgstr "Обновить"
 
@@ -1374,6 +1485,12 @@ msgstr "Удалить {}"
 
 msgid "Remove {} from this channel?"
 msgstr "Удалить участника {} из канала?"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Rename category"
+msgstr "Переименовать категорию"
 
 msgid "Replies are read. Mattermost still reports unread mentions."
 msgstr "Ответы прочитаны. По данным Mattermost, остались непрочитанные упоминания."
@@ -1426,6 +1543,9 @@ msgstr "Сохранить"
 msgid "Save attachment {}"
 msgstr "Сохранить вложение {}"
 
+msgid "Save category"
+msgstr "Сохранить категорию"
+
 msgid "Save changes"
 msgstr "Сохранить"
 
@@ -1450,14 +1570,23 @@ msgstr "Сохранённые"
 msgid "Saved messages"
 msgstr "Сохранённые сообщения"
 
+msgid "Saving category changes…"
+msgstr "Сохраняем категории…"
+
 msgid "Saving…"
 msgstr "Сохраняем…"
 
 msgid "Search"
 msgstr "Поиск"
 
+msgid "Search by file name"
+msgstr "Поиск по имени файла"
+
 msgid "Search by name to find people."
 msgstr "Введите имя участника."
+
+msgid "Search files"
+msgstr "Поиск файлов"
 
 msgid "Search filters"
 msgstr "Фильтры поиска"
@@ -1483,11 +1612,17 @@ msgstr "Ищем…"
 msgid "Select"
 msgstr "Выбрать"
 
+msgid "Select a public channel"
+msgstr "Выберите открытый канал"
+
 msgid "Select team"
 msgstr "Выберите команду"
 
 msgid "Selected"
 msgstr "Выбрано"
+
+msgid "Selected public channel: {} · #{}"
+msgstr "Выбран открытый канал {} · #{}"
 
 msgid "Selected · {} of 7"
 msgstr "Выбрано · {} из 7"
@@ -1594,6 +1729,12 @@ msgstr "Заголовок таблицы"
 msgid "Table row {}"
 msgstr "Строка таблицы {}"
 
+msgid "That channel already has a draft, attachments, or a pending send. Choose another channel or finish that draft first."
+msgstr "В канале есть черновик, вложения или незавершённая отправка. Завершите отправку или выберите другой канал."
+
+msgid "The categories changed. Select the action again."
+msgstr "Категории изменились. Выберите действие ещё раз."
+
 msgid "The channel details changed on the server. Cancel to reload the latest details."
 msgstr "Канал изменили на сервере. Нажмите «Отмена», чтобы загрузить новые данные."
 
@@ -1651,8 +1792,17 @@ msgstr "Сервер не вернул других результатов."
 msgid "The server returned the same page. Search again to refresh results."
 msgstr "Сервер повторил страницу. Запустите поиск заново, чтобы обновить список."
 
+msgid "The source or destination changed. Close this panel and open it again from the message."
+msgstr "Один из каналов изменился. Закройте окно и снова откройте его из сообщения."
+
+msgid "The source or destination is unavailable. Forwarding requires access to both public channels."
+msgstr "Для пересылки нужен доступ к обоим открытым каналам. Один из них недоступен."
+
 msgid "Theme"
 msgstr "Тема"
+
+msgid "This category contains the current channel."
+msgstr "Текущий канал уже в этой категории."
 
 msgid "This conversation changed. Try again."
 msgstr "Содержимое разговора изменилось. Повторите переход."
@@ -1887,6 +2037,9 @@ msgstr "{} отправляет после закрытия подсказок"
 
 msgid "{} thread"
 msgstr "{} · тред"
+
+msgid "{} · #{} · Public channel"
+msgstr "{} · #{} · Открытый канал"
 
 msgid "{} · Delivery unconfirmed"
 msgstr "{} · Доставка не подтверждена"

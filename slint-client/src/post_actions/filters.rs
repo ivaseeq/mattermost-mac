@@ -208,6 +208,7 @@ impl Actions {
         if team.is_empty()
             || !global.get_visible()
             || global.get_link_mode()
+            || global.get_file_mode()
             || global.get_saved_mode()
             || global.get_mentions_mode()
             || global.get_pinned_mode()

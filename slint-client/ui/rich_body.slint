@@ -30,6 +30,7 @@ export global PostLinks {
     pure callback plain-text([BodyBlock]) -> string;
     callback copy-message-text(string, int, [BodyBlock]) -> bool;
     callback read-message(string, string, int, [BodyBlock]);
+    callback forward-message(string, string, int, string);
 }
 
 component MarkdownTable inherits Rectangle {

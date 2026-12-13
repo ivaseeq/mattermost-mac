@@ -186,7 +186,11 @@ export component MessageActionsButton inherits Rectangle {
         menu-content := Rectangle {
             private property <string> copy-notice;
             private property <[BodyBlock]> opened-blocks;
-            init => { self.opened-blocks = root.message.formatted; }
+            private property <string> opened-body;
+            init => {
+                self.opened-blocks = root.message.formatted;
+                self.opened-body = root.message.body;
+            }
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -253,6 +257,24 @@ export component MessageActionsButton inherits Rectangle {
                                 let blocks = menu-content.opened-blocks;
                                 post-menu.close();
                                 PostLinks.read-message(source, id, revision, blocks);
+                            }
+                        }
+                        if root.reading-source != "" : ActionButton {
+                            text: @tr("Forward message link");
+                            quiet: true;
+                            clicked => {
+                                if !post-menu.is-open || root.opened-id == ""
+                                    || root.opened-id != root.message-id
+                                    || root.opened-revision != root.access-revision {
+                                    return;
+                                }
+                                let source = root.reading-source;
+                                let id = root.opened-id;
+                                let revision = root.opened-revision;
+                                let body = menu-content.opened-body;
+                                post-menu.close();
+                                more-button.take-focus();
+                                PostLinks.forward-message(source, id, revision, body);
                             }
                         }
                         if menu-content.copy-notice != "" : Text {

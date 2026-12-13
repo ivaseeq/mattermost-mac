@@ -5,6 +5,8 @@ use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 
 use super::{Client, Error, Post, PostList, RawChannel, RawPost, Result, body, checked};
+mod file_search;
+pub use file_search::{FileSearchHit, FileSearchPage, FileSearchTarget};
 
 const PAGE_SIZE: usize = 40;
 const POST_IDS_BATCH: usize = 1000;
@@ -612,7 +614,7 @@ mod search_tests {
         time::timeout,
     };
 
-    async fn read_request(connection: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+    pub(super) async fn read_request(connection: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
         let mut request = Vec::new();
         loop {
             let mut buffer = [0; 1024];

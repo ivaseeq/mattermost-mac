@@ -35,6 +35,11 @@ export global PostActions {
     in-out property <bool> edit-has-files;
     in-out property <bool> mutating;
     in-out property <bool> link-mode;
+    in-out property <bool> file-mode;
+    in-out property <bool> file-unavailable;
+    in-out property <bool> file-input-error;
+    in-out property <float> file-scroll-offset;
+    in-out property <int> file-scroll-revision;
     in-out property <bool> busy;
     in-out property <bool> saving;
     in-out property <bool> has-more;
@@ -63,6 +68,7 @@ export global PostActions {
     in-out property <string> notice;
     in-out property <[ActionRow]> rows;
     callback show-search();
+    callback select-file-tab(bool);
     callback show-saved();
     callback show-mentions();
     callback show-pinned();
@@ -100,9 +106,11 @@ export component PostActionsPane inherits Rectangle {
         && !PostActions.pinned-mode && !PostActions.link-mode;
     private property <string> pending-focus;
     private property <length> result-height: 106px;
+    private property <int> file-scroll-revision: PostActions.file-scroll-revision;
+    changed file-scroll-revision => { file-scroll-timer.running = true; }
     private property <bool> editing-filters: PostActions.filters-open;
     changed editing-filters => {
-        if !root.editing-filters && PostActions.visible && root.search-mode {
+        if !root.editing-filters && PostActions.visible && root.search-mode && !PostActions.file-mode {
             filter-button.take-focus();
         }
     }
@@ -115,7 +123,7 @@ export component PostActionsPane inherits Rectangle {
             alignment: space-between;
             spacing: 8px;
             Text {
-                text: PostActions.pinned-mode ? @tr("Pinned messages") : PostActions.saved-mode ? @tr("Saved messages") : PostActions.mentions-mode ? @tr("Recent mentions") : PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
+                text: PostActions.pinned-mode ? @tr("Pinned messages") : PostActions.saved-mode ? @tr("Saved messages") : PostActions.mentions-mode ? @tr("Recent mentions") : PostActions.link-mode ? @tr("Open message link") : PostActions.file-mode ? @tr("Search files") : @tr("Search messages");
                 color: Paper.ink;
                 font-weight: 700;
                 font-size: 18px;
@@ -126,7 +134,7 @@ export component PostActionsPane inherits Rectangle {
             filter-button := ActionButton {
                 text: PostActions.filters-active ? @tr("Filters on") : @tr("Filters");
                 a11y-label: @tr("Search filters");
-                collapsed: !root.search-mode;
+                collapsed: !root.search-mode || PostActions.file-mode;
                 enabled: PostActions.filters-available;
                 horizontal-padding: 8px;
                 horizontal-stretch: 0;
@@ -149,6 +157,30 @@ export component PostActionsPane inherits Rectangle {
             running: PostActions.saved-mode || PostActions.mentions-mode || PostActions.pinned-mode;
             triggered => { self.running = false; close-button.take-focus(); }
         }
+        if root.search-mode && !root.editing-filters : HorizontalBox {
+            padding: 0px;
+            alignment: start;
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Messages");
+                checkable: true;
+                selected: !PostActions.file-mode;
+                clicked => { PostActions.select-file-tab(false); }
+            }
+            ActionButton {
+                text: @tr("Files");
+                checkable: true;
+                selected: PostActions.file-mode;
+                clicked => { PostActions.select-file-tab(true); }
+            }
+            if PostActions.file-mode : Text {
+                text: @tr("By name · current team");
+                color: Paper.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
         if !PostActions.pinned-mode && !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
             spacing: 8px;
@@ -161,8 +193,8 @@ export component PostActionsPane inherits Rectangle {
                 border-color: input.has-focus ? Paper.focus : Paper.field-line;
                 background: Paper.surface;
                 forward-focus: input;
-                property <string> hint: PostActions.link-mode ? @tr("Paste a Mattermost message link") : @tr("Search messages");
-                property <bool> can-clear: (PostActions.query != "" || PostActions.filters-active)
+                property <string> hint: PostActions.link-mode ? @tr("Paste a Mattermost message link") : PostActions.file-mode ? @tr("Search by file name") : @tr("Search messages");
+                property <bool> can-clear: (PostActions.query != "" || (!PostActions.file-mode && PostActions.filters-active))
                     && input.preedit-text == "" && !root.editing-filters;
                 if PostActions.query == "" && input.preedit-text == "" : Text {
                     text: field.hint;
@@ -187,7 +219,7 @@ export component PostActionsPane inherits Rectangle {
                     color: Paper.ink;
                     selection-background-color: Paper.forest-raised;
                     selection-foreground-color: Paper.light;
-                    accessible-label: PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
+                    accessible-label: PostActions.link-mode ? @tr("Open message link") : field.hint;
                     accessible-placeholder-text: field.hint;
                     key-pressed(event) => {
                         if self.preedit-text != "" && (event.text == Key.Return || event.text == Key.Escape) {
@@ -224,10 +256,11 @@ export component PostActionsPane inherits Rectangle {
             ActionButton {
                 text: PostActions.link-mode ? @tr("Open") : @tr("Search");
                 horizontal-stretch: 0;
-                enabled: !root.editing-filters && (PostActions.query != "" || PostActions.filters-active);
+                enabled: !root.editing-filters && (PostActions.query != "" || (!PostActions.file-mode && PostActions.filters-active));
                 clicked => { PostActions.submit-search(PostActions.query); }
             }
             ActionButton {
+                collapsed: PostActions.file-mode;
                 text: PostActions.link-mode ? @tr("Search instead") : @tr("Open link…");
                 a11y-label: PostActions.link-mode ? @tr("Back to message search") : @tr("Open a message link");
                 quiet: true;
@@ -247,10 +280,17 @@ export component PostActionsPane inherits Rectangle {
             apply => { PostActions.apply-filters(); }
             cancel => { PostActions.cancel-filters(); }
         }
-        if !root.editing-filters && PostActions.filter-error != "" : Text {
+        if !root.editing-filters && !PostActions.file-mode && PostActions.filter-error != "" : Text {
             text: SearchFilterLabels.error(PostActions.filter-error);
             color: Paper.ember;
             wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if PostActions.file-mode && (PostActions.file-unavailable || PostActions.file-input-error) : Text {
+            text: PostActions.file-input-error ? @tr("Enter a file name with a letter or number, up to 256 characters.")
+                : @tr("File search is unavailable. Select a team and check whether file search is enabled on its server.");
+            wrap: word-wrap;
+            color: Paper.ember;
             accessible-live-region: polite;
         }
         if PostActions.error-text != "" : Text {
@@ -279,6 +319,7 @@ export component PostActionsPane inherits Rectangle {
                 : PostActions.pinned-mode ? @tr("No pinned messages in this conversation.")
                 : PostActions.saved-mode ? @tr("No saved messages.")
                 : PostActions.mentions-mode ? @tr("No matching mentions.")
+                : PostActions.file-mode ? @tr("No matching file names.")
                 : @tr("No matching messages.");
             color: Paper.muted;
         }
@@ -304,6 +345,17 @@ export component PostActionsPane inherits Rectangle {
                 root.pending-focus = id;
             }
         }
+        file-scroll-timer := Timer {
+            interval: 25ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                if PostActions.file-mode && PostActions.visible && !PostActions.busy {
+                    rows.content-y = clamp(-PostActions.file-scroll-offset * 1px,
+                        min(0px, rows.visible-height - rows.content-height), 0px);
+                }
+            }
+        }
         rows := ListView {
             vertical-stretch: 1;
             for result in PostActions.rows : entry := Rectangle {
@@ -312,7 +364,8 @@ export component PostActionsPane inherits Rectangle {
                 private property <string> location: result.room == "" ? ""
                     : result.direct ? @tr("DM · {}", result.room) : "#" + result.room;
                 private property <string> timestamp: Feedback.post-time(result.month, result.day, result.time);
-                private property <string> summary: result.body != "" ? result.body
+                private property <string> summary: PostActions.file-mode ? result.filename
+                    : result.body != "" ? result.body
                     : result.file-count == 1 && result.filename != "" ? @tr("File · {}", result.filename)
                     : result.file-count > 0 ? @tr("{n} attachment" | "{n} attachments" % result.file-count)
                     : @tr("Message with no text");
@@ -368,8 +421,9 @@ export component PostActionsPane inherits Rectangle {
                         spacing: 6px;
                         alignment: start;
                         open-original := ActionButton {
-                            text: @tr("Open original");
-                            a11y-label: root.search-mode ? @tr("Open original by {}", result.author) : self.text;
+                            text: PostActions.file-mode ? @tr("Open file message") : @tr("Open original");
+                            a11y-label: PostActions.file-mode ? @tr("Open message for {}", result.filename)
+                                : root.search-mode ? @tr("Open original by {}", result.author) : self.text;
                             a11y-description: entry.location + (entry.location != "" && entry.timestamp != "" ? " · " : "")
                                 + entry.timestamp + (result.thread-reply ? " · " + @tr("Thread reply") : "");
                             enabled: !root.editing-filters && (!root.search-mode || !PostActions.busy);
@@ -384,7 +438,7 @@ export component PostActionsPane inherits Rectangle {
                             enabled: !PostActions.mutating;
                             clicked => { PostActions.pin-message(result.id, false); }
                         }
-                        if !PostActions.pinned-mode : ActionButton {
+                        if !PostActions.pinned-mode && !PostActions.file-mode : ActionButton {
                             text: result.saved ? @tr("Remove saved message") : @tr("Save message");
                             quiet: root.search-mode;
                             enabled: !root.editing-filters && !PostActions.saving;
@@ -421,6 +475,8 @@ export component PostActionsPane inherits Rectangle {
                 text: PostActions.search-page-error != "" ? Feedback.api(PostActions.search-page-error)
                     : PostActions.search-page-stop == "repeated" ? @tr("The server returned the same page. Search again to refresh results.")
                     : PostActions.search-page-stop == "unpaged" ? @tr("The server returned an unpaged result list.")
+                    : PostActions.search-page-stop == "empty" && PostActions.file-mode
+                        ? @tr("No further files. Some servers only return the first page.")
                     : PostActions.search-page-stop == "empty" ? @tr("The server returned no additional results.")
                     : PostActions.busy ? @tr("Searching…")
                     : "";
@@ -433,7 +489,12 @@ export component PostActionsPane inherits Rectangle {
                     a11y-label: PostActions.retry-search ? @tr("Retry search page") : @tr("Load more search results");
                     enabled: !root.editing-filters && !PostActions.saving;
                     clicked => {
-                        if !PostActions.busy { PostActions.load-more(); }
+                        if !PostActions.busy {
+                            if PostActions.file-mode && !PostActions.retry-search {
+                                PostActions.search-scroll = -rows.content-y / 1px;
+                            }
+                            PostActions.load-more();
+                        }
                     }
                 }
             }

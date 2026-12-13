@@ -6,6 +6,7 @@ mod draft_io;
 mod drafts_panel;
 #[cfg(target_os = "linux")]
 mod file_portal;
+mod forward;
 mod media;
 mod navigation_history;
 mod notifications;
@@ -15,6 +16,7 @@ mod quick_switch;
 mod reactions;
 mod rich_body;
 mod room_membership;
+mod sidebar_categories;
 mod sidebar_filter;
 mod thread_inbox;
 #[cfg(test)]
@@ -117,6 +119,8 @@ struct UiState {
     positions: HashMap<String, f32>,
     anchors: HashMap<String, StoredAnchor>,
     navigation_history: navigation_history::History,
+    forward: Option<forward::Active>,
+    forward_serial: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     navigation_history::wire(&ui, &state, &commands, &navigation);
     drafts_panel::wire(&ui, &state, &commands);
     channel_directory::wire(&ui, &state, &commands);
+    sidebar_categories::wire(&ui, &state, &commands);
     #[cfg(target_os = "linux")]
     file_portal::wire(
         &ui,
@@ -414,6 +419,7 @@ fn next_ui_navigation(window: &slint::Weak<Postroom>, navigation: &Navigation) -
     let intent = next_navigation(navigation);
     if let Some(ui) = window.upgrade() {
         rich_body::reading::close(&ui);
+        forward::close(&ui);
     }
     intent
 }
@@ -463,6 +469,7 @@ fn wire_callbacks(
 ) {
     ui.on_find_post_row(find_post_row);
     rich_body::reading::wire(ui, state, navigation, visibility);
+    forward::wire(ui, state, commands, navigation, visibility);
     ui.on_cancel_upload({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         move |batch, reply| {
@@ -1025,7 +1032,9 @@ fn render(
                     .any(|room| view.denied_rooms.contains_key(&room.id))));
     if pending_navigation && !redact {
         drop(current);
+        forward::retire_pending(ui, state, &view, intent);
         suspend_search_return(ui);
+        sidebar_categories::close(ui);
         let preview = ui.global::<MediaPreview>();
         if !preview.get_file().is_empty() {
             preview.invoke_close(false);
@@ -1073,10 +1082,12 @@ fn render(
             .width,
         !pending_navigation,
     );
+    current.edit = current.edit.max(view.draft.edit).max(view.reply_draft.edit);
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    let focus_forward_editor = forward::take_prepared(ui, state, &view, intent);
     if new_epoch {
         ui.global::<NavigationHistory>()
             .set_restore(HistoryRestore::default());
@@ -1170,6 +1181,7 @@ fn render(
     ui.set_signed_in(view.signed_in);
     ui.set_reader_access(view.post_access_online);
     channel_directory::render(ui, &view, &old);
+    sidebar_categories::render(ui, &view, &old, pending_navigation);
     ui.set_busy(view.busy);
     ui.set_history_visible(view.history_visible);
     ui.set_history_loading(view.history_loading);
@@ -1257,6 +1269,10 @@ fn render(
             || view.selection.room != old.selection.room
             || view.selection.root != old.selection.root,
     );
+    forward::render(ui, state, &old, &view, intent);
+    if focus_forward_editor {
+        ui.invoke_focus_forward_editor();
+    }
     // Live revocation can arrive before the directory reflects the removal.
     if membership_changed
         || (!new_epoch
@@ -1850,6 +1866,7 @@ mod tests {
             "Channel info",
             "Switch conversation",
             "Open Mattermost in browser",
+            "Channel categories",
             "Pinned messages",
             "Refresh conversations",
             "Notifications…",

@@ -1,8 +1,13 @@
-use super::{Actions, PostActions, Postroom, Rc};
+use super::{Actions, PostActions, Postroom, Query, Rc};
 use crate::{ChannelDirectory, Drafts, MediaPreview, ThreadInbox};
-use mm_client::Post;
+use mm_client::{FileSearchHit, Post};
 use slint::ComponentHandle;
 use std::collections::HashMap;
+
+enum ReturnRows {
+    Posts(Vec<Post>),
+    Files(Vec<FileSearchHit>),
+}
 
 pub(super) struct SearchReturn {
     order: Vec<String>,
@@ -11,12 +16,8 @@ pub(super) struct SearchReturn {
 }
 
 impl SearchReturn {
-    fn focus(&self, rows: &[Post]) -> Option<usize> {
-        let current: HashMap<_, _> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.id.as_str(), index))
-            .collect();
+    fn focus<'a>(&self, ids: impl Iterator<Item = &'a str>) -> Option<usize> {
+        let current: HashMap<_, _> = ids.enumerate().map(|(index, id)| (id, index)).collect();
         self.order[self.anchor..]
             .iter()
             .chain(self.order[..self.anchor].iter().rev())
@@ -28,12 +29,21 @@ impl Actions {
     pub(super) fn park_search(&self, window: &Postroom, id: &str) {
         let global = window.global::<PostActions>();
         let mut state = self.state.borrow_mut();
-        let Some(anchor) = state.rows.iter().position(|row| row.id == id) else {
+        let order: Vec<_> = if matches!(state.query, Some(Query::Files(_))) {
+            state
+                .file_rows
+                .iter()
+                .map(|row| row.target.file_id.clone())
+                .collect()
+        } else {
+            state.rows.iter().map(|row| row.id.clone()).collect()
+        };
+        let Some(anchor) = order.iter().position(|row| row == id) else {
             return;
         };
         state.cancel_read();
         state.search_return = Some(SearchReturn {
-            order: state.rows.iter().map(|row| row.id.clone()).collect(),
+            order,
             anchor,
             scroll: global.get_search_scroll(),
         });
@@ -53,7 +63,7 @@ impl Actions {
         }
     }
 
-    fn begin_return(self: &Rc<Self>) -> Option<impl Future<Output = ()> + use<>> {
+    pub(super) fn begin_return(self: &Rc<Self>) -> Option<impl Future<Output = ()> + use<>> {
         let (client, session) = self.session()?;
         let window = self.window.upgrade()?;
         let team = window.get_selected_team().to_string();
@@ -76,14 +86,32 @@ impl Actions {
             }
             state.cancel_read();
             state.loading = true;
-            let targets: Vec<_> = state
-                .rows
-                .iter()
-                .map(|row| (row.id.clone(), row.channel_id.clone()))
-                .collect();
-            let task = self
-                .runtime
-                .spawn(async move { client.refresh_search_results(&targets).await });
+            let task = if let Some(Query::Files(terms)) = state.query.clone() {
+                let targets: Vec<_> = state
+                    .file_rows
+                    .iter()
+                    .map(|row| row.target.clone())
+                    .collect();
+                let team = team.clone();
+                self.runtime.spawn(async move {
+                    client
+                        .refresh_file_names(&team, &terms, &targets)
+                        .await
+                        .map(ReturnRows::Files)
+                })
+            } else {
+                let targets: Vec<_> = state
+                    .rows
+                    .iter()
+                    .map(|row| (row.id.clone(), row.channel_id.clone()))
+                    .collect();
+                self.runtime.spawn(async move {
+                    client
+                        .refresh_search_results(&targets)
+                        .await
+                        .map(ReturnRows::Posts)
+                })
+            };
             state.read = Some(task.abort_handle());
             (state.request, task)
         };
@@ -94,7 +122,11 @@ impl Actions {
             let Some(window) = actions.read_window(session, request, Some(&team)) else {
                 return;
             };
-            if !window.get_signed_in() {
+            let query_changed = matches!(
+                &actions.state.borrow().query,
+                Some(Query::Files(terms)) if terms != window.global::<PostActions>().get_query().trim()
+            );
+            if !window.get_signed_in() || query_changed {
                 actions.close();
                 return;
             }
@@ -119,7 +151,10 @@ impl Actions {
                 actions.close();
                 return;
             }
-            actions.restore_search(&window, rows);
+            match rows {
+                ReturnRows::Posts(rows) => actions.restore_search(&window, rows),
+                ReturnRows::Files(rows) => actions.restore_files(&window, rows),
+            }
         })
     }
 
@@ -153,12 +188,38 @@ impl Actions {
                 });
             }
             let focus = history
-                .focus(&rows)
+                .focus(rows.iter().map(|row| row.id.as_str()))
                 .map(|index| (i32::try_from(index).unwrap_or(-1), rows[index].id.clone()));
             state.search.visible_rooms = rows.iter().map(|row| row.channel_id.clone()).collect();
             state.rows = rows;
             (history.scroll, focus)
         };
+        self.present_return(window, scroll, focus);
+    }
+
+    fn restore_files(&self, window: &Postroom, rows: Vec<FileSearchHit>) {
+        let (scroll, focus) = {
+            let mut state = self.state.borrow_mut();
+            state.read = None;
+            state.loading = false;
+            let Some(history) = state.search_return.take() else {
+                return;
+            };
+            let focus = history
+                .focus(rows.iter().map(|row| row.target.file_id.as_str()))
+                .map(|index| {
+                    (
+                        i32::try_from(index).unwrap_or(-1),
+                        rows[index].target.file_id.clone(),
+                    )
+                });
+            state.file_rows = rows;
+            (history.scroll, focus)
+        };
+        self.present_return(window, scroll, focus);
+    }
+
+    fn present_return(&self, window: &Postroom, scroll: f32, focus: Option<(i32, String)>) {
         let global = window.global::<PostActions>();
         global.set_checking_return(false);
         global.set_can_return_to_results(false);

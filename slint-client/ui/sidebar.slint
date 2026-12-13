@@ -1,12 +1,15 @@
+import { Feedback } from "feedback.slint";
 import { ListView } from "std-widgets.slint";
 import { Paper } from "theme.slint";
 import { ActionButton, PostalWordmark } from "controls.slint";
 import { RoomRow, TeamRow } from "models.slint";
+import { CategoryHeading, SidebarCategoryPanel } from "sidebar_categories.slint";
 import { ChannelDirectory } from "channel_directory.slint";
 
 component RoomItem inherits Rectangle {
     in property <RoomRow> room;
     in property <bool> selected;
+    in property <bool> show-favorite;
     private property <int> badge-count: root.room.mentions > 0 ? root.room.mentions : root.room.unread;
     callback clicked();
 
@@ -33,7 +36,7 @@ component RoomItem inherits Rectangle {
         accessible-role: list-item;
         accessible-label: root.room.name;
         accessible-description: (root.room.mentions > 0 ? @tr("{n} mention. " | "{n} mentions. " % root.room.mentions) : "")
-            + (root.room.unread > 0 ? @tr("{n} unread. " | "{n} unread. " % root.room.unread) : "") + root.room.detail;
+            + (root.room.unread > 0 ? @tr("{n} unread. " | "{n} unread. " % root.room.unread) : "") + (root.show-favorite ? @tr("Favorite. ") : "") + root.room.detail;
         accessible-item-selectable: true;
         accessible-item-selected: root.selected;
         accessible-action-default => { root.clicked(); }
@@ -63,12 +66,21 @@ component RoomItem inherits Rectangle {
         }
         Text {
             text: root.room.name;
+            accessible-role: none;
             color: root.selected || root.room.unread > 0 ? Paper.light : Paper.light-muted;
             font-size: 14px;
             font-weight: root.selected || root.room.unread > 0 ? 650 : 450;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
+        }
+        if root.show-favorite : Image {
+            width: 13px;
+            height: 13px;
+            source: @image-url("assets/pixel-star-on.png");
+            image-rendering: pixelated;
+            colorize: Paper.apricot;
+            accessible-role: none;
         }
         if root.badge-count > 0 : Rectangle {
             width: (root.badge-count > 9 ? 32px : 23px) + (root.room.mentions > 0 ? 10px : 0px);
@@ -122,6 +134,9 @@ export component WorkspaceSidebar inherits Rectangle {
     callback select-room(string);
     callback select-team(string);
     callback dismiss();
+
+    private property <bool> categorized: SidebarCategoryPanel.entries.length > 0
+        && root.filter == "" && !root.unread-only && !root.mentions-only && !root.activity-only;
 
     background: Paper.forest;
 
@@ -323,7 +338,7 @@ export component WorkspaceSidebar inherits Rectangle {
             }
         }
 
-        if root.rooms.length == 0 : Text {
+        if !root.categorized && root.rooms.length == 0 : Text {
             text: root.has-rooms
                 ? (root.filter != "" ? @tr("No matching conversations.")
                     : root.activity-only ? @tr("No conversations active in the past seven days.")
@@ -334,7 +349,30 @@ export component WorkspaceSidebar inherits Rectangle {
             wrap: word-wrap;
         }
 
-        list := ListView {
+        if SidebarCategoryPanel.inline-error != "" : Text {
+            text: Feedback.api(SidebarCategoryPanel.inline-error);
+            color: Paper.apricot;
+            font-size: 12px;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        if root.categorized : groups := ListView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            for entry in SidebarCategoryPanel.entries : VerticalLayout {
+                width: groups.visible-width;
+                if entry.heading : CategoryHeading { entry: entry; }
+                if !entry.heading : RoomItem {
+                    room: entry.room;
+                    show-favorite: entry.room.favorite;
+                    selected: entry.room.id == root.selected-room;
+                    clicked => { root.select-room(entry.room.id); }
+                }
+            }
+        }
+
+        if !root.categorized : list := ListView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             for room[index] in root.rooms : VerticalLayout {
