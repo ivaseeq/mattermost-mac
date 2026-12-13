@@ -3,7 +3,7 @@ import { ActionButton } from "controls.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 import { PostRow, ReadingAnchor } from "models.slint";
 import { PostActions } from "post_actions.slint";
-import { RichBody } from "rich_body.slint";
+import { BodyBlock, PostLinks, RichBody } from "rich_body.slint";
 import { PostReactions, Reactions, ReactionState } from "reactions.slint";
 import { FileList } from "media.slint";
 
@@ -125,9 +125,21 @@ export component WaitingState inherits VerticalLayout {
 export component MessageActionsButton inherits Rectangle {
     in property <PostRow> message;
     in property <bool> threading;
+    in property <bool> copy-visible-body;
     private property <int> access-revision: PostActions.access-revision;
+    private property <string> message-id: root.message.id;
+    private property <string> opened-id;
+    private property <int> opened-revision;
+    private property <bool> copy-current: root.copy-visible-body && root.opened-id != ""
+        && root.opened-id == root.message-id && root.opened-revision == root.access-revision
+        && root.message.formatted.length > 0;
 
     changed access-revision => {
+        if post-menu.is-open {
+            post-menu.close();
+        }
+    }
+    changed message-id => {
         if post-menu.is-open {
             post-menu.close();
         }
@@ -144,7 +156,11 @@ export component MessageActionsButton inherits Rectangle {
         horizontal-padding: 6px;
         a11y-label: @tr("More message actions by {}", root.message.author);
         quiet: true;
-        clicked => { post-menu.show(); }
+        clicked => {
+            root.opened-id = root.message-id;
+            root.opened-revision = root.access-revision;
+            post-menu.show();
+        }
     }
     post-menu := PopupWindow {
         x: parent.width - self.width;
@@ -153,7 +169,10 @@ export component MessageActionsButton inherits Rectangle {
         height: min(332px, post-options.preferred-height + 16px);
         close-policy: close-on-click-outside;
 
-        Rectangle {
+        menu-content := Rectangle {
+            private property <string> copy-notice;
+            private property <[BodyBlock]> opened-blocks;
+            init => { self.opened-blocks = root.message.formatted; }
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -195,6 +214,24 @@ export component MessageActionsButton inherits Rectangle {
                                 post-menu.close();
                                 more-button.take-focus();
                             }
+                        }
+                        if root.copy-current : ActionButton {
+                            text: @tr("Copy message text");
+                            quiet: true;
+                            clicked => {
+                                if post-menu.is-open && root.copy-current {
+                                    menu-content.copy-notice = PostLinks.copy-message-text(
+                                        root.opened-id, root.opened-revision, menu-content.opened-blocks)
+                                        ? @tr("Message text copied") : @tr("Could not copy message text");
+                                }
+                            }
+                        }
+                        if menu-content.copy-notice != "" : Text {
+                            text: menu-content.copy-notice;
+                            color: Paper.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
                         }
                         if root.threading : ActionButton {
                             text: @tr("Mark as unread");
@@ -366,6 +403,7 @@ export component MessageItem inherits Rectangle {
                 if root.allow-save : MessageActionsButton {
                     message: root.message;
                     threading: root.threading;
+                    copy-visible-body: root.message.body != "";
                 }
             }
 

@@ -4,6 +4,8 @@ import { ActionButton } from "controls.slint";
 export global PostLinks {
     callback open(string);
     callback copy-code(string) -> bool;
+    pure callback plain-text([BodyBlock]) -> string;
+    callback copy-message-text(string, int, [BodyBlock]) -> bool;
 }
 
 export struct BodyBlock {

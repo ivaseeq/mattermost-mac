@@ -1,11 +1,29 @@
-use crate::{BodyBlock, PostLinks, Postroom};
-use i_slint_core::with_existing_context;
+use crate::{BodyBlock, PostActions, PostLinks, Postroom};
+use i_slint_core::{styled_text::get_raw_text, with_existing_context};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-use slint::{ComponentHandle, ModelRc, StyledText, VecModel, platform::Clipboard};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, StyledText, VecModel, platform::Clipboard,
+};
 use url::Url;
 
 pub(crate) fn format(body: &str) -> ModelRc<BodyBlock> {
     ModelRc::new(VecModel::from(blocks(body)))
+}
+
+/// Plain text of the rendered message body, in display order.
+pub(crate) fn plain_text(blocks: &ModelRc<BodyBlock>) -> SharedString {
+    let mut result = String::new();
+    for block in blocks.iter() {
+        let text = get_raw_text(&block.text);
+        if text.is_empty() {
+            continue;
+        }
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str(&text);
+    }
+    result.into()
 }
 
 fn blocks(body: &str) -> Vec<BodyBlock> {
@@ -96,10 +114,17 @@ fn web_link(value: &str) -> Option<Url> {
 }
 
 pub(crate) fn wire(ui: &Postroom) {
-    ui.global::<PostLinks>()
-        .on_copy_code(|code| copy_code(code.as_str()));
+    let links = ui.global::<PostLinks>();
+    links.on_copy_code(|code| copy_to_clipboard(code.as_str()));
+    links.on_plain_text(|blocks| plain_text(&blocks));
+    let copy_window = ui.as_weak();
+    links.on_copy_message_text(move |id, revision, blocks| {
+        copy_window
+            .upgrade()
+            .is_some_and(|ui| copy_current_message(&ui, id.as_str(), revision, &blocks))
+    });
     let weak = ui.as_weak();
-    ui.global::<PostLinks>().on_open(move |value| {
+    links.on_open(move |value| {
         let result = web_link(value.as_str())
             .ok_or("Only HTTP and HTTPS web links can be opened.")
             .and_then(|url| {
@@ -113,17 +138,40 @@ pub(crate) fn wire(ui: &Postroom) {
     });
 }
 
-fn copy_code(code: &str) -> bool {
-    !code.is_empty()
+fn copy_current_message(
+    ui: &Postroom,
+    id: &str,
+    revision: i32,
+    blocks: &ModelRc<BodyBlock>,
+) -> bool {
+    let room = ui.get_selected_room();
+    if id.is_empty()
+        || !ui.get_signed_in()
+        || room.is_empty()
+        || revision != ui.global::<PostActions>().get_access_revision()
+        || !ui.get_rooms().iter().any(|candidate| candidate.id == room)
+    {
+        return false;
+    }
+    // Require the same rendered model, even if a post with this ID is still in
+    // the timeline after an edit or the recycling of a ListView delegate.
+    let matches = |row: crate::PostRow| row.id == id && &row.formatted == blocks;
+    let shown = ui.get_posts().iter().any(matches)
+        || (!ui.get_thread_root().is_empty() && ui.get_replies().iter().any(matches));
+    shown && copy_to_clipboard(plain_text(blocks).as_str())
+}
+
+fn copy_to_clipboard(text: &str) -> bool {
+    !text.is_empty()
         && with_existing_context(|context| {
             let platform = context.platform();
             // Slint's clipboard write has no return status. Compare the
             // immediate readback without retaining the clipboard contents.
-            platform.set_clipboard_text(code, Clipboard::DefaultClipboard);
+            platform.set_clipboard_text(text, Clipboard::DefaultClipboard);
             platform
                 .clipboard_text(Clipboard::DefaultClipboard)
                 .as_deref()
-                == Some(code)
+                == Some(text)
         })
         .unwrap_or(false)
 }
@@ -131,6 +179,110 @@ fn copy_code(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_uses_rendered_link_labels_and_visible_code_spacing() {
+        let body = "**Visible** [link label](https://example.org/hidden \"unshown title\")\n\n```rust\n\t let λ = 1;  \n\n```\n\nTail";
+        assert_eq!(
+            plain_text(&format(body)).as_str(),
+            "Visible link label\n\t let λ = 1;  \n\nTail"
+        );
+        let blocks = ModelRc::new(VecModel::from(vec![BodyBlock {
+            source: "Unrendered source".into(),
+            copy_source: "Copy code payload".into(),
+            language: "hidden-info-string".into(),
+            ..BodyBlock::default()
+        }]));
+        assert!(plain_text(&blocks).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered message menus"]
+    fn copy_message_text_menu_fences_access_and_replaced_rows() {
+        use crate::{PostRow, RoomRow};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::{rc::Rc, time::Duration};
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        wire(&ui);
+        ui.window().set_size(slint::PhysicalSize::new(1180, 720));
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_room("fixture-room".into());
+        ui.set_rooms(ModelRc::new(VecModel::from(vec![RoomRow {
+            id: "fixture-room".into(),
+            ..Default::default()
+        }])));
+        let post = |id: &str, body: &str| PostRow {
+            id: id.into(),
+            author: "Fixture author".into(),
+            time: "Fixture time".into(),
+            body: body.into(),
+            formatted: format(body),
+            ..Default::default()
+        };
+        let first = post("first", "Visible [label](https://example.org/private)");
+        let other = post("other", "Different message");
+        let rows = Rc::new(VecModel::from(vec![first.clone()]));
+        ui.set_posts(ModelRc::from(rows.clone()));
+        let settle = || {
+            for _ in 0..4 {
+                mock_elapsed_time(Duration::from_millis(32));
+            }
+        };
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+        };
+        let open_menu = || {
+            button("More message actions by Fixture author")
+                .unwrap()
+                .mock_single_click(PointerEventButton::Left);
+            settle();
+        };
+        let clipboard = || {
+            with_existing_context(|context| {
+                context
+                    .platform()
+                    .clipboard_text(Clipboard::DefaultClipboard)
+            })
+            .unwrap()
+        };
+        let links = ui.global::<PostLinks>();
+        let actions = ui.global::<PostActions>();
+        let revision = actions.get_access_revision();
+        settle();
+        open_menu();
+        button("Copy message text")
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        settle();
+        assert_eq!(clipboard().as_deref(), Some("Visible label"));
+
+        actions.set_access_revision(revision + 1);
+        assert!(!links.invoke_copy_message_text(
+            first.id.clone(),
+            revision,
+            first.formatted.clone()
+        ));
+        settle();
+        assert!(button("Copy message text").is_none());
+        open_menu();
+        assert!(button("Copy message text").is_some());
+        rows.set_row_data(0, other.clone());
+        assert!(!links.invoke_copy_message_text(first.id, revision + 1, first.formatted));
+        settle();
+        assert!(button("Copy message text").is_none());
+
+        ui.set_rooms(ModelRc::default());
+        assert!(!links.invoke_copy_message_text(other.id, revision + 1, other.formatted));
+        assert_eq!(clipboard().as_deref(), Some("Visible label"));
+    }
 
     #[test]
     fn formats_prose_and_preserves_fenced_code_literally() {
