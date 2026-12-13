@@ -91,4 +91,17 @@ and received an empty query on both the baseline and the design run.
 Appearance changes delivered by the macOS system, VoiceOver and editing at
 2× still require a native run.
 
+### Identify the recipient while writing
+
+The editor footer identifies the channel or thread even after the first
+keystroke hides its placeholder. Both editors use the same key bindings.
+F6 moves between them when the thread is docked. In a narrow window,
+Back sits beside the thread title, away from the subscription control.
+
+The previews below were rendered on 13 December 2026 from `ae8c3dc` with
+Slint's software renderer and a synthetic conversation. Wide and dark use
+1180×790, compact uses 670×640. These frames show the layout. Keyboard,
+platform and assistive technology checks are tracked separately in the
+[verification log](runtime-verification.md).
+
 [Wide](images/workspace.png) · [Compact](images/compact.png) · [Dark](images/workspace-dark.png)

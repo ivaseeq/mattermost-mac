@@ -2,6 +2,10 @@
 
 Postroom is a Rust desktop client for Mattermost with an original Slint interface. Channels, direct messages and replies share a window. The conversation gets the most space, with a thread alongside it when the window is wide enough.
 
+Postroom pairs original 8-bit artwork with system fonts for messages. On macOS, press ⌘K to find a conversation. When both editors are visible, F6 moves between the channel and its thread without losing either draft. Each editor keeps its destination in view as you type.
+
+Choose English or Russian, light or dark colors, message size and spacing in Appearance. You can also follow the system language and theme.
+
 ![Postroom channel with its thread open alongside the conversation](slint-client/docs/images/workspace.png)
 
 These previews use Postroom’s Slint components and synthetic conversations. See the [compact thread](slint-client/docs/images/compact.png) and the [dark workspace](slint-client/docs/images/workspace-dark.png).

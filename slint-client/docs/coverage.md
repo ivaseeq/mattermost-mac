@@ -1,6 +1,6 @@
 # Postroom workflow coverage
 
-Postroom's release target is a full Mattermost Desktop replacement. The [action matrix](coverage-matrix.tsv) records individual user tasks, acceptance criteria and distinct verification levels across all 23 reference groups. The [generated report](coverage-report.md) summarizes the historical local integration checkpoint `23c07ba`. [Product contract](../../docs/product.md), [release gates](../../docs/roadmap.md#release-gates).
+Postroom's release target is a full Mattermost Desktop replacement. The [action matrix](coverage-matrix.tsv) records individual user tasks, acceptance criteria and distinct verification levels across all 23 reference groups. The [generated report](coverage-report.md) names the candidate under review and separates current evidence from historical checks. [Product contract](../../docs/product.md), [release gates](../../docs/roadmap.md#release-gates).
 
 F01–F10 cover Web and conversation workflows, D01–D06 cover the desktop shell, and E01–E07 cover enterprise, integration and plugin scenarios. Stable IDs use the reference group and an action slug. Priority affects sequencing. All applicable actions remain release criteria. A feature gated by policy, license, plugin or role needs enabled and denied or absent cases. Use stock and custom test deployments as applicable. Prior Swift behavior, archive work and upstream observations inform acceptance. [Reference groups](reference-inventory.md), [Swift client](../../SWIFT-CLIENT.md), [archive audit](../../docs/legacy-migration.md).
 
