@@ -93,7 +93,7 @@ impl WindowState {
         }
     }
 
-    pub(super) fn save(&self, runtime: &Runtime) {
+    pub(super) fn save(&self, runtime: &tokio::runtime::Handle) {
         let Some(frame) = self
             .last_regular
             .get()

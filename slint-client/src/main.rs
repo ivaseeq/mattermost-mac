@@ -17,6 +17,7 @@ mod quick_switch;
 mod reactions;
 mod rich_body;
 mod room_membership;
+mod shutdown;
 mod sidebar_categories;
 mod sidebar_filter;
 mod thread_inbox;
@@ -400,6 +401,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.handle().clone(),
         notification_receiver,
     );
+    let shutdown = Rc::new(shutdown::Shutdown::default());
     let reader = track_visibility(
         &ui,
         &state,
@@ -409,6 +411,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         media::FileDrop::new(&ui, &state, &commands, &navigation),
         #[cfg(target_os = "macos")]
         window_state.clone(),
+        #[cfg(target_os = "macos")]
+        shutdown.clone(),
     );
 
     let ui_weak = ui.as_weak();
@@ -434,17 +438,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         notification_events,
     ));
     let _ = commands.send(Command::Resume);
+    let handle = runtime.handle().clone();
+    shutdown.install(move |ui| {
+        ui.global::<Availability>().invoke_close();
+        appearance::close_writer(ui);
+        let _ = commands.send(Command::Shutdown);
+        #[cfg(target_os = "macos")]
+        window_state.save(&handle);
+        alerts.shutdown();
+        let (controller, appearance) =
+            handle.block_on(async { tokio::join!(worker, appearance_writer) });
+        controller.and(appearance)
+    });
     let result = ui.run();
-    ui.global::<Availability>().invoke_close();
-    appearance::close_writer(&ui);
     reader.stop();
-    #[cfg(target_os = "macos")]
-    window_state.save(&runtime);
-    alerts.shutdown();
-    let _ = commands.send(Command::Shutdown);
-    runtime.block_on(worker)?;
-    runtime.block_on(appearance_writer)?;
+    shutdown.finish(&ui);
     ADDONS.with(|addons| addons.take());
+    shutdown.result()?;
     result?;
     Ok(())
 }
@@ -867,15 +877,26 @@ fn track_visibility(
     posting_visibility: &controller::posting_access::Visibility,
     #[cfg(target_os = "macos")] file_drop: media::FileDrop,
     #[cfg(target_os = "macos")] window_state: Rc<window_state::WindowState>,
+    #[cfg(target_os = "macos")] shutdown: Rc<shutdown::Shutdown>,
 ) -> Timer {
     let occluded = Rc::new(Cell::new(false));
     ui.window().on_winit_window_event({
+        #[cfg(target_os = "macos")]
+        let window = ui.as_weak();
         let (occluded, visibility, posting_visibility) = (
             occluded.clone(),
             visibility.clone(),
             posting_visibility.clone(),
         );
         move |_window, event| {
+            // AppKit can terminate the process without returning from ui.run().
+            // winit closes native windows synchronously during termination.
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Destroyed)
+                && let Some(window) = window.upgrade()
+            {
+                shutdown.finish(&window);
+            }
             #[cfg(target_os = "macos")]
             window_state.observe(_window, event);
             #[cfg(target_os = "macos")]
