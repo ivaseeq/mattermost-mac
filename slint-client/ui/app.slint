@@ -1110,6 +1110,21 @@ export component Postroom inherits Window {
                         }
                     }
 
+                    // Workspace feedback belongs to the visible conversation
+                    // surface, including a thread that replaces the channel.
+                    if root.error-text != "" : Rectangle {
+                        height: notice.height + 13px;
+                        vertical-stretch: 0;
+                        notice := InlineNotice {
+                            x: 12px;
+                            y: 13px;
+                            width: parent.width - 24px;
+                            message: Feedback.error(root.error-text);
+                            retry-enabled: !root.busy;
+                            retry => { root.refresh(); }
+                        }
+                    }
+
                     HorizontalLayout {
                         vertical-stretch: 1;
 
@@ -1121,17 +1136,12 @@ export component Postroom inherits Window {
                             min-height: 0px;
                             min-width: 0px;
                             max-width: self.visible ? 10000px : 0px;
-                            padding-top: 13px;
+                            padding-top: root.error-text == "" ? 13px : 8px;
                             padding-left: 12px;
                             padding-right: 12px;
                             padding-bottom: 13px;
                             spacing: 8px;
 
-                            if root.error-text != "" : InlineNotice {
-                                message: Feedback.error(root.error-text);
-                                retry-enabled: !root.busy;
-                                retry => { root.refresh(); }
-                            }
                             if root.posts.length == 0 : WaitingState {
                                 vertical-stretch: 1;
                                 loading: root.busy;

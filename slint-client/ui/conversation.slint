@@ -67,8 +67,10 @@ export component InlineNotice inherits Rectangle {
                 height: self.preferred-height;
                 text: root.message;
                 color: Paper.ember;
-                font-size: 13px;
+                font-size: max(13px, Paper.message-font-size - 2px);
                 wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: root.message;
                 accessible-live-region: polite;
             }
         }
@@ -77,7 +79,7 @@ export component InlineNotice inherits Rectangle {
             y: -3px;
             width: parent.width + 6px;
             height: parent.height + 6px;
-            border-width: 2px;
+            border-width: Paper.focus-width;
             border-color: Paper.focus;
             border-radius: Paper.pixel-radius;
         }

@@ -10,6 +10,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+const SAVE_AGAIN_NOTICE: &str = "The conversation changed while checking the attachment. Choose Save again from the original message.";
+
 async fn retrieve(listener: &TcpListener, path: &str) -> TcpStream {
     let (mut socket, _) = listener.accept().await.unwrap();
     let (headers, _) = request_with_headers(&mut socket).await;
@@ -287,7 +289,7 @@ async fn repeated_neighbor_edits_stop_save_after_one_recheck_and_allow_a_manual_
         }
 
         assert!(ctrl.jobs.is_empty(), "a third proof was started");
-        assert!(ctrl.error.contains("Save again"));
+        assert_eq!(ctrl.error, SAVE_AGAIN_NOTICE);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
         assert!(
             timeout(Duration::from_millis(100), listener.accept())
@@ -311,6 +313,121 @@ async fn repeated_neighbor_edits_stop_save_after_one_recheck_and_allow_a_manual_
     })
     .await
     .unwrap();
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for notice and editor geometry"]
+fn download_notice_renders_once_in_the_active_thread() {
+    use crate::{AppearanceSettings, PostRow, Postroom};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::{
+        ComponentHandle, ModelRc, PhysicalSize, VecModel,
+        platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        },
+    };
+    use std::rc::Rc;
+
+    struct Screen(Rc<MinimalSoftwareWindow>);
+    impl Platform for Screen {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let ui = Postroom::new().unwrap();
+    screen.set_size(PhysicalSize::new(640, 500));
+    ui.show().unwrap();
+    ui.set_signed_in(true);
+    ui.set_selected_team("team".into());
+    ui.set_selected_room("private".into());
+    ui.set_thread_root("root".into());
+    let parent = PostRow {
+        id: "root".into(),
+        author: "Fixture".into(),
+        body: "Thread root".into(),
+        ..PostRow::default()
+    };
+    ui.set_thread_parent(parent.clone());
+    ui.set_posts(ModelRc::new(VecModel::from(vec![parent])));
+    ui.set_reply_draft("Unsent reply".into());
+    let settings = ui.global::<AppearanceSettings>();
+    settings.set_ready(true);
+    settings.set_message_size("large".into());
+
+    let render = |size: PhysicalSize| {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            let image = ui.window().take_snapshot().unwrap();
+            assert_eq!((image.width(), image.height()), (size.width, size.height));
+        }
+    };
+    for (width, height, theme, language, message, visible, reply) in [
+        (
+            640,
+            500,
+            "dark",
+            "ru",
+            SAVE_AGAIN_NOTICE,
+            "Пока шла проверка вложения, переписка изменилась. Ещё раз выберите «Сохранить файл» в исходном сообщении.",
+            "Ответить",
+        ),
+        (
+            1180,
+            790,
+            "light",
+            "en",
+            SAVE_AGAIN_NOTICE,
+            SAVE_AGAIN_NOTICE,
+            "Send reply",
+        ),
+        (
+            640,
+            500,
+            "light",
+            "ru",
+            "Signed in for this session. The sign-in could not be saved.",
+            "Вы вошли до закрытия приложения. Сохранить сессию не удалось.",
+            "Ответить",
+        ),
+    ] {
+        let size = PhysicalSize::new(width, height);
+        screen.set_size(size);
+        settings.set_theme(theme.into());
+        slint::select_bundled_translation(language).unwrap();
+        ui.set_error_text(message.into());
+        render(size);
+        let mut notices = ElementHandle::find_by_accessible_label(&ui, visible)
+            .filter(|item| item.accessible_role() == Some(AccessibleRole::Text));
+        let notice = notices.next().expect("visible notice in the active thread");
+        assert!(notices.next().is_none(), "duplicate notice at {width}px");
+        let send = ElementHandle::find_by_accessible_label(&ui, reply)
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .expect("reply editor action");
+        for item in [notice, send] {
+            let p = item.absolute_position();
+            let extent = item.size();
+            assert!(extent.width > 0. && extent.height > 0.);
+            assert!(p.x >= 0. && p.x + extent.width <= width as f32);
+            assert!(p.y >= 0. && p.y + extent.height <= height as f32);
+        }
+
+        ui.set_error_text("".into());
+        render(size);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, visible)
+                .next()
+                .is_none()
+        );
+        assert_eq!(ui.get_thread_root(), "root");
+        assert_eq!(ui.get_reply_draft(), "Unsent reply");
+    }
+    ui.hide().unwrap();
 }
 
 #[tokio::test]
