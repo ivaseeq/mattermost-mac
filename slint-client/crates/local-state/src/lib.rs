@@ -10,6 +10,8 @@ mod drafts;
 mod emoji_history;
 mod outbox;
 mod session;
+#[cfg(any(target_os = "macos", test))]
+mod window_state;
 
 pub use appearance::{
     AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme,
@@ -19,6 +21,8 @@ pub use drafts::LocalState;
 pub use emoji_history::RECENT_EMOJI_LIMIT;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
 pub use session::{SavedSession, forget_session, load_session, save_session};
+#[cfg(any(target_os = "macos", test))]
+pub use window_state::{WindowFrame, WindowStateStore};
 
 use std::{fmt, io};
 

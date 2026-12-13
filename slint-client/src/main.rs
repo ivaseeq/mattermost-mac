@@ -21,6 +21,8 @@ mod sidebar_filter;
 mod thread_inbox;
 #[cfg(test)]
 mod timeline_focus_test;
+#[cfg(target_os = "macos")]
+mod window_state;
 mod workspace;
 
 use controller::{ClientSlot, Command, Navigation, PostLine, Snapshot, Visibility, VisibleRoom};
@@ -209,6 +211,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    #[cfg(target_os = "macos")]
+    let window_state = Rc::new(window_state::WindowState::load(&runtime));
     let ui = Postroom::new()?;
     let appearance_writer = appearance::wire(&ui, runtime.handle());
     rich_body::wire(&ui);
@@ -374,6 +378,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &visibility,
         #[cfg(target_os = "macos")]
         media::FileDrop::new(&ui, &state, &commands, &navigation),
+        #[cfg(target_os = "macos")]
+        window_state.clone(),
     );
 
     let ui_weak = ui.as_weak();
@@ -402,6 +408,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.global::<Availability>().invoke_close();
     appearance::close_writer(&ui);
     reader.stop();
+    #[cfg(target_os = "macos")]
+    window_state.save(&runtime);
     alerts.shutdown();
     let _ = commands.send(Command::Shutdown);
     runtime.block_on(worker)?;
@@ -822,11 +830,14 @@ fn track_visibility(
     state: &Ui,
     visibility: &Visibility,
     #[cfg(target_os = "macos")] file_drop: media::FileDrop,
+    #[cfg(target_os = "macos")] window_state: Rc<window_state::WindowState>,
 ) -> Timer {
     let occluded = Rc::new(Cell::new(false));
     ui.window().on_winit_window_event({
         let (occluded, visibility) = (occluded.clone(), visibility.clone());
-        move |_, event| {
+        move |_window, event| {
+            #[cfg(target_os = "macos")]
+            window_state.observe(_window, event);
             #[cfg(target_os = "macos")]
             file_drop.event(event);
             if let WindowEvent::Occluded(covered) = event {
