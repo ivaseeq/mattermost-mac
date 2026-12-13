@@ -2543,3 +2543,165 @@ and passed together after the fixes. The
 The `48e707cbb` ZIP predates both fixes. The two passing targeted
 tests are source follow-up evidence. Native replay on a newly identified
 artifact and consolidated release acceptance remain open.
+
+## Apple Silicon workflow and shutdown preview
+
+The `0.3.0-alpha.2` ARM64 development ZIP from
+`3474dec880f61361b73096821326418823c96de9` passed the ad hoc package
+verifier (deployment target macOS 11.0). ZIP SHA-256 was
+`c5a8f508d3bd44e863f04a8fdbc2d165eacb549403c640c98998133dc948f19e`.
+The build used Rust 1.99.1 and ran on macOS 27.0.1 (26A434).
+Native keyboard and Accessibility automation targeted a protected, extracted
+test copy re-signed ad hoc with a distinct bundle identifier and credential
+service and a disposable profile. An ordinary synthetic member used the
+Russian UI and session-only sign-in on loopback stock Mattermost Team
+Edition 12.0.1 with custom status and SQL file search enabled. The fixture
+used distinct synthetic membership roles. Independent authenticated
+readbacks checked the post sets, including the untouched forwarding
+destination, before and after the recorded journeys. No real accounts,
+normal client profiles or OS permission changes were used.
+
+| Native journey | Observed result and scope |
+| --- | --- |
+| GIF preview | The selected attachment opened still, then played and paused by explicit action. Closing returned focus to the exact opener. The native scenario did not toggle the OS Reduce Motion setting. |
+| Posted files | Channel Files and the Files search tab opened the exact attachment. Returning restored the query and opener. This was ordinary-member discovery on an enabled index. |
+| History | Keyboard Back and Forward returned between two verified conversations. Cross-account behavior, stale history and receipt gating were covered separately in components. |
+| Availability and custom status | An independent viewer confirmed DND then Online. Escape left the previous status unchanged. A chosen 30-minute status with emoji was written, read back and explicitly cleared. Natural expiry and a scheduled DND interval were outside the run. |
+| Sidebar categories | Native create and confirmed delete returned focus. Independent readback confirmed the lifecycle and preserved prior room placements. Native rename, reorder and collapse were outside this journey. |
+
+The preceding `605d1b972184254af4d6a4eac85d9af5d0074d84` development
+ZIP (SHA-256
+`d9f76debec0c4e54cfeb62b188ceb8631a8f37f697c8a8ade4e27378b8910862`)
+lost the immediately queued channel draft on ⌘Q and reopened at the default
+1180 × 822 pt in the corresponding window check. Native window Close
+preserved the draft and geometry in the predecessor checks. The candidate
+includes the resulting shutdown fix.
+
+On `3474dec`, immediate ⌘Q and native window Close each left one exact
+unsent channel draft in isolated durable storage after process exit. The exit
+request was initiated 36 ms and 33 ms after the editor change, respectively.
+The draft assertion inspected the file on disk. The separate geometry check
+actually reopened the app and matched the saved 778 × 596 pt frame after
+both kinds of exit. The independent server readbacks found no new sends.
+Multiple window/display transitions and thread draft recovery were outside
+these native checks. [Shutdown drain](../src/shutdown.rs),
+[window geometry](../src/window_state/geometry.rs).
+
+### Targeted stock contracts
+
+The loopback Mattermost Team Edition 12.0.1 fixture was seeded from
+`f9afb8a6272822b053dc4802e50308bb1f7f347a`. The test sources landed in
+`609d3b4a4ca1bd9152f27a606d480a4f2279c950`. The targeted executions
+were on the evolving integration test sources against that fixture, ahead
+of the candidate build.
+
+- The first batch passed a two-session self-availability and custom-status
+  round trip, channel and reply attachment round trips, and authenticated
+  thumbnail access for a joined peer. The favorites assertion failed because
+  it expected the same numeric positions after category creation and deletion.
+  The rerun allowed gaps in stock sort positions while requiring the same
+  category order and contents. Independent sessions read back the single
+  account's preferences. Category creation, rename, collapse, deletion and
+  favorite membership checks preserved the expected
+  contained rooms. [Presence](../crates/mm-client/tests/presence_live.rs),
+  [favorites and categories](../crates/mm-client/tests/favorites_live.rs),
+  [attachments](../crates/mm-client/tests/files.rs).
+- The file contract passed for channel and team discovery, retained exact
+  file and post identities, an empty next page on the stock SQL index,
+  authenticated reads and revoked private-room access. The fixture used
+  enabled search. The test also defines a separate disabled-index 501
+  branch. [Stock discovery](../crates/mm-client/tests/file_discovery_live.rs).
+- The forwarding, posting and channel edit contract passed. The authorized
+  public link and commentary reached the intended destination and were read
+  independently. Protected, stale or re-scoped sources were rejected.
+  Stock allowed reading a public post after leaving its channel while
+  forwarding still required exact channel membership. The contract checked
+  ordinary-member posting availability on joined public/private channels
+  and an authorized header edit with independent readback and an
+  unauthorized edit denial. Enforcement of managed read-only channel
+  policy uses synthetic coverage. [Stock workspace contract](../crates/mm-client/tests/workspace_features_live.rs).
+
+### Component evidence since the reader preview
+
+- History replay uses current exact membership, stable anchors and a
+  current visible tail before sending receipts. A matching fresh directory
+  and verified rejoin can restore access. Components check obsolete
+  history, visibility denial, unrelated scope, and retaining a queued edit
+  locally for an exact-source recheck. The upload cancellation and
+  reader-vs-search-return regressions after `48e707c` are included in this
+  source. [History route tests](../src/navigation_history/route_tests.rs),
+  [controller tests](../src/controller/channel_directory/membership_rejoin_test.rs),
+  [upload cancellation](../src/controller/uploads/tests.rs),
+  [search return](../src/post_actions/search_return/tests.rs).
+- Before the changes represented by `ee8670b` and `10c9ad4`, two targeted
+  cases failed: a late Channel Files result displaced a newer navigation,
+  and a denial did not follow a cross-team result to its actual room.
+  The follow-up set passed 19/19. The boundary warning regression held
+  across the correction. The separate boundary milestone had 57/57
+  `mm-client` library tests. The pre-commit run for the status controls
+  in `4903875` recorded 281/281 application tests, including download
+  publication checks. These are overlapping synthetic suites. A full timestamp window now
+  produces a warning before paging past tied attachments.
+  [File paging](../crates/mm-client/src/actions/channel_files/tests.rs),
+  [Channel Files routing](../src/post_actions/channel_files/tests.rs),
+  [media access](../src/controller/media_access_test.rs).
+- `ce64e3a5879fe68db884bb132bae6ab59136519b` bounds the post-download
+  source recheck when live edits invalidate its proof repeatedly. The
+  regression exercises a new manual save after the bounded interruption.
+  Synthetic tests also cover withdrawal of access before publication,
+  refusal to replace an independently created file, and confirmed ownership
+  after the final byte. [Download publication tests](../src/controller/downloads_test.rs).
+- Selectable Markdown tables, compact and ordinary layouts, semantic focus,
+  increased contrast and reduced motion were checked in components. The
+  native GIF case exercised explicit playback in the recorded setting.
+  [Markdown table tests](../src/rich_body/table.rs),
+  [appearance tests](../src/appearance.rs).
+
+On `605d1b9` the offline workspace ran 332 passed, 74 ignored and zero
+failed. The overlapping application headless run passed 283/283.
+After the shutdown changes the development headless run passed 285/285.
+On clean `3474dec880f61361b73096821326418823c96de9` the locked offline
+ARM64 workspace exited successfully with **334 passed, 74 ignored and
+zero failed**. The separate all-application headless run exited
+successfully at **285/285**, overlapping the workspace and pre-commit
+shutdown runs. The test executable linked with an `__eh_frame` compact
+unwind size warning. These counts exclude the separate targeted stock
+runs above.
+
+### Local upgrade, notices and trust gates
+
+An existing mise executable used isolated configuration, registration and
+data in a disposable local scratch. It selected the local `48e707c`
+`0.3.0-alpha.1` development ZIP (the reader preview above) for clean
+install, rejected a corrupted `3474dec` candidate while retaining the
+baseline, selected the checked `0.3.0-alpha.2` ZIP and rolled back.
+The installed binaries matched the corresponding archives byte for byte.
+Isolated uninstall removed both versions with a synthetic local data marker
+intact. The smoke did not exercise credentials, outbox migration, installed
+user data or hosted asset resolution. [Smoke script](../scripts/install-smoke-macos).
+
+The packaging input snapshot `a1bf59278aa3ae492bc8b4e511a87df8f85a2c91`,
+integrated in `232bb58`, reproduced the three locked-target notice outputs
+offline (801,583 bytes Darwin ARM64, 911,253 bytes Linux x86-64 and
+785,533 bytes Windows x86-64). Installed-package notice checks used pinned
+digests without Cargo. A Windows-target regeneration from an automatic
+CRLF checkout failed before the Slint notice was marked byte-preserving
+and matched the pin after the fix in
+`605d1b972184254af4d6a4eac85d9af5d0074d84`. These are generation and
+static packaging checks on the recorded host.
+[Digest pins](../licenses/notices-sha256.json),
+[generator and verifier](../scripts/third-party-notices.py).
+
+Eight synthetic signing tests exercised the script and test contents
+integrated in `523dde7b3caf36724905fad4f87b43b6c33d07a2`, originally
+tested at `9cb8bf0305f3b0cdef8d492650f883295551c823`. The explicit comparison mode
+accepts the pinned historical emoji layout for the old Developer ID ZIP,
+retains the current notices layout for the candidate, and verifies both
+expected team identities and both designated requirements. Tests rejected
+a changed historical emoji notice, a missing candidate notice, an ad hoc
+signature and a different team. The actual local upgrade test used ad hoc
+development artifacts. Real Developer ID signing, notarization,
+Gatekeeper, hosted update selection, native Linux and Windows and wider
+server, role and accessibility acceptance remain open.
+[Signing verifier](../scripts/verify-macos),
+[synthetic signing checks](../scripts/test-macos-signing.py).

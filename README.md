@@ -14,7 +14,7 @@ These previews use Postroom’s Slint components and synthetic conversations. Se
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
-The strongest locally verified target is Apple Silicon macOS. The Linux x86-64 archive also passes a clean Debian X11 startup check; this is narrower than full desktop acceptance. A current Windows runtime has not been verified. See [current readiness and limits](slint-client/docs/runtime-verification.md#latest-integrated-readiness) and the separately dated macOS scenarios.
+Apple Silicon macOS has the most extensive local checks. An earlier Linux x86-64 archive passed a clean Debian X11 startup check. Full Linux desktop acceptance and current Windows runtime verification remain open. See the [Apple Silicon workflow and shutdown preview](slint-client/docs/runtime-verification.md#apple-silicon-workflow-and-shutdown-preview) and [coverage report](slint-client/docs/coverage-report.md) for tested versions and remaining work.
 
 ## Development
 
