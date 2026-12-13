@@ -1,15 +1,13 @@
 import { ActionButton } from "controls.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 
-struct AppearanceChoice {
-    key: string,
-    label: string,
-}
-
 component AppearanceChoices inherits VerticalLayout {
     in property <string> label;
     in property <string> selected-key;
-    in property <[AppearanceChoice]> choices;
+    // The repeater model must stay stable while Slint invalidates translated
+    // bindings. Replacing a focused button would also discard its Escape key.
+    in property <[string]> keys;
+    pure callback caption(string) -> string;
     callback choose(string);
 
     spacing: 5px;
@@ -21,14 +19,14 @@ component AppearanceChoices inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 6px;
-        for choice in root.choices : ActionButton {
-            text: choice.label;
-            a11y-label: root.label + ": " + choice.label;
-            selected: choice.key == root.selected-key;
+        for key in root.keys : ActionButton {
+            text: root.caption(key);
+            a11y-label: root.label + ": " + self.text;
+            selected: key == root.selected-key;
             checkable: true;
             enabled: AppearanceSettings.ready;
             horizontal-stretch: 1;
-            clicked => { root.choose(choice.key); }
+            clicked => { root.choose(key); }
         }
     }
 }
@@ -72,40 +70,40 @@ export component AppearancePane inherits Rectangle {
         AppearanceChoices {
             label: @tr("Theme");
             selected-key: AppearanceSettings.theme;
-            choices: [
-                { key: "system", label: @tr("System") },
-                { key: "light", label: @tr("Light") },
-                { key: "dark", label: @tr("Dark") },
-            ];
+            keys: ["system", "light", "dark"];
+            caption(key) => {
+                key == "system" ? @tr("System")
+                : key == "light" ? @tr("Light") : @tr("Dark")
+            }
             choose(key) => { AppearanceSettings.select("theme", key); }
         }
         AppearanceChoices {
             label: @tr("Timeline spacing");
             selected-key: AppearanceSettings.density;
-            choices: [
-                { key: "comfortable", label: @tr("Comfortable") },
-                { key: "compact", label: @tr("Compact") },
-            ];
+            keys: ["comfortable", "compact"];
+            caption(key) => {
+                key == "comfortable" ? @tr("Comfortable") : @tr("Compact")
+            }
             choose(key) => { AppearanceSettings.select("density", key); }
         }
         AppearanceChoices {
             label: @tr("Message text size");
             selected-key: AppearanceSettings.message-size;
-            choices: [
-                { key: "small", label: @tr("Small") },
-                { key: "default", label: @tr("Default") },
-                { key: "large", label: @tr("Large") },
-            ];
+            keys: ["small", "default", "large"];
+            caption(key) => {
+                key == "small" ? @tr("Small")
+                : key == "default" ? @tr("Default") : @tr("Large")
+            }
             choose(key) => { AppearanceSettings.select("message-size", key); }
         }
         AppearanceChoices {
             label: @tr("Language");
             selected-key: AppearanceSettings.language;
-            choices: [
-                { key: "system", label: @tr("System") },
-                { key: "english", label: @tr("English") },
-                { key: "russian", label: "Русский" },
-            ];
+            keys: ["system", "english", "russian"];
+            caption(key) => {
+                key == "system" ? @tr("System")
+                : key == "english" ? @tr("English") : "Русский"
+            }
             choose(key) => { AppearanceSettings.select("language", key); }
         }
         if AppearanceSettings.language-unavailable || AppearanceSettings.load-failed || AppearanceSettings.save-failed : Text {

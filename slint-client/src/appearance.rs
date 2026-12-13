@@ -191,6 +191,123 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for localized buttons and focus"]
+    fn appearance_buttons_switch_language_and_restore_focus_at_both_entry_points() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let settings = ui.global::<AppearanceSettings>();
+        settings.set_ready(true);
+        bind_choices(&ui, |_| {});
+        let tick = || {
+            mock_elapsed_time(Duration::from_millis(32));
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("Missing button {label}"))
+        };
+        let click = |label| {
+            button(label).mock_single_click(PointerEventButton::Left);
+            tick();
+        };
+        let press = |key: Key| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            tick();
+        };
+        let focused = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .and_then(|item| {
+                    item.accessible_string_property(
+                        i_slint_core::accessibility::AccessibleStringProperty::Label,
+                    )
+                })
+                .unwrap_or_default()
+        };
+        for (width, height) in [(640, 500), (1180, 790)] {
+            ui.window().set_size(PhysicalSize::new(width, height));
+            ui.set_signed_in(false);
+            settings.invoke_select("language".into(), "english".into());
+            ui.set_error_text("Mattermost could not verify that code. Try a current code.".into());
+            tick();
+            click("Appearance…");
+            assert!(ui.get_appearance_open());
+            assert_eq!(focused(), "Close Appearance");
+            click("Theme: Dark");
+            assert_eq!(focused(), "Theme: Dark");
+            click("Language: Русский");
+            assert_eq!(focused(), "Язык: Русский");
+            assert_eq!(settings.get_language(), "russian");
+            assert_eq!(button("Язык: Русский").accessible_checked(), Some(true));
+            press(Key::Escape);
+            assert!(
+                !ui.get_appearance_open(),
+                "Escape did not dismiss at {width}"
+            );
+            let opener = focused();
+            press(Key::Return);
+            assert!(
+                ui.get_appearance_open(),
+                "Escape left focus on {opener:?} at {width} and Return did not reopen"
+            );
+            press(Key::Escape);
+            assert_eq!(opener, "Оформление…");
+            assert!(
+                ElementHandle::find_by_accessible_label(
+                    &ui,
+                    "Код не подошёл. Введите текущий код из приложения."
+                )
+                .next()
+                .is_some()
+            );
+
+            ui.set_error_text("".into());
+            ui.set_signed_in(true);
+            ui.set_supports_notifications(true);
+            ui.set_selected_team("team".into());
+            ui.set_selected_room("room".into());
+            // Workspace content can coincide with the English text of a status.
+            ui.set_channel_name("Connected".into());
+            ui.set_status_text("Connected".into());
+            ui.set_draft("Не отправлять".into());
+            tick();
+            if width > 640 {
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, "Подключено")
+                        .next()
+                        .is_some()
+                );
+            }
+            click("Меню рабочего пространства");
+            click("Оформление…");
+            assert!(ui.get_appearance_open());
+            click("Тема: Тёмная");
+            assert!(ui.global::<Paper>().get_dark());
+            click("Язык: English");
+            assert_eq!(settings.get_language(), "english");
+            assert_eq!(button("Language: English").accessible_checked(), Some(true));
+            press(Key::Escape);
+            assert!(!ui.get_appearance_open());
+            assert_eq!(focused(), "Workspace menu");
+            assert_eq!(ui.get_draft(), "Не отправлять");
+            assert_eq!(ui.get_channel_name(), "Connected");
+            assert_eq!(ui.get_selected_room(), "room");
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
     fn appearance_choices_apply_and_escape_preserves_the_session_at_both_widths() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = Postroom::new().unwrap();
