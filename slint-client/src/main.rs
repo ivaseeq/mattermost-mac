@@ -7,6 +7,7 @@ mod file_portal;
 mod media;
 mod notifications;
 mod post_actions;
+mod quick_switch;
 mod reactions;
 mod rich_body;
 mod sidebar_filter;
@@ -307,6 +308,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             threads,
         }))
     });
+    quick_switch::wire(&ui);
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
     channel_directory::wire(&ui, &state, &commands);
     #[cfg(target_os = "linux")]
@@ -437,6 +439,13 @@ fn wire_callbacks(
                 next_navigation(&navigation),
                 id.into(),
             ));
+        }
+    });
+    ui.on_quick_switch_current({
+        let (state, navigation) = (state.clone(), navigation.clone());
+        move |id| {
+            let state = state.lock().unwrap();
+            quick_switch::is_current(&state.view, navigation.load(Ordering::Acquire), id.as_str())
         }
     });
     ui.on_set_favorite({
@@ -802,6 +811,7 @@ fn render(
         drop(current);
         // A newer navigation does not supersede an access revocation.
         if membership_changed || editing_room_removed {
+            ui.invoke_close_quick_switch();
             ui.global::<PostActions>()
                 .invoke_membership_changed(editing_room_removed, view.post_access_online);
         }
@@ -821,6 +831,14 @@ fn render(
             .rooms
             .iter()
             .any(|room| !view.rooms.iter().any(|candidate| candidate.id == room.id));
+    if new_epoch
+        || membership_changed
+        || room_removed
+        || !view.signed_in
+        || old.selection.team != view.selection.team
+    {
+        ui.invoke_close_quick_switch();
+    }
     if membership_changed || room_removed {
         ui.global::<PostActions>()
             .invoke_membership_changed(editing_room_removed, view.post_access_online);

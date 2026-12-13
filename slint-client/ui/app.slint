@@ -4,6 +4,7 @@ import { Paper } from "theme.slint";
 import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
+import { QuickSwitch } from "quick_switch.slint";
 import { ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
 import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
 import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
@@ -160,6 +161,10 @@ export component Postroom inherits Window {
     callback discard-send(bool, string);
     callback check-delivery(bool, string);
     callback open-web-workspace();
+    in property <bool> quick-switch-captures-shortcut;
+    pure callback filter-quick-rooms([RoomRow], string) -> [RoomRow];
+    callback quick-switch-shortcut-allowed() -> bool;
+    callback quick-switch-current(string) -> bool;
 
     private property <bool> compact: root.width < 850px;
     // At intermediate widths the sidebar remains visible, leaving less
@@ -180,13 +185,14 @@ export component Postroom inherits Window {
     private property <string> action-focus;
     out property <bool> channel-readable: root.signed-in && ChannelDirectory.page == ""
         && !PostActions.visible && PostActions.mutation-mode == ""
-        && !ThreadInbox.visible && MediaPreview.file == ""
+        && !ThreadInbox.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
     out property <bool> notification-thread-readable: root.signed-in && root.thread-root != ""
         && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
-        && !ThreadInbox.visible && MediaPreview.file == "" && !(root.compact && root.sidebar-open)
+        && !ThreadInbox.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
+        && !(root.compact && root.sidebar-open)
         && thread-list.at-latest;
     out property <float> channel-reading-offset: timeline.reading-offset;
     out property <float> thread-reading-offset: thread-list.reading-offset;
@@ -234,6 +240,27 @@ export component Postroom inherits Window {
         }
     }
 
+    public function close-quick-switch() {
+        if quick-switch-overlay.is-open { quick-switch-overlay.close(); }
+    }
+
+    function open-quick-switch() -> bool {
+        if !root.signed-in || root.busy || root.selected-team == "" || quick-switch-overlay.is-open
+            || ChannelDirectory.page != "" || root.active-inbox-overlay != "" || MediaPreview.file != ""
+            || !root.quick-switch-current("") {
+            return false;
+        }
+        quick-switch-overlay.show();
+        return true;
+    }
+
+    function quick-switch-key(event: KeyEvent) -> bool {
+        // Slint's logical control modifier is Command on Apple platforms.
+        return !event.repeat && event.modifiers.control && !event.modifiers.meta
+            && !event.modifiers.alt && !event.modifiers.shift && event.text.to-lowercase() == "k"
+            && root.quick-switch-shortcut-allowed() && root.open-quick-switch();
+    }
+
     function close-modal() {
         if MediaPreview.file != "" {
             MediaPreview.close(true);
@@ -258,7 +285,12 @@ export component Postroom inherits Window {
         width: root.width;
         height: root.height;
         init => { if !root.signed-in { sign-in.take-focus(); } }
+        capture-key-pressed(event) => {
+            if root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
+            reject
+        }
         key-pressed(event) => {
+            if !root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
             if !root.signed-in && root.mfa-required && !root.busy && event.text == Key.Escape {
                 sign-in.start-over();
                 return accept;
@@ -266,7 +298,7 @@ export component Postroom inherits Window {
             if MediaPreview.file != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
                 return accept;
             }
-            if root.signed-in && event.text == Key.Escape &&
+            if root.signed-in && event.text == Key.Escape && !event.repeat &&
                 (MediaPreview.file != "" || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
@@ -481,7 +513,7 @@ export component Postroom inherits Window {
                                         : (root.account-label == "" ? 94px : 122px)
                                         + (root.supports-notifications ? 41px : 0px)
                                         + (root.condensed-toolbar ? 41px : 0px)
-                                        + (root.selected-room == "" ? 0px : 41px) + 41px;
+                                        + (root.selected-room == "" ? 0px : 41px) + 82px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -518,6 +550,16 @@ export component Postroom inherits Window {
                                                     clicked => {
                                                         workspace-menu.close();
                                                         ChannelDirectory.show("members");
+                                                    }
+                                                }
+                                                ActionButton {
+                                                    text: root.quick-switch-captures-shortcut ? "Switch conversation  ⌘K" : "Switch conversation  Ctrl+K";
+                                                    a11y-label: "Switch conversation";
+                                                    enabled: root.selected-team != "" && !root.busy;
+                                                    clicked => {
+                                                        workspace-menu.close();
+                                                        workspace-menu-button.take-focus();
+                                                        root.open-quick-switch();
                                                     }
                                                 }
                                                 ActionButton {
@@ -861,6 +903,31 @@ export component Postroom inherits Window {
                     height: min(parent.height - 36px, 550px);
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
+                }
+            }
+
+            quick-switch-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                forward-focus: switcher;
+                switcher := QuickSwitch {
+                    width: parent.width;
+                    height: parent.height;
+                    rooms: root.rooms;
+                    filter(rooms, query) => { root.filter-quick-rooms(rooms, query) }
+                    dismiss => { root.close-quick-switch(); }
+                    choose(id) => {
+                        if id != "" && root.quick-switch-current(id) {
+                            root.close-quick-switch();
+                            if id != root.selected-room {
+                                root.sidebar-open = false;
+                                root.select-room(id);
+                            }
+                        }
+                    }
                 }
             }
 
