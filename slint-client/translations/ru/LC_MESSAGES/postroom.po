@@ -1090,6 +1090,9 @@ msgstr "Тред отмечен непрочитанным."
 msgid "Thread reply"
 msgstr "Ответ в треде"
 
+msgid "Thread without text"
+msgstr "Тред без текста"
+
 msgid "Threads"
 msgstr "Треды"
 
@@ -1237,6 +1240,12 @@ msgstr "↑ ↓  Выбор      Enter  Открыть      Esc  Отмена"
 msgid "↑ ↓ Jump between unread threads · Enter opens the focused action"
 msgstr "↑ ↓ Переход по непрочитанным тредам · Enter выполняет выбранное действие"
 
+msgid "{n} mention"
+msgid_plural "{n} mentions"
+msgstr[0] "{n} упоминание"
+msgstr[1] "{n} упоминания"
+msgstr[2] "{n} упоминаний"
+
 msgid "{n} mention. "
 msgid_plural "{n} mentions. "
 msgstr[0] "{n} упоминание. "
@@ -1266,6 +1275,18 @@ msgid_plural "{n} replies"
 msgstr[0] "{n} ответ"
 msgstr[1] "{n} ответа"
 msgstr[2] "{n} ответов"
+
+msgid "{n} unread"
+msgid_plural "{n} unread"
+msgstr[0] "{n} новый"
+msgstr[1] "{n} новых"
+msgstr[2] "{n} новых"
+
+msgid "{n} unread reply"
+msgid_plural "{n} unread replies"
+msgstr[0] "{n} непрочитанный ответ"
+msgstr[1] "{n} непрочитанных ответа"
+msgstr[2] "{n} непрочитанных ответов"
 
 msgid "{n} unread. "
 msgid_plural "{n} unread. "

@@ -125,7 +125,7 @@ fn adjacent_unread(rows: &impl Model<Data = FollowedRow>, from: i32, direction: 
     while (0..end).contains(&index) {
         if rows
             .row_data(index as usize)
-            .is_some_and(|row| !row.unread.is_empty())
+            .is_some_and(|row| row.is_unread())
         {
             return index;
         }
@@ -321,18 +321,14 @@ impl Inbox {
             self.cutoffs
                 .borrow_mut()
                 .insert(thread.root.id.clone(), thread.last_reply_at);
-            let unread = unread_label(thread.unread_replies, thread.unread_mentions);
             let snippet: String = thread.root.body.chars().take(180).collect();
             rows.push(FollowedRow {
                 id: thread.root.id.into(),
                 author: thread.root.author.into(),
                 room: thread.room_name.into(),
-                body: if snippet.is_empty() {
-                    "Thread without text".into()
-                } else {
-                    snippet.into()
-                },
-                unread: unread.into(),
+                body: snippet.into(),
+                unread_replies: count(thread.unread_replies),
+                unread_mentions: count(thread.unread_mentions),
                 has_replies: thread.last_reply_at > 0,
             });
         }
@@ -418,7 +414,7 @@ impl Inbox {
             .get(root)
             .copied()
             .filter(|time| *time > 0)?;
-        if unread == row.unread.is_empty() {
+        if unread != row.is_unread() {
             Some(if unread {
                 Receipt::Unread
             } else {
@@ -538,7 +534,8 @@ impl Inbox {
     fn apply_receipt(&self, root: &str, receipt: Receipt, updated: &mm_client::ThreadReadState) {
         for i in 0..self.model.row_count() {
             if let Some(mut row) = self.model.row_data(i).filter(|row| row.id.as_str() == root) {
-                row.unread = unread_label(updated.unread_replies, updated.unread_mentions).into();
+                row.unread_replies = count(updated.unread_replies);
+                row.unread_mentions = count(updated.unread_mentions);
                 self.model.set_row_data(i, row);
                 // An unread receipt never advances the displayed cutoff. A newer
                 // reply must appear in inbox data before a later read can cover it.
@@ -615,25 +612,56 @@ impl Inbox {
     }
 }
 
-fn unread_label(replies: u32, mentions: u32) -> String {
-    match (replies, mentions) {
-        (0, 0) => String::new(),
-        (1, 0) => "1 unread reply".into(),
-        (_, 0) => format!("{replies} unread replies"),
-        (_, 1) => format!("{replies} unread · 1 mention"),
-        _ => format!("{replies} unread · {mentions} mentions"),
+fn count(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+impl FollowedRow {
+    fn is_unread(&self) -> bool {
+        self.unread_replies > 0 || self.unread_mentions > 0
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn unread_labels_preserve_both_server_counters() {
-        assert_eq!(super::unread_label(0, 0), "");
-        assert_eq!(super::unread_label(1, 0), "1 unread reply");
-        assert_eq!(super::unread_label(5, 0), "5 unread replies");
-        assert_eq!(super::unread_label(4, 1), "4 unread · 1 mention");
-        assert_eq!(super::unread_label(8, 2), "8 unread · 2 mentions");
+    fn unread_labels_preserve_both_server_counters_and_follow_the_language() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let label = |replies, mentions| {
+            ui.global::<ThreadInbox>()
+                .invoke_unread_label(replies, mentions)
+        };
+        slint::select_bundled_translation("en").unwrap();
+        assert_eq!(label(0, 0), "");
+        assert_eq!(label(1, 0), "1 unread reply");
+        assert_eq!(label(5, 0), "5 unread replies");
+        assert_eq!(label(4, 1), "4 unread · 1 mention");
+        assert_eq!(label(8, 2), "8 unread · 2 mentions");
+        slint::select_bundled_translation("ru").unwrap();
+        for (n, expected) in [
+            (1, "1 непрочитанный ответ"),
+            (2, "2 непрочитанных ответа"),
+            (5, "5 непрочитанных ответов"),
+            (11, "11 непрочитанных ответов"),
+            (21, "21 непрочитанный ответ"),
+            (112, "112 непрочитанных ответов"),
+        ] {
+            assert_eq!(label(n, 0), expected);
+        }
+        assert_eq!(label(1, 1), "1 новый · 1 упоминание");
+        assert_eq!(label(4, 2), "4 новых · 2 упоминания");
+        assert_eq!(label(0, 11), "0 новых · 11 упоминаний");
+        let mention_only = FollowedRow {
+            unread_mentions: 1,
+            ..Default::default()
+        };
+        assert!(mention_only.is_unread());
+        assert_eq!(count(u32::MAX), i32::MAX);
+        slint::select_bundled_translation("en").unwrap();
+        assert_eq!(label(1, 0), "1 unread reply");
     }
 }
 
@@ -676,11 +704,7 @@ mod keyboard_tests {
             inbox.model.set_vec(vec![
                 FollowedRow {
                     id: "target".into(),
-                    unread: if matches!(receipt, Receipt::Read(_)) {
-                        "1".into()
-                    } else {
-                        "".into()
-                    },
+                    unread_replies: i32::from(matches!(receipt, Receipt::Read(_))),
                     ..Default::default()
                 },
                 FollowedRow {
@@ -769,8 +793,8 @@ mod keyboard_tests {
                 last_reply_at: 120,
             },
         );
-        assert_eq!(inbox.model.row_data(0).unwrap().unread, "2 unread replies");
-        assert!(inbox.model.row_data(1).unwrap().unread.is_empty());
+        assert_eq!(inbox.model.row_data(0).unwrap().unread_replies, 2);
+        assert!(!inbox.model.row_data(1).unwrap().is_unread());
         assert!(inbox.receipt_for("target", true).is_none());
         assert!(matches!(
             inbox.receipt_for("target", false),
@@ -794,11 +818,8 @@ mod keyboard_tests {
                     author: "Test".into(),
                     body: format!("Item {i}").into(),
                     has_replies: true,
-                    unread: if matches!(i, 2 | 20) {
-                        "1 unread".into()
-                    } else {
-                        "".into()
-                    },
+                    unread_replies: i32::from(matches!(i, 2 | 20)),
+                    unread_mentions: 0,
                 })
                 .collect::<Vec<_>>(),
         ));

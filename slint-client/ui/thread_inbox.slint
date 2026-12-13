@@ -9,7 +9,8 @@ export struct FollowedRow {
     room: string,
 
     body: string,
-    unread: string,
+    unread-replies: int,
+    unread-mentions: int,
     has-replies: bool,
 }
 
@@ -22,6 +23,13 @@ export global ThreadInbox {
     in-out property <string> marking;
     in-out property <string> follow-state;
     in-out property <[FollowedRow]> rows;
+    public pure function unread-label(replies: int, mentions: int) -> string {
+        if mentions > 0 {
+            return @tr("{n} unread" | "{n} unread" % replies) + " · "
+                + @tr("{n} mention" | "{n} mentions" % mentions);
+        }
+        replies > 0 ? @tr("{n} unread reply" | "{n} unread replies" % replies) : ""
+    }
     callback show(string);
     callback close();
     callback load-more();
@@ -105,7 +113,9 @@ export component FollowedThreadsPane inherits Rectangle {
         }
         rows := ListView {
             vertical-stretch: 1;
-            for result[index] in ThreadInbox.rows : Rectangle {
+            for result[index] in ThreadInbox.rows : entry := Rectangle {
+                private property <bool> unread: result.unread-replies > 0 || result.unread-mentions > 0;
+                private property <string> snippet: result.body == "" ? @tr("Thread without text") : result.body;
                 property <bool> requested: root.pending-focus != "" && root.pending-focus == result.id;
                 function fulfill-focus() {
                     if self.requested {
@@ -130,10 +140,16 @@ export component FollowedThreadsPane inherits Rectangle {
                             horizontal-stretch: 1;
                             overflow: elide;
                         }
-                        Text { text: result.unread; color: Paper.ember; font-weight: 700; }
+                        Text {
+                            text: ThreadInbox.unread-label(result.unread-replies, result.unread-mentions);
+                            color: Paper.ember;
+                            font-weight: 700;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                        }
                     }
                     Text {
-                        text: result.body;
+                        text: entry.snippet;
                         color: Paper.ink;
                         vertical-stretch: 1;
                         wrap: word-wrap;
@@ -147,21 +163,21 @@ export component FollowedThreadsPane inherits Rectangle {
                             text: @tr("Open thread");
                             quiet: true;
                             vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
-                            a11y-label: @tr("Open followed thread: {} · {}", result.room, result.body);
+                            a11y-label: @tr("Open followed thread: {} · {}", result.room, entry.snippet);
                             clicked => { ThreadInbox.open(result.id); }
                         }
-                        if result.unread != "" || result.has-replies : ActionButton {
+                        if entry.unread || result.has-replies : ActionButton {
                             text: ThreadInbox.marking == result.id ? @tr("Marking…") :
-                                result.unread == "" ? @tr("Mark unread") : @tr("Mark read");
+                                !entry.unread ? @tr("Mark unread") : @tr("Mark read");
                             quiet: true;
                             vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
-                            a11y-label: result.unread == ""
-                                ? @tr("Mark thread unread · {} · {}", result.room, result.body)
-                                : @tr("Mark thread read · {} · {}", result.room, result.body);
+                            a11y-label: !entry.unread
+                                ? @tr("Mark thread unread · {} · {}", result.room, entry.snippet)
+                                : @tr("Mark thread read · {} · {}", result.room, entry.snippet);
                             enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
                             clicked => {
                                 open-thread.take-focus();
-                                if result.unread == "" { ThreadInbox.mark-unread(result.id); }
+                                if !entry.unread { ThreadInbox.mark-unread(result.id); }
                                 else { ThreadInbox.mark-read(result.id); }
                             }
                         }
