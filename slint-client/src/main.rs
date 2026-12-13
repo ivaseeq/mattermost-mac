@@ -9,6 +9,7 @@ mod file_portal;
 mod media;
 mod notifications;
 mod post_actions;
+mod presence;
 mod quick_switch;
 mod reactions;
 mod rich_body;
@@ -228,6 +229,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let slot = slot.clone();
         move || slot.lock().unwrap().clone()
     };
+    presence::wire(&ui, runtime.handle().clone(), slot.clone(), {
+        let state = state.clone();
+        move || {
+            let state = state.lock().unwrap();
+            state.view.signed_in.then_some(state.view.epoch)
+        }
+    });
     let actions = post_actions::wire_actions(
         &ui,
         runtime.handle().clone(),
@@ -383,6 +391,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let _ = commands.send(Command::Resume);
     let result = ui.run();
+    ui.global::<Availability>().invoke_close();
     appearance::close_writer(&ui);
     reader.stop();
     alerts.shutdown();
@@ -1137,6 +1146,7 @@ fn render(
     }
 
     if new_epoch || old.signed_in != view.signed_in {
+        ui.global::<Availability>().invoke_close();
         ui.global::<ComposerTools>().invoke_return_session_changed();
     }
     ui.set_signed_in(view.signed_in);
@@ -1825,11 +1835,14 @@ mod tests {
             "Notifications…",
             "Appearance…",
             "Sign out",
+            "Change availability for Fixture account",
             "Drafts",
         ] {
             press(Key::DownArrow);
             assert_eq!(focus_label(), label);
         }
+        press(Key::UpArrow);
+        assert_eq!(focus_label(), "Change availability for Fixture account");
         press(Key::UpArrow);
         assert_eq!(focus_label(), "Sign out");
         press(Key::Escape);

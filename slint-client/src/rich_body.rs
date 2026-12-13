@@ -5,6 +5,7 @@ use url::Url;
 
 mod markdown;
 pub(crate) mod reading;
+mod table;
 use markdown::blocks;
 
 pub(crate) fn format(body: &str) -> ModelRc<BodyBlock> {

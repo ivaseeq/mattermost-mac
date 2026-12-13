@@ -1,5 +1,6 @@
 import { Feedback } from "feedback.slint";
 import { NotificationSettings } from "notification_settings.slint";
+import { Availability, AvailabilityPane } from "presence.slint";
 import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress } from "composer.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 import { AppearancePane } from "appearance.slint";
@@ -21,6 +22,7 @@ import { ReadingPane } from "reading_mode.slint";
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
 export { Drafts, DraftRow }
+export { Availability }
 export { AppearanceSettings, Paper }
 
 component SendRecovery inherits VerticalLayout {
@@ -727,6 +729,14 @@ export component Postroom inherits Window {
                             }
                             workspace-actions := Rectangle {
                                 property <bool> showing-notifications: false;
+                                property <bool> returning-to-account;
+                                property <bool> menu-open: workspace-menu.is-open;
+                                changed menu-open => {
+                                    if !self.menu-open {
+                                        Availability.close();
+                                        self.returning-to-account = false;
+                                    }
+                                }
                                 width: 92px;
                                 height: 34px;
                                 workspace-menu-button := ActionButton {
@@ -740,7 +750,7 @@ export component Postroom inherits Window {
                                 }
                                 workspace-menu := PopupWindow {
                                     width: 270px;
-                                    height: workspace-actions.showing-notifications ? 338px
+                                    height: Availability.visible ? 350px : workspace-actions.showing-notifications ? 338px
                                         // 16px inset, two 5px dividers and six permanent actions.
                                         : 26px + (root.account-label == "" ? 0px : 34px)
                                             + 36px * (6 + (root.supports-notifications ? 1 : 0)
@@ -750,7 +760,7 @@ export component Postroom inherits Window {
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
-                                    if !workspace-actions.showing-notifications : Rectangle {
+                                    if !workspace-actions.showing-notifications && !Availability.visible : Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         background: Paper.surface;
@@ -765,11 +775,17 @@ export component Postroom inherits Window {
                                                 running: true;
                                                 triggered => {
                                                     self.stop();
-                                                    if workspace-menu.is-open { item-drafts.take-focus(); }
+                                                    if workspace-menu.is-open {
+                                                        if workspace-actions.returning-to-account && !item-account.collapsed {
+                                                            item-account.take-focus();
+                                                        } else { item-drafts.take-focus(); }
+                                                        workspace-actions.returning-to-account = false;
+                                                    }
                                                 }
                                             }
                                             function move-item(from: int, direction: int) -> bool {
                                                 if direction > 0 {
+                                                    if from < 0 { item-drafts.take-focus(); return true; }
                                                     if from < 1 && item-members.enabled { item-members.take-focus(); return true; }
                                                     if from < 2 && !item-info.collapsed { item-info.take-focus(); return true; }
                                                     if from < 3 && item-switch.enabled { item-switch.take-focus(); return true; }
@@ -788,13 +804,18 @@ export component Postroom inherits Window {
                                                     if from > 3 && item-switch.enabled { item-switch.take-focus(); return true; }
                                                     if from > 2 && !item-info.collapsed { item-info.take-focus(); return true; }
                                                     if from > 1 && item-members.enabled { item-members.take-focus(); return true; }
-                                                    if from == 0 {
+                                                    if from == 0 && !item-account.collapsed {
+                                                        item-account.take-focus();
+                                                        return true;
+                                                    }
+                                                    if from <= 0 {
                                                         if item-signout.enabled { item-signout.take-focus(); }
                                                         else { item-appearance.take-focus(); }
                                                         return true;
                                                     }
                                                 }
-                                                item-drafts.take-focus();
+                                                if !item-account.collapsed { item-account.take-focus(); }
+                                                else { item-drafts.take-focus(); }
                                                 return true;
                                             }
                                             key-pressed(event) => {
@@ -808,22 +829,17 @@ export component Postroom inherits Window {
                                             VerticalLayout {
                                                 padding: 8px;
                                                 spacing: 0px;
-                                                if root.account-label != "" : Rectangle {
-                                                    height: 34px;
-                                                    Image {
-                                                        x: 10px; y: 7px; width: 18px; height: 18px;
-                                                        source: @image-url("assets/pixel-envelope.png");
-                                                        image-rendering: pixelated;
-                                                        accessible-role: none;
-                                                    }
-                                                    Text {
-                                                        x: 36px; width: parent.width - 46px; height: 30px;
-                                                        text: root.account-label;
-                                                        font-size: 13px;
-                                                        font-weight: 700;
-                                                        color: Paper.ink;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
+                                                item-account := WorkspaceMenuItem {
+                                                    height: self.collapsed ? 0px : 34px;
+                                                    collapsed: root.account-label == "";
+                                                    enabled: !self.collapsed;
+                                                    text: @tr("Availability · {}", root.account-label);
+                                                    a11y-label: @tr("Change availability for {}", root.account-label);
+                                                    icon: @image-url("assets/pixel-envelope.png");
+                                                    vertical-navigation(direction) => { return menu-keys.move-item(-1, direction); }
+                                                    clicked => {
+                                                        workspace-actions.returning-to-account = true;
+                                                        Availability.open();
                                                     }
                                                     Rectangle { y: parent.height - 2px; height: 1px; background: Paper.line; }
                                                 }
@@ -936,7 +952,11 @@ export component Postroom inherits Window {
                                             }
                                         }
                                     }
-                                    if workspace-actions.showing-notifications : NotificationSettings {
+                                    if Availability.visible : AvailabilityPane {
+                                        width: parent.width;
+                                        height: parent.height;
+                                    }
+                                    if workspace-actions.showing-notifications && !Availability.visible : NotificationSettings {
                                         width: parent.width;
                                         height: parent.height;
                                         action: Feedback.alerts(root.notification-action);

@@ -9,7 +9,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
-use crate::{Client, NotificationEvent, address};
+use crate::{Client, NotificationEvent, address, presence::is_self_presence_event};
 
 /// Invalidate the corresponding view and refresh it through the authenticated REST API.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,6 +64,7 @@ impl Client {
             .await
             .ok()??;
         sender.send(LiveEvent::Connected).await.ok()?;
+        self.invalidate_self_presence();
         for event in early {
             sender.send(event).await.ok()?;
         }
@@ -78,6 +79,9 @@ impl Client {
                     match incoming {
                         Message::Text(text) => {
                             if let Ok(envelope) = serde_json::from_str::<Value>(&text) {
+                                if is_self_presence_event(&envelope, &self.me().id) {
+                                    self.invalidate_self_presence();
+                                }
                                 for event in invalidations(&envelope, &self.me().id) {
                                     sender.send(event).await.ok()?;
                                 }

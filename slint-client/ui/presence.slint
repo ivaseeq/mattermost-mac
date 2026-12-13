@@ -1,0 +1,129 @@
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export global Availability {
+    in-out property <bool> visible;
+    in-out property <bool> busy;
+    in-out property <bool> editable;
+    in-out property <bool> timed-dnd;
+    in-out property <string> current;
+    in-out property <string> selected;
+    in-out property <string> feedback;
+    callback open();
+    callback close();
+    callback refresh();
+    callback apply();
+
+    public pure function label(value: string) -> string {
+        value == "online" ? @tr("Online")
+            : value == "away" ? @tr("Away")
+            : value == "dnd" ? @tr("Do not disturb")
+            : value == "offline" ? @tr("Offline")
+            : value == "ooo" ? @tr("Out of office")
+            : @tr("Unknown");
+    }
+}
+
+component AvailabilityChoice inherits ActionButton {
+    in property <string> status;
+    text: Availability.label(root.status);
+    checkable: true;
+    selected: Availability.selected == root.status;
+    enabled: Availability.editable && !Availability.busy;
+    height: 31px;
+    clicked => { Availability.selected = root.status; }
+}
+
+export component AvailabilityPane inherits Rectangle {
+    background: Paper.surface;
+    border-width: 1px;
+    border-color: Paper.line;
+    border-radius: Paper.pixel-radius;
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                Availability.close();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: 10px;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 5px;
+                Text {
+                    text: @tr("Availability");
+                    color: Paper.ink;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                back := ActionButton {
+                    text: @tr("Back");
+                    a11y-label: @tr("Back to workspace menu");
+                    horizontal-padding: 8px;
+                    clicked => { Availability.close(); }
+                }
+            }
+            Text {
+                text: Availability.current != "" ? @tr("Current: {}", Availability.label(Availability.current))
+                    : Availability.busy ? @tr("Checking availability…") : @tr("Current availability is unknown.");
+                wrap: word-wrap;
+                color: Paper.muted;
+                accessible-live-region: polite;
+            }
+            AvailabilityChoice { status: "online"; }
+            AvailabilityChoice { status: "away"; }
+            AvailabilityChoice { status: "dnd"; }
+            AvailabilityChoice { status: "offline"; }
+            Text {
+                text: Availability.timed-dnd ? @tr("Timed Do not disturb is active.")
+                    : Availability.current == "ooo" ? @tr("Out of office is managed in Mattermost.")
+                    : Availability.feedback == "changed" ? @tr("Availability changed. Choose again to apply.")
+                    : Availability.feedback == "saved" ? @tr("Availability confirmed.")
+                    : Availability.feedback == "read-denied" ? @tr("Mattermost denied access to availability.")
+                    : Availability.feedback == "write-denied" ? @tr("Mattermost denied the availability change.")
+                    : Availability.feedback == "read-failed" ? @tr("Could not read availability. Refresh to try again.")
+                    : Availability.feedback == "unconfirmed" ? @tr("Could not confirm the change. Refresh to check.")
+                    : "";
+                wrap: word-wrap;
+                color: Availability.feedback == "" || Availability.feedback == "saved" ? Paper.muted : Paper.ember;
+                accessible-live-region: polite;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Refresh");
+                    a11y-label: @tr("Refresh availability");
+                    horizontal-padding: 8px;
+                    enabled: !Availability.busy;
+                    clicked => { Availability.refresh(); }
+                }
+                ActionButton {
+                    text: @tr("Apply");
+                    a11y-label: @tr("Apply availability");
+                    horizontal-padding: 8px;
+                    emphasized: true;
+                    enabled: Availability.editable && !Availability.busy && Availability.selected != "";
+                    clicked => { Availability.apply(); }
+                }
+            }
+            Timer {
+                interval: 1ms;
+                running: true;
+                triggered => { self.stop(); back.take-focus(); }
+            }
+        }
+    }
+}

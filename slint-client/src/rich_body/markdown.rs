@@ -107,16 +107,9 @@ fn project(body: &str) -> Option<Vec<BodyBlock>> {
                 let code = code_block(body, &mut events, range, kind, top_level);
                 output.push(code);
             }
-            Event::Start(Tag::Table(_)) => {
+            Event::Start(Tag::Table(alignments)) => {
                 output.flush(true);
-                // Keep all cells, separators and escaped pipes, including
-                // extra cells the parser would omit from its table events.
-                output.push(literal(body[range].trim_end_matches(['\r', '\n'])));
-                for (event, _) in events.by_ref() {
-                    if event == Event::End(TagEnd::Table) {
-                        break;
-                    }
-                }
+                output.push(super::table::block(body, range, &alignments, &mut events));
             }
             Event::Rule => {
                 output.flush(true);
@@ -130,28 +123,7 @@ fn project(body: &str) -> Option<Vec<BodyBlock>> {
                     }
                 }
             }
-            Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => {
-                output.inline.literal(&text);
-            }
-            Event::SoftBreak => output.inline.literal(" "),
-            Event::HardBreak => output.inline.literal("\n"),
-            Event::Code(code) => output.inline.code(&code),
-            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => {
-                output.inline.markup.push_str("**");
-            }
-            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => {
-                output.inline.markup.push('*');
-            }
-            Event::Start(Tag::Strikethrough) | Event::End(TagEnd::Strikethrough) => {
-                output.inline.markup.push_str("~~");
-            }
-            Event::Start(Tag::Link { dest_url, .. }) => output.inline.start_link(&dest_url),
-            Event::End(TagEnd::Link) => output.inline.end_link(),
-            Event::TaskListMarker(checked) => {
-                output.inline.literal(if checked { "[x] " } else { "[ ] " });
-            }
-            // Preserve source if a parser option introduces an unhandled event.
-            _ => return None,
+            event => output.inline.append(event)?,
         }
         if output.blocks.len() >= MAX_BLOCKS || output.quotes + output.lists.len() > MAX_DEPTH {
             return None;
@@ -187,12 +159,8 @@ impl Projection {
             prefixed.markup.push_str(&line.markup);
             line = prefixed;
         }
-        let text = StyledText::from_markdown(&line.markup)
-            .ok()
-            .filter(|styled| get_raw_text(styled) == line.plain)
-            .unwrap_or_else(|| StyledText::from_plain_text(&line.plain));
         self.push(BodyBlock {
-            text,
+            text: line.styled(),
             source: line.plain.into(),
             ..BodyBlock::default()
         });
@@ -206,13 +174,39 @@ impl Projection {
 }
 
 #[derive(Default)]
-struct Inline {
-    plain: String,
+pub(super) struct Inline {
+    pub(super) plain: String,
     markup: String,
     link: Option<String>,
 }
 
 impl Inline {
+    pub(super) fn append(&mut self, event: Event<'_>) -> Option<()> {
+        match event {
+            Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => self.literal(&text),
+            Event::SoftBreak => self.literal(" "),
+            Event::HardBreak => self.literal("\n"),
+            Event::Code(code) => self.code(&code),
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => self.markup.push_str("**"),
+            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => self.markup.push('*'),
+            Event::Start(Tag::Strikethrough) | Event::End(TagEnd::Strikethrough) => {
+                self.markup.push_str("~~")
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => self.start_link(&dest_url),
+            Event::End(TagEnd::Link) => self.end_link(),
+            Event::TaskListMarker(checked) => self.literal(if checked { "[x] " } else { "[ ] " }),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub(super) fn styled(&self) -> StyledText {
+        StyledText::from_markdown(&self.markup)
+            .ok()
+            .filter(|styled| get_raw_text(styled) == self.plain)
+            .unwrap_or_else(|| StyledText::from_plain_text(&self.plain))
+    }
+
     fn literal(&mut self, text: &str) {
         self.plain.push_str(text);
         for ch in text.chars() {
@@ -262,7 +256,7 @@ impl Inline {
     }
 }
 
-fn literal(text: &str) -> BodyBlock {
+pub(super) fn literal(text: &str) -> BodyBlock {
     BodyBlock {
         text: StyledText::from_plain_text(text),
         source: text.into(),

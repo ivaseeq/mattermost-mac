@@ -64,6 +64,9 @@ msgstr "Оформление…"
 msgid "Apply"
 msgstr "Применить"
 
+msgid "Apply availability"
+msgstr "Применить статус"
+
 msgid "Apr {}, {}"
 msgstr "{} апр., {}"
 
@@ -88,6 +91,21 @@ msgstr "{} авг., {}"
 msgid "Author"
 msgstr "Автор"
 
+msgid "Availability"
+msgstr "Статус"
+
+msgid "Availability changed. Choose again to apply."
+msgstr "Статус изменился. Выберите его заново."
+
+msgid "Availability confirmed."
+msgstr "Статус подтверждён."
+
+msgid "Availability · {}"
+msgstr "Статус · {}"
+
+msgid "Away"
+msgstr "Нет на месте"
+
 msgid "Back"
 msgstr "Назад"
 
@@ -102,6 +120,9 @@ msgstr "К поиску сообщений"
 
 msgid "Back to search results"
 msgstr "Вернуться к результатам поиска"
+
+msgid "Back to workspace menu"
+msgstr "Назад в меню рабочего пространства"
 
 msgid "Beginning of channel"
 msgstr "Начало переписки"
@@ -132,6 +153,9 @@ msgstr "Отменить загрузку"
 
 msgid "Can’t send until this account’s draft storage is available."
 msgstr "Отправка приостановлена до восстановления доступа к черновикам."
+
+msgid "Change availability for {}"
+msgstr "Сменить статус для {}"
 
 msgid "Channel URL name"
 msgstr "Имя канала в ссылке"
@@ -183,6 +207,9 @@ msgstr "Проверьте запрос разрешения в macOS"
 
 msgid "Checking access…"
 msgstr "Проверяем доступ…"
+
+msgid "Checking availability…"
+msgstr "Проверяем статус…"
 
 msgid "Checking channel access…"
 msgstr "Проверяем доступ к каналу…"
@@ -298,6 +325,9 @@ msgstr "Не удалось подтвердить прочтение."
 msgid "Could not confirm Mark unread."
 msgstr "Не удалось подтвердить отметку «В непрочитанные»."
 
+msgid "Could not confirm the change. Refresh to check."
+msgstr "Изменение не подтверждено. Нажмите «Обновить»."
+
 msgid "Could not copy code"
 msgstr "Не удалось скопировать код"
 
@@ -321,6 +351,9 @@ msgstr "Не удалось открыть рабочее пространств
 
 msgid "Could not reach the Mattermost server. Check the connection and try again."
 msgstr "Не удалось подключиться к Mattermost. Проверьте соединение и повторите попытку."
+
+msgid "Could not read availability. Refresh to try again."
+msgstr "Не удалось получить статус. Нажмите «Обновить»."
 
 msgid "Could not save appearance settings."
 msgstr "Не удалось сохранить настройки оформления."
@@ -384,6 +417,12 @@ msgstr "Создать канал"
 
 msgid "Creating…"
 msgstr "Создаём…"
+
+msgid "Current availability is unknown."
+msgstr "Текущий статус неизвестен."
+
+msgid "Current: {}"
+msgstr "Сейчас · {}"
 
 msgid "Custom emoji"
 msgstr "Свои эмодзи"
@@ -450,6 +489,9 @@ msgstr "Закрыть результаты поиска"
 
 msgid "Display name"
 msgstr "Отображаемое имя"
+
+msgid "Do not disturb"
+msgstr "Не беспокоить"
 
 msgid "Dock bounce off"
 msgstr "Значок в Dock не прыгает"
@@ -733,6 +775,9 @@ msgstr "Отметить тред непрочитанным · {} · {}"
 msgid "Mark unread"
 msgstr "Отметить непрочитанным"
 
+msgid "Markdown table"
+msgstr "Таблица Markdown"
+
 msgid "Marked earlier replies read. Newer replies remain unread."
 msgstr "Предыдущие ответы прочитаны. Более новые остались непрочитанными."
 
@@ -748,8 +793,14 @@ msgstr "В Mattermost не удалось найти запрошенные да
 msgid "Mattermost could not verify that code. Try a current code."
 msgstr "Код не подошёл. Введите текущий код из приложения."
 
+msgid "Mattermost denied access to availability."
+msgstr "Mattermost запретил просмотр статуса."
+
 msgid "Mattermost denied access to that operation."
 msgstr "Недостаточно прав для этого действия."
+
+msgid "Mattermost denied the availability change."
+msgstr "Mattermost запретил менять статус."
 
 msgid "Mattermost did not accept the credentials or the session expired."
 msgstr "Проверьте данные для входа. Возможно, срок действия сессии истёк."
@@ -934,11 +985,17 @@ msgstr "{} окт., {}"
 msgid "Off for this sign-in"
 msgstr "Отключены для этой сессии"
 
+msgid "Offline"
+msgstr "Не в сети"
+
 msgid "On for this sign-in"
 msgstr "Включены для этой сессии"
 
 msgid "On the Russian layout, Л maps to K, И to B, Ш to I and М to V for these shortcuts."
 msgstr "На русской раскладке используйте Л для K, И для B, Ш для I и М для V."
+
+msgid "Online"
+msgstr "В сети"
 
 msgid "Online · checking for updates"
 msgstr "В сети · проверяем обновления"
@@ -999,6 +1056,12 @@ msgstr "Можно оставить пустым"
 
 msgid "Other conversations"
 msgstr "Другие чаты"
+
+msgid "Out of office"
+msgstr "Вне офиса"
+
+msgid "Out of office is managed in Mattermost."
+msgstr "Режим «Вне офиса» настраивается в Mattermost."
 
 msgid "Password"
 msgstr "Пароль"
@@ -1098,6 +1161,9 @@ msgstr "Восстанавливаем связь…"
 
 msgid "Refresh"
 msgstr "Обновить"
+
+msgid "Refresh availability"
+msgstr "Обновить статус"
 
 msgid "Refresh conversations"
 msgstr "Обновить чаты"
@@ -1333,6 +1399,12 @@ msgstr "Сменить команду"
 msgid "System"
 msgstr "Как в системе"
 
+msgid "Table header"
+msgstr "Заголовок таблицы"
+
+msgid "Table row {}"
+msgstr "Строка таблицы {}"
+
 msgid "The channel filter narrows the loaded pages."
 msgstr "Фильтр канала применяется только к загруженным результатам."
 
@@ -1441,6 +1513,9 @@ msgstr "Тред: {}"
 msgid "Threads"
 msgstr "Треды"
 
+msgid "Timed Do not disturb is active."
+msgstr "Включён режим «Не беспокоить» по таймеру."
+
 msgid "Timeline spacing"
 msgstr "Плотность ленты"
 
@@ -1458,6 +1533,9 @@ msgstr "Введите :имя для поиска эмодзи"
 
 msgid "Unfollow"
 msgstr "Отписаться"
+
+msgid "Unknown"
+msgstr "Неизвестно"
 
 msgid "Unmute channel"
 msgstr "Вернуть обычный режим"
@@ -1512,6 +1590,9 @@ msgstr "Загрузка {} из {} · {}"
 
 msgid "Use HTTPS for remote Mattermost servers."
 msgstr "Для удалённого сервера Mattermost нужен HTTPS."
+
+msgid "Use Left and Right to scroll the columns"
+msgstr "Для прокрутки столбцов используйте стрелки влево и вправо"
 
 msgid "Use a personal access token only if your organization allows it."
 msgstr "Используйте личный токен, только если это разрешено в вашей организации."
