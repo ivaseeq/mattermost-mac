@@ -166,6 +166,10 @@ mod tests {
         settle();
         button("Switch conversation").mock_single_click(PointerEventButton::Left);
         settle();
+        assert!(
+            search().is_some(),
+            "the workspace menu did not open the switcher"
+        );
         ElementHandle::find_by_accessible_label(&ui, "Проект Beta")
             .find(|item| item.accessible_role() == Some(AccessibleRole::ListItem))
             .unwrap()

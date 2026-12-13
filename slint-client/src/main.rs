@@ -1135,6 +1135,47 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered workspace menu controls"]
+    fn workspace_menu_dispatches_before_its_buttons_are_destroyed() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(670, 640));
+        ui.set_signed_in(true);
+        ui.set_selected_team("team".into());
+        ui.set_selected_room("channel".into());
+        ui.set_account_label("Fixture".into());
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let browser = log.clone();
+        ui.on_open_web_workspace(move || browser.borrow_mut().push("browser"));
+        let refresh = log.clone();
+        ui.on_refresh(move || refresh.borrow_mut().push("refresh"));
+        let pinned = log.clone();
+        ui.global::<PostActions>()
+            .on_show_pinned(move || pinned.borrow_mut().push("pinned"));
+        ui.show().unwrap();
+        let click = |label: &str| {
+            mock_elapsed_time(Duration::from_millis(32));
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .mock_single_click(PointerEventButton::Left);
+        };
+        for action in [
+            "Open Mattermost in browser",
+            "Refresh conversations",
+            "Pinned messages",
+        ] {
+            click("Workspace menu");
+            click(action);
+        }
+        assert_eq!(log.borrow().as_slice(), ["browser", "refresh", "pinned"]);
+    }
+
+    #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered workspace controls"]
     fn workspace_menu_dispatches_sign_out() {
         use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};

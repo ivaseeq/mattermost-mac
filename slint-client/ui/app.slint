@@ -240,7 +240,19 @@ export component Postroom inherits Window {
         }
     }
 
+    // A nested menu item is destroyed on close. Open the sibling popup
+    // from the window after dismissal, and cancel it on scope changes.
+    private property <bool> switch-requested;
+    changed switch-requested => {
+        if root.switch-requested {
+            root.switch-requested = false;
+            workspace-menu-button.take-focus();
+            root.open-quick-switch();
+        }
+    }
+
     public function close-quick-switch() {
+        root.switch-requested = false;
         if quick-switch-overlay.is-open { quick-switch-overlay.close(); }
     }
 
@@ -548,8 +560,8 @@ export component Postroom inherits Window {
                                                     text: "Members";
                                                     enabled: root.selected-room != "";
                                                     clicked => {
-                                                        workspace-menu.close();
                                                         ChannelDirectory.show("members");
+                                                        workspace-menu.close();
                                                     }
                                                 }
                                                 ActionButton {
@@ -557,36 +569,33 @@ export component Postroom inherits Window {
                                                     a11y-label: "Switch conversation";
                                                     enabled: root.selected-team != "" && !root.busy;
                                                     clicked => {
+                                                        root.switch-requested = true;
                                                         workspace-menu.close();
-                                                        workspace-menu-button.take-focus();
-                                                        root.open-quick-switch();
                                                     }
                                                 }
                                                 ActionButton {
                                                     text: "Open Mattermost in browser";
                                                     init => { self.take-focus(); }
                                                     clicked => {
-                                                        workspace-menu.close();
                                                         root.open-web-workspace();
+                                                        workspace-menu.close();
                                                     }
                                                 }
                                                 if root.selected-room != "" : ActionButton {
                                                     text: "Pinned messages";
                                                     clicked => {
-                                                        workspace-menu.close();
-                                                        workspace-menu-button.take-focus();
                                                         root.action-focus = "pinned";
                                                         ThreadInbox.close();
                                                         PostActions.show-pinned();
+                                                        workspace-menu.close();
                                                     }
                                                 }
                                                 if root.condensed-toolbar : ActionButton {
                                                     text: "Refresh conversations";
                                                     enabled: !root.busy;
                                                     clicked => {
-                                                        workspace-menu.close();
-                                                        workspace-menu-button.take-focus();
                                                         root.refresh();
+                                                        workspace-menu.close();
                                                     }
                                                 }
                                                 if root.supports-notifications : ActionButton {
