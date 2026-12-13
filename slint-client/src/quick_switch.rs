@@ -33,7 +33,7 @@ pub(super) fn wire(ui: &Postroom) {
             item.and_then(|item| item.downcast::<TextInput>())
                 .is_none_or(|input| {
                     TextInput::FIELD_OFFSETS
-                        .preedit_text
+                        .preedit_text()
                         .apply_pin(input.as_pin_ref())
                         .get()
                         .is_empty()
