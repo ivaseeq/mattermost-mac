@@ -808,6 +808,34 @@ fn native_unobscured() -> bool {
     true
 }
 
+// A delayed notification can leave navigation ahead of the controller. If
+// access to the displayed room is revoked in that interval, publish only the
+// still-authorized workspace shell. Do not expose any fallback room, draft or
+// preview until navigation resolves. The next diff must start at this same
+// empty selection, not at the hidden/revoked conversation.
+fn workspace_after_revocation(view: &Snapshot) -> Snapshot {
+    Snapshot {
+        signed_in: view.signed_in,
+        epoch: view.epoch,
+        intent: view.intent,
+        membership_revision: view.membership_revision,
+        post_access_online: view.post_access_online,
+        team: view.team.clone(),
+        teams: view.teams.clone(),
+        selection: workspace::Selection {
+            team: view.selection.team.clone(),
+            ..Default::default()
+        },
+        rooms: view.rooms.clone(),
+        favorites: view.favorites.clone(),
+        account: view.account.clone(),
+        server: view.server.clone(),
+        status: view.status.clone(),
+        error: "This conversation is no longer available.".into(),
+        ..Default::default()
+    }
+}
+
 fn render(
     ui: &Postroom,
     state: &Ui,
@@ -817,7 +845,9 @@ fn render(
 ) {
     let mut current = state.lock().unwrap();
     let new_epoch = current.view.epoch != view.epoch;
-    if view.epoch < current.view.epoch {
+    if view.epoch < current.view.epoch
+        || (!new_epoch && view.membership_revision < current.view.membership_revision)
+    {
         return;
     }
     let membership_changed =
@@ -833,7 +863,9 @@ fn render(
                 current.view.rooms.iter().any(|room| &room.id == selected)
                     && !view.rooms.iter().any(|room| &room.id == selected)
             });
-    if !new_epoch && view.intent != navigation.load(Ordering::Acquire) {
+    let pending_navigation = !new_epoch && view.intent != navigation.load(Ordering::Acquire);
+    let redact = pending_navigation && editing_room_removed && membership_changed;
+    if pending_navigation && !redact {
         drop(current);
         // A newer navigation does not supersede an access revocation.
         if membership_changed || editing_room_removed {
@@ -852,6 +884,11 @@ fn render(
         }
         return;
     }
+    let view = if redact {
+        Arc::new(workspace_after_revocation(&view))
+    } else {
+        view
+    };
     if new_epoch {
         current.pending.clear();
         current.positions.clear();
@@ -861,6 +898,14 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    if redact {
+        drafts_panel::invalidate_access(ui);
+        ADDONS.with(|addons| {
+            if let Some(addons) = addons.borrow().as_ref() {
+                addons.threads.retire_list();
+            }
+        });
+    }
     drafts_panel::render(ui, &view.draft_panel, &old.draft_panel);
     let room_removed =
         !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
@@ -1264,6 +1309,8 @@ fn update_posts(model: ModelRc<PostRow>, old: &[PostLine], new: &[PostLine], swi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod access_loss;
 
     #[test]
     fn sparse_sidebar_updates_match_sorted_projection() {
