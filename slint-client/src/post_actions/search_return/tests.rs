@@ -109,6 +109,35 @@ async fn return_to_search_restores_second_page_scroll_and_focus_and_fences_revoc
     frame();
     assert_eq!(opened.borrow().as_slice(), ["post-12", "post-12"]);
 
+    // A newer reading action wins over Back while the server is still
+    // checking the parked search. Back remains available after dismissal.
+    let pending = actions.begin_return().unwrap();
+    return_original_posts(&mut requests, 0..20).await;
+    let pending_membership = next_membership(&mut requests).await;
+    ui.set_reader_access(true);
+    ui.invoke_show_reading_mode(
+        crate::PostRow {
+            id: "local".into(),
+            body: "A different message".into(),
+            ..Default::default()
+        },
+        "channel".into(),
+    );
+    frame();
+    assert!(ui.get_reading_open());
+    let _ = pending_membership.send(true);
+    pending.await;
+    frame();
+    assert!(ui.get_reading_open());
+    assert!(!panel.get_visible());
+    assert!(!panel.get_checking_return());
+    assert!(panel.get_can_return_to_results());
+    assert_eq!(panel.get_rows().row_count(), 0);
+    assert!(actions.begin_return().is_none());
+    ui.invoke_invalidate_reading_mode();
+    frame();
+    assert_eq!(panel.get_query(), "from:author exact terms");
+
     let denied = actions.begin_return().unwrap();
     return_original_posts(&mut requests, 0..20).await;
     next_membership(&mut requests).await.send(false).unwrap();

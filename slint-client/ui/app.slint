@@ -278,6 +278,9 @@ export component Postroom inherits Window {
 
     public function show-reading-mode(post: PostRow, source: string) {
         if root.can-read-message(source) && !root.reading-open {
+            // Keep the saved search, but don't let a late Back take focus
+            // from a message opened after the request started.
+            if PostActions.checking-return { PostActions.reload(); }
             root.reading-post = post;
             root.reading-source = source;
             reading-overlay.show();
