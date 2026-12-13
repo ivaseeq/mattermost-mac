@@ -387,6 +387,30 @@ mod tests {
         );
         press("\u{1b}");
         assert_eq!(preview.get_file(), "");
+
+        // An accessibility press can open a preview while keyboard focus is on
+        // another control. Escape must still return to the attachment.
+        name("Workspace menu").mock_single_click(PointerEventButton::Left);
+        mock_elapsed_time(Duration::from_millis(48));
+        press("\u{1b}");
+        let preview_button =
+            ElementHandle::find_by_accessible_label(&ui, "Preview image example.png")
+                .find(|item| {
+                    item.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+                })
+                .expect("preview action");
+        preview_button.invoke_accessible_default_action();
+        mock_elapsed_time(Duration::from_millis(48));
+        assert_eq!(opens.get(), 3, "accessibility action opened the preview");
+        assert_eq!(preview.get_file(), "testfile");
+        press("\u{1b}");
+        assert_eq!(preview.get_file(), "");
+        press("\n");
+        assert_eq!(
+            opens.get(),
+            4,
+            "Escape must restore the AX-activated attachment"
+        );
     }
 
     #[test]

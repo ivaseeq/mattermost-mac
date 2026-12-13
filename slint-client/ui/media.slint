@@ -224,7 +224,12 @@ export component FileList inherits VerticalLayout {
             }
             text: @tr("Preview");
             a11y-label: @tr("Preview image {}", file.name);
-            clicked => { MediaPreview.open(file.id); }
+            clicked => {
+                // PopupWindow remembers the focused control when it opens.
+                // An accessibility press can arrive without keyboard focus.
+                self.take-focus();
+                MediaPreview.open(file.id);
+            }
         }
         ActionButton {
             text: root.removable ? @tr("Remove") : @tr("Save file");
