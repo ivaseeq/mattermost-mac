@@ -335,6 +335,15 @@ async fn thumbnail_is_available_to_joined_peer_through_authenticated_derivative(
         .unwrap()
         .as_nanos();
     let upload = author.upload_file(&channel, &original).await.unwrap();
+    let draft_ids = [upload.id.clone()];
+    let pending = author
+        .verify_draft_files(&channel, None, &draft_ids)
+        .await
+        .unwrap();
+    assert_eq!(pending[0].as_ref().unwrap().id, upload.id);
+    let pending_image = author.image_thumbnail(&upload.id).await.unwrap();
+    let preview = image::load_from_memory(&pending_image).unwrap();
+    assert!(preview.width() < 480 && preview.height() < 240);
     let post = author
         .send_with_files(
             &channel,
@@ -349,6 +358,13 @@ async fn thumbnail_is_available_to_joined_peer_through_authenticated_derivative(
     let attachment = &posts.iter().find(|row| row.id == post.id).unwrap().files[0];
     assert_eq!(attachment.id, upload.id);
     assert_eq!(attachment.mime_type.as_deref(), Some("image/png"));
+    assert!(
+        author
+            .verify_draft_files(&channel, None, &draft_ids)
+            .await
+            .unwrap()[0]
+            .is_none()
+    );
     let thumbnail = reader.image_thumbnail(&attachment.id).await.unwrap();
     let image = image::load_from_memory(&thumbnail).unwrap();
     assert!(image.width() < 480 && image.height() < 240);

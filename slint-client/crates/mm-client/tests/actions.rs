@@ -252,6 +252,24 @@ async fn search_saved_and_open_original_respect_membership() {
             None,
         )
         .await;
+        // The other account parked this exact window. A batch reread after
+        // an edit and an anchor deletion must not reuse search-index snippets.
+        let parked = [
+            (later.id.clone(), public_id.to_owned()),
+            (root.id.clone(), public_id.to_owned()),
+            (earlier.id.clone(), public_id.to_owned()),
+        ];
+        let edited = b
+            .edit_post(public_id, &earlier.id, &earlier.body, "Corrected context")
+            .await
+            .unwrap();
+        let refreshed = a.refresh_search_results(&parked).await.unwrap();
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(refreshed[0].id, later.id);
+        assert_eq!(refreshed[1].id, earlier.id);
+        assert_eq!(refreshed[1].body, "Corrected context");
+        assert_eq!(refreshed[1].edited_at, edited.edited_at);
+
         let (fallback, anchor_gone) = b
             .refresh_anchored_timeline(public_id, &root.id)
             .await
@@ -268,6 +286,9 @@ async fn search_saved_and_open_original_respect_membership() {
             None,
         )
         .await;
+        // Public post details can remain readable after leaving. The
+        // refreshed search list must still enforce the joined-room policy.
+        assert!(b.refresh_search_results(&parked).await.unwrap().is_empty());
         assert!(
             matches!(
                 b.refresh_anchored_timeline(public_id, &root.id).await,

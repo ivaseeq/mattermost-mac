@@ -225,3 +225,75 @@ async fn channel_directory_membership_and_conversations() {
     let roster = c.channel_roster(&group.id, "", 0).await.unwrap();
     assert_eq!(roster.members.len(), 3);
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback Mattermost accounts"]
+async fn channel_mute_round_trips_only_the_viewers_mark_unread() {
+    let base = Url::parse(&fixture("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    let team = fixture("MM_TEST_TEAM");
+    let channel = fixture("MM_TEST_CHANNEL");
+    let token = fixture("MM_TEST_TOKEN_B");
+    let client = Client::resume(base.as_str(), &token).await.unwrap();
+    let peer = Client::resume(base.as_str(), &fixture("MM_TEST_TOKEN_A"))
+        .await
+        .unwrap();
+    assert_ne!(client.me().id, peer.me().id);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let member_url = base
+        .join(&format!(
+            "api/v4/channels/{channel}/members/{}",
+            client.me().id
+        ))
+        .unwrap();
+    let props = || async {
+        let member: serde_json::Value = http
+            .get(member_url.clone())
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(member["user_id"], client.me().id);
+        assert_eq!(member["channel_id"], channel);
+        member["notify_props"].clone()
+    };
+    let before = props().await;
+    let other = peer.channel_info(&team, &channel).await.unwrap().4;
+    let initial = client
+        .channel_info(&team, &channel)
+        .await
+        .unwrap()
+        .4
+        .unwrap();
+    assert_eq!(
+        before["mark_unread"],
+        if initial { "mention" } else { "all" }
+    );
+    for muted in [!initial, initial] {
+        assert_eq!(
+            client.set_channel_muted(&channel, muted).await.unwrap(),
+            muted
+        );
+        let mut expected = before.clone();
+        expected["mark_unread"] = (if muted { "mention" } else { "all" }).into();
+        assert_eq!(props().await, expected);
+        assert_eq!(
+            client.channel_info(&team, &channel).await.unwrap().4,
+            Some(muted)
+        );
+        assert_eq!(peer.channel_info(&team, &channel).await.unwrap().4, other);
+    }
+}
