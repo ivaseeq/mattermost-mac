@@ -37,6 +37,11 @@ export global ChannelDirectory {
     in property <bool> info-available;
     in property <ChannelDetails> info;
     in property <string> info-edit;
+    in property <string> info-edit-room;
+    in property <string> info-save-stamp;
+    in property <string> info-draft-key;
+    in-out property <string> info-draft-header;
+    in-out property <string> info-draft-purpose;
     in property <[DirectoryRow]> rows;
     in property <[DirectoryRow]> peers;
 
@@ -44,7 +49,7 @@ export global ChannelDirectory {
     callback search(string);
     callback action(string, string);
     callback create(string, string, bool);
-    callback save-info(string, string, string);
+    callback save-info(string, string, string, string);
 }
 
 component DetailText inherits VerticalLayout {
@@ -136,8 +141,6 @@ component DirectoryItem inherits Rectangle {
 }
 
 component ChannelInfoEditor inherits VerticalLayout {
-    private property <string> header: ChannelDirectory.info.header;
-    private property <string> purpose: ChannelDirectory.info.purpose;
     private property <bool> conflict: ChannelDirectory.info-edit == "conflict";
     spacing: 8px;
 
@@ -148,7 +151,7 @@ component ChannelInfoEditor inherits VerticalLayout {
         wrap: word-wrap;
     }
     header-editor := MultilineField {
-        text <=> root.header;
+        text <=> ChannelDirectory.info-draft-header;
         label: @tr("Channel header");
         read-only: ChannelDirectory.saving;
     }
@@ -164,7 +167,7 @@ component ChannelInfoEditor inherits VerticalLayout {
         wrap: word-wrap;
     }
     MultilineField {
-        text <=> root.purpose;
+        text <=> ChannelDirectory.info-draft-purpose;
         label: @tr("Channel description");
         read-only: ChannelDirectory.saving;
     }
@@ -186,9 +189,13 @@ component ChannelInfoEditor inherits VerticalLayout {
             text: ChannelDirectory.saving ? @tr("Saving…") : @tr("Save");
             a11y-label: @tr("Save channel details");
             emphasized: true;
-            enabled: !ChannelDirectory.saving && !root.conflict
-                && (root.header != ChannelDirectory.info.header || root.purpose != ChannelDirectory.info.purpose);
-            clicked => { ChannelDirectory.save-info(ChannelDirectory.info.room-id, root.header, root.purpose); }
+            enabled: !ChannelDirectory.saving && !root.conflict && ChannelDirectory.info-save-stamp != ""
+                && (ChannelDirectory.info-draft-header != ChannelDirectory.info.header
+                    || ChannelDirectory.info-draft-purpose != ChannelDirectory.info.purpose);
+            clicked => {
+                ChannelDirectory.save-info(ChannelDirectory.info.room-id, ChannelDirectory.info-save-stamp,
+                    ChannelDirectory.info-draft-header, ChannelDirectory.info-draft-purpose);
+            }
         }
     }
 }
@@ -349,6 +356,27 @@ export component ChannelDirectoryPane inherits Rectangle {
             wrap: word-wrap;
             font-size: 13px;
             accessible-live-region: polite;
+        }
+        if root.mode == "info" && ChannelDirectory.info-edit == "checking" : VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Your edits are kept while Postroom checks channel access.");
+                color: Paper.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: @tr("Cancel edit");
+                    clicked => { ChannelDirectory.action("cancel-info", ChannelDirectory.info-edit-room); }
+                }
+                if !root.working : ActionButton {
+                    text: @tr("Retry access check");
+                    clicked => { ChannelDirectory.action("retry-info-edit", ChannelDirectory.info-edit-room); }
+                }
+            }
         }
         if root.mode == "info" && ChannelDirectory.info.ready && root.editing-info : ChannelInfoEditor {}
         if root.mode == "info" && ChannelDirectory.info.ready && !root.editing-info : FocusScope {

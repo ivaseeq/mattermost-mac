@@ -18,8 +18,9 @@ mod threads;
 
 pub use actions::{ActionPage, FileSearchHit, FileSearchPage, FileSearchTarget, OpenOriginal};
 pub use channels::{
-    ChannelEdit, ChannelMemberPermissions, ChannelPage, ChannelText, ChannelVisibility,
-    CheckedChannelEdit, RosterMember, RosterPage,
+    ChannelEdit, ChannelMemberPermissions, ChannelPage, ChannelPostingAccess, ChannelText,
+    ChannelVisibility, CheckedChannelEdit, PostingAccess, PostingRestriction, PostingUnknown,
+    RosterMember, RosterPage,
 };
 pub use composer::CompletionName;
 pub use drafts::DraftLocation;
@@ -27,7 +28,9 @@ pub use favorites::{
     SidebarCategories, SidebarCategory, SidebarCategoryChange, SidebarCategoryError,
     SidebarCategoryUpdate,
 };
-pub use files::{FileError, FileInfo, MAX_PASTED_ATTACHMENT_BYTES, MAX_POST_FILES};
+pub use files::{
+    FileError, FileInfo, MAX_PASTED_ATTACHMENT_BYTES, MAX_POST_FILES, PreparedDownload,
+};
 pub use forward::{ForwardError, ForwardPost, ForwardTarget};
 pub use live::LiveEvent;
 pub use notifications::{

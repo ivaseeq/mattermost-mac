@@ -40,6 +40,7 @@ pub(super) struct Completion {
 
 struct WriteScope {
     moved: Option<String>,
+    membership_add: Option<super::channel_directory::MembershipAddStamp>,
     membership: u64,
     intent: u64,
 }
@@ -258,13 +259,16 @@ impl Controller {
                 _ => None,
             };
         let scope = state.scope.clone();
+        state.panel.error.clear();
+        state.panel.error_in_sidebar = false;
         let write = Some(WriteScope {
+            membership_add: moved
+                .as_deref()
+                .map(|id| self.membership_add_stamp(&scope.team, id)),
             moved,
             membership: self.membership_revision,
             intent: self.intent,
         });
-        state.panel.error.clear();
-        state.panel.error_in_sidebar = false;
         let ticket = scope.clone();
         let task = self.jobs.spawn(async move {
             let result = client
@@ -277,7 +281,7 @@ impl Controller {
                 write,
             })
         });
-        state.writing = Some(Pending {
+        self.sidebar_categories.writing = Some(Pending {
             scope: ticket,
             task,
         });
@@ -295,7 +299,12 @@ impl Controller {
         if let (Some(write), Err(SidebarCategoryError::MembershipMissing)) = (&write, &result)
             && let Some(room) = &write.moved
         {
-            self.reject_room_membership(room, &scope.team, Some(write.membership));
+            self.reject_room_membership_with_stamp(
+                room,
+                &scope.team,
+                Some(write.membership),
+                write.membership_add.as_ref(),
+            );
         }
         let state = &mut self.sidebar_categories;
         let task = if write.is_some() {

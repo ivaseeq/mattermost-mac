@@ -163,6 +163,9 @@ msgstr "Отмена"
 msgid "Cancel channel upload"
 msgstr "Отменить загрузку файлов в канал"
 
+msgid "Cancel edit"
+msgstr "Отменить правку"
+
 msgid "Cancel reply upload"
 msgstr "Отменить загрузку файлов к ответу"
 
@@ -1516,6 +1519,9 @@ msgstr "Восстанавливаем сессию…"
 msgid "Retry"
 msgstr "Повторить"
 
+msgid "Retry access check"
+msgstr "Проверить доступ ещё раз"
+
 msgid "Retry follow"
 msgstr "Подписаться снова"
 
@@ -2004,6 +2010,9 @@ msgstr "Вы"
 
 msgid "Your edit is paused until access is confirmed."
 msgstr "Продолжить правку можно после проверки доступа."
+
+msgid "Your edits are kept while Postroom checks channel access."
+msgstr "Postroom сохранит ваш ввод на время проверки доступа к каналу."
 
 msgid "Your session expired. Sign in again to continue your saved drafts."
 msgstr "Сессия истекла. Войдите снова, чтобы продолжить работу с черновиками."

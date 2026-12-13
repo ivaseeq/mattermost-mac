@@ -1,4 +1,8 @@
 pub(crate) mod channel_directory;
+mod downloads;
+#[cfg(test)]
+#[path = "controller/downloads_test.rs"]
+mod downloads_test;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
 pub(crate) mod forward;
@@ -293,7 +297,7 @@ enum Job {
     History(navigation_history::Completion),
     Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
-    Download(u64, u64, Selection, std::result::Result<(), FileError>),
+    Download(downloads::Completion),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
 }
 
@@ -429,6 +433,7 @@ struct Controller {
     restored_files: HashMap<Destination, Option<draft_attachments::CheckedAttachments>>,
     attachment_checks: HashSet<Destination>,
     uploads: Uploads,
+    downloads: downloads::Downloads,
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
     receipt_job: Option<AbortHandle>,
@@ -498,6 +503,7 @@ impl Default for Controller {
             restored_files: HashMap::new(),
             attachment_checks: HashSet::new(),
             uploads: Uploads::default(),
+            downloads: downloads::Downloads::default(),
             view_generation: Arc::default(),
             view_ready: None,
             receipt_job: None,
@@ -826,6 +832,7 @@ impl Controller {
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
         self.jobs.abort_all();
+        self.downloads = downloads::Downloads::default();
         self.live = None;
         self.client = None;
         self.store = None;
@@ -1198,19 +1205,7 @@ impl Controller {
             Job::DraftFiles(check, result) if self.current(check.epoch) => {
                 self.complete_attachment_check(check, result);
             }
-            Job::Download(epoch, intent, selection, result) if self.current(epoch) => {
-                match result {
-                    Ok(()) => {}
-                    Err(error) if error.is_unauthorized() => self.expired(),
-                    Err(error)
-                        if self.workspace.selection.matches(&selection)
-                            && self.navigation.load(Ordering::Acquire) == intent =>
-                    {
-                        self.error = error.to_string()
-                    }
-                    Err(_) => {}
-                }
-            }
+            Job::Download(completion) => self.complete_download(completion),
             Job::Delivery(epoch, key, id, result, recovery) if self.current(epoch) => {
                 self.complete_delivery(key, id, result, recovery);
             }
@@ -1221,6 +1216,7 @@ impl Controller {
     fn live_event(&mut self, event: Option<LiveEvent>) -> bool {
         match event {
             Some(LiveEvent::Connected) => {
+                self.downloads.cancel_all();
                 self.membership_revision = self.membership_revision.wrapping_add(1);
                 self.post_revision = self.post_revision.wrapping_add(1);
                 self.thread_revision = self.thread_revision.wrapping_add(1);
@@ -1244,6 +1240,7 @@ impl Controller {
                 // The feed also emits Disconnected on failed handshake retries.
                 // Leave REST polling alone until the live connection changes again.
                 if std::mem::take(&mut self.live_online) {
+                    self.downloads.cancel_all();
                     self.membership_revision = self.membership_revision.wrapping_add(1);
                     self.backfill_view();
                 }
@@ -1258,6 +1255,7 @@ impl Controller {
                 } else {
                     self.membership_revision = self.membership_revision.wrapping_add(1);
                     self.stop_upload_when_access_changes();
+                    self.downloads.cancel_all();
                     self.favorites = None;
                 }
                 self.view_dirty = true;
@@ -1507,6 +1505,7 @@ impl Controller {
     }
 
     fn retire_missing_teams(&mut self, teams: Vec<Team>, selected: String) {
+        self.downloads.cancel_missing_teams(&teams);
         self.directory_job = None;
         self.membership_revision = self.membership_revision.wrapping_add(1);
         self.workspace.teams = teams;
@@ -1540,6 +1539,7 @@ impl Controller {
     }
 
     fn install_directory(&mut self, directory: Directory) {
+        self.downloads.cancel_missing_teams(&directory.teams);
         // A shared DM can be present in both directories even when access
         // to the previous team has been lost.
         let mut membership_changed = !self.workspace.selection.team.is_empty()
@@ -1563,6 +1563,7 @@ impl Controller {
             .filter(|room| !self.denied.contains_key(&room.id))
             .collect();
         self.cancel_upload_not_in_directory(&team, &rooms);
+        self.downloads.cancel_missing_rooms(&team, &rooms);
         for id in removed_room_ids(&self.workspace.rooms, &rooms, |room| &room.id) {
             self.workspace.known_rooms.remove(id);
             membership_changed = true;
@@ -1853,6 +1854,7 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
+        self.downloads.revoke_room(room);
         self.channels.membership_rechecks.remove(room);
         // Both the live event and a denied history fetch retire old results.
         self.membership_revision = self.membership_revision.wrapping_add(1);
@@ -2099,6 +2101,9 @@ impl Controller {
         if !self.denied.is_empty() {
             rooms.retain(|room| !self.denied.contains_key(&room.id));
         }
+        self.downloads.cancel_missing_teams(&self.workspace.teams);
+        self.downloads
+            .cancel_missing_rooms(&self.workspace.selection.team, &rooms);
         self.workspace.install_rooms(rooms);
     }
 
@@ -2520,43 +2525,6 @@ impl Controller {
                 "Couldn’t remove the saved send attempt. The draft is still available.".into();
         }
         removed
-    }
-
-    fn download(&mut self, key: Destination, id: String, path: PathBuf) {
-        if self
-            .workspace
-            .selection
-            .destination(key.root.is_some())
-            .as_ref()
-            != Some(&key)
-            || self.denied.contains_key(&key.room)
-        {
-            return;
-        }
-        let visible = self
-            .workspace
-            .posts
-            .iter()
-            .chain(&self.workspace.replies)
-            .chain(&self.root_post)
-            .any(|post| post.channel_id == key.room && post.files.iter().any(|file| file.id == id));
-        if !visible {
-            return;
-        }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let epoch = self.epoch;
-        let selection = self.workspace.selection.clone();
-        let intent = self.intent;
-        self.jobs.spawn(async move {
-            Job::Download(
-                epoch,
-                intent,
-                selection,
-                client.download_file(&id, &path).await,
-            )
-        });
     }
 
     fn reconcile(&mut self) {

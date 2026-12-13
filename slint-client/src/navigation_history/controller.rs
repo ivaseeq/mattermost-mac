@@ -1,3 +1,4 @@
+use super::channel_directory::MembershipAddStamp;
 use super::{Controller, Directory, HISTORY_MAX, HISTORY_PAGE, Job, ONLINE_REFRESH};
 use crate::navigation_history::Address;
 use mm_client::{Client, Error, Post, Team};
@@ -8,6 +9,7 @@ pub(super) struct Completion {
     epoch: u64,
     intent: u64,
     membership: u64,
+    membership_add: Option<MembershipAddStamp>,
     address: Address,
     result: Result<Box<Reading>, Failure>,
 }
@@ -103,6 +105,7 @@ impl Controller {
         }
         let epoch = self.epoch;
         let membership = self.membership_revision;
+        let membership_add = Some(self.membership_add_stamp(&address.team, &address.room));
         let known_teams: Vec<_> = self
             .workspace
             .teams
@@ -122,6 +125,7 @@ impl Controller {
                 epoch,
                 intent,
                 membership,
+                membership_add,
                 address,
                 result,
             })
@@ -148,10 +152,11 @@ impl Controller {
                     self.finish_history_error(job.intent);
                 }
                 if !self.denied.contains_key(&job.address.room) {
-                    self.reject_room_membership(
+                    self.reject_room_membership_with_stamp(
                         &job.address.room,
                         &job.address.team,
                         Some(job.membership),
+                        job.membership_add.as_ref(),
                     );
                 }
             }
@@ -371,6 +376,7 @@ mod tests {
             epoch: controller.epoch,
             intent: 1,
             membership: controller.membership_revision,
+            membership_add: None,
             address: address.clone(),
             result: Ok(Box::new(reading())),
         });
@@ -383,6 +389,7 @@ mod tests {
             epoch: controller.epoch,
             intent: 2,
             membership: controller.membership_revision,
+            membership_add: None,
             address: address.clone(),
             result: Ok(Box::new(reading())),
         });

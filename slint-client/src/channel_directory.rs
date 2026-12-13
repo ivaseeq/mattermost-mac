@@ -38,14 +38,30 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
         move |name, url, private| send(Action::Create(name.into(), url.into(), private))
     });
     panel.on_save_info({
-        let send = send.clone();
-        move |id, header, purpose| {
-            send(Action::SaveInfo(
-                id.into(),
-                mm_client::ChannelText {
-                    header: header.into(),
-                    purpose: purpose.into(),
-                },
+        let commands = commands.clone();
+        move |id, stamp, header, purpose| {
+            let mut parts = stamp.as_str().split(':');
+            let (Some(epoch), Some(intent), Some(revision), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return;
+            };
+            let (Ok(epoch), Ok(intent), Ok(revision)) =
+                (epoch.parse(), intent.parse(), revision.parse())
+            else {
+                return;
+            };
+            let _ = commands.send(Command::Channel(
+                epoch,
+                intent,
+                Action::SaveInfo(
+                    id.into(),
+                    revision,
+                    mm_client::ChannelText {
+                        header: header.into(),
+                        purpose: purpose.into(),
+                    },
+                ),
             ));
         }
     });
@@ -62,6 +78,7 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
             "leave" => Action::Leave,
             "edit-info" => Action::EditInfo(id.into()),
             "cancel-info" => Action::CancelEditInfo(id.into()),
+            "retry-info-edit" => Action::RetryEditInfo(id.into()),
             "mute" => Action::SetMuted(id.into(), true),
             "unmute" => Action::SetMuted(id.into(), false),
             _ => return,
@@ -73,6 +90,30 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
 pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
     let panel = &view.channel_panel;
     let target = ui.global::<ChannelDirectory>();
+    // The fields live above the conditional Slint editor so a same-route
+    // access check can remove the form without destroying the only copy.
+    let edit_key = panel
+        .info_edit_id
+        .filter(|_| view.signed_in && panel.page == Page::Info)
+        .map(|id| {
+            format!(
+                "{}:{}:{}:{id}",
+                view.epoch, view.intent, view.selection.revision
+            )
+        })
+        .unwrap_or_default();
+    if target.get_info_draft_key().as_str() != edit_key {
+        target.set_info_draft_key("".into());
+        target.set_info_draft_header("".into());
+        target.set_info_draft_purpose("".into());
+        if !edit_key.is_empty()
+            && let Some(info) = &panel.info
+        {
+            target.set_info_draft_header(info.header.as_str().into());
+            target.set_info_draft_purpose(info.purpose.as_str().into());
+            target.set_info_draft_key(edit_key.into());
+        }
+    }
     let info_available = view.selection.room.as_ref().is_some_and(|id| {
         !view.denied_rooms.contains_key(id)
             && view.rooms.iter().any(|room| &room.id == id && !room.direct)
@@ -186,10 +227,25 @@ pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
             muted: info.muted.unwrap_or_default(),
         }
     }));
+    target.set_info_edit_room(
+        panel
+            .info_edit_id
+            .and(view.selection.room.as_deref())
+            .unwrap_or_default()
+            .into(),
+    );
+    target.set_info_save_stamp(
+        panel
+            .info_save_revision
+            .map(|revision| format!("{}:{}:{revision}", view.epoch, view.intent))
+            .unwrap_or_default()
+            .into(),
+    );
     target.set_info_edit(
         match panel.info_edit {
             InfoEdit::Closed => "",
             InfoEdit::Editing => "editing",
+            InfoEdit::Checking => "checking",
             InfoEdit::Conflict => "conflict",
             InfoEdit::Saved => "saved",
             InfoEdit::Unavailable => "unavailable",
@@ -958,6 +1014,8 @@ mod tests {
 
         let before = view.clone();
         view.channel_panel.info_edit = InfoEdit::Editing;
+        view.channel_panel.info_edit_id = Some(11);
+        view.channel_panel.info_save_revision = Some(12);
         install(&view, &before);
         // The conditional editor is mounted on the next Slint update. Let
         // its initial focus timer run before dispatching a real keystroke.
@@ -975,7 +1033,8 @@ mod tests {
         assert!(save.absolute_position().y >= 0.0);
         assert!(save.absolute_position().y + save.size().height <= 500.0);
         press(&ui, enter.as_str());
-        let Ok(Command::Channel(2, 7, Action::SaveInfo(room, typed))) = commands.try_recv() else {
+        let Ok(Command::Channel(2, 7, Action::SaveInfo(room, 12, typed))) = commands.try_recv()
+        else {
             panic!("Save must send the editor contents");
         };
         assert_eq!(room, "room");
@@ -988,7 +1047,47 @@ mod tests {
         install(&view, &before);
         press(&ui, enter.as_str());
         assert!(matches!(commands.try_recv(),
-            Ok(Command::Channel(2, 7, Action::SaveInfo(room, again))) if room == "room" && again == typed));
+            Ok(Command::Channel(2, 7, Action::SaveInfo(room, 12, again))) if room == "room" && again == typed));
+
+        tab_to(&ui, "Channel description");
+        press(&ui, "×");
+        let directory = ui.global::<ChannelDirectory>();
+        let edited_purpose = directory.get_info_draft_purpose();
+        assert!(edited_purpose.contains('×'));
+
+        let before = view.clone();
+        let saved_info = view.channel_panel.info.take().unwrap();
+        view.membership_revision += 1;
+        view.channel_panel.loading = true;
+        view.channel_panel.info_edit = InfoEdit::Checking;
+        view.channel_panel.info_save_revision = None;
+        install(&view, &before);
+        assert!(!directory.get_info().ready);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Channel header")
+                .next()
+                .is_none()
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Save channel details")
+                .next()
+                .is_none()
+        );
+        assert_eq!(directory.get_info_draft_header().as_str(), typed.header);
+
+        let before = view.clone();
+        view.channel_panel.info = Some(saved_info);
+        view.channel_panel.error.clear();
+        view.channel_panel.loading = false;
+        view.channel_panel.info_edit = InfoEdit::Editing;
+        view.channel_panel.info_save_revision = Some(15);
+        install(&view, &before);
+        mock_elapsed_time(Duration::from_millis(32));
+        tab_to(&ui, "Save channel details");
+        press(&ui, enter.as_str());
+        assert!(matches!(commands.try_recv(),
+            Ok(Command::Channel(2, 7, Action::SaveInfo(room, 15, again)))
+                if room == "room" && again.header == typed.header && again.purpose == edited_purpose.as_str()));
 
         let before = view.clone();
         view.channel_panel = Panel::default();
@@ -1000,7 +1099,12 @@ mod tests {
                 .next()
                 .is_none()
         );
-        assert!(!ui.global::<ChannelDirectory>().get_info().ready);
+        assert!(!directory.get_info().ready);
+        assert!(directory.get_info_draft_key().is_empty());
+        assert!(
+            directory.get_info_draft_header().is_empty()
+                && directory.get_info_draft_purpose().is_empty()
+        );
         ui.hide().unwrap();
     }
 

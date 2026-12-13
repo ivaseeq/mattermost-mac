@@ -4,7 +4,10 @@ use mm_client::{
     ChannelEdit, ChannelMemberPermissions, ChannelText, ChannelVisibility, Client, Error, Me, Room,
     RosterMember,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 use tokio::{task::AbortHandle, time::Instant};
 
 #[cfg(test)]
@@ -48,15 +51,17 @@ pub(crate) enum Action {
     SetMuted(String, bool),
     EditInfo(String),
     CancelEditInfo(String),
-    SaveInfo(String, ChannelText),
+    RetryEditInfo(String),
+    SaveInfo(String, u64, ChannelText),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct Scope {
     epoch: u64,
     intent: u64,
     selection: Selection,
     membership: Option<u64>,
+    membership_add: Option<MembershipAddStamp>,
 }
 
 impl Scope {
@@ -64,6 +69,10 @@ impl Scope {
         self.epoch == other.epoch
             && self.intent == other.intent
             && self.selection == other.selection
+    }
+
+    fn same_access(&self, other: &Self) -> bool {
+        self.same_route(other) && self.membership == other.membership
     }
 }
 
@@ -81,6 +90,7 @@ pub(crate) enum InfoEdit {
     #[default]
     Closed,
     Editing,
+    Checking,
     Conflict,
     Saved,
     Unavailable,
@@ -92,6 +102,8 @@ pub(crate) struct Panel {
     pub title: String,
     pub info: Option<ChannelInfo>,
     pub info_edit: InfoEdit,
+    pub info_edit_id: Option<u64>,
+    pub info_save_revision: Option<u64>,
     pub rooms: Vec<Room>,
     pub people: Vec<Me>,
     pub members: Vec<RosterMember>,
@@ -105,6 +117,14 @@ pub(crate) struct Panel {
     pub notice: String,
 }
 
+struct InfoEditor {
+    // The ID survives a same-route recheck, while each read changes the
+    // revision required to authorize Save.
+    id: u64,
+    original: ChannelText,
+    conflict: bool,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) view: Panel,
@@ -112,8 +132,10 @@ pub(super) struct State {
     read: Option<AbortHandle>,
     write: bool,
     recheck_mute: bool,
+    info_editor: Option<InfoEditor>,
     pub(super) membership_rechecks: HashMap<String, MembershipRecheck>,
     membership_recheck_revision: u64,
+    membership_add_checks: HashMap<(String, String), Arc<()>>,
     revision: u64,
     query: String,
     page: usize,
@@ -122,13 +144,29 @@ pub(super) struct State {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MembershipRecheck {
     Pending(u64),
-    Rejoining(u64),
+    Rejoining {
+        revision: u64,
+        retried: bool,
+    },
     Verified,
     Retry {
         after_directory: u64,
         not_before: Instant,
+        rejoin: bool,
     },
 }
+
+#[derive(Clone, Copy)]
+enum MembershipProbe {
+    StaleDenial,
+    Rejoin,
+    RejoinRetry,
+}
+
+// The controller owns the strong reference until an add for the exact route.
+// Each pending check can then tell that it started before the add.
+#[derive(Clone, Debug)]
+pub(super) struct MembershipAddStamp(Weak<()>);
 
 impl State {
     fn close(&mut self) {
@@ -139,12 +177,16 @@ impl State {
         self.view = Panel::default();
         self.scope = None;
         self.recheck_mute = false;
+        self.info_editor = None;
         self.query.clear();
         self.page = 0;
     }
 
     fn accepts(&self, scope: &Scope, revision: u64) -> bool {
-        self.scope.as_ref() == Some(scope) && self.revision == revision
+        self.scope
+            .as_ref()
+            .is_some_and(|active| active.same_access(scope))
+            && self.revision == revision
     }
 }
 
@@ -182,12 +224,16 @@ impl Controller {
             intent: self.intent,
             selection: self.workspace.selection.clone(),
             membership: (page == Page::Info).then_some(self.membership_revision),
+            membership_add: None,
         }
     }
 
     fn channel_panel_is_current(&self) -> bool {
         let page = self.channels.view.page;
-        self.channels.scope.as_ref() == Some(&self.channel_scope(page))
+        self.channels
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.same_access(&self.channel_scope(page)))
             && (page != Page::Info || navigation_is_current(&self.navigation, self.intent))
     }
 
@@ -201,14 +247,27 @@ impl Controller {
         if let Some(scope) = &self.channels.scope
             && !self.channel_panel_is_current()
         {
-            // The server emits channel_member_updated for notify_props, which
-            // shares the access revision with role changes. Re-read instead
-            // of retaining private details from the old revision.
-            if self.channels.recheck_mute
+            if self.channels.info_editor.is_some()
+                && navigation_is_current(&self.navigation, self.intent)
+                && scope.same_route(&self.channel_scope(Page::Info))
+            {
+                let editor = self.channels.info_editor.take();
+                // The regular Info read verifies the exact channel's
+                // membership and content access. Publish neither its previous
+                // metadata nor an editable form until the new result arrives.
+                self.show_channel_page(Page::Info);
+                if self.channels.view.page == Page::Info {
+                    self.channels.info_editor = editor;
+                    self.channels.view.info_edit = InfoEdit::Checking;
+                }
+            } else if self.channels.recheck_mute
                 && self.live_online
                 && navigation_is_current(&self.navigation, self.intent)
                 && scope.same_route(&self.channel_scope(Page::Info))
             {
+                // The server emits channel_member_updated for notify_props, which
+                // shares the access revision with role changes. Re-read instead
+                // of retaining private details from the old revision.
                 self.show_channel_page(Page::Info);
                 self.channels.recheck_mute = self.channels.view.page == Page::Info;
             } else {
@@ -219,7 +278,14 @@ impl Controller {
 
     pub(super) fn channel_panel(&self) -> Panel {
         if self.channel_panel_is_current() {
-            self.channels.view.clone()
+            let mut panel = self.channels.view.clone();
+            if let Some(editor) = &self.channels.info_editor {
+                panel.info_edit_id = Some(editor.id);
+                if panel.info_edit == InfoEdit::Editing {
+                    panel.info_save_revision = Some(self.channels.revision);
+                }
+            }
+            panel
         } else {
             Panel::default()
         }
@@ -262,6 +328,12 @@ impl Controller {
                 {
                     panel.peers.push(person.clone());
                 }
+            }
+            Action::CancelEditInfo(id)
+                if panel.info_edit == InfoEdit::Checking
+                    && self.workspace.selection.room.as_deref() == Some(id.as_str()) =>
+            {
+                self.show_channel_page(Page::Info);
             }
             _ if panel.saving || panel.loading || self.channels.write => {}
             action => self.change_channel(action),
@@ -324,7 +396,7 @@ impl Controller {
     }
 
     fn load_channel_page(&mut self, page: usize) {
-        let Some((client, scope)) = self.client.clone().zip(self.channels.scope.clone()) else {
+        let Some((client, mut scope)) = self.client.clone().zip(self.channels.scope.clone()) else {
             return;
         };
         let mode = self.channels.view.page;
@@ -341,6 +413,7 @@ impl Controller {
         self.channels.view.error.clear();
         let revision = self.channels.revision;
         let term = self.channels.query.clone();
+        self.stamp_scope_membership_add(&mut scope);
         self.channels.read = Some(self.jobs.spawn(async move {
             let result =
                 read_page(&client, &scope.selection, mode, team_channel, &term, page).await;
@@ -349,7 +422,7 @@ impl Controller {
     }
 
     fn change_channel(&mut self, action: Action) {
-        let Some((client, scope)) = self.client.clone().zip(self.channels.scope.clone()) else {
+        let Some((client, mut scope)) = self.client.clone().zip(self.channels.scope.clone()) else {
             return;
         };
         let panel = &self.channels.view;
@@ -386,8 +459,20 @@ impl Controller {
             }
             Action::Leave if panel.page == Page::Members && panel.can_leave => Write::Leave(room),
             Action::EditInfo(id)
-                if panel.page == Page::Info && panel.info.is_some() && id == room =>
+                if panel.page == Page::Info
+                    && self.channels.info_editor.is_none()
+                    && id == room =>
             {
+                let Some(info) = &panel.info else { return };
+                self.channels.revision = self.channels.revision.wrapping_add(1);
+                self.channels.info_editor = Some(InfoEditor {
+                    id: self.channels.revision,
+                    original: ChannelText {
+                        header: info.header.clone(),
+                        purpose: info.purpose.clone(),
+                    },
+                    conflict: false,
+                });
                 self.channels.view.info_edit = InfoEdit::Editing;
                 self.channels.view.error.clear();
                 return;
@@ -398,24 +483,28 @@ impl Controller {
                 if panel.info_edit == InfoEdit::Conflict {
                     self.show_channel_page(Page::Info);
                 } else {
+                    self.channels.info_editor = None;
                     self.channels.view.info_edit = InfoEdit::Closed;
                     self.channels.view.error.clear();
                 }
                 return;
             }
-            Action::SaveInfo(id, text)
+            Action::RetryEditInfo(id) if panel.info_edit == InfoEdit::Checking && id == room => {
+                self.load_channel_page(0);
+                return;
+            }
+            Action::SaveInfo(id, revision, text)
                 if panel.page == Page::Info
                     && panel.info_edit == InfoEdit::Editing
+                    && revision == self.channels.revision
                     && id == room
                     && !self.denied.contains_key(&room) =>
             {
-                let Some(info) = &panel.info else {
+                let Some(editor) = &self.channels.info_editor else {
                     return;
                 };
-                let original = ChannelText {
-                    header: info.header.clone(),
-                    purpose: info.purpose.clone(),
-                };
+                let original = editor.original.clone();
+                self.stamp_scope_membership_add(&mut scope);
                 self.channels.write = true;
                 self.channels.view.saving = true;
                 self.channels.view.error.clear();
@@ -472,6 +561,7 @@ impl Controller {
         self.channels.view.error.clear();
         self.channels.view.notice.clear();
         let revision = self.channels.revision;
+        self.stamp_scope_membership_add(&mut scope);
         self.jobs.spawn(async move {
             let result = write.apply(&client, &scope.selection.team).await;
             Job::Channel(Completion::Write(scope, revision, result))
@@ -493,7 +583,8 @@ impl Controller {
                 if self.current(*epoch)
                     && matches!(
                         pending,
-                        Some(MembershipRecheck::Pending(active) | MembershipRecheck::Rejoining(active))
+                        Some(MembershipRecheck::Pending(active)
+                            | MembershipRecheck::Rejoining { revision: active, .. })
                             if active == *revision
                     )
                 {
@@ -510,7 +601,10 @@ impl Controller {
                         Err(error) if error.is_unauthorized() => self.expired(),
                         Err(error)
                             if self.denied.contains_key(room)
-                                && pending == Some(MembershipRecheck::Pending(*revision))
+                                && !matches!(
+                                    pending,
+                                    Some(MembershipRecheck::Rejoining { retried: true, .. })
+                                )
                                 && membership_recheck_is_transient(*error) =>
                         {
                             // Leave the room hidden. Only a later successful
@@ -520,6 +614,10 @@ impl Controller {
                                 MembershipRecheck::Retry {
                                     after_directory: self.directory_id,
                                     not_before: Instant::now() + DIRECTORY_REFRESH,
+                                    rejoin: matches!(
+                                        pending,
+                                        Some(MembershipRecheck::Rejoining { .. })
+                                    ),
                                 },
                             );
                         }
@@ -551,7 +649,12 @@ impl Controller {
                 self.channels.write = false;
                 self.channels.view.saving = false;
             }
-            self.reject_room_membership(room, &scope.selection.team, scope.membership);
+            self.reject_room_membership_with_stamp(
+                room,
+                &scope.selection.team,
+                scope.membership,
+                scope.membership_add.as_ref(),
+            );
             return;
         }
         let current = self.channel_completion_is_current(scope, revision);
@@ -570,16 +673,25 @@ impl Controller {
                             panel.members.clear();
                             panel.more = false;
                         }
+                        if panel.info_edit == InfoEdit::Checking
+                            && !membership_recheck_is_transient(error)
+                        {
+                            // An invalid or denied read cannot vouch for the
+                            // hidden editor, even if metadata was returned.
+                            self.channels.info_editor = None;
+                            panel.info_edit = InfoEdit::Unavailable;
+                        }
                         panel.error = error.to_string();
                     }
                 }
             }
-            Completion::Edit(scope, revision, result) => {
+            Completion::Edit(mut scope, revision, result) => {
                 self.channels.write = false;
                 self.channels.view.saving = false;
                 match result {
                     Ok(ChannelEdit::Ready(edit)) if current => {
                         if let Some(client) = self.client.clone() {
+                            self.stamp_scope_membership_add(&mut scope);
                             self.channels.write = true;
                             self.channels.view.saving = true;
                             self.jobs.spawn(async move {
@@ -590,6 +702,7 @@ impl Controller {
                     }
                     Err(error) if error.is_unauthorized() => self.expired(),
                     Ok(ChannelEdit::Saved(text)) if current => {
+                        self.channels.info_editor = None;
                         if let Some(info) = &mut self.channels.view.info {
                             info.header = text.header;
                             info.purpose = text.purpose;
@@ -597,9 +710,13 @@ impl Controller {
                         }
                     }
                     Ok(ChannelEdit::Conflict) if current => {
+                        if let Some(editor) = &mut self.channels.info_editor {
+                            editor.conflict = true;
+                        }
                         self.channels.view.info_edit = InfoEdit::Conflict;
                     }
                     Ok(ChannelEdit::Unavailable) if current => {
+                        self.channels.info_editor = None;
                         self.channels.view.info = None;
                         self.channels.view.info_edit = InfoEdit::Unavailable;
                     }
@@ -684,7 +801,18 @@ impl Controller {
                 panel.people = people;
                 panel.more = false;
             }
-            Results::Info(info) => panel.info = info,
+            Results::Info(info) => {
+                if let (Some(editor), Some(info)) = (&mut self.channels.info_editor, &info) {
+                    editor.conflict |= editor.original.header != info.header
+                        || editor.original.purpose != info.purpose;
+                    panel.info_edit = if editor.conflict {
+                        InfoEdit::Conflict
+                    } else {
+                        InfoEdit::Editing
+                    };
+                }
+                panel.info = info;
+            }
         }
     }
 
@@ -738,24 +866,74 @@ impl Controller {
     }
 
     pub(super) fn reject_room_membership(&mut self, room: &str, team: &str, revision: Option<u64>) {
-        let recheck = revision != Some(self.membership_revision);
+        let probe =
+            (revision != Some(self.membership_revision)).then_some(MembershipProbe::StaleDenial);
+        self.apply_membership_rejection(room, team, probe);
+    }
+
+    pub(super) fn reject_room_membership_with_stamp(
+        &mut self,
+        room: &str,
+        team: &str,
+        revision: Option<u64>,
+        stamp: Option<&MembershipAddStamp>,
+    ) {
+        if stamp.is_some_and(|stamp| stamp.0.upgrade().is_none()) {
+            self.apply_membership_rejection(room, team, Some(MembershipProbe::Rejoin));
+        } else {
+            self.reject_room_membership(room, team, revision);
+        }
+    }
+
+    fn apply_membership_rejection(
+        &mut self,
+        room: &str,
+        team: &str,
+        probe: Option<MembershipProbe>,
+    ) {
         self.revoke_directory_room(room, team);
         self.invalidate_directory();
-        if recheck {
-            self.start_membership_recheck(room.to_owned(), false);
+        if let Some(probe) = probe {
+            self.start_membership_recheck(room.to_owned(), probe);
+        }
+    }
+
+    pub(super) fn membership_add_stamp(&mut self, team: &str, room: &str) -> MembershipAddStamp {
+        let checks = &mut self.channels.membership_add_checks;
+        // Keep entries only while a request or a queued completion holds a stamp.
+        checks.retain(|_, token| Arc::weak_count(token) != 0);
+        MembershipAddStamp(Arc::downgrade(
+            checks
+                .entry((team.to_owned(), room.to_owned()))
+                .or_default(),
+        ))
+    }
+
+    fn stamp_scope_membership_add(&mut self, scope: &mut Scope) {
+        if scope.membership.is_some()
+            && let Some(room) = &scope.selection.room
+        {
+            scope.membership_add = Some(self.membership_add_stamp(&scope.selection.team, room));
         }
     }
 
     pub(super) fn recheck_rejoined_room(&mut self, room: String, team: &str) {
-        if self.denied.get(&room).is_some_and(|origin| origin == team)
-            && !matches!(
-                self.channels.membership_rechecks.get(&room),
-                Some(MembershipRecheck::Rejoining(_) | MembershipRecheck::Verified)
-            )
-        {
+        self.channels
+            .membership_add_checks
+            .remove(&(team.to_owned(), room.clone()));
+        if self.denied.get(&room).is_some_and(|origin| origin == team) {
             // A probe started before the add can still return an old denial.
             // Replace its revision with one issued after the add.
-            self.start_membership_recheck(room, true);
+            if !matches!(
+                self.channels.membership_rechecks.get(&room),
+                Some(
+                    MembershipRecheck::Rejoining { .. }
+                        | MembershipRecheck::Retry { rejoin: true, .. }
+                        | MembershipRecheck::Verified
+                )
+            ) {
+                self.start_membership_recheck(room, MembershipProbe::Rejoin);
+            }
         }
     }
 
@@ -776,7 +954,7 @@ impl Controller {
                 return true;
             }
             match self.channels.membership_rechecks.get(room) {
-                Some(MembershipRecheck::Pending(_) | MembershipRecheck::Rejoining(_)) => true,
+                Some(MembershipRecheck::Pending(_) | MembershipRecheck::Rejoining { .. }) => true,
                 Some(MembershipRecheck::Verified) => {
                     self.channels.membership_rechecks.remove(room);
                     false
@@ -784,6 +962,7 @@ impl Controller {
                 Some(MembershipRecheck::Retry {
                     after_directory,
                     not_before,
+                    rejoin,
                 }) => {
                     if self.directory_id != *after_directory
                         && now >= *not_before
@@ -791,29 +970,38 @@ impl Controller {
                             .iter()
                             .any(|candidate| &candidate.id == room && candidate.team_id == team)
                     {
-                        retries.push(room.clone());
+                        let probe = if *rejoin {
+                            MembershipProbe::RejoinRetry
+                        } else {
+                            MembershipProbe::StaleDenial
+                        };
+                        retries.push((room.clone(), probe));
                     }
                     true
                 }
                 None => rooms.iter().any(|candidate| &candidate.id == room),
             }
         });
-        for room in retries {
-            self.start_membership_recheck(room, false);
+        for (room, probe) in retries {
+            self.start_membership_recheck(room, probe);
         }
     }
 
-    fn start_membership_recheck(&mut self, room: String, rejoining: bool) {
+    fn start_membership_recheck(&mut self, room: String, probe: MembershipProbe) {
         let Some(client) = self.client.clone() else {
             return;
         };
         let epoch = self.epoch;
         let revision = self.channels.membership_recheck_revision.wrapping_add(1);
         self.channels.membership_recheck_revision = revision;
-        let pending = if rejoining {
-            MembershipRecheck::Rejoining(revision)
-        } else {
-            MembershipRecheck::Pending(revision)
+        let pending = match probe {
+            MembershipProbe::StaleDenial => MembershipRecheck::Pending(revision),
+            MembershipProbe::Rejoin | MembershipProbe::RejoinRetry => {
+                MembershipRecheck::Rejoining {
+                    revision,
+                    retried: matches!(probe, MembershipProbe::RejoinRetry),
+                }
+            }
         };
         self.channels
             .membership_rechecks
@@ -980,6 +1168,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn membership_add_stamps_follow_pending_checks_for_the_exact_route() {
+        let mut controller = Controller::default();
+        let original = controller.membership_add_stamp("alpha", "private");
+        let second = controller.membership_add_stamp("alpha", "private");
+        let other_team = controller.membership_add_stamp("beta", "private");
+        controller.recheck_rejoined_room("private".into(), "alpha");
+        assert!(original.0.upgrade().is_none());
+        assert!(second.0.upgrade().is_none());
+        assert!(other_team.0.upgrade().is_some());
+
+        let fresh = controller.membership_add_stamp("alpha", "private");
+        assert!(fresh.0.upgrade().is_some());
+        assert!(original.0.upgrade().is_none());
+        drop(other_team);
+        drop(fresh);
+        let _next = controller.membership_add_stamp("alpha", "neighbor");
+        assert_eq!(controller.channels.membership_add_checks.len(), 1);
+    }
+
+    #[test]
     fn membership_retry_is_limited_to_transient_failures() {
         assert!(membership_recheck_is_transient(Error::Transport));
         assert!(!membership_recheck_is_transient(Error::InvalidResponse));
@@ -997,6 +1205,7 @@ mod tests {
             epoch: 1,
             intent: 2,
             membership: None,
+            membership_add: None,
             selection: Selection {
                 team: "alpha".into(),
                 room: Some("room".into()),

@@ -3,9 +3,9 @@ use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 use tokio::fs::{self, File};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
@@ -104,6 +104,36 @@ impl fmt::Display for FileError {
 }
 
 impl std::error::Error for FileError {}
+
+/// A complete, closed attachment still owned by its temporary path.
+/// Dropping it cancels the save.
+#[must_use]
+pub struct PreparedDownload {
+    temporary: TempPath,
+    destination: PathBuf,
+    selected_parent: PathBuf,
+}
+
+impl PreparedDownload {
+    /// Publish to the originally selected free name. Call from a disk worker
+    /// or a background controller after checking the current access scope.
+    pub fn publish(self) -> std::result::Result<(), FileError> {
+        let current_parent =
+            std::fs::canonicalize(&self.selected_parent).map_err(|_| FileError::Save)?;
+        if self.destination.parent() != Some(&current_parent) {
+            return Err(FileError::Save);
+        }
+        self.temporary
+            .persist_noclobber(self.destination)
+            .map_err(|failure| {
+                if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    FileError::DestinationExists
+                } else {
+                    FileError::Save
+                }
+            })
+    }
+}
 
 impl Client {
     pub async fn file_info(&self, id: &str) -> Result<FileInfo> {
@@ -368,6 +398,18 @@ impl Client {
     /// Stream into a sibling temporary file and publish only to a free path.
     /// A chooser result does not authorize replacing a file.
     pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
+        let prepared = self.prepare_download_file(id, path).await?;
+        tokio::task::spawn_blocking(move || prepared.publish())
+            .await
+            .map_err(|_| FileError::Save)?
+    }
+
+    /// Finish the transfer without publishing at the chosen destination.
+    pub async fn prepare_download_file(
+        &self,
+        id: &str,
+        path: &Path,
+    ) -> std::result::Result<PreparedDownload, FileError> {
         if !valid_file_id(id) {
             return Err(Error::InvalidInput("Invalid attachment identifier.").into());
         }
@@ -376,7 +418,12 @@ impl Client {
             .filter(|path| !path.as_os_str().is_empty())
             .ok_or(FileError::Save)?;
         let save_error = |_: std::io::Error| FileError::Save;
-        match fs::symlink_metadata(path).await {
+        let selected_parent = std::path::absolute(parent).map_err(save_error)?;
+        let parent = fs::canonicalize(&selected_parent)
+            .await
+            .map_err(save_error)?;
+        let destination = parent.join(path.file_name().ok_or(FileError::Save)?);
+        match fs::symlink_metadata(&destination).await {
             Ok(_) => return Err(FileError::DestinationExists),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(FileError::Save),
@@ -391,7 +438,6 @@ impl Client {
         if response.status() != StatusCode::OK {
             return Err(Error::InvalidResponse.into());
         }
-        let parent = parent.to_owned();
         let temporary = tokio::task::spawn_blocking(move || NamedTempFile::new_in(parent))
             .await
             .map_err(|_| FileError::Save)?
@@ -405,17 +451,11 @@ impl Client {
         file.sync_all().await.map_err(save_error)?;
         drop(file);
 
-        let destination = path.to_owned();
-        tokio::task::spawn_blocking(move || temporary_path.persist_noclobber(destination))
-            .await
-            .map_err(|_| FileError::Save)?
-            .map_err(|failure| {
-                if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
-                    FileError::DestinationExists
-                } else {
-                    FileError::Save
-                }
-            })
+        Ok(PreparedDownload {
+            temporary: temporary_path,
+            destination,
+            selected_parent,
+        })
     }
 
     pub async fn send_with_files(

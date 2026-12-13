@@ -5,7 +5,9 @@ use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod edit;
+mod posting;
 pub use edit::{ChannelEdit, ChannelText, CheckedChannelEdit};
+pub use posting::{ChannelPostingAccess, PostingAccess, PostingRestriction, PostingUnknown};
 
 const DIRECTORY_PAGE: usize = 60;
 
