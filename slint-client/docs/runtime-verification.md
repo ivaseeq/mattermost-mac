@@ -1923,3 +1923,38 @@ app. Automatic restoration of the selected screen, remembered session,
 pending outbox, signed updater, Gatekeeper and notarization were outside
 this check. Both original ZIPs were kept. The temporary profile,
 snapshots and fixture were removed.
+
+### Apple Silicon outbox recovery across two preview revisions
+
+On 13 December 2026 (Moscow), macOS 27.0.1 ran `fa1fb51 → 57113d0 → fa1fb51`
+from the saved ARM64 ZIPs, SHA-256
+`3022a4c60eb0983173d6a501f9ec043d007fc64170a355c502c0bfbc4b7e91b2` and
+`f3da0c0d72959d387171780aa7cb729a31c79989d02b75889f91530fc169a15e`.
+The re-signed isolated executables had SHA-256
+`bf74115c8edfe4b4d2d18156f3823d5b61593465819570921cf2b655599f93fd` and
+`802eba37f8c2eed4dd12d611dd3879005b345338197761f38e809f0c4b31f2df`.
+The copies shared a test profile and one stock loopback Mattermost
+Team 12.0.1 fixture. Every launch used a session-only password login
+to the same synthetic account.
+
+- **Seed on `fa1fb51`.** The peer verified one committed post. The relay
+  received 201 and withheld the response from Postroom. The app showed
+  Check delivery. The destination file contained the exact pending send
+  and a newer, distinct draft entered in the native editor.
+- **Open `57113d0`.** Reconciliation issued one recovery history GET
+  without a second POST. The exact committed row appeared in the native
+  timeline and the newer draft was intact in the editor. The local record
+  changed from pending to plain draft text at the same destination.
+- **Return to `fa1fb51`.** The exact posted ID and draft were still
+  visible. The destination file matched its post-recovery SHA-256 and
+  no recovery GET or POST was added.
+
+Direct server reads matched the same single post ID in all three phases.
+An initial attempt to open the newer copy stopped before sign-in because
+the driver had not confirmed window activation. The passing retry used
+the existing pending entry and relay origin without a second submission.
+This proves cross-preview recovery and readability of the reconciled
+draft after returning to the older build. It leaves unresolved
+new-to-old pending records, signed updating, and credential migration
+outside the run. Both ZIPs were preserved. The test profile, relay, and
+fixture were removed.
