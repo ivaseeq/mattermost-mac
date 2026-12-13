@@ -1043,7 +1043,8 @@ export component Postroom inherits Window {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Text {
-                                            text: root.parent-post.author + "  " + root.parent-post.time;
+                                            text: root.parent-post.author + "  "
+                                                + Feedback.post-time(root.parent-post.month, root.parent-post.day, root.parent-post.time);
                                             color: Paper.ink;
                                             font-size: 12px;
                                             font-weight: 650;

@@ -7,7 +7,7 @@ use uploads::Uploads;
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter, room_membership::removed_room_ids};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, Timelike};
 use draft_attachments::AttachmentCheck;
 use local_state::{ConfirmedSend, LocalState, PendingSend};
 #[cfg(not(test))]
@@ -138,12 +138,35 @@ pub(crate) struct RoomLine {
     pub direct: bool,
 }
 
+// Snapshots are compared on every edit. Keep local clock components small
+// and let the visible Slint row format them only when it changes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PostTime {
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+fn post_time(created_at: i64) -> PostTime {
+    let Some(stamp) = DateTime::from_timestamp_millis(created_at) else {
+        return PostTime::default();
+    };
+    let local = stamp.with_timezone(&Local);
+    PostTime {
+        month: local.month() as u8,
+        day: local.day() as u8,
+        hour: local.hour() as u8,
+        minute: local.minute() as u8,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PostLine {
     pub id: String,
     pub author: String,
     pub body: String,
-    pub time: String,
+    pub time: PostTime,
     pub initials: String,
     pub replies: i32,
     pub mine: bool,
@@ -2594,19 +2617,11 @@ fn post_line(post: &Post, user_id: &str) -> PostLine {
         .take(2)
         .flat_map(char::to_uppercase)
         .collect();
-    let time = DateTime::from_timestamp_millis(post.created_at)
-        .map(|stamp| {
-            stamp
-                .with_timezone(&Local)
-                .format("%b %-d, %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default();
     PostLine {
         id: post.id.clone(),
         author: post.author.clone(),
         body: post.body.clone(),
-        time,
+        time: post_time(post.created_at),
         initials,
         replies: post.reply_count.min(i32::MAX as u32) as i32,
         mine: post.user_id == user_id,
@@ -2661,6 +2676,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn post_time_keeps_local_wall_time_without_allocating_a_snapshot_label() {
+        assert_eq!(std::mem::size_of::<PostTime>(), 4);
+        for millis in [
+            i64::MIN,
+            -86_400_001,
+            -1,
+            0,
+            1_710_053_999_999,
+            1_710_054_000_000,
+            1_730_613_599_999,
+            1_730_613_600_000,
+            i64::MAX,
+        ] {
+            let t = post_time(millis);
+            if let Some(stamp) = DateTime::from_timestamp_millis(millis) {
+                let expected = stamp
+                    .with_timezone(&Local)
+                    .format("%m-%d %H:%M")
+                    .to_string();
+                assert_eq!(
+                    format!("{:02}-{:02} {:02}:{:02}", t.month, t.day, t.hour, t.minute),
+                    expected,
+                    "timestamp {millis}"
+                );
+            } else {
+                assert_eq!(t, PostTime::default());
+            }
+        }
+    }
 
     pub(super) fn directory_fixture(team: &str, ids: &[&str]) -> Directory {
         Directory {

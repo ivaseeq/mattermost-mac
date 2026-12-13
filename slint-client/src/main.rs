@@ -1169,7 +1169,13 @@ fn post_row(post: &PostLine) -> PostRow {
         body: post.body.as_str().into(),
         formatted: rich_body::format(&post.body),
         files: media::rows(&post.files),
-        time: post.time.as_str().into(),
+        month: post.time.month.into(),
+        day: post.time.day.into(),
+        time: if post.time.month == 0 {
+            Default::default()
+        } else {
+            format!("{:02}:{:02}", post.time.hour, post.time.minute).into()
+        },
         initials: post.initials.as_str().into(),
         replies: post.replies,
         mine: post.mine,
@@ -1633,12 +1639,49 @@ mod tests {
         assert_eq!(ui.get_draft(), "Unsent");
     }
 
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the timestamp of a visible message"]
+    fn changing_language_relabels_visible_post_time_without_replacing_the_row() {
+        use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+        use std::time::Duration;
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let mut line = post("local-time");
+        line.time = controller::PostTime {
+            month: 12,
+            day: 5,
+            hour: 9,
+            minute: 4,
+        };
+        line.body = "Body".into();
+        line.author = "Fixture".into();
+        let row = post_row(&line);
+        ui.window().set_size(slint::PhysicalSize::new(1180, 790));
+        ui.set_signed_in(true);
+        ui.set_selected_room("fixture".into());
+        ui.set_posts(ModelRc::new(VecModel::from(vec![row])));
+        ui.show().unwrap();
+        let label = |language, expected| {
+            slint::select_bundled_translation(language).unwrap();
+            mock_elapsed_time(Duration::from_millis(100));
+            assert!(
+                ElementHandle::find_by_accessible_label(&ui, expected)
+                    .next()
+                    .is_some(),
+                "missing {expected}"
+            );
+        };
+        label("en", "Fixture Dec 5, 09:04");
+        label("ru", "Fixture 5 дек., 09:04");
+        label("en", "Fixture Dec 5, 09:04");
+    }
+
     fn post(id: &str) -> PostLine {
         PostLine {
             id: id.into(),
             author: String::new(),
             body: String::new(),
-            time: String::new(),
+            time: Default::default(),
             initials: String::new(),
             replies: 0,
             mine: false,

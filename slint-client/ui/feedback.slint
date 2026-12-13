@@ -2,6 +2,22 @@
 // purposes, search terms or other workspace text to this table. Unknown errors
 // pass through so that a diagnostic remains available in either language.
 export global Feedback {
+    public pure function post-time(month: int, day: int, clock: string) -> string {
+        if month == 1 { return @tr("Jan {}, {}", day, clock); }
+        if month == 2 { return @tr("Feb {}, {}", day, clock); }
+        if month == 3 { return @tr("Mar {}, {}", day, clock); }
+        if month == 4 { return @tr("Apr {}, {}", day, clock); }
+        if month == 5 { return @tr("May {}, {}", day, clock); }
+        if month == 6 { return @tr("Jun {}, {}", day, clock); }
+        if month == 7 { return @tr("Jul {}, {}", day, clock); }
+        if month == 8 { return @tr("Aug {}, {}", day, clock); }
+        if month == 9 { return @tr("Sep {}, {}", day, clock); }
+        if month == 10 { return @tr("Oct {}, {}", day, clock); }
+        if month == 11 { return @tr("Nov {}, {}", day, clock); }
+        if month == 12 { return @tr("Dec {}, {}", day, clock); }
+        return clock;
+    }
+
     public pure function status(value: string) -> string {
         if value == "Connected" { return @tr("Connected"); }
         if value == "Connecting…" { return @tr("Connecting…"); }

@@ -61,6 +61,9 @@ msgstr "Оформление"
 msgid "Appearance…"
 msgstr "Оформление…"
 
+msgid "Apr {}, {}"
+msgstr "{} апр., {}"
+
 msgid "Attach file"
 msgstr "Прикрепить файл"
 
@@ -75,6 +78,9 @@ msgstr "Прикрепить к ответу в треде"
 
 msgid "Attachments or delivery are busy. Try again when they finish."
 msgstr "Дождитесь завершения загрузки файлов или отправки сообщения."
+
+msgid "Aug {}, {}"
+msgstr "{} авг., {}"
 
 msgid "Back"
 msgstr "Назад"
@@ -349,6 +355,9 @@ msgstr "ЛС"
 msgid "Dark"
 msgstr "Тёмная"
 
+msgid "Dec {}, {}"
+msgstr "{} дек., {}"
+
 msgid "Default"
 msgstr "Обычный"
 
@@ -484,6 +493,9 @@ msgstr "F6 ↔"
 msgid "Favorites"
 msgstr "Избранное"
 
+msgid "Feb {}, {}"
+msgstr "{} февр., {}"
+
 msgid "Find a conversation"
 msgstr "Найти чат"
 
@@ -547,11 +559,20 @@ msgstr "Перенести строку"
 msgid "Italic"
 msgstr "Курсив"
 
+msgid "Jan {}, {}"
+msgstr "{} янв., {}"
+
 msgid "Join"
 msgstr "Вступить"
 
 msgid "Join a workspace team to open this conversation."
 msgstr "Чтобы открыть чат, вступите в команду."
+
+msgid "Jul {}, {}"
+msgstr "{} июл., {}"
+
+msgid "Jun {}, {}"
+msgstr "{} июн., {}"
 
 msgid "Keyboard shortcuts"
 msgstr "Сочетания клавиш"
@@ -625,6 +646,9 @@ msgstr "Назначить администратором"
 msgid "Manage"
 msgstr "Управление"
 
+msgid "Mar {}, {}"
+msgstr "{} мар., {}"
+
 msgid "Mark as unread"
 msgstr "В непрочитанные"
 
@@ -669,6 +693,9 @@ msgstr "Mattermost для компьютера"
 
 msgid "Mattermost is rate limiting requests. Try again shortly."
 msgstr "Слишком много запросов. Повторите попытку чуть позже."
+
+msgid "May {}, {}"
+msgstr "{} мая, {}"
 
 msgid "Member"
 msgstr "Участник"
@@ -817,8 +844,14 @@ msgstr "Уведомления"
 msgid "Notifications…"
 msgstr "Уведомления…"
 
+msgid "Nov {}, {}"
+msgstr "{} нояб., {}"
+
 msgid "Numbered list"
 msgstr "Нумерованный список"
+
+msgid "Oct {}, {}"
+msgstr "{} окт., {}"
 
 msgid "Off for this sign-in"
 msgstr "Отключены для этой сессии"
@@ -1107,6 +1140,9 @@ msgstr "Ответить"
 
 msgid "Send the message"
 msgstr "Отправить сообщение"
+
+msgid "Sep {}, {}"
+msgstr "{} сент., {}"
 
 msgid "Server address"
 msgstr "Адрес сервера"

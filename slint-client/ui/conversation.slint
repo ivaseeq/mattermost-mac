@@ -1,3 +1,4 @@
+import { Feedback } from "feedback.slint";
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { ActionButton } from "controls.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
@@ -307,7 +308,8 @@ export component MessageItem inherits Rectangle {
     private property <ReactionState> reactions: root.reaction-states.length > 0 ? root.reaction-states[0] : { };
     accessible-role: groupbox;
     accessible-id: "post-" + root.message.id;
-    accessible-label: root.message.author + " " + root.message.time;
+    private property <string> local-time: Feedback.post-time(root.message.month, root.message.day, root.message.time);
+    accessible-label: root.message.author + " " + root.local-time;
     changed focus-request => { root.restore-focus(); }
     changed measure-request => { root.measure(); }
     init => {
@@ -378,7 +380,7 @@ export component MessageItem inherits Rectangle {
                 }
                 time-caption := Text {
                     width: max(39px, self.preferred-width);
-                    text: root.message.time;
+                    text: root.local-time;
                     color: Paper.muted;
                     font-size: 12px;
                     overflow: elide;

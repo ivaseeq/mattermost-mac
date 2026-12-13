@@ -435,7 +435,7 @@ mod tests {
             id: id.into(),
             author: String::new(),
             body: String::new(),
-            time: String::new(),
+            time: Default::default(),
             initials: String::new(),
             replies: 0,
             mine: false,
