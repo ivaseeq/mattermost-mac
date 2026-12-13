@@ -50,7 +50,7 @@ msgid "All conversations"
 msgstr "Все чаты"
 
 msgid "Also works in the message editor when no input method is composing."
-msgstr "Работает и в редакторе, если вы закончили ввод символа через IME."
+msgstr "Работает и в редакторе после подтверждения ввода."
 
 msgid "An unread update is already queued. Try again in a moment."
 msgstr "Счётчик непрочитанных ещё обновляется. Повторите попытку чуть позже."
@@ -464,7 +464,7 @@ msgid "Find a conversation"
 msgstr "Найти чат"
 
 msgid "Finish input-method composition before using editor shortcuts."
-msgstr "При вводе через IME сначала подтвердите или отмените составляемый текст."
+msgstr "Если используете IME, сначала подтвердите или отмените ввод."
 
 msgid "Fit"
 msgstr "Вписать"
@@ -599,7 +599,7 @@ msgid "Mark as unread"
 msgstr "В непрочитанные"
 
 msgid "Mark read"
-msgstr "Прочитано"
+msgstr "Отметить прочитанным"
 
 msgid "Mark thread read · {} · {}"
 msgstr "Отметить тред прочитанным · {} · {}"
@@ -608,7 +608,7 @@ msgid "Mark thread unread · {} · {}"
 msgstr "Отметить тред непрочитанным · {} · {}"
 
 msgid "Mark unread"
-msgstr "В непрочитанные"
+msgstr "Отметить непрочитанным"
 
 msgid "Marked earlier replies read. Newer replies remain unread."
 msgstr "Предыдущие ответы прочитаны. Более новые остались непрочитанными."
@@ -743,7 +743,7 @@ msgid "No members found."
 msgstr "Участники не найдены."
 
 msgid "No mentions in followed threads in this team."
-msgstr "В тредах этой команды, на которые вы подписаны, нет упоминаний."
+msgstr "В тредах по подписке нет упоминаний."
 
 msgid "No messages yet"
 msgstr "Здесь пока нет сообщений"
@@ -1112,7 +1112,7 @@ msgid "Strike"
 msgstr "Зачёркнутый"
 
 msgid "Switch between the channel and reply editors"
-msgstr "Перейти между полями сообщения и ответа"
+msgstr "Переключиться между сообщением и ответом"
 
 msgid "Switch conversation"
 msgstr "Перейти к чату"
@@ -1304,7 +1304,7 @@ msgid "Waiting…"
 msgstr "Подождите…"
 
 msgid "When both editors are visible and no suggestion is open or loading."
-msgstr "Оба поля должны быть видны, а подсказки закрыты. Дождитесь конца загрузки."
+msgstr "Оба поля должны быть видны. Дождитесь загрузки подсказок и закройте их."
 
 msgid "Workspace"
 msgstr "Меню"
@@ -1367,10 +1367,10 @@ msgid "↑ ↓  Select      Return  Open      Esc  Cancel"
 msgstr "↑ ↓  Выбор      Enter  Открыть      Esc  Отмена"
 
 msgid "↑ ↓ Jump between unread threads · Enter opens the focused action"
-msgstr "↑ ↓ Переход по непрочитанным тредам · Enter выполняет выбранное действие"
+msgstr "↑ ↓ К непрочитанным тредам · Enter выполнить действие"
 
 msgid "↑ ↓ Move between matching threads · Enter opens the focused action"
-msgstr "↑ ↓ Переход по результатам · Enter выполняет выбранное действие"
+msgstr "↑ ↓ По результатам · Enter выполнить действие"
 
 msgid "{n} mention"
 msgid_plural "{n} mentions"
