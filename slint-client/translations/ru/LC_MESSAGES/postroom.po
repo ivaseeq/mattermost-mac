@@ -139,6 +139,9 @@ msgstr "Канал: {}"
 msgid "Channels"
 msgstr "Каналы"
 
+msgid "Check"
+msgstr "Проверить"
+
 msgid "Check System Settings → Notifications"
 msgstr "Проверьте «Системные настройки» → «Уведомления»"
 

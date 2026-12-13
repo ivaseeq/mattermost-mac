@@ -67,6 +67,7 @@ export component Composer inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <bool> enabled: true;
     in property <bool> reply;
+    in property <bool> narrow-actions;
     in property <bool> can-switch-editor;
     in property <string> paired-thread;
     in property <{ serial: int, destination: string, thread: string }> focus-request;
@@ -406,7 +407,7 @@ export component Composer inherits Rectangle {
             AttachFileButton {
                 icon: @image-url("assets/pixel-clip.png");
                 icon-only: true;
-                horizontal-padding: 8px;
+                horizontal-padding: root.narrow-actions ? 6px : 8px;
                 quiet: true;
                 a11y-label: root.reply ? @tr("Attach file to reply") : @tr("Attach file");
                 height: 30px;
@@ -419,7 +420,7 @@ export component Composer inherits Rectangle {
                 quiet: !root.formatting;
                 a11y-label: root.formatting ? @tr("Hide Markdown formatting") : @tr("Show Markdown formatting");
                 height: 30px;
-                horizontal-padding: 9px;
+                horizontal-padding: root.narrow-actions ? 6px : 9px;
                 horizontal-stretch: 0;
                 selected: root.formatting;
                 enabled: root.enabled && !root.composing;
@@ -432,7 +433,7 @@ export component Composer inherits Rectangle {
                 quiet: true;
                 a11y-label: @tr("Choose emoji");
                 height: 30px;
-                horizontal-padding: 9px;
+                horizontal-padding: root.narrow-actions ? 6px : 9px;
                 horizontal-stretch: 0;
                 enabled: root.enabled && !root.composing;
                 clicked => {
@@ -565,7 +566,7 @@ export component Composer inherits Rectangle {
                 min-width: 0px;
                 horizontal-stretch: 1;
                 clip: true;
-                property <bool> has-shortcut-space: self.width >= (root.reply ? 85px : 120px);
+                property <bool> has-shortcut-space: self.width >= (root.reply ? 92px : 120px);
                 property <length> key-width: root.switch-ready && self.has-shortcut-space ? 40px : 0px;
                 if destination-hint.key-width > 0px : Text {
                     width: destination-hint.key-width;
@@ -578,7 +579,7 @@ export component Composer inherits Rectangle {
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                if root.address != "" && destination-hint.width > 0px : Text {
+                if root.address != "" && destination-hint.width >= 44px : Text {
                     x: destination-hint.key-width;
                     width: max(0px, parent.width - self.x - 4px);
                     height: parent.height;
@@ -594,10 +595,12 @@ export component Composer inherits Rectangle {
             }
             ActionButton {
                 text: root.delivery.busy ? @tr("Waiting…")
-                    : root.delivery.attempt != "" ? @tr("Check delivery") : root.reply ? @tr("Send reply") : @tr("Send");
-                a11y-label: root.delivery.busy ? @tr("Waiting for delivery…") : self.text;
+                    : root.delivery.attempt != "" ? (root.narrow-actions ? @tr("Check") : @tr("Check delivery"))
+                    : root.reply ? @tr("Send reply") : @tr("Send");
+                a11y-label: root.delivery.busy ? @tr("Waiting for delivery…")
+                    : root.delivery.attempt != "" ? @tr("Check delivery") : self.text;
                 emphasized: true;
-                icon: @image-url("assets/pixel-send.png");
+                icon: root.delivery.attempt != "" ? @image-url("assets/pixel-refresh.png") : @image-url("assets/pixel-send.png");
                 horizontal-padding: 10px;
                 height: 30px;
                 horizontal-stretch: 0;

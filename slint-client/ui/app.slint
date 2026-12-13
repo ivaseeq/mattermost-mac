@@ -28,6 +28,8 @@ component SendRecovery inherits VerticalLayout {
     property <bool> confirming: root.confirmed-target != "" && root.confirmed-target == root.delivery.attempt && !root.delivery.busy;
     callback discard(string);
     spacing: 5px;
+    vertical-stretch: 0;
+    max-height: self.preferred-height;
 
     changed delivery => {
         if root.delivery.busy || root.delivery.attempt != root.confirmed-target { root.confirmed-target = ""; }
@@ -1100,6 +1102,7 @@ export component Postroom inherits Window {
                             if root.thread-root != "" : Composer {
                                 text <=> root.reply-draft;
                                 recipient: root.parent-post.author;
+                                narrow-actions: root.docked-thread;
                                 destination: root.selected-team + "/" + root.selected-room + "/" + root.thread-root;
                                 can-switch-editor: root.can-switch-editor;
                                 paired-thread: root.thread-root;
