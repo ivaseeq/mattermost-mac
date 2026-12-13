@@ -1105,6 +1105,12 @@ impl Controller {
                 }
                 false
             }
+            Some(LiveEvent::ChannelReadStateChanged) => {
+                // A directory response queued before a read-state change can
+                // still complete after cancellation, so also fence its ID.
+                self.invalidate_directory();
+                false
+            }
             Some(LiveEvent::RoomsChanged) => {
                 self.directory_dirty = true;
                 false

@@ -61,6 +61,92 @@ async fn finish(controller: &mut Controller) {
 }
 
 #[tokio::test]
+async fn live_read_state_rejects_an_already_completed_directory() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (mut stream, _) = server.accept().await.unwrap();
+        assert!(
+            request(&mut stream)
+                .await
+                .0
+                .starts_with("GET /api/v4/users/me ")
+        );
+        json_reply(stream, json!({"id": USER, "username": "fixture"})).await;
+    });
+    let mut controller = Controller {
+        client: Some(Client::resume(&address, "fixture-token").await.unwrap()),
+        directory_id: 7,
+        directory_dirty: false,
+        ..Controller::default()
+    };
+    fixture.await.unwrap();
+
+    let team = Team {
+        id: "team".into(),
+        name: "Team".into(),
+    };
+    let room = Room {
+        id: ROOM.into(),
+        name: "Test room".into(),
+        detail: String::new(),
+        direct: false,
+        unread: 0,
+        mentions: 0,
+        team_id: team.id.clone(),
+    };
+    controller.workspace.selection.team = team.id.clone();
+    controller.workspace.install_rooms(vec![room.clone()]);
+    controller
+        .read_order
+        .request_unread(ROOM.into(), "post".into());
+    controller.read_order.next_unread(false).unwrap();
+    let directory = |id, mentions| {
+        let mut room = room.clone();
+        room.unread = mentions;
+        room.mentions = mentions;
+        Job::Directory(
+            0,
+            id,
+            Ok(Directory {
+                teams: vec![team.clone()],
+                selected: team.id.clone(),
+                rooms: vec![room],
+            }),
+        )
+    };
+    controller.directory_job = Some(controller.jobs.spawn(pending::<Job>()));
+
+    for _ in 0..32 {
+        controller.live_event(Some(LiveEvent::ChannelChanged(ROOM.into())));
+        controller.live_event(Some(LiveEvent::RoomsChanged));
+    }
+    assert!(controller.directory_job.is_some());
+    assert_eq!(controller.directory_id, 7);
+
+    let queued = directory(7, 1);
+    controller.live_event(Some(LiveEvent::ChannelReadStateChanged));
+    assert!(controller.directory_dirty);
+    assert!(controller.directory_job.is_none());
+    let fresh_id = controller.directory_id;
+    assert_ne!(fresh_id, 7);
+
+    // The worker can already have queued this result when the feed arrives.
+    controller.directory_job = Some(controller.jobs.spawn(pending::<Job>()));
+    controller.complete(queued);
+    assert!(
+        controller.directory_job.is_some(),
+        "keep the replacement request"
+    );
+    assert_eq!(controller.workspace.rooms[0].mentions, 0);
+
+    controller.complete(directory(fresh_id, 0));
+    assert!(controller.directory_job.is_none());
+    assert_eq!(controller.workspace.rooms[0].mentions, 0);
+    assert!(controller.read_order.blocks_auto_read(ROOM));
+}
+
+#[tokio::test]
 async fn reconnect_ignores_late_history_and_preserves_explicit_unread() {
     use super::tests::history_post;
 

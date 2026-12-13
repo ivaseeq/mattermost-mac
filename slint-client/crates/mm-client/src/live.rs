@@ -17,6 +17,7 @@ pub enum LiveEvent {
     Connected,
     Disconnected,
     RoomsChanged,
+    ChannelReadStateChanged,
     FavoritesChanged(Option<String>),
     MembershipChanged(Option<String>),
     PostChanged(Option<String>),
@@ -228,6 +229,13 @@ fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
             )]
         }
         Some("channel_deleted") => vec![LiveEvent::MembershipChanged(channel.map(str::to_owned))],
+        Some("channel_viewed" | "multiple_channels_viewed" | "post_unread")
+            if nonempty(&broadcast["user_id"])
+                .or_else(|| nonempty(&data["user_id"]))
+                .is_none_or(|user| user == viewer) =>
+        {
+            vec![LiveEvent::ChannelReadStateChanged]
+        }
         Some(
             "channel_created"
             | "channel_updated"
@@ -235,9 +243,6 @@ fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
             | "user_removed"
             | "added_to_team"
             | "leave_team"
-            | "channel_viewed"
-            | "multiple_channels_viewed"
-            | "post_unread"
             | "channel_member_updated"
             | "direct_added"
             | "group_added",
@@ -278,10 +283,37 @@ mod tests {
             ),
             [LiveEvent::RoomsChanged]
         );
-        assert_eq!(
-            invalidations(&json!({"event":"multiple_channels_viewed"}), "viewer"),
-            [LiveEvent::RoomsChanged]
-        );
         assert!(invalidations(&json!({"event":"typing"}), "viewer").is_empty());
+    }
+
+    #[test]
+    fn read_state_events_are_distinct_and_scoped_to_the_viewer() {
+        for kind in ["channel_viewed", "multiple_channels_viewed", "post_unread"] {
+            assert_eq!(
+                invalidations(
+                    &json!({"event": kind, "broadcast":{"user_id":"viewer"}}),
+                    "viewer"
+                ),
+                [LiveEvent::ChannelReadStateChanged]
+            );
+            assert_eq!(
+                invalidations(&json!({"event": kind}), "viewer"),
+                [LiveEvent::ChannelReadStateChanged]
+            );
+            assert!(
+                invalidations(
+                    &json!({"event": kind, "broadcast":{"user_id":"other"}}),
+                    "viewer"
+                )
+                .is_empty()
+            );
+            assert!(
+                invalidations(
+                    &json!({"event": kind, "data":{"user_id":"other"}}),
+                    "viewer"
+                )
+                .is_empty()
+            );
+        }
     }
 }
