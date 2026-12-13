@@ -133,6 +133,22 @@ struct Membership {
     scheme_guest: bool,
     #[serde(default)]
     roles: String,
+    #[serde(default)]
+    notify_props: serde_json::Value,
+}
+
+impl Membership {
+    fn muted(&self) -> Option<bool> {
+        match self
+            .notify_props
+            .get("mark_unread")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("mention") => Some(true),
+            Some("all") => Some(false),
+            _ => None,
+        }
+    }
 }
 
 impl Client {
@@ -140,7 +156,7 @@ impl Client {
         &self,
         team: &str,
         channel: &str,
-    ) -> Result<(String, String, String, ChannelVisibility)> {
+    ) -> Result<(String, String, String, ChannelVisibility, Option<bool>)> {
         let info: ChannelMetadata = self.fresh_draft_get(&["channels", channel]).await?;
         let visibility = info.visibility(team, channel)?;
         // The metadata endpoint can allow discovery without content access.
@@ -157,13 +173,59 @@ impl Client {
         }
         drop(response);
         // A discoverable public channel must still belong to this account's directory.
-        self.require_draft_file_membership(channel).await?;
+        let muted = self.channel_notify_membership(channel).await?.muted();
         let name = if info.channel.display_name.is_empty() {
             info.channel.name
         } else {
             info.channel.display_name
         };
-        Ok((name, info.header, info.channel.purpose, visibility))
+        Ok((name, info.header, info.channel.purpose, visibility, muted))
+    }
+
+    async fn channel_notify_membership(&self, channel: &str) -> Result<Membership> {
+        let user = &self.me().id;
+        let member: Membership = self
+            .fresh_draft_get(&["channels", channel, "members", user])
+            .await?;
+        if member.channel_id != channel || member.user_id != *user {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(member)
+    }
+
+    pub async fn set_channel_muted(&self, channel: &str, muted: bool) -> Result<bool> {
+        let current = self
+            .channel_notify_membership(channel)
+            .await?
+            .muted()
+            .ok_or(Error::InvalidResponse)?;
+        if current == muted {
+            return Ok(current);
+        }
+        let user = &self.me().id;
+        let mark_unread = if muted { "mention" } else { "all" };
+        #[derive(Deserialize)]
+        struct Ack {
+            status: String,
+        }
+        // Mattermost merges the supplied keys; sending a full member map
+        // could overwrite an independent preference set in another client.
+        let ack: Ack = body(checked(
+            self.request(
+                Method::PUT,
+                &["channels", channel, "members", user, "notify_props"],
+            )?
+            .json(&json!({ "mark_unread": mark_unread }))
+            .send()
+            .await,
+        )?)
+        .await?;
+        if ack.status != "OK"
+            || self.channel_notify_membership(channel).await?.muted() != Some(muted)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(muted)
     }
 
     pub async fn public_channels(
@@ -555,9 +617,107 @@ mod tests {
                     ("403 Forbidden", _) => assert_eq!(result.unwrap_err().status(), Some(403)),
                     (_, "404 Not Found") => assert_eq!(result.unwrap_err().status(), Some(404)),
                     _ => assert_eq!(result.unwrap(), (
-                        "Fixture".into(), "Heading".into(), "Description".into(), ChannelVisibility::Private
+                        "Fixture".into(), "Heading".into(), "Description".into(), ChannelVisibility::Private, None
                     )),
                 }
+                fixture.await.unwrap();
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn channel_mute_patches_one_preference_and_requires_current_self_membership() {
+        use serde_json::Value;
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        let member = |room: &str, user: &str, mark_unread: &str| {
+            json!({
+                "channel_id": room, "user_id": user,
+                "notify_props": {
+                    "mark_unread": mark_unread, "desktop": "mention", "push": "none",
+                    "ignore_channel_mentions": "on", "plugin_value": "keep"
+                }
+            })
+        };
+        let get = "GET /api/v4/channels/room/members/reader HTTP/1.1";
+        let put = "PUT /api/v4/channels/room/members/reader/notify_props HTTP/1.1";
+        let ok = "200 OK";
+        let invalid = Err(Error::InvalidResponse);
+        timeout(Duration::from_secs(8), async {
+            for (muted, initial_status, initial, update, readback, expected) in [
+                (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"OK"}))),
+                    Some(member("room", "reader", "mention")), Ok(true)),
+                (false, ok, member("room", "reader", "mention"), Some((ok, json!({"status":"OK"}))),
+                    Some(member("room", "reader", "all")), Ok(false)),
+                (true, ok, member("room", "reader", "mention"), None, None, Ok(true)),
+                (true, "403 Forbidden", json!({}), None, None,
+                    Err(Error::Http(reqwest::StatusCode::FORBIDDEN))),
+                (true, ok, member("room", "other-user", "all"), None, None, invalid),
+                (true, ok, member("room", "reader", "unrecognized"), None, None, invalid),
+                (true, ok, member("room", "reader", "all"), Some(("403 Forbidden", json!({}))),
+                    None, Err(Error::Http(reqwest::StatusCode::FORBIDDEN))),
+                (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"FAIL"}))),
+                    None, invalid),
+                (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"OK"}))),
+                    Some(member("other-room", "reader", "mention")), invalid),
+                (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"OK"}))),
+                    Some(member("room", "reader", "all")), invalid),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                let fixture = tokio::spawn(async move {
+                    let mut steps = vec![
+                        ("GET /api/v4/users/me HTTP/1.1", ok, json!({"id":"reader","username":"fixture"})),
+                        (get, initial_status, initial),
+                    ];
+                    if let Some((status, reply)) = update {
+                        steps.push((put, status, reply));
+                    }
+                    if let Some(reply) = readback {
+                        steps.push((get, ok, reply));
+                    }
+                    for (path, status, reply) in steps {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        let mut stream = BufReader::new(stream);
+                        let mut line = String::new();
+                        stream.read_line(&mut line).await.unwrap();
+                        assert_eq!(line.trim_end(), path);
+                        let mut length = 0;
+                        let mut fresh = false;
+                        loop {
+                            line.clear();
+                            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                            if line == "\r\n" { break; }
+                            let header = line.trim().to_ascii_lowercase();
+                            if let Some(value) = header.strip_prefix("content-length:") {
+                                length = value.trim().parse().unwrap();
+                            }
+                            fresh |= header == "cache-control: no-cache, no-store";
+                        }
+                        let mut bytes = vec![0; length];
+                        stream.read_exact(&mut bytes).await.unwrap();
+                        if path == put {
+                            let setting = if muted { "mention" } else { "all" };
+                            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),
+                                json!({"mark_unread": setting}));
+                        } else if path == get {
+                            assert!(fresh);
+                            assert!(bytes.is_empty());
+                        }
+                        let reply = reply.to_string();
+                        stream.write_all(format!(
+                            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+                            reply.len()
+                        ).as_bytes()).await.unwrap();
+                    }
+                });
+                let client = Client::resume(&address, "fixture-token").await.unwrap();
+                assert_eq!(client.set_channel_muted("room", muted).await, expected);
                 fixture.await.unwrap();
             }
         }).await.unwrap();

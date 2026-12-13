@@ -48,6 +48,8 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
             "more" => Action::More,
             "start" => Action::Start,
             "leave" => Action::Leave,
+            "mute" => Action::SetMuted(id.into(), true),
+            "unmute" => Action::SetMuted(id.into(), false),
             _ => return,
         };
         send(action);
@@ -65,7 +67,10 @@ pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
         target.set_info_available(info_available);
     }
     // Browse actions depend on the latest joined-room list as well as the query.
-    if panel == &old.channel_panel && (panel.page != Page::Browse || view.rooms == old.rooms) {
+    if panel == &old.channel_panel
+        && (panel.page != Page::Browse || view.rooms == old.rooms)
+        && (panel.page != Page::Info || view.selection.room == old.selection.room)
+    {
         return;
     }
     let rows: Vec<_> = match panel.page {
@@ -162,6 +167,9 @@ pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
             header: info.header.as_str().into(),
             purpose: info.purpose.as_str().into(),
             private_channel: info.visibility == mm_client::ChannelVisibility::Private,
+            room_id: view.selection.room.as_deref().unwrap_or_default().into(),
+            mute_known: info.muted.is_some(),
+            muted: info.muted.unwrap_or_default(),
         }
     }));
     target.set_page(
@@ -777,6 +785,7 @@ mod tests {
                 header: "Первая строка\n  вторая".into(),
                 purpose: "Full description".into(),
                 visibility: mm_client::ChannelVisibility::Private,
+                muted: None,
             }),
             ..Panel::default()
         };
@@ -795,6 +804,84 @@ mod tests {
         assert_eq!(directory.get_page(), "");
         assert!(!directory.get_info().ready);
         assert!(directory.get_info().header.is_empty() && directory.get_info().purpose.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered channel controls"]
+    fn channel_info_mute_actions_track_the_rendered_room_and_confirmed_state() {
+        use crate::controller::channel_directory::{ChannelInfo, Panel};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+        use std::sync::Arc;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        let state = Ui::default();
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        wire(&ui, &state, &sender);
+        let mut view = Snapshot::default();
+        view.signed_in = true;
+        view.epoch = 5;
+        view.intent = 1;
+        view.selection.room = Some("first".into());
+        view.channel_panel = Panel {
+            page: Page::Info,
+            info: Some(ChannelInfo {
+                name: "Shared name".into(),
+                header: String::new(),
+                purpose: String::new(),
+                visibility: mm_client::ChannelVisibility::Public,
+                muted: Some(false),
+            }),
+            ..Panel::default()
+        };
+        let install = |view: &Snapshot, old: &Snapshot| {
+            state.lock().unwrap().view = Arc::new(view.clone());
+            render(&ui, view, old);
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        ui.set_signed_in(true);
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        install(&view, &Snapshot::default());
+        let mute_button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap()
+        };
+        mute_button("Mute channel").mock_single_click(PointerEventButton::Left);
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Channel(5, 1, Action::SetMuted(room, true))) if room == "first")
+        );
+        let directory = ui.global::<ChannelDirectory>();
+        assert!(!directory.get_info().muted);
+
+        let unmuted = view.clone();
+        view.channel_panel.info.as_mut().unwrap().muted = Some(true);
+        install(&view, &unmuted);
+        assert!(mute_button("Unmute channel").size().height >= 32.0);
+        press(&ui, " ");
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Channel(5, 1, Action::SetMuted(room, false))) if room == "first")
+        );
+
+        let before = view.clone();
+        view.intent = 2;
+        view.selection.room = Some("second".into());
+        install(&view, &before);
+        mute_button("Unmute channel").mock_single_click(PointerEventButton::Left);
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Channel(5, 2, Action::SetMuted(room, false))) if room == "second")
+        );
+
+        let before = view.clone();
+        view.channel_panel = Panel::default();
+        install(&view, &before);
+        assert!(!directory.get_info().mute_known && directory.get_info().room_id.is_empty());
+        ui.hide().unwrap();
     }
 
     #[test]

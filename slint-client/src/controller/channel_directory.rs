@@ -34,6 +34,7 @@ pub(crate) enum Action {
     Remove(String),
     Admin(String, bool),
     Leave,
+    SetMuted(String, bool),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,12 +45,21 @@ pub(super) struct Scope {
     membership: Option<u64>,
 }
 
+impl Scope {
+    fn same_route(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+            && self.intent == other.intent
+            && self.selection == other.selection
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChannelInfo {
     pub name: String,
     pub header: String,
     pub purpose: String,
     pub visibility: ChannelVisibility,
+    pub muted: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,6 +86,7 @@ pub(super) struct State {
     scope: Option<Scope>,
     read: Option<AbortHandle>,
     write: bool,
+    recheck_mute: bool,
     revision: u64,
     query: String,
     page: usize,
@@ -89,6 +100,7 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
         self.view = Panel::default();
         self.scope = None;
+        self.recheck_mute = false;
         self.query.clear();
         self.page = 0;
     }
@@ -115,6 +127,7 @@ pub(super) enum Change {
     Open(Room),
     Left(String),
     Members(String, String),
+    Muted(bool),
 }
 
 impl Controller {
@@ -140,8 +153,22 @@ impl Controller {
     }
 
     pub(super) fn close_channel_panel_if_moved(&mut self) {
-        if self.channels.scope.is_some() && !self.channel_panel_is_current() {
-            self.channels.close();
+        if let Some(scope) = &self.channels.scope
+            && !self.channel_panel_is_current()
+        {
+            // The server emits channel_member_updated for notify_props, which
+            // shares the access revision with role changes. Re-read instead
+            // of retaining private details from the old revision.
+            if self.channels.recheck_mute
+                && self.live_online
+                && navigation_is_current(&self.navigation, self.intent)
+                && scope.same_route(&self.channel_scope(Page::Info))
+            {
+                self.show_channel_page(Page::Info);
+                self.channels.recheck_mute = self.channels.view.page == Page::Info;
+            } else {
+                self.channels.close();
+            }
         }
     }
 
@@ -313,6 +340,15 @@ impl Controller {
                 Write::Conversation(panel.peers.iter().map(|peer| peer.id.clone()).collect())
             }
             Action::Leave if panel.page == Page::Members && panel.can_leave => Write::Leave(room),
+            Action::SetMuted(id, muted)
+                if panel.page == Page::Info
+                    && !room.is_empty()
+                    && id == room
+                    && panel.info.as_ref().and_then(|info| info.muted) == Some(!muted) =>
+            {
+                self.channels.recheck_mute = true;
+                Write::SetMuted(room, muted)
+            }
             Action::Add(id) if panel.page == Page::Add && panel.permissions.manage_members => {
                 let Some(person) = panel.people.iter().find(|person| person.id == id) else {
                     return;
@@ -385,6 +421,18 @@ impl Controller {
             Completion::Write(scope, _, result) => {
                 self.channels.write = false;
                 self.channels.view.saving = false;
+                let mute = scope.membership.is_some();
+                if mute
+                    && !current
+                    && self.channels.recheck_mute
+                    && self.channel_panel_is_current()
+                    && scope.same_route(&self.channel_scope(Page::Info))
+                {
+                    // A membership event may have started a fresh read before
+                    // the PUT settled. Confirm again under the new scope.
+                    self.channels.view.info = None;
+                    self.load_channel_page(0);
+                }
                 match result {
                     Ok(change) => {
                         self.install_channel_change(change, current, &scope.selection.team)
@@ -393,6 +441,13 @@ impl Controller {
                     Err(error) => {
                         if current {
                             self.channels.view.error = error.to_string();
+                            if mute {
+                                if matches!(error.status(), Some(403 | 404)) {
+                                    self.channels.view.info = None;
+                                } else if let Some(info) = &mut self.channels.view.info {
+                                    info.muted = None;
+                                }
+                            }
                         }
                         // A lost response may still have changed membership on the server.
                         self.directory_dirty = true;
@@ -463,6 +518,13 @@ impl Controller {
                 // the controller has already switched directories.
                 Arc::make_mut(&mut self.denied).insert(id, origin_team.to_owned());
             }
+            Change::Muted(muted) => {
+                if current && let Some(info) = &mut self.channels.view.info {
+                    info.muted = Some(muted);
+                }
+                self.invalidate_directory();
+                return;
+            }
             Change::Members(room, notice)
                 if matches!(self.channels.view.page, Page::Members | Page::Add)
                     && self.workspace.selection.room.as_deref() == Some(&room)
@@ -531,13 +593,14 @@ async fn read_page(
         }
         Page::People => Results::People(client.search_people(term, None, None).await?),
         Page::Info => {
-            let (name, header, purpose, visibility) =
+            let (name, header, purpose, visibility, muted) =
                 client.channel_info(&selection.team, channel).await?;
             Results::Info(ChannelInfo {
                 name,
                 header,
                 purpose,
                 visibility,
+                muted,
             })
         }
         _ => return Err(Error::InvalidInput("Select a directory to search.")),
@@ -549,6 +612,7 @@ enum Write {
     Create(String, String, ChannelVisibility),
     Conversation(Vec<String>),
     Leave(String),
+    SetMuted(String, bool),
     Member(String, Me, MemberChange),
 }
 
@@ -561,6 +625,9 @@ enum MemberChange {
 impl Write {
     async fn apply(self, client: &Client, team: &str) -> Result<Change> {
         Ok(match self {
+            Self::SetMuted(room, muted) => {
+                Change::Muted(client.set_channel_muted(&room, muted).await?)
+            }
             Self::Join(room) => {
                 client.add_channel_member(&room.id, &client.me().id).await?;
                 Change::Open(room)
@@ -689,6 +756,7 @@ mod tests {
             header: "Private header".into(),
             purpose: "Private description".into(),
             visibility: ChannelVisibility::Private,
+            muted: None,
         };
         controller.channels.scope = Some(scope.clone());
         controller.channels.view.page = Page::Info;
@@ -724,6 +792,57 @@ mod tests {
         controller.channels.scope = Some(controller.channel_scope(Page::Info));
         controller.channels.view.page = Page::Info;
         assert!(!controller.channel_completion_is_current(&scope, revision));
+    }
+
+    #[test]
+    fn a_confirmed_mute_updates_only_its_scoped_channel_info() {
+        let mut controller = Controller::default();
+        controller.workspace.install_rooms(
+            super::super::tests::directory_fixture("alpha", &["first", "second"]).rooms,
+        );
+        controller.workspace.selection.team = "alpha".into();
+        controller.live_online = true;
+        let show = |controller: &mut Controller, room: &str| {
+            controller.workspace.select_room(Some(room.into()));
+            controller.show_channel_page(Page::Info);
+            controller.install_channel_page(
+                0,
+                Results::Info(ChannelInfo {
+                    name: room.into(),
+                    header: String::new(),
+                    purpose: String::new(),
+                    visibility: ChannelVisibility::Public,
+                    muted: Some(false),
+                }),
+            );
+            controller.channels.scope.clone().unwrap()
+        };
+        let first = show(&mut controller, "first");
+        let revision = controller.channels.revision;
+        let current = controller.channel_completion_is_current(&first, revision);
+        assert!(current);
+        controller.install_channel_change(Change::Muted(true), current, "alpha");
+        assert_eq!(controller.channel_panel().info.unwrap().muted, Some(true));
+
+        // The membership event from the server replaces the panel's proof.
+        controller.channels.recheck_mute = true;
+        controller.membership_revision += 1;
+        controller.close_channel_panel_if_moved();
+        assert_eq!(controller.channel_panel().page, Page::Info);
+        assert!(controller.channel_panel().info.is_none());
+        assert!(!controller.channel_completion_is_current(&first, revision));
+
+        let second = show(&mut controller, "second");
+        let current = controller.channel_completion_is_current(&first, revision);
+        assert!(!current);
+        controller.install_channel_change(Change::Muted(true), current, "alpha");
+        let current_info = controller.channel_panel().info.unwrap();
+        assert_eq!(current_info.name, "second");
+        assert_eq!(current_info.muted, Some(false));
+
+        let revision = controller.channels.revision;
+        controller.epoch += 1;
+        assert!(!controller.channel_completion_is_current(&second, revision));
     }
 
     #[test]

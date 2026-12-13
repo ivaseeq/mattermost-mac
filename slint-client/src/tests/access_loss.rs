@@ -357,6 +357,7 @@ fn channel_info_does_not_outlive_a_live_disconnect_during_navigation() {
                 header: "Private header".into(),
                 purpose: "Private purpose".into(),
                 visibility: mm_client::ChannelVisibility::Private,
+                muted: None,
             }),
             ..Default::default()
         },

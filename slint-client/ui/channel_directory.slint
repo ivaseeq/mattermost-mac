@@ -19,6 +19,9 @@ export struct ChannelDetails {
     header: string,
     purpose: string,
     private-channel: bool,
+    room-id: string,
+    mute-known: bool,
+    muted: bool,
 }
 
 export global ChannelDirectory {
@@ -333,6 +336,29 @@ export component ChannelDirectoryPane inherits Rectangle {
                         label: @tr("Posting");
                         value: @tr("Posting permission is checked when you send a message.");
                     }
+                }
+            }
+        }
+
+        if root.mode == "info" && ChannelDirectory.info.ready : HorizontalLayout {
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                text: ChannelDirectory.saving ? @tr("Checking channel mute…")
+                    : !ChannelDirectory.info.mute-known ? @tr("Channel mute status unavailable")
+                    : ChannelDirectory.info.muted ? @tr("Channel muted") : @tr("Channel mute is off");
+                color: Paper.ink;
+                font-size: 13px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if ChannelDirectory.info.mute-known : ActionButton {
+                text: ChannelDirectory.info.muted ? @tr("Unmute channel") : @tr("Mute channel");
+                enabled: !root.working && ChannelDirectory.info.room-id != "";
+                clicked => {
+                    ChannelDirectory.action(
+                        ChannelDirectory.info.muted ? "unmute" : "mute", ChannelDirectory.info.room-id);
                 }
             }
         }

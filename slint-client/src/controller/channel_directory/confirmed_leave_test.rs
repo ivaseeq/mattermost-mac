@@ -85,6 +85,7 @@ async fn confirmed_leave_redacts_the_visible_room_while_navigation_is_pending() 
                 header: "Private header".into(),
                 purpose: "Private description".into(),
                 visibility: ChannelVisibility::Private,
+                muted: None,
             }),
         );
 

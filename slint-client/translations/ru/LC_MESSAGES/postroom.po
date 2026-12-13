@@ -130,6 +130,15 @@ msgstr "О канале"
 msgid "Channel info"
 msgstr "Сведения о канале"
 
+msgid "Channel mute is off"
+msgstr "Обычный режим"
+
+msgid "Channel mute status unavailable"
+msgstr "Режим уведомлений канала недоступен"
+
+msgid "Channel muted"
+msgstr "Канал приглушён"
+
 msgid "Channel name"
 msgstr "Название канала"
 
@@ -162,6 +171,9 @@ msgstr "Проверяем доступ…"
 
 msgid "Checking channel access…"
 msgstr "Проверяем доступ к каналу…"
+
+msgid "Checking channel mute…"
+msgstr "Проверяем режим канала…"
 
 msgid "Checking draft access…"
 msgstr "Проверяем доступ к черновикам…"
@@ -759,6 +771,9 @@ msgstr "Выбрать чат в списке"
 
 msgid "Move through suggestions"
 msgstr "Перейти к другой подсказке"
+
+msgid "Mute channel"
+msgstr "Приглушить канал"
 
 msgid "Name or username"
 msgstr "Имя или логин"
@@ -1371,6 +1386,9 @@ msgstr "Введите :имя для поиска эмодзи"
 
 msgid "Unfollow"
 msgstr "Отписаться"
+
+msgid "Unmute channel"
+msgstr "Вернуть обычный режим"
 
 msgid "Unpin"
 msgstr "Открепить"
