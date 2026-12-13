@@ -133,12 +133,15 @@ export component MessageActionsButton inherits Rectangle {
         }
     }
 
-    width: 54px;
+    width: 32px;
     height: 26px;
     more-button := ActionButton {
         width: parent.width;
         height: parent.height;
         text: "More";
+        icon: @image-url("assets/pixel-more.png");
+        icon-only: true;
+        horizontal-padding: 6px;
         a11y-label: "More message actions by " + root.message.author;
         quiet: true;
         clicked => { post-menu.show(); }
@@ -288,7 +291,7 @@ export component MessageItem inherits Rectangle {
         }
     }
 
-    height: max(55px, post-content.preferred-height + 12px);
+    height: max(58px, post-content.preferred-height + 15px);
 
     content := Rectangle {
         width: min(parent.width - 24px, 718px);
@@ -310,7 +313,7 @@ export component MessageItem inherits Rectangle {
             Text {
                 text: root.message.initials;
                 color: Paper.avatar-ink;
-                font-size: 10px;
+                font-size: 11px;
                 font-weight: 700;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -330,7 +333,7 @@ export component MessageItem inherits Rectangle {
                     width: min(self.preferred-width, max(48px, parent.width - (root.threading ? 172px : 108px)));
                     text: root.message.author;
                     color: Paper.ink;
-                    font-size: 14px;
+                    font-size: 15px;
                     font-weight: 700;
                     overflow: elide;
                     vertical-alignment: center;
@@ -339,7 +342,7 @@ export component MessageItem inherits Rectangle {
                     width: max(39px, self.preferred-width);
                     text: root.message.time;
                     color: Paper.muted;
-                    font-size: 11px;
+                    font-size: 12px;
                     overflow: elide;
                     vertical-alignment: center;
                 }
@@ -347,6 +350,11 @@ export component MessageItem inherits Rectangle {
                 thread-action := ActionButton {
                     collapsed: !root.threading;
                     enabled: root.threading;
+                    icon: @image-url("assets/pixel-reply.png");
+                    icon-only: root.message.replies == 0;
+                    accent: root.message.replies > 0;
+                    horizontal-padding: 7px;
+                    horizontal-stretch: 0;
                     text: root.message.replies == 0 ? "Reply"
                         : root.message.replies == 1 ? "1 reply" : "\{root.message.replies} replies";
                     a11y-label: "Open thread by " + root.message.author;

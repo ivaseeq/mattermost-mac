@@ -13,6 +13,8 @@ export component PostalWordmark inherits Image {
 export component ActionButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
+    in property <bool> icon-only;
+    in property <bool> accent;
     in property <string> a11y-label: root.text;
     in property <bool> enabled: true;
     in property <bool> emphasized;
@@ -22,13 +24,13 @@ export component ActionButton inherits Rectangle {
     in property <bool> quiet;
     in property <bool> collapsed;
     in property <length> horizontal-padding: 12px;
-    private property <length> icon-space: root.icon.width > 0 ? 20px : 0px;
+    private property <length> icon-space: root.icon.width > 0 ? (root.icon-only ? 16px : 21px) : 0px;
     callback clicked();
     callback vertical-navigation(int) -> bool;
 
     height: 34px;
     visible: !root.collapsed;
-    min-width: root.collapsed ? 0px : caption.preferred-width + root.icon-space + 2 * root.horizontal-padding;
+    min-width: root.collapsed ? 0px : (root.icon-only ? 0px : caption.preferred-width) + root.icon-space + 2 * root.horizontal-padding;
     preferred-width: root.min-width;
     border-radius: Paper.pixel-radius;
     border-width: keys.has-focus ? 2px : 1px;
@@ -74,7 +76,7 @@ export component ActionButton inherits Rectangle {
         colorize: caption.color;
         width: 16px;
         height: 16px;
-        x: caption.x - root.icon-space;
+        x: root.icon-only ? (parent.width - self.width) / 2 : caption.x - root.icon-space;
         y: (parent.height - self.height) / 2;
         accessible-role: none;
     }
@@ -86,13 +88,14 @@ export component ActionButton inherits Rectangle {
         height: parent.height;
         color: !root.enabled ? (root.on-dark ? Paper.light-muted : Paper.muted)
             : root.emphasized ? Paper.primary-ink
+            : root.accent ? (root.on-dark ? Paper.apricot : Paper.link)
             : root.on-dark ? Paper.light : Paper.ink;
         font-size: 12px;
         font-weight: 650;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
-        text: root.text;
+        text: root.icon-only ? "" : root.text;
     }
 
     if root.emphasized && root.enabled && !keys.has-focus : Rectangle {

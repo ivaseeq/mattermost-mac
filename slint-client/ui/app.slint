@@ -401,8 +401,19 @@ export component Postroom inherits Window {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
+                            switch-button := ActionButton {
+                                text: root.quick-switch-captures-shortcut ? "⌘K" : "Ctrl+K";
+                                a11y-label: "Quick switch conversation";
+                                icon: @image-url("assets/pixel-keys.png");
+                                horizontal-padding: 7px;
+                                horizontal-stretch: 0;
+                                enabled: root.selected-team != "" && !root.busy;
+                                clicked => { root.open-quick-switch(); }
+                            }
                             search-button := ActionButton {
                                 text: "Search";
+                                horizontal-stretch: 0;
+                                quiet: true;
                                 a11y-label: "Search messages";
                                 icon: @image-url("assets/pixel-search.png");
                                 horizontal-padding: 8px;
@@ -413,11 +424,17 @@ export component Postroom inherits Window {
                                 }
                             }
                             HorizontalLayout {
+                                horizontal-stretch: 0;
                                 spacing: 0px;
                                 HorizontalLayout {
-                                    spacing: root.condensed-toolbar ? 0px : 8px;
+                                    horizontal-stretch: 0;
+                                    spacing: root.condensed-toolbar ? 0px : 4px;
                                     mentions-button := ActionButton {
                                         text: "Mentions";
+                                        icon: @image-url("assets/pixel-mention.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
                                         a11y-label: "Recent mentions";
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar;
@@ -425,6 +442,10 @@ export component Postroom inherits Window {
                                     }
                                     threads-button := ActionButton {
                                         text: "Threads";
+                                        icon: @image-url("assets/pixel-thread.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
                                         a11y-label: "Followed threads";
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar && root.selected-team != "";
@@ -432,6 +453,10 @@ export component Postroom inherits Window {
                                     }
                                     saved-button := ActionButton {
                                         text: "Saved";
+                                        icon: @image-url("assets/pixel-bookmark.png");
+                                        quiet: true;
+                                        horizontal-padding: 7px;
+                                        horizontal-stretch: 0;
                                         a11y-label: "Saved messages";
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar;
@@ -439,6 +464,11 @@ export component Postroom inherits Window {
                                     }
                                     ActionButton {
                                         text: "Refresh";
+                                        icon: @image-url("assets/pixel-refresh.png");
+                                        icon-only: true;
+                                        quiet: true;
+                                        horizontal-padding: 9px;
+                                        horizontal-stretch: 0;
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar && !root.busy;
                                         clicked => { root.refresh(); }
@@ -466,7 +496,7 @@ export component Postroom inherits Window {
                                             background: Paper.surface;
                                             border-width: 1px;
                                             border-color: Paper.line;
-                                            border-radius: 8px;
+                                            border-radius: Paper.pixel-radius;
                                             FocusScope {
                                                 key-pressed(event) => {
                                                     if event.text == Key.Escape {

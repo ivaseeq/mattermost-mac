@@ -195,7 +195,7 @@ export component Composer inherits Rectangle {
                 height: 20px;
                 text: root.reply ? "Reply to this thread…" : "Write a message…";
                 color: Paper.muted;
-                font-size: 14px;
+                font-size: 15px;
             }
             input := TextInput {
                 width: editor.visible-width;
@@ -203,7 +203,7 @@ export component Composer inherits Rectangle {
                 single-line: false;
                 wrap: word-wrap;
                 color: Paper.ink;
-                font-size: 14px;
+                font-size: 15px;
                 enabled: root.enabled;
                 accessible-label: root.reply ? "Reply message" : "Message";
                 selection-background-color: Paper.forest-raised;
@@ -349,6 +349,10 @@ export component Composer inherits Rectangle {
         HorizontalLayout {
             spacing: 4px;
             AttachFileButton {
+                icon: @image-url("assets/pixel-clip.png");
+                icon-only: true;
+                horizontal-padding: 8px;
+                quiet: true;
                 a11y-label: root.reply ? "Attach file to reply" : "Attach file";
                 height: 30px;
                 horizontal-stretch: 0;
@@ -357,6 +361,7 @@ export component Composer inherits Rectangle {
             }
             ActionButton {
                 text: "Aa";
+                quiet: !root.formatting;
                 a11y-label: root.formatting ? "Hide Markdown formatting" : "Show Markdown formatting";
                 height: 30px;
                 horizontal-padding: 9px;
@@ -366,7 +371,10 @@ export component Composer inherits Rectangle {
                 clicked => { root.formatting = !root.formatting; }
             }
             ActionButton {
-                text: "☺";
+                text: "Emoji";
+                icon: @image-url("assets/pixel-smile.png");
+                icon-only: true;
+                quiet: true;
                 a11y-label: "Choose emoji";
                 height: 30px;
                 horizontal-padding: 9px;
@@ -502,6 +510,8 @@ export component Composer inherits Rectangle {
                     : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
                 a11y-label: root.delivery.busy ? "Waiting for delivery…" : self.text;
                 emphasized: true;
+                icon: @image-url("assets/pixel-send.png");
+                horizontal-padding: 10px;
                 height: 30px;
                 horizontal-stretch: 0;
                 enabled: root.enabled && !root.delivery.busy && !root.composing

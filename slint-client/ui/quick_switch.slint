@@ -45,7 +45,7 @@ export component QuickSwitch inherits Rectangle {
 
         Rectangle {
             width: min(parent.width - 32px, 516px);
-            height: min(parent.height - 32px, 382px);
+            height: min(parent.height - 32px, 397px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Paper.canvas;
@@ -70,6 +70,7 @@ export component QuickSwitch inherits Rectangle {
                     }
                     ActionButton {
                         text: "Cancel";
+                        horizontal-stretch: 0;
                         clicked => { root.dismiss(); }
                     }
                 }
@@ -187,7 +188,7 @@ export component QuickSwitch inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "↑ ↓  Select     ↵  Open     Esc  Cancel";
+                    text: "↑ ↓  Select      Return  Open      Esc  Cancel";
                     color: Paper.muted;
                     font-size: 12px;
                 }

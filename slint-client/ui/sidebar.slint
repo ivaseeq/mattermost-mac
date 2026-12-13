@@ -132,11 +132,11 @@ export component WorkspaceSidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: 20px;
+        padding-top: 11px;
         padding-left: 12px;
         padding-right: 12px;
-        padding-bottom: 14px;
-        spacing: 10px;
+        padding-bottom: 12px;
+        spacing: 8px;
 
         HorizontalLayout {
             padding-left: 4px;
@@ -208,16 +208,6 @@ export component WorkspaceSidebar inherits Rectangle {
             }
         }
         Rectangle { height: 1px; background: Paper.forest-line; }
-
-        HorizontalLayout {
-            padding-left: 4px;
-            Text {
-                text: "Conversations";
-                color: Paper.light-muted;
-                font-size: 12px;
-                font-weight: 650;
-            }
-        }
 
         HorizontalLayout {
             spacing: 6px;
@@ -295,21 +285,28 @@ export component WorkspaceSidebar inherits Rectangle {
                 clicked => { ChannelDirectory.show("browse"); }
             }
             ActionButton {
-                text: "New message";
+                text: root.can-favorite ? "New" : "New message";
+                a11y-label: "New message";
                 icon: @image-url("assets/pixel-compose.png");
                 horizontal-padding: 5px;
                 on-dark: true;
                 horizontal-stretch: 1;
                 clicked => { ChannelDirectory.show("people"); }
             }
-        }
-
-        if root.can-favorite : ActionButton {
-            text: root.favorite-pending ? "Updating Favorites…"
-                : root.selected-favorite ? "Remove from Favorites" : "Add to Favorites";
-            on-dark: true;
-            enabled: !root.favorite-pending;
-            clicked => { root.set-favorite(root.selected-room, !root.selected-favorite); }
+            if root.can-favorite : ActionButton {
+                text: root.favorite-pending ? "Updating Favorites…"
+                    : root.selected-favorite ? "Remove from Favorites" : "Add to Favorites";
+                icon: root.selected-favorite ? @image-url("assets/pixel-star-on.png") : @image-url("assets/pixel-star.png");
+                icon-only: true;
+                accent: root.selected-favorite;
+                on-dark: true;
+                checkable: true;
+                selected: root.selected-favorite;
+                horizontal-padding: 9px;
+                horizontal-stretch: 0;
+                enabled: !root.favorite-pending;
+                clicked => { root.set-favorite(root.selected-room, !root.selected-favorite); }
+            }
         }
 
         if root.rooms.length == 0 : Text {
