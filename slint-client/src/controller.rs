@@ -1,5 +1,6 @@
 pub(crate) mod channel_directory;
 mod draft_attachments;
+pub(crate) mod drafts_panel;
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter};
@@ -92,6 +93,7 @@ impl VisibleRoom {
 }
 
 pub(crate) enum Command {
+    DraftPanel(u64, u64, drafts_panel::Action),
     Resume,
     Login {
         server: String,
@@ -151,6 +153,7 @@ pub(crate) struct PostLine {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
+    pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,
     pub intent: u64,
     pub thread_revision: u64,
@@ -200,6 +203,7 @@ struct Directory {
 }
 
 enum Job {
+    DraftPanel(drafts_panel::Completion),
     Channel(channel_directory::Completion),
     Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
     Directory(u64, u64, Result<Directory>),
@@ -359,6 +363,7 @@ struct Controller {
     mfa_attempt: Option<Arc<SignInAttempt>>,
     directory_id: u64,
     channels: channel_directory::State,
+    draft_panel: drafts_panel::State,
     directory_job: Option<AbortHandle>,
     favorites: Option<Vec<String>>,
     favorites_job: Option<AbortHandle>,
@@ -420,6 +425,7 @@ impl Default for Controller {
             mfa_attempt: None,
             directory_id: 0,
             channels: channel_directory::State::default(),
+            draft_panel: drafts_panel::State::default(),
             directory_job: None,
             favorites: None,
             favorites_job: None,
@@ -499,6 +505,7 @@ pub(crate) async fn run(
         };
         if changed {
             controller.close_channel_panel_if_moved();
+            controller.reconcile_draft_panel();
             controller.restore_visible_attachments();
             let view = controller.snapshot();
             if last.as_ref() != Some(&view) {
@@ -512,6 +519,9 @@ pub(crate) async fn run(
 impl Controller {
     fn command(&mut self, command: Command) {
         match command {
+            Command::DraftPanel(epoch, intent, action) => {
+                self.draft_panel_action(epoch, intent, action)
+            }
             Command::Resume if self.logout.is_none() => match load_session() {
                 Ok(Some(saved)) => {
                     let epoch = self.begin_auth("Restoring session…");
@@ -680,6 +690,7 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        self.close_draft_panel();
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
         self.jobs.abort_all();
@@ -783,6 +794,7 @@ impl Controller {
 
     fn complete(&mut self, job: Job) {
         match job {
+            Job::DraftPanel(completion) => self.complete_draft_panel(completion),
             Job::Channel(completion) => self.complete_channel(completion),
             Job::Auth(epoch, result, remember, attempt) if self.epoch == epoch => {
                 self.auth_busy = false;
@@ -1090,6 +1102,7 @@ impl Controller {
                 true
             }
             Some(LiveEvent::PostChanged(room)) => {
+                self.draft_post_changed(room.as_deref());
                 self.post_revision = self.post_revision.wrapping_add(1);
                 if room.is_some() && room == self.workspace.selection.room {
                     self.invalidate_mutated_view();
@@ -1562,6 +1575,7 @@ impl Controller {
             },
             None => {}
         }
+        self.remember_open_drafts();
     }
 
     fn revoke_room(&mut self, room: &str) {
@@ -2351,6 +2365,7 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
+            draft_panel: self.draft_panel(),
             epoch: self.epoch,
             intent: self.intent,
             channel_panel: self.channel_panel(),

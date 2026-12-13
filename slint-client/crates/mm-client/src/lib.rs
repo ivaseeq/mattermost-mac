@@ -4,6 +4,7 @@ mod actions;
 mod address;
 mod channels;
 mod composer;
+mod drafts;
 mod favorites;
 mod files;
 mod live;
@@ -18,6 +19,7 @@ pub use channels::{
     ChannelMemberPermissions, ChannelPage, ChannelVisibility, RosterMember, RosterPage,
 };
 pub use composer::CompletionName;
+pub use drafts::DraftLocation;
 pub use files::{FileError, FileInfo, MAX_POST_FILES};
 pub use live::LiveEvent;
 pub use notifications::{

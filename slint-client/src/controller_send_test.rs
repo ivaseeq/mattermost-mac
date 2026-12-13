@@ -15,7 +15,7 @@ async fn request(stream: &mut TcpStream) -> (String, String) {
     (headers.lines().next().unwrap().to_owned(), body)
 }
 
-async fn request_with_headers(stream: &mut TcpStream) -> (String, String) {
+pub(super) async fn request_with_headers(stream: &mut TcpStream) -> (String, String) {
     let mut buffer = Vec::new();
     loop {
         let mut bytes = [0; 1024];
@@ -51,7 +51,7 @@ async fn json_reply(mut stream: TcpStream, body: Value) {
     ).as_bytes()).await.unwrap();
 }
 
-async fn finish(controller: &mut Controller) {
+pub(super) async fn finish(controller: &mut Controller) {
     let job = timeout(WAIT, controller.jobs.join_next())
         .await
         .unwrap()

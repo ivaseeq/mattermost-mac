@@ -176,7 +176,7 @@ impl Client {
         Ok(files)
     }
 
-    async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
+    pub(crate) async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
         #[derive(Deserialize)]
         struct Member {
             user_id: String,
@@ -192,7 +192,10 @@ impl Client {
         Ok(())
     }
 
-    async fn fresh_draft_get<T: serde::de::DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+    pub(crate) async fn fresh_draft_get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &[&str],
+    ) -> Result<T> {
         body(checked(
             self.request(Method::GET, path)?
                 .header(header::CACHE_CONTROL, "no-cache, no-store")

@@ -2,6 +2,7 @@ mod channel_directory;
 mod composer;
 mod controller;
 mod draft_io;
+mod drafts_panel;
 #[cfg(target_os = "linux")]
 mod file_portal;
 mod media;
@@ -311,6 +312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     quick_switch::wire(&ui);
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    drafts_panel::wire(&ui, &state, &commands);
     channel_directory::wire(&ui, &state, &commands);
     #[cfg(target_os = "linux")]
     file_portal::wire(
@@ -566,7 +568,11 @@ fn wire_callbacks(
     });
     ui.on_sign_out({
         let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
+        let window = ui.as_weak();
         move || {
+            if let Some(window) = window.upgrade() {
+                window.global::<Drafts>().invoke_close();
+            }
             *visibility.lock().unwrap() = None;
             #[allow(unused_mut)]
             let mut current = state.lock().unwrap();
@@ -814,6 +820,7 @@ fn render(
         if membership_changed || editing_room_removed {
             composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
+            ui.global::<Drafts>().invoke_close();
             ui.global::<PostActions>()
                 .invoke_membership_changed(editing_room_removed, view.post_access_online);
         }
@@ -828,6 +835,7 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, view.clone());
     drop(current);
+    drafts_panel::render(ui, &view.draft_panel, &old.draft_panel);
     let room_removed =
         !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
     if new_epoch

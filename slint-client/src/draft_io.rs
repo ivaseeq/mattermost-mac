@@ -11,6 +11,7 @@ const WRITE_DELAY: Duration = Duration::from_millis(160);
 
 enum Work {
     Edit(Destination, String),
+    Remember(Destination),
     Flush,
     Fence(Sender<bool>),
     Stop(Sender<bool>),
@@ -42,6 +43,10 @@ impl DraftWriter {
 
     pub fn flush(&self) {
         let _ = self.work.send(Work::Flush);
+    }
+
+    pub fn remember(&self, key: Destination) {
+        let _ = self.work.send(Work::Remember(key));
     }
 
     pub fn fence(&self) -> bool {
@@ -108,6 +113,9 @@ fn write_drafts(store: &mut LocalState, incoming: Receiver<Work>, report: impl F
                     }
                     deadline = None;
                 }
+            }
+            Ok(Work::Remember(key)) => {
+                let _ = store.remember_draft_destination(&key.room, key.root.as_deref());
             }
             Ok(Work::Flush) | Err(RecvTimeoutError::Timeout) => {
                 if !batch.flush(store) {

@@ -9,6 +9,7 @@ import { ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_di
 import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
 import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
 import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
+import { Drafts, DraftRow, DraftsPane } from "drafts.slint";
 import { PostActions, PostActionsPane, MessageMutationPane } from "post_actions.slint";
 import { Reactions } from "reactions.slint";
 import { FileRow, MediaPreview, ImagePreview } from "media.slint";
@@ -16,6 +17,7 @@ import { BodyBlock, PostLinks } from "rich_body.slint";
 
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults }
 export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDirectory, DirectoryRow }
+export { Drafts, DraftRow }
 
 component SendRecovery inherits VerticalLayout {
     in property <DeliveryState> delivery;
@@ -187,13 +189,13 @@ export component Postroom inherits Window {
     private property <string> action-focus;
     out property <bool> channel-readable: root.signed-in && ChannelDirectory.page == ""
         && !PostActions.visible && PostActions.mutation-mode == ""
-        && !ThreadInbox.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
+        && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
     out property <bool> notification-thread-readable: root.signed-in && root.thread-root != ""
         && ChannelDirectory.page == "" && !PostActions.visible && PostActions.mutation-mode == ""
-        && !ThreadInbox.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
+        && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !(root.compact && root.sidebar-open)
         && thread-list.at-latest;
     out property <float> channel-reading-offset: timeline.reading-offset;
@@ -278,6 +280,9 @@ export component Postroom inherits Window {
     function close-modal() {
         if MediaPreview.file != "" {
             MediaPreview.close(true);
+        } else if Drafts.visible {
+            if Drafts.confirmation != "" { Drafts.cancel(Drafts.confirmation); }
+            else { Drafts.close(); }
         } else if PostActions.mutation-mode != "" {
             PostActions.cancel-mutation();
         } else if ThreadInbox.visible {
@@ -313,7 +318,7 @@ export component Postroom inherits Window {
                 return accept;
             }
             if root.signed-in && event.text == Key.Escape && !event.repeat &&
-                (MediaPreview.file != "" || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
+                (MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
                 return accept;
             }
@@ -558,7 +563,7 @@ export component Postroom inherits Window {
                                         : (root.account-label == "" ? 94px : 122px)
                                         + (root.supports-notifications ? 41px : 0px)
                                         + (root.condensed-toolbar ? 41px : 0px)
-                                        + (root.selected-room == "" ? 0px : 41px) + 82px;
+                                        + (root.selected-room == "" ? 0px : 41px) + 123px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
                                     close-policy: close-on-click-outside;
@@ -588,6 +593,13 @@ export component Postroom inherits Window {
                                                     color: Paper.muted;
                                                     font-size: 13px;
                                                     overflow: elide;
+                                                }
+                                                ActionButton {
+                                                    text: "Drafts";
+                                                    clicked => {
+                                                        Drafts.show();
+                                                        workspace-menu.close();
+                                                    }
                                                 }
                                                 ActionButton {
                                                     text: "Members";
@@ -1032,17 +1044,22 @@ export component Postroom inherits Window {
                             return reject;
                         }
                         TouchArea { clicked => { root.close-modal(); } }
-                        if ThreadInbox.visible : FollowedThreadsPane {
+                        if Drafts.visible : DraftsPane {
                             x: parent.width - self.width;
                             width: min(440px, parent.width - 36px);
                             height: parent.height;
                         }
-                        if PostActions.mutation-mode != "" : MessageMutationPane {
+                        if ThreadInbox.visible && !Drafts.visible : FollowedThreadsPane {
+                            x: parent.width - self.width;
+                            width: min(440px, parent.width - 36px);
+                            height: parent.height;
+                        }
+                        if PostActions.mutation-mode != "" && !Drafts.visible : MessageMutationPane {
                             x: parent.width - self.width;
                             width: min(440px, parent.width - 36px);
                             height: PostActions.mutation-mode == "delete" ? 222px : parent.height;
                         }
-                        if PostActions.visible && !ThreadInbox.visible && PostActions.mutation-mode == "" : PostActionsPane {
+                        if PostActions.visible && !ThreadInbox.visible && !Drafts.visible && PostActions.mutation-mode == "" : PostActionsPane {
                             x: parent.width - self.width;
                             width: min(440px, parent.width - 36px);
                             height: parent.height;
@@ -1071,7 +1088,7 @@ export component Postroom inherits Window {
     }
 
     property <string> active-inbox-overlay:
-        !root.signed-in ? "" : PostActions.mutation-mode != "" ? "mutation" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
+        !root.signed-in ? "" : Drafts.visible ? "drafts" : PostActions.mutation-mode != "" ? "mutation" : ThreadInbox.visible ? "threads" : PostActions.visible ? "actions" : "";
     private property <string> opened-inbox-overlay;
     changed active-inbox-overlay => {
         if root.active-inbox-overlay != "" {
@@ -1083,6 +1100,8 @@ export component Postroom inherits Window {
                 if root.opened-inbox-overlay == "threads" {
                     if root.condensed-toolbar { inbox-button.take-focus(); }
                     else { threads-button.take-focus(); }
+                } else if root.opened-inbox-overlay == "drafts" {
+                    workspace-menu-button.take-focus();
                 } else if root.opened-inbox-overlay == "mutation" {
                     // Popup restores the message action that opened it.
                 } else if root.action-focus == "pinned" { workspace-menu-button.take-focus(); }
