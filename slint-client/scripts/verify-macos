@@ -2,7 +2,14 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s [--legacy-baseline | --developer-id TEAM_ID] [--compare OLD.zip] PACKAGE.zip\n' "$0" >&2
+    printf 'Usage: %s [--developer-id TEAM_ID] [--compare OLD.zip] PACKAGE.zip\n' "$0"
+    printf '       %s --legacy-baseline PREVIEW.zip\n' "$0"
+    printf '       %s --developer-id TEAM_ID --legacy-baseline --compare OLD.zip PACKAGE.zip\n' "$0"
+    printf '%s\n' 'In a Developer ID comparison, --legacy-baseline selects the historical layout for OLD.zip only.'
+}
+
+invalid_usage() {
+    usage >&2
     exit 2
 }
 
@@ -10,18 +17,24 @@ export LC_ALL=C
 profile=current
 team=
 case "${1:-}" in
-    --legacy-baseline) profile=legacy; shift ;;
+    --help) [[ $# == 1 ]] || invalid_usage; usage; exit 0 ;;
+    --legacy-baseline) profile=legacy-preview; shift ;;
     --developer-id)
-        [[ $# -ge 3 && $2 =~ ^[A-Z0-9]{10}$ ]] || usage
+        [[ $# -ge 3 && $2 =~ ^[A-Z0-9]{10}$ ]] || invalid_usage
         team=$2
         shift 2
+        if [[ ${1:-} == --legacy-baseline ]]; then
+            shift
+            [[ ${1:-} == --compare ]] || invalid_usage
+            profile=legacy-signed
+        fi
         ;;
 esac
 if [[ ${1:-} == --compare ]]; then
-    [[ $# == 3 && $2 != -* && $3 != -* ]] || usage
+    [[ $# == 3 && $2 != -* && $3 != -* && $profile != legacy-preview ]] || invalid_usage
     shift
 else
-    [[ $# == 1 && $1 != -* ]] || usage
+    [[ $# == 1 && $1 != -* ]] || invalid_usage
 fi
 client_dir=$(cd "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
@@ -31,6 +44,7 @@ scratch=$(cd "$scratch" && pwd)
 # A subshell keeps the archive's directory local to each verification.
 verify_archive() (
 archive=$(basename "$1")
+profile=$3
 if [[ ! $archive =~ ^Postroom-([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?-macos-arm64\.zip$ ]]; then
     printf 'Unexpected archive name: %s\n' "$archive" >&2
     exit 1
@@ -61,8 +75,11 @@ files = {str(root / name) for name in (
     "_CodeSignature/CodeResources",
 )}
 emoji = str(root / "Resources/emojis.txt")
-if sys.argv[2] == "current":
-    files.update((emoji, str(root / "Resources/THIRD-PARTY-NOTICES.txt")))
+profile = sys.argv[2]
+if profile != "legacy-preview":
+    files.add(emoji)
+if profile == "current":
+    files.add(str(root / "Resources/THIRD-PARTY-NOTICES.txt"))
 allowed_files = files | {emoji}
 directories = {str(parent) + "/" for name in files
                for parent in PurePosixPath(name).parents if parent.name}
@@ -104,7 +121,10 @@ if [[ "$profile" == current ]]; then
         --check "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 elif [[ -f "$app/Contents/Resources/emojis.txt" ]]; then
     historical_emojis=b8a8c2e4eb4f6ff82995f4c3bbbf6bb30071fac46fe3bb38d03560c117c0122e
-    [[ $(shasum -a 256 "$app/Contents/Resources/emojis.txt" | awk '{ print $1 }') == "$historical_emojis" ]]
+    if [[ $(shasum -a 256 "$app/Contents/Resources/emojis.txt" | awk '{ print $1 }') != "$historical_emojis" ]]; then
+        printf '%s\n' 'Historical emojis notice SHA-256 differs.' >&2
+        exit 1
+    fi
 fi
 binary="$app/Contents/MacOS/postroom"
 test -x "$binary"
@@ -160,12 +180,11 @@ designated_requirement() {
 }
 
 if [[ $# == 1 ]]; then
-    verify_archive "$1" "$scratch/package"
+    verify_archive "$1" "$scratch/package" "$profile"
     exit 0
 fi
-verify_archive "$1" "$scratch/old"
-profile=current
-verify_archive "$2" "$scratch/new"
+verify_archive "$1" "$scratch/old" "$profile"
+verify_archive "$2" "$scratch/new" current
 old="$scratch/old/Postroom.app"
 new="$scratch/new/Postroom.app"
 old_dr=$(designated_requirement "$old")

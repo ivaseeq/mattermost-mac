@@ -153,33 +153,72 @@ class SigningCLI(unittest.TestCase):
         self.assertFalse(list(Path(self.env["TMPDIR"]).glob("postroom-verify.*")))
         return result.stdout
 
+    def repack(self, archive, folder, resources):
+        repacked = Path(self.env["TMPDIR"]) / folder / ZIP
+        repacked.parent.mkdir()
+        with zipfile.ZipFile(archive) as src, zipfile.ZipFile(repacked, "w") as dst:
+            for entry in src.infolist():
+                name = entry.filename.removeprefix("Postroom.app/Contents/Resources/")
+                data = resources[name] if name in resources else src.read(entry)
+                if data is not None:
+                    dst.writestr(entry, data)
+        digest = hashlib.sha256(repacked.read_bytes()).hexdigest()
+        repacked.with_suffix(".zip.sha256").write_text(f"{digest}  {ZIP}\n")
+        return repacked
+
     def test_default_and_legacy_preview(self):
         self.cli(self.dev, scenario="cacheless", success=True)
-        legacy = self.dev.parent / "legacy" / ZIP
-        legacy.parent.mkdir()
-        with zipfile.ZipFile(self.dev) as src, zipfile.ZipFile(legacy, "w") as dst:
-            for entry in src.infolist():
-                if not entry.filename.endswith(("/emojis.txt", "/THIRD-PARTY-NOTICES.txt")):
-                    dst.writestr(entry, src.read(entry))
-        digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
-        legacy.with_suffix(".zip.sha256").write_text(f"{digest}  {ZIP}\n")
+        legacy = self.repack(self.dev, "legacy-preview",
+                             {"emojis.txt": None, "THIRD-PARTY-NOTICES.txt": None})
         self.cli("--legacy-baseline", legacy, success=True)
         self.cli(legacy)
         self.cli(self.release)
 
     def test_tampered_notices_with_valid_archive_checksum(self):
-        archive = self.dev.parent / "tampered" / ZIP
-        archive.parent.mkdir()
-        with zipfile.ZipFile(self.dev) as src, zipfile.ZipFile(archive, "w") as dst:
-            for entry in src.infolist():
-                data = src.read(entry)
-                if entry.filename.endswith("/THIRD-PARTY-NOTICES.txt"):
-                    data += b"tampered"
-                dst.writestr(entry, data)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        archive.with_suffix(".zip.sha256").write_text(f"{digest}  {ZIP}\n")
+        archive = self.repack(self.dev, "tampered-notices",
+                              {"THIRD-PARTY-NOTICES.txt": b"tampered"})
         self.assertIn("packaged notices SHA-256 differs",
                       self.cli(archive, scenario="cacheless"))
+
+    def test_signed_legacy_comparison(self):
+        # Reconstruct the pinned f9afb8a notice using the bundled original
+        # texts. This fixture also works in shallow clones and source exports.
+        current = (CLIENT / "licenses/emojis.txt").read_bytes()
+        heading, licenses = current.split(b"--- LICENSE-MIT ---\n\n", 1)
+        mit = licenses.split(b"\n\n--- LICENSE-APACHE ---", 1)[0].rstrip(b"\n")
+        unicode_notice = licenses.split(b"--- LICENSE-UNICODE ---\n\n", 1)[1]
+        historical = heading + b"MIT license\n\n" + mit + b"\n\n" + unicode_notice
+        without_notices = {"THIRD-PARTY-NOTICES.txt": None}
+        legacy = self.repack(self.release, "signed-legacy",
+                             {**without_notices, "emojis.txt": historical})
+        pair = [*DEVELOPER, "--legacy-baseline", "--compare"]
+
+        output = self.cli(*pair, legacy, self.release, scenario="cacheless", success=True)
+        self.assertEqual(output.count("Developer ID Application signature verified"), 2)
+        self.assertIn("upgrade: designated requirement satisfied", output)
+        self.assertIn("rollback: designated requirement satisfied", output)
+
+        tampered = self.repack(self.release, "tampered-legacy",
+                               {**without_notices, "emojis.txt": historical + b"tampered"})
+        self.assertIn("Historical emojis notice SHA-256 differs",
+                      self.cli(*pair, tampered, self.release))
+        missing_emojis = self.repack(self.release, "legacy-without-emojis",
+                                     {**without_notices, "emojis.txt": None})
+        self.assertIn("Unexpected macOS archive layout.",
+                      self.cli(*pair, missing_emojis, self.release))
+        candidate = self.repack(self.release, "candidate-without-notices", without_notices)
+        self.assertIn("Unexpected macOS archive layout.", self.cli(*pair, legacy, candidate))
+
+        unsigned = self.repack(self.dev, "adhoc-legacy",
+                                {**without_notices, "emojis.txt": historical})
+        self.assertIn("Ad hoc build rejected", self.cli(*pair, unsigned, self.release))
+        self.assertIn("Ad hoc build rejected", self.cli(*pair, legacy, self.dev))
+        self.assertIn("Expected Developer ID", self.cli(
+            "--developer-id", "OTHER12345", "--legacy-baseline", "--compare", legacy, self.release))
+        self.assertIn("Unexpected macOS archive layout.",
+                      self.cli(*DEVELOPER, "--compare", legacy, self.release))
+        self.assertIn("Usage:", self.cli(*DEVELOPER, "--legacy-baseline", legacy))
+        self.assertIn("Usage:", self.cli("--legacy-baseline", "--compare", legacy, self.release))
 
     def test_packaging_rejects_a_stale_notice_pin(self):
         original = self.dev.read_bytes()
