@@ -80,13 +80,13 @@ async fn confirmed_leave_redacts_the_visible_room_while_navigation_is_pending() 
         controller.channels.view.page = Page::Info;
         controller.install_channel_page(
             0,
-            Results::Info(ChannelInfo {
+            Results::Info(Some(ChannelInfo {
                 name: "Private channel".into(),
                 header: "Private header".into(),
                 purpose: "Private description".into(),
                 visibility: ChannelVisibility::Private,
                 muted: None,
-            }),
+            })),
         );
 
         let ui = Postroom::new().unwrap();

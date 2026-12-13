@@ -271,10 +271,11 @@ async fn channel_mute_round_trips_only_the_viewers_mark_unread() {
         member["notify_props"].clone()
     };
     let before = props().await;
-    let other = peer.channel_info(&team, &channel).await.unwrap().4;
+    let other = peer.channel_info(&team, &channel).await.unwrap().unwrap().4;
     let initial = client
         .channel_info(&team, &channel)
         .await
+        .unwrap()
         .unwrap()
         .4
         .unwrap();
@@ -285,15 +286,23 @@ async fn channel_mute_round_trips_only_the_viewers_mark_unread() {
     for muted in [!initial, initial] {
         assert_eq!(
             client.set_channel_muted(&channel, muted).await.unwrap(),
-            muted
+            Some(muted)
         );
         let mut expected = before.clone();
         expected["mark_unread"] = (if muted { "mention" } else { "all" }).into();
         assert_eq!(props().await, expected);
         assert_eq!(
-            client.channel_info(&team, &channel).await.unwrap().4,
+            client
+                .channel_info(&team, &channel)
+                .await
+                .unwrap()
+                .unwrap()
+                .4,
             Some(muted)
         );
-        assert_eq!(peer.channel_info(&team, &channel).await.unwrap().4, other);
+        assert_eq!(
+            peer.channel_info(&team, &channel).await.unwrap().unwrap().4,
+            other
+        );
     }
 }

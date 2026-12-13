@@ -9,6 +9,9 @@ use tokio::task::AbortHandle;
 #[cfg(test)]
 #[path = "channel_directory/confirmed_leave_test.rs"]
 mod confirmed_leave_test;
+#[cfg(test)]
+#[path = "channel_directory/mute_access_loss_test.rs"]
+mod mute_access_loss_test;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Page {
@@ -120,14 +123,14 @@ pub(super) enum Results {
     Members(Vec<RosterMember>, bool, Result<ChannelMemberPermissions>),
     Candidates(Vec<Me>, ChannelMemberPermissions),
     People(Vec<Me>),
-    Info(ChannelInfo),
+    Info(Option<ChannelInfo>),
 }
 
 pub(super) enum Change {
     Open(Room),
     Left(String),
     Members(String, String),
-    Muted(bool),
+    Muted(Option<bool>),
 }
 
 impl Controller {
@@ -398,6 +401,24 @@ impl Controller {
         if !self.current(scope.epoch) {
             return;
         }
+        // A missing own member retires the room independently of the pane
+        // revision or pending navigation. An old access generation cannot
+        // overwrite the result of a later membership change.
+        if matches!(
+            &job,
+            Completion::Read(_, _, _, Ok(Results::Info(None)))
+                | Completion::Write(_, _, Ok(Change::Muted(None)))
+        ) && scope.membership == Some(self.membership_revision)
+            && let Some(room) = scope.selection.room.as_deref()
+        {
+            if matches!(&job, Completion::Write(..)) {
+                self.channels.write = false;
+                self.channels.view.saving = false;
+            }
+            self.revoke_directory_room(room, &scope.selection.team);
+            self.invalidate_directory();
+            return;
+        }
         let current = self.channel_completion_is_current(scope, revision);
         match job {
             Completion::Read(_, _, page, result) if current => {
@@ -493,7 +514,7 @@ impl Controller {
                 panel.people = people;
                 panel.more = false;
             }
-            Results::Info(info) => panel.info = Some(info),
+            Results::Info(info) => panel.info = info,
         }
     }
 
@@ -513,18 +534,16 @@ impl Controller {
                 if current {
                     self.channels.close();
                 }
-                self.revoke_room(&id);
-                // The confirmed leave belongs to its original team even when
-                // the controller has already switched directories.
-                Arc::make_mut(&mut self.denied).insert(id, origin_team.to_owned());
+                self.revoke_directory_room(&id, origin_team);
             }
-            Change::Muted(muted) => {
+            Change::Muted(Some(muted)) => {
                 if current && let Some(info) = &mut self.channels.view.info {
                     info.muted = Some(muted);
                 }
                 self.invalidate_directory();
                 return;
             }
+            Change::Muted(None) => return,
             Change::Members(room, notice)
                 if matches!(self.channels.view.page, Page::Members | Page::Add)
                     && self.workspace.selection.room.as_deref() == Some(&room)
@@ -546,6 +565,12 @@ impl Controller {
             job.abort();
         }
         self.refresh_directory();
+    }
+
+    fn revoke_directory_room(&mut self, room: &str, origin_team: &str) {
+        self.revoke_room(room);
+        // The controller may already have moved on to a different directory.
+        Arc::make_mut(&mut self.denied).insert(room.to_owned(), origin_team.to_owned());
     }
 }
 
@@ -592,17 +617,15 @@ async fn read_page(
             Results::Candidates(people, permissions)
         }
         Page::People => Results::People(client.search_people(term, None, None).await?),
-        Page::Info => {
-            let (name, header, purpose, visibility, muted) =
-                client.channel_info(&selection.team, channel).await?;
-            Results::Info(ChannelInfo {
+        Page::Info => Results::Info(client.channel_info(&selection.team, channel).await?.map(
+            |(name, header, purpose, visibility, muted)| ChannelInfo {
                 name,
                 header,
                 purpose,
                 visibility,
                 muted,
-            })
-        }
+            },
+        )),
         _ => return Err(Error::InvalidInput("Select a directory to search.")),
     })
 }
@@ -760,7 +783,7 @@ mod tests {
         };
         controller.channels.scope = Some(scope.clone());
         controller.channels.view.page = Page::Info;
-        controller.install_channel_page(0, Results::Info(info.clone()));
+        controller.install_channel_page(0, Results::Info(Some(info.clone())));
         let revision = controller.channels.revision;
         assert!(controller.channel_completion_is_current(&scope, revision));
         assert_eq!(controller.channel_panel().info, Some(info));
@@ -807,13 +830,13 @@ mod tests {
             controller.show_channel_page(Page::Info);
             controller.install_channel_page(
                 0,
-                Results::Info(ChannelInfo {
+                Results::Info(Some(ChannelInfo {
                     name: room.into(),
                     header: String::new(),
                     purpose: String::new(),
                     visibility: ChannelVisibility::Public,
                     muted: Some(false),
-                }),
+                })),
             );
             controller.channels.scope.clone().unwrap()
         };
@@ -821,7 +844,7 @@ mod tests {
         let revision = controller.channels.revision;
         let current = controller.channel_completion_is_current(&first, revision);
         assert!(current);
-        controller.install_channel_change(Change::Muted(true), current, "alpha");
+        controller.install_channel_change(Change::Muted(Some(true)), current, "alpha");
         assert_eq!(controller.channel_panel().info.unwrap().muted, Some(true));
 
         // The membership event from the server replaces the panel's proof.
@@ -835,7 +858,7 @@ mod tests {
         let second = show(&mut controller, "second");
         let current = controller.channel_completion_is_current(&first, revision);
         assert!(!current);
-        controller.install_channel_change(Change::Muted(true), current, "alpha");
+        controller.install_channel_change(Change::Muted(Some(true)), current, "alpha");
         let current_info = controller.channel_panel().info.unwrap();
         assert_eq!(current_info.name, "second");
         assert_eq!(current_info.muted, Some(false));

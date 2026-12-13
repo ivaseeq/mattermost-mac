@@ -152,11 +152,12 @@ impl Membership {
 }
 
 impl Client {
+    /// `None` means the fresh self-membership GET returned 404.
     pub async fn channel_info(
         &self,
         team: &str,
         channel: &str,
-    ) -> Result<(String, String, String, ChannelVisibility, Option<bool>)> {
+    ) -> Result<Option<(String, String, String, ChannelVisibility, Option<bool>)>> {
         let info: ChannelMetadata = self.fresh_draft_get(&["channels", channel]).await?;
         let visibility = info.visibility(team, channel)?;
         // The metadata endpoint can allow discovery without content access.
@@ -173,34 +174,46 @@ impl Client {
         }
         drop(response);
         // A discoverable public channel must still belong to this account's directory.
-        let muted = self.channel_notify_membership(channel).await?.muted();
+        let Some(member) = self.channel_notify_membership(channel).await? else {
+            return Ok(None);
+        };
         let name = if info.channel.display_name.is_empty() {
             info.channel.name
         } else {
             info.channel.display_name
         };
-        Ok((name, info.header, info.channel.purpose, visibility, muted))
+        Ok(Some((
+            name,
+            info.header,
+            info.channel.purpose,
+            visibility,
+            member.muted(),
+        )))
     }
 
-    async fn channel_notify_membership(&self, channel: &str) -> Result<Membership> {
+    async fn channel_notify_membership(&self, channel: &str) -> Result<Option<Membership>> {
         let user = &self.me().id;
-        let member: Membership = self
+        let member: Membership = match self
             .fresh_draft_get(&["channels", channel, "members", user])
-            .await?;
+            .await
+        {
+            Err(error) if error.status() == Some(404) => return Ok(None),
+            result => result?,
+        };
         if member.channel_id != channel || member.user_id != *user {
             return Err(Error::InvalidResponse);
         }
-        Ok(member)
+        Ok(Some(member))
     }
 
-    pub async fn set_channel_muted(&self, channel: &str, muted: bool) -> Result<bool> {
-        let current = self
-            .channel_notify_membership(channel)
-            .await?
-            .muted()
-            .ok_or(Error::InvalidResponse)?;
+    /// `None` means the self-membership GET returned 404 before or after the update.
+    pub async fn set_channel_muted(&self, channel: &str, muted: bool) -> Result<Option<bool>> {
+        let Some(member) = self.channel_notify_membership(channel).await? else {
+            return Ok(None);
+        };
+        let current = member.muted().ok_or(Error::InvalidResponse)?;
         if current == muted {
-            return Ok(current);
+            return Ok(Some(current));
         }
         let user = &self.me().id;
         let mark_unread = if muted { "mention" } else { "all" };
@@ -220,12 +233,16 @@ impl Client {
             .await,
         )?)
         .await?;
-        if ack.status != "OK"
-            || self.channel_notify_membership(channel).await?.muted() != Some(muted)
-        {
+        if ack.status != "OK" {
             return Err(Error::InvalidResponse);
         }
-        Ok(muted)
+        let Some(member) = self.channel_notify_membership(channel).await? else {
+            return Ok(None);
+        };
+        if member.muted() != Some(muted) {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(Some(muted))
     }
 
     pub async fn public_channels(
@@ -615,10 +632,10 @@ mod tests {
                 let result = client.channel_info("team", "room").await;
                 match (content, member) {
                     ("403 Forbidden", _) => assert_eq!(result.unwrap_err().status(), Some(403)),
-                    (_, "404 Not Found") => assert_eq!(result.unwrap_err().status(), Some(404)),
-                    _ => assert_eq!(result.unwrap(), (
+                    (_, "404 Not Found") => assert_eq!(result.unwrap(), None),
+                    _ => assert_eq!(result.unwrap(), Some((
                         "Fixture".into(), "Heading".into(), "Description".into(), ChannelVisibility::Private, None
-                    )),
+                    ))),
                 }
                 fixture.await.unwrap();
             }
@@ -651,16 +668,19 @@ mod tests {
         timeout(Duration::from_secs(8), async {
             for (muted, initial_status, initial, update, readback, expected) in [
                 (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"OK"}))),
-                    Some(member("room", "reader", "mention")), Ok(true)),
+                    Some(member("room", "reader", "mention")), Ok(Some(true))),
                 (false, ok, member("room", "reader", "mention"), Some((ok, json!({"status":"OK"}))),
-                    Some(member("room", "reader", "all")), Ok(false)),
-                (true, ok, member("room", "reader", "mention"), None, None, Ok(true)),
+                    Some(member("room", "reader", "all")), Ok(Some(false))),
+                (true, ok, member("room", "reader", "mention"), None, None, Ok(Some(true))),
+                (true, "404 Not Found", json!({}), None, None, Ok(None)),
                 (true, "403 Forbidden", json!({}), None, None,
                     Err(Error::Http(reqwest::StatusCode::FORBIDDEN))),
                 (true, ok, member("room", "other-user", "all"), None, None, invalid),
                 (true, ok, member("room", "reader", "unrecognized"), None, None, invalid),
                 (true, ok, member("room", "reader", "all"), Some(("403 Forbidden", json!({}))),
                     None, Err(Error::Http(reqwest::StatusCode::FORBIDDEN))),
+                (true, ok, member("room", "reader", "all"), Some(("404 Not Found", json!({}))),
+                    None, Err(Error::Http(reqwest::StatusCode::NOT_FOUND))),
                 (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"FAIL"}))),
                     None, invalid),
                 (true, ok, member("room", "reader", "all"), Some((ok, json!({"status":"OK"}))),
