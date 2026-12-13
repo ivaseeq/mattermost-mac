@@ -58,16 +58,22 @@ async fn start_download(listener: &TcpListener, path: &std::path::Path) -> (Cont
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello ")
         .await
         .unwrap();
-    // Observe a disk write so the revoke happens after response acceptance.
+    // Observe the prefix through a fresh file handle. Directory listings on
+    // NTFS can retain a stale length while the writer has the file open.
     let parent = path.parent().unwrap();
     loop {
         let written = std::fs::read_dir(parent).unwrap().any(|entry| {
             let entry = entry.unwrap();
-            entry.path() != path && entry.metadata().unwrap().len() == 6
+            entry.path() != path
+                && std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"hello ")
         });
         if written {
             break;
         }
+        assert!(
+            controller.jobs.try_join_next().is_none(),
+            "download finished before the server released the rest of the file"
+        );
         sleep(Duration::from_millis(5)).await;
     }
     assert!(!path.exists());

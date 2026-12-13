@@ -229,13 +229,22 @@ mod tests {
 
     #[test]
     fn reads_only_the_highest_priority_representation() {
+        let (base, first, second) = if cfg!(windows) {
+            (
+                r"C:\tmp",
+                "file:///C:/tmp/R%C3%A9sum%C3%A9.txt",
+                "file:///C:/tmp/two%20files.png",
+            )
+        } else {
+            (
+                "/tmp",
+                "file:///tmp/R%C3%A9sum%C3%A9.txt",
+                "file:///tmp/two%20files.png",
+            )
+        };
         let files = Fake {
             types: &[&[FILE, PNG, TEXT], &[PNG], &[FILE]],
-            urls: &[
-                "file:///tmp/R%C3%A9sum%C3%A9.txt",
-                "",
-                "file:///tmp/two%20files.png",
-            ],
+            urls: &[first, "", second],
             ..Default::default()
         };
         let Some(AttachmentSelection::Files {
@@ -248,8 +257,8 @@ mod tests {
         assert_eq!(
             paths,
             [
-                PathBuf::from("/tmp/Résumé.txt"),
-                PathBuf::from("/tmp/two files.png")
+                PathBuf::from(base).join("Résumé.txt"),
+                PathBuf::from(base).join("two files.png")
             ]
         );
         assert_eq!(
@@ -292,10 +301,17 @@ mod tests {
 
         let files = Fake {
             types: &[&[FILE], &[FILE]],
-            urls: &["file:///tmp/a", "file:///tmp/b"],
+            urls: if cfg!(windows) {
+                &["file:///C:/tmp/a", "file:///C:/tmp/b"]
+            } else {
+                &["file:///tmp/a", "file:///tmp/b"]
+            },
             ..Default::default()
         };
-        assert!(read_attachments(&files, Some(1)).is_err());
+        assert_eq!(
+            read_attachments(&files, Some(1)).err(),
+            Some("The pasted files exceed this draft’s remaining attachment slots.")
+        );
         let foreign = Fake {
             types: &[&[FILE]],
             urls: &["file://elsewhere/tmp/a"],
