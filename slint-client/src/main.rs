@@ -215,7 +215,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slot = ClientSlot::default();
     let visibility = Visibility::default();
     let navigation = Navigation::default();
-    media::wire_preview(&ui, runtime.handle().clone(), state.clone(), slot.clone());
+    media::wire_preview(
+        &ui,
+        runtime.handle().clone(),
+        state.clone(),
+        slot.clone(),
+        navigation.clone(),
+    );
     let (commands, receiver) = mpsc::unbounded_channel();
     let current_client = {
         let slot = slot.clone();
@@ -921,6 +927,7 @@ fn render(
             composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
             drafts_panel::invalidate_access(ui);
+            ui.global::<MediaPreview>().invoke_close(false);
             // Do not refresh against a route that has already been superseded.
             // Retire the visible list and its queued page before returning.
             ADDONS.with(|addons| {
@@ -979,15 +986,18 @@ fn render(
             .invoke_membership_changed(editing_room_removed, view.post_access_online);
     }
     let preview = ui.global::<MediaPreview>();
-    let preview_file = preview.get_file();
-    if !preview_file.is_empty()
-        && (new_epoch
+    if !preview.get_file().is_empty() {
+        if new_epoch
             || !view.signed_in
+            || membership_changed
+            || room_removed
             || old.selection != view.selection
             || old.intent != view.intent
-            || media::visible_file(&view, preview_file.as_str()).is_none())
-    {
-        preview.invoke_close(false);
+        {
+            preview.invoke_close(false);
+        } else {
+            media::sync_preview(ui, &view);
+        }
     }
     if new_epoch || old.selection != view.selection || old.intent != view.intent {
         *visibility.lock().unwrap() = None;

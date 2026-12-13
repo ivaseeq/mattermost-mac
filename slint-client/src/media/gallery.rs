@@ -1,0 +1,548 @@
+use super::{previewable, raster};
+use crate::{
+    MediaPreview, Postroom, Ui,
+    controller::{ClientSlot, Navigation, PostLine, Snapshot},
+    workspace::Selection,
+};
+use mm_client::{Client, FileInfo};
+use slint::{ComponentHandle, SharedString};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
+};
+
+fn posts(view: &Snapshot) -> impl Iterator<Item = &PostLine> {
+    view.posts
+        .iter()
+        .chain(view.replies.iter())
+        .chain(&view.thread_parent)
+}
+
+pub(crate) fn owning_post(view: &Snapshot, file: &str) -> Option<String> {
+    let mut matches = posts(view).filter(|post| {
+        post.files
+            .iter()
+            .any(|item| item.id == file && previewable(item))
+    });
+    let first = matches.next()?;
+    // The same root can appear in the channel and thread models, but a file
+    // with an ambiguous owner must not turn into a multi-message gallery.
+    matches
+        .all(|post| post.id == first.id)
+        .then(|| first.id.clone())
+}
+
+fn images<'a>(view: &'a Snapshot, post: &str) -> Option<Vec<&'a FileInfo>> {
+    let row = posts(view).find(|row| row.id == post)?;
+    let mut seen = HashSet::new();
+    Some(
+        row.files
+            .iter()
+            .filter(|file| {
+                previewable(file) && !file.id.is_empty() && seen.insert(file.id.as_str())
+            })
+            .collect(),
+    )
+}
+
+fn position(files: &[&FileInfo], file: &str) -> Option<usize> {
+    files.iter().position(|candidate| candidate.id == file)
+}
+
+fn adjacent(position: usize, count: usize, step: i32) -> Option<usize> {
+    match step {
+        -1 => position.checked_sub(1),
+        1 => position.checked_add(1).filter(|next| *next < count),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct Gallery {
+    epoch: u64,
+    intent: u64,
+    membership: u64,
+    selection: Selection,
+    post: String,
+    opener: SharedString,
+}
+
+impl Gallery {
+    fn matches(&self, view: &Snapshot, intent: u64) -> bool {
+        view.signed_in
+            && self.epoch == view.epoch
+            && self.intent == view.intent
+            && self.intent == intent
+            && self.membership == view.membership_revision
+            && self.selection == view.selection
+            && self
+                .selection
+                .room
+                .as_deref()
+                .is_some_and(|id| view.rooms.iter().any(|room| room.id == id))
+    }
+}
+
+type Pixels = (u32, u32, Vec<u8>);
+
+enum Load {
+    AccessLost,
+    Missing,
+    Available(Option<Pixels>),
+}
+
+#[derive(Default)]
+struct Request {
+    ticket: u64,
+    file: SharedString,
+}
+
+impl Request {
+    fn replace(&mut self, file: SharedString) -> u64 {
+        self.ticket = self.ticket.wrapping_add(1);
+        self.file = file;
+        self.ticket
+    }
+
+    fn accepts(&self, ticket: u64, file: &SharedString) -> bool {
+        self.ticket == ticket && &self.file == file
+    }
+}
+
+#[derive(Default)]
+struct State {
+    gallery: Option<Gallery>,
+    request: Request,
+    pending: Option<tokio::task::JoinHandle<()>>,
+}
+
+struct Preview {
+    ui: slint::Weak<Postroom>,
+    runtime: tokio::runtime::Handle,
+    view: Ui,
+    slot: ClientSlot,
+    navigation: Navigation,
+    decoder: Arc<tokio::sync::Semaphore>,
+    state: RefCell<State>,
+}
+
+pub(crate) fn wire_preview(
+    ui: &Postroom,
+    runtime: tokio::runtime::Handle,
+    view: Ui,
+    slot: ClientSlot,
+    navigation: Navigation,
+) {
+    let preview = Rc::new(Preview {
+        ui: ui.as_weak(),
+        runtime,
+        view,
+        slot,
+        navigation,
+        decoder: Arc::new(tokio::sync::Semaphore::new(1)),
+        state: RefCell::default(),
+    });
+    let global = ui.global::<MediaPreview>();
+    let work = preview.clone();
+    global.on_open(move |id| work.open(id));
+    let work = preview.clone();
+    global.on_close(move |restore| work.close(restore));
+    let work = preview.clone();
+    global.on_step(move |step| work.step(step));
+    global.on_selected_for_save(move || preview.selected_for_save());
+}
+
+pub(crate) fn sync_preview(ui: &Postroom, view: &Snapshot) {
+    let preview = ui.global::<MediaPreview>();
+    let file = preview.get_file();
+    if file.is_empty() {
+        return;
+    }
+    let post = preview.get_post();
+    let Some(files) = images(view, post.as_str()) else {
+        preview.invoke_close(false);
+        return;
+    };
+    if let Some(index) = position(&files, file.as_str()) {
+        preview.set_position(index as i32 + 1);
+        preview.set_count(files.len() as i32);
+    } else {
+        preview.invoke_close(false);
+    }
+}
+
+impl Preview {
+    fn client(&self, view: &Snapshot) -> Option<Client> {
+        let (client, epoch) = self.slot.lock().unwrap().clone()?;
+        (view.signed_in
+            && view.epoch == epoch
+            && client.server() == view.server
+            && client.me().username == view.account)
+            .then_some(client)
+    }
+
+    fn current(&self, gallery: &Gallery) -> Option<(Arc<Snapshot>, Client)> {
+        let view = self.view.lock().unwrap().view.clone();
+        if !gallery.matches(&view, self.navigation.load(Ordering::Acquire)) {
+            return None;
+        }
+        let client = self.client(&view)?;
+        Some((view, client))
+    }
+
+    fn open(self: &Rc<Self>, id: SharedString) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !ui.global::<MediaPreview>().get_file().is_empty() {
+            return;
+        }
+        let view = self.view.lock().unwrap().view.clone();
+        let Some(post) = owning_post(&view, id.as_str()) else {
+            return;
+        };
+        let gallery = Gallery {
+            epoch: view.epoch,
+            intent: view.intent,
+            membership: view.membership_revision,
+            selection: view.selection.clone(),
+            post,
+            opener: id.clone(),
+        };
+        let Some((view, client)) = self.current(&gallery) else {
+            return;
+        };
+        let Some(files) = images(&view, &gallery.post) else {
+            return;
+        };
+        let Some(index) = position(&files, id.as_str()) else {
+            return;
+        };
+        ui.global::<MediaPreview>().set_return_focus("".into());
+        self.load(&ui, gallery, client, id, index, files.len());
+    }
+
+    fn step(self: &Rc<Self>, step: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(gallery) = self.state.borrow().gallery.clone() else {
+            return;
+        };
+        let Some((view, client)) = self.current(&gallery) else {
+            self.close(false);
+            return;
+        };
+        let id = ui.global::<MediaPreview>().get_file();
+        let Some(files) = images(&view, &gallery.post) else {
+            self.close(false);
+            return;
+        };
+        let Some(index) = position(&files, id.as_str()) else {
+            self.close(false);
+            return;
+        };
+        let Some(next) = adjacent(index, files.len(), step) else {
+            return;
+        };
+        self.load(
+            &ui,
+            gallery,
+            client,
+            files[next].id.as_str().into(),
+            next,
+            files.len(),
+        );
+    }
+
+    fn selected_for_save(&self) -> SharedString {
+        let Some(ui) = self.ui.upgrade() else {
+            return "".into();
+        };
+        let preview = ui.global::<MediaPreview>();
+        let Some(gallery) = self.state.borrow().gallery.clone() else {
+            return "".into();
+        };
+        let id = preview.get_file();
+        if !preview.get_can_save() {
+            return "".into();
+        }
+        let visible = self.current(&gallery).is_some_and(|(view, _)| {
+            images(&view, &gallery.post)
+                .is_some_and(|files| position(&files, id.as_str()).is_some())
+        });
+        if visible {
+            id
+        } else {
+            self.close(false);
+            "".into()
+        }
+    }
+
+    fn close(&self, restore: bool) {
+        let mut state = self.state.borrow_mut();
+        if let Some(task) = state.pending.take() {
+            task.abort();
+        }
+        state.request.replace("".into());
+        let gallery = state.gallery.take();
+        drop(state);
+        if let Some(ui) = self.ui.upgrade() {
+            let preview = ui.global::<MediaPreview>();
+            let opener = gallery.map_or_else(|| preview.get_file(), |gallery| gallery.opener);
+            preview.set_file("".into());
+            preview.set_post("".into());
+            preview.set_name("".into());
+            preview.set_pixels(slint::Image::default());
+            preview.set_state("".into());
+            preview.set_can_save(false);
+            preview.set_position(0);
+            preview.set_count(0);
+            preview.set_return_focus(if restore { opener } else { "".into() });
+        }
+    }
+
+    fn load(
+        self: &Rc<Self>,
+        ui: &Postroom,
+        gallery: Gallery,
+        client: Client,
+        id: SharedString,
+        index: usize,
+        count: usize,
+    ) {
+        let Some(room) = gallery.selection.room.clone() else {
+            return;
+        };
+        let preview = ui.global::<MediaPreview>();
+        preview.set_can_save(false);
+        preview.set_name("".into());
+        preview.set_pixels(slint::Image::default());
+        preview.set_state("loading".into());
+        preview.set_post(gallery.post.as_str().into());
+        preview.set_position(index as i32 + 1);
+        preview.set_count(count as i32);
+        preview.set_file(id.clone());
+
+        let mut state = self.state.borrow_mut();
+        if let Some(task) = state.pending.take() {
+            task.abort();
+        }
+        state.gallery = Some(gallery);
+        let ticket = state.request.replace(id.clone());
+        let decoder = self.decoder.clone();
+        let file = id.to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state.pending = Some(self.runtime.spawn(async move {
+            let result = load_pixels(client, &room, &file, decoder).await;
+            let _ = tx.send(result);
+        }));
+        let work = self.clone();
+        let _ = slint::spawn_local(async move {
+            if let Ok(result) = rx.await {
+                work.complete(ticket, id, result);
+            }
+        });
+    }
+
+    fn complete(&self, ticket: u64, id: SharedString, result: Load) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let preview = ui.global::<MediaPreview>();
+        let gallery = {
+            let mut state = self.state.borrow_mut();
+            if !state.request.accepts(ticket, &id) || preview.get_file() != id {
+                return;
+            }
+            state.pending.take();
+            state.gallery.clone()
+        };
+        let Some(gallery) = gallery else { return };
+        let Some((view, _)) = self.current(&gallery) else {
+            self.close(false);
+            return;
+        };
+        let Some(files) = images(&view, &gallery.post) else {
+            self.close(false);
+            return;
+        };
+        let Some(index) = position(&files, id.as_str()) else {
+            self.close(false);
+            return;
+        };
+        match result {
+            Load::AccessLost => self.close(false),
+            Load::Missing => preview.set_state("error".into()),
+            Load::Available(decoded) => {
+                preview.set_name(files[index].name.as_str().into());
+                preview.set_can_save(true);
+                if let Some((width, height, bytes)) = decoded {
+                    let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        &bytes, width, height,
+                    );
+                    preview.set_pixels(slint::Image::from_rgba8(pixels));
+                    preview.set_state("ready".into());
+                } else {
+                    preview.set_state("error".into());
+                }
+            }
+        }
+    }
+}
+
+async fn load_pixels(
+    client: Client,
+    room: &str,
+    file: &str,
+    decoder: Arc<tokio::sync::Semaphore>,
+) -> Load {
+    if client.require_draft_file_membership(room).await.is_err() {
+        return Load::AccessLost;
+    }
+    let Ok(bytes) = client.image_thumbnail(file).await else {
+        return Load::Missing;
+    };
+    let Ok(permit) = decoder.acquire_owned().await else {
+        return Load::Missing;
+    };
+    // The permit lives inside the blocking task, even after the caller aborts.
+    let decoded = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        raster(&bytes)
+    })
+    .await
+    .ok()
+    .flatten();
+    if client.require_draft_file_membership(room).await.is_err() {
+        return Load::AccessLost;
+    }
+    Load::Available(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::RoomLine;
+
+    fn file(id: &str, mime: &str) -> FileInfo {
+        FileInfo {
+            id: id.into(),
+            name: id.into(),
+            size: None,
+            mime_type: Some(mime.into()),
+        }
+    }
+
+    fn post(id: &str, files: Vec<FileInfo>) -> PostLine {
+        PostLine {
+            id: id.into(),
+            author: String::new(),
+            body: String::new(),
+            time: String::new(),
+            initials: String::new(),
+            replies: 0,
+            mine: false,
+            pinned: false,
+            edited: false,
+            system: false,
+            files,
+            reactions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_images_from_the_owning_post_are_navigable() {
+        let first = file("first", "image/png");
+        let second = file("second", "image/jpeg");
+        let mut view = Snapshot {
+            posts: vec![post(
+                "channel-post",
+                vec![
+                    first.clone(),
+                    file("document", "text/plain"),
+                    second,
+                    first.clone(),
+                ],
+            )],
+            replies: vec![post("thread-reply", vec![file("reply", "image/jpeg")])],
+            ..Snapshot::default()
+        };
+        assert_eq!(owning_post(&view, "first").as_deref(), Some("channel-post"));
+        assert_eq!(owning_post(&view, "reply").as_deref(), Some("thread-reply"));
+        assert!(owning_post(&view, "document").is_none());
+        let files = images(&view, "channel-post").unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(position(&files, "reply"), None);
+        assert_eq!(adjacent(0, files.len(), -1), None);
+        assert_eq!(adjacent(0, files.len(), 1), Some(1));
+        assert_eq!(adjacent(1, files.len(), 1), None);
+        assert_eq!(adjacent(1, files.len(), -1), Some(0));
+        assert_eq!(adjacent(0, files.len(), 2), None);
+
+        view.replies[0].files.push(first);
+        assert!(owning_post(&view, "first").is_none());
+    }
+
+    #[test]
+    fn delayed_pixels_require_the_current_image_and_access_scope() {
+        let mut request = Request::default();
+        let first: SharedString = "first".into();
+        let second: SharedString = "second".into();
+        let first_ticket = request.replace(first.clone());
+        let second_ticket = request.replace(second.clone());
+        assert!(!request.accepts(first_ticket, &first));
+        assert!(!request.accepts(second_ticket, &first));
+        assert!(request.accepts(second_ticket, &second));
+        request.replace("".into()); // Close.
+        request.replace(first.clone()); // Reopen the same image.
+        assert!(!request.accepts(first_ticket, &first));
+
+        let mut view = Snapshot {
+            signed_in: true,
+            epoch: 5,
+            intent: 7,
+            membership_revision: 11,
+            rooms: vec![RoomLine {
+                id: "room".into(),
+                name: "Room".into(),
+                detail: String::new(),
+                unread: 0,
+                mentions: 0,
+                direct: false,
+            }],
+            posts: vec![post("post", vec![file("first", "image/png")])],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("room".into()));
+        let gallery = Gallery {
+            epoch: 5,
+            intent: 7,
+            membership: 11,
+            selection: view.selection.clone(),
+            post: "post".into(),
+            opener: first,
+        };
+        assert!(gallery.matches(&view, 7));
+        assert!(!gallery.matches(&view, 8)); // A newer navigation is pending.
+        let mut new_account = view.clone();
+        new_account.epoch += 1;
+        assert!(!gallery.matches(&new_account, 7));
+        let mut new_thread = view.clone();
+        new_thread.selection.thread(Some("thread".into()));
+        assert!(!gallery.matches(&new_thread, 7));
+        let mut revoked = view.clone();
+        revoked.membership_revision += 1;
+        assert!(!gallery.matches(&revoked, 7));
+        revoked.membership_revision -= 1;
+        revoked.rooms.clear();
+        assert!(!gallery.matches(&revoked, 7));
+        view.posts[0].files.clear();
+        assert_eq!(
+            position(&images(&view, &gallery.post).unwrap(), "first"),
+            None
+        );
+    }
+}

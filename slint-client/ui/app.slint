@@ -369,9 +369,6 @@ export component Postroom inherits Window {
                 sign-in.start-over();
                 return accept;
             }
-            if MediaPreview.file != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
-                return accept;
-            }
             if root.signed-in && event.text == Key.Escape && !event.repeat &&
                 (MediaPreview.file != "" || Drafts.visible || ThreadInbox.visible || PostActions.visible || PostActions.mutation-mode != "" || (root.compact && root.sidebar-open) || root.thread-root != "") {
                 root.close-modal();
@@ -1060,17 +1057,24 @@ export component Postroom inherits Window {
                 }
             }
 
-            if MediaPreview.file != "" : Rectangle {
-                z: 6;
-                width: parent.width;
-                height: parent.height;
-                background: Paper.scrim;
-                TouchArea { clicked => { MediaPreview.close(true); } }
-                ImagePreview {
-                    width: min(parent.width - 36px, 780px);
-                    height: min(parent.height - 36px, 550px);
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+            image-overlay := PopupWindow {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                close-policy: no-auto-close;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paper.scrim;
+                    TouchArea { clicked => { MediaPreview.close(true); } }
+                    ImagePreview {
+                        width: min(parent.width - 36px, 780px);
+                        height: min(parent.height - 36px, 550px);
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        save(id) => { root.download-file(id); }
+                    }
                 }
             }
 
@@ -1180,6 +1184,18 @@ export component Postroom inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    private property <bool> image-preview-open: root.signed-in && MediaPreview.file != "";
+    private property <bool> image-overlay-visible: image-overlay.is-open;
+    changed image-preview-open => {
+        if root.image-preview-open { image-overlay.show(); }
+        else if image-overlay.is-open { image-overlay.close(); }
+    }
+    changed image-overlay-visible => {
+        if !root.image-overlay-visible && root.image-preview-open {
+            MediaPreview.close(false);
         }
     }
 

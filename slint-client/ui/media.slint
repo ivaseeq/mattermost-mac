@@ -1,5 +1,6 @@
 import { ActionButton } from "controls.slint";
 import { Paper } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
     id: string,
@@ -10,63 +11,173 @@ export struct FileRow {
 
 export global MediaPreview {
     in-out property <string> file;
+    in-out property <string> post;
     in-out property <string> name;
     in-out property <string> state;
     in-out property <image> pixels;
     in-out property <string> return-focus;
+    in-out property <int> position;
+    in-out property <int> count;
+    in-out property <bool> can-save;
     callback open(string);
     callback close(bool);
+    callback step(int);
+    callback selected-for-save() -> string;
 }
 
 export component ImagePreview inherits Rectangle {
+    callback save(string);
+    private property <float> zoom: 1;
+    private property <string> selected: MediaPreview.file;
+    private property <bool> ready: MediaPreview.state == "ready";
+    private property <float> fit-scale: min(
+        max(0px, picture.width - 1px) / (max(1, MediaPreview.pixels.width) * 1px),
+        max(0px, picture.height - 1px) / (max(1, MediaPreview.pixels.height) * 1px)
+    );
+    private property <length> image-width: MediaPreview.pixels.width * 1px * root.fit-scale * root.zoom;
+    private property <length> image-height: MediaPreview.pixels.height * 1px * root.fit-scale * root.zoom;
+
+    changed selected => { root.fit(); }
+
+    function fit() {
+        root.zoom = 1;
+        picture.content-x = 0px;
+        picture.content-y = 0px;
+    }
+
     background: Paper.surface;
-    border-radius: 9px;
+    border-radius: Paper.pixel-radius;
     TouchArea { }
-    VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: MediaPreview.name;
-                color: Paper.ink;
-                font-weight: 700;
-                horizontal-stretch: 1;
-                overflow: elide;
-                vertical-alignment: center;
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt
+                || event.modifiers.shift { return reject; }
+            if event.text == Key.Escape {
+                if !event.repeat { MediaPreview.close(true); }
+                return accept;
             }
-            ActionButton {
-                text: @tr("Close");
-                a11y-label: @tr("Close image preview");
-                init => { self.take-focus(); }
-                clicked => { MediaPreview.close(true); }
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                if !event.repeat { MediaPreview.step(event.text == Key.LeftArrow ? -1 : 1); }
+                return accept;
             }
+            reject
         }
-        // Stable box independent of decoded image dimensions or failure.
-        Rectangle {
-            vertical-stretch: 1;
-            background: Paper.soft;
-            Image {
-                width: parent.width;
-                height: parent.height;
-                source: MediaPreview.pixels;
-                visible: MediaPreview.state == "ready";
-                image-fit: contain;
-                accessible-role: image;
-                accessible-label: MediaPreview.name;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: MediaPreview.name == "" ? @tr("Images") : MediaPreview.name;
+                    color: Paper.ink;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                ActionButton {
+                    text: @tr("Close");
+                    a11y-label: @tr("Close image preview");
+                    init => { self.take-focus(); }
+                    clicked => { MediaPreview.close(true); }
+                }
             }
-            if MediaPreview.state != "ready" : Text {
-                width: parent.width - 16px;
-                x: 8px;
-                height: parent.height;
-                text: MediaPreview.state == "error"
-                    ? @tr("Preview unavailable. Close it and use Save file to download the attachment.")
-                    : @tr("Loading image preview…");
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                wrap: word-wrap;
-                color: Paper.muted;
-                accessible-live-region: polite;
+            // Stable viewport independent of decoded image dimensions or failure.
+            Rectangle {
+                vertical-stretch: 1;
+                background: Paper.soft;
+                picture := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.ready;
+                    content-width: max(self.visible-width, root.image-width);
+                    content-height: max(self.visible-height, root.image-height);
+                    Image {
+                        x: (picture.content-width - self.width) / 2;
+                        y: (picture.content-height - self.height) / 2;
+                        width: root.image-width;
+                        height: root.image-height;
+                        source: MediaPreview.pixels;
+                        image-fit: contain;
+                        accessible-role: image;
+                        accessible-label: MediaPreview.name == "" ? @tr("Image attachment") : MediaPreview.name;
+                    }
+                }
+                if !root.ready : Text {
+                    width: parent.width - 16px;
+                    x: 8px;
+                    height: parent.height;
+                    text: MediaPreview.state == "error"
+                        ? @tr("Image preview unavailable.")
+                        : @tr("Loading image preview…");
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    color: Paper.muted;
+                    accessible-live-region: polite;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Previous");
+                    a11y-label: @tr("Previous image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.position > 1;
+                    clicked => { MediaPreview.step(-1); }
+                }
+                Text {
+                    text: @tr("{} of {}", MediaPreview.position, MediaPreview.count);
+                    color: Paper.muted;
+                    vertical-alignment: center;
+                    accessible-live-region: polite;
+                }
+                ActionButton {
+                    text: @tr("Next");
+                    a11y-label: @tr("Next image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.position < MediaPreview.count;
+                    clicked => { MediaPreview.step(1); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ActionButton {
+                    text: "−";
+                    a11y-label: @tr("Zoom out");
+                    horizontal-padding: 8px;
+                    enabled: root.ready && root.zoom > 1;
+                    clicked => {
+                        if root.zoom <= 1.5 { root.fit(); }
+                        else { root.zoom -= 0.5; }
+                    }
+                }
+                ActionButton {
+                    text: @tr("Fit");
+                    a11y-label: @tr("Fit image to window");
+                    horizontal-padding: 7px;
+                    enabled: root.ready && root.zoom > 1;
+                    clicked => { root.fit(); }
+                }
+                ActionButton {
+                    text: "+";
+                    a11y-label: @tr("Zoom in");
+                    horizontal-padding: 8px;
+                    enabled: root.ready && root.zoom < 3;
+                    clicked => { root.zoom += 0.5; }
+                }
+                ActionButton {
+                    text: @tr("Save file");
+                    a11y-label: @tr("Save selected image");
+                    horizontal-padding: 7px;
+                    enabled: MediaPreview.can-save;
+                    clicked => {
+                        let id = MediaPreview.selected-for-save();
+                        if id != "" { root.save(id); }
+                    }
+                }
             }
         }
     }

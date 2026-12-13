@@ -1,13 +1,19 @@
+mod gallery;
 mod paste;
+#[cfg(test)]
+pub(crate) use gallery::owning_post;
+pub(crate) use gallery::{sync_preview, wire_preview};
 pub(crate) use paste::AttachmentSelection;
 
-use crate::{FileRow, MediaPreview, Postroom, Ui, controller::ClientSlot};
+use crate::FileRow;
+#[cfg(test)]
+use crate::MediaPreview;
+#[cfg(any(target_os = "macos", test))]
+use crate::{Postroom, Ui};
 use mm_client::FileInfo;
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+#[cfg(test)]
+use std::rc::Rc;
 #[cfg(not(target_os = "linux"))]
 use std::{fmt, path::PathBuf};
 
@@ -127,132 +133,6 @@ fn raster(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     source.limits(limits);
     let rgba = source.decode().ok()?.into_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))
-}
-
-pub(crate) fn visible_file(view: &crate::controller::Snapshot, id: &str) -> Option<String> {
-    view.posts
-        .iter()
-        .chain(view.replies.iter())
-        .chain(&view.thread_parent)
-        .flat_map(|post| &post.files)
-        .find(|file| file.id == id && previewable(file))
-        .map(|file| file.name.clone())
-}
-
-pub(crate) fn wire_preview(
-    window: &Postroom,
-    runtime: tokio::runtime::Handle,
-    view: Ui,
-    slot: ClientSlot,
-) {
-    let pending = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
-    let revision = Rc::new(Cell::new(0_u64));
-    let close_revision = revision.clone();
-    let decoder = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
-    let ui = window.as_weak();
-    let close_pending = pending.clone();
-    window.global::<MediaPreview>().on_close(move |restore| {
-        close_revision.set(close_revision.get().wrapping_add(1));
-        if let Some(task) = close_pending.borrow_mut().take() {
-            task.abort();
-        }
-        if let Some(ui) = ui.upgrade() {
-            let state = ui.global::<MediaPreview>();
-            let file = state.get_file();
-            state.set_file("".into());
-            state.set_pixels(slint::Image::default());
-            state.set_name("".into());
-            state.set_state("".into());
-            state.set_return_focus(if restore { file } else { "".into() });
-        }
-    });
-    let ui = window.as_weak();
-    window.global::<MediaPreview>().on_open(move |id| {
-        let Some(window) = ui.upgrade() else { return };
-        let Some((client, epoch)) = slot.lock().unwrap().clone() else {
-            return;
-        };
-        let (name, selection, intent) = {
-            let view = &view.lock().unwrap().view;
-            if view.epoch != epoch {
-                return;
-            }
-            let Some(name) = visible_file(view, id.as_str()) else {
-                return;
-            };
-            (name, view.selection.clone(), view.intent)
-        };
-        let preview = window.global::<MediaPreview>();
-        // Keep at most one active network request and no historical pixel cache.
-        if !preview.get_file().is_empty() {
-            return;
-        }
-        preview.set_return_focus("".into());
-        preview.set_name(if name.is_empty() {
-            "Image attachment".into()
-        } else {
-            name.into()
-        });
-        preview.set_state("loading".into());
-        preview.set_file(id.clone());
-
-        let file = id.to_string();
-        let ticket = revision.get().wrapping_add(1);
-        revision.set(ticket);
-        let decoder = decoder.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let task = runtime.spawn(async move {
-            let decoded = match client.image_thumbnail(&file).await {
-                Ok(bytes) => {
-                    let Ok(permit) = decoder.acquire_owned().await else {
-                        return;
-                    };
-                    tokio::task::spawn_blocking(move || {
-                        let _permit = permit;
-                        raster(&bytes)
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                }
-                Err(_) => None,
-            };
-            let _ = tx.send(decoded);
-        });
-        pending.replace(Some(task));
-        let (ui, view, revision) = (ui.clone(), view.clone(), revision.clone());
-        let _ = slint::spawn_local(async move {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            let Some(ui) = ui.upgrade() else {
-                return;
-            };
-            let preview = ui.global::<MediaPreview>();
-            if revision.get() != ticket || preview.get_file() != id {
-                return;
-            }
-            {
-                let view = &view.lock().unwrap().view;
-                if view.epoch != epoch
-                    || view.selection != selection
-                    || view.intent != intent
-                    || visible_file(view, id.as_str()).is_none()
-                {
-                    preview.invoke_close(false);
-                    return;
-                }
-            }
-            if let Some((w, h, bytes)) = result {
-                let pixels =
-                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&bytes, w, h);
-                preview.set_pixels(slint::Image::from_rgba8(pixels));
-                preview.set_state("ready".into());
-            } else {
-                preview.set_state("error".into());
-            }
-        });
-    });
 }
 
 fn size_label(size: u64) -> String {
@@ -488,7 +368,8 @@ mod tests {
             before
         );
         press("\t");
-        press("\n");
+        assert!(!preview.get_file().is_empty(), "Tab keeps the gallery open");
+        press("\u{1b}");
         assert_eq!(
             preview.get_file(),
             "",
@@ -502,5 +383,103 @@ mod tests {
         );
         press("\u{1b}");
         assert_eq!(preview.get_file(), "");
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 to identify rendered gallery controls"]
+    fn gallery_uses_arrow_keys_zoom_and_saves_the_selected_image_in_a_compact_window() {
+        use crate::PostRow;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::{cell::RefCell, time::Duration};
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(670, 680));
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_room("fixture-room".into());
+        let files = ["first", "second"].map(|name| FileInfo {
+            id: name.into(),
+            name: name.into(),
+            mime_type: Some("image/png".into()),
+            size: Some(1),
+        });
+        ui.set_posts(ModelRc::new(VecModel::from(vec![PostRow {
+            id: "post".into(),
+            files: rows(&files),
+            ..Default::default()
+        }])));
+        let preview = ui.global::<MediaPreview>();
+        let make_ready = |preview: &MediaPreview<'_>, index, name: &str| {
+            preview.set_count(2);
+            preview.set_position(index);
+            preview.set_file(name.into());
+            preview.set_name(name.into());
+            preview.set_pixels(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+                320, 240,
+            )));
+            preview.set_state("ready".into());
+            preview.set_can_save(true);
+        };
+        let weak = ui.as_weak();
+        preview.on_open(move |_| make_ready(&weak.unwrap().global::<MediaPreview>(), 1, "first"));
+        let weak = ui.as_weak();
+        preview.on_step(move |step| {
+            let ui = weak.unwrap();
+            let preview = ui.global::<MediaPreview>();
+            match (preview.get_position(), step) {
+                (1, 1) => make_ready(&preview, 2, "second"),
+                (2, -1) => make_ready(&preview, 1, "first"),
+                _ => {}
+            }
+        });
+        let weak = ui.as_weak();
+        preview.on_selected_for_save(move || weak.unwrap().global::<MediaPreview>().get_file());
+        let weak = ui.as_weak();
+        preview.on_close(move |_| weak.unwrap().global::<MediaPreview>().set_file("".into()));
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let observed = saved.clone();
+        ui.on_download_file(move |id| observed.borrow_mut().push(id.to_string()));
+
+        let settle = || mock_elapsed_time(Duration::from_millis(64));
+        let click = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap()
+                .mock_single_click(PointerEventButton::Left);
+            settle();
+        };
+        let press = |key: slint::platform::Key| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            settle();
+        };
+        let image = |name| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Image))
+                .unwrap()
+        };
+        settle();
+        click("Preview image first");
+        let fitted = image("first").size().width;
+        click("Zoom in");
+        assert!(image("first").size().width > fitted);
+
+        press(slint::platform::Key::RightArrow);
+        assert_eq!(preview.get_file(), "second");
+        assert!((image("second").size().width - fitted).abs() < 1.0);
+        press(slint::platform::Key::RightArrow);
+        click("Save selected image");
+        assert_eq!(saved.borrow().as_slice(), ["second"]);
+        press(slint::platform::Key::LeftArrow);
+        assert_eq!(preview.get_file(), "first");
+        press(slint::platform::Key::Escape);
+        assert!(preview.get_file().is_empty());
     }
 }

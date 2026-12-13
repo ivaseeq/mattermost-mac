@@ -34,6 +34,7 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
             runtime.handle().clone(),
             state.clone(),
             ClientSlot::default(),
+            navigation.clone(),
         );
         let show =
             |snapshot: Snapshot| render(&ui, &state, &navigation, &visibility, Arc::new(snapshot));
@@ -105,6 +106,11 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
         let revision = || ui.global::<PostActions>().get_access_revision();
         assert!(links.invoke_copy_message_text(row.id.clone(), revision(), row.formatted.clone()));
         let preview = ui.global::<MediaPreview>();
+        assert_eq!(
+            media::owning_post(&state.lock().unwrap().view, "private-file").as_deref(),
+            Some("parent")
+        );
+        preview.set_post("parent".into());
         preview.set_file("private-file".into());
         preview.set_name("private.png".into());
         preview.set_pixels(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
@@ -154,10 +160,11 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
         assert!(preview.get_file().is_empty() && preview.get_name().is_empty());
         assert_eq!(preview.get_pixels().size().width, 0);
         assert!(preview.get_state().is_empty());
+        assert!(preview.get_post().is_empty() && !preview.get_can_save());
         {
             let held = state.lock().unwrap();
             assert!(held.view.selection.room.is_none());
-            assert!(media::visible_file(&held.view, "private-file").is_none());
+            assert!(media::owning_post(&held.view, "private-file").is_none());
             assert_eq!(held.pending.get(&destination), Some(&pending));
         }
 

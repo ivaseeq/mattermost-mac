@@ -466,6 +466,12 @@ msgstr "Найти чат"
 msgid "Finish input-method composition before using editor shortcuts."
 msgstr "При вводе через IME сначала подтвердите или отмените составляемый текст."
 
+msgid "Fit"
+msgstr "Вписать"
+
+msgid "Fit image to window"
+msgstr "Вписать изображение в окно"
+
 msgid "Follow"
 msgstr "Подписаться"
 
@@ -492,6 +498,15 @@ msgstr "Скрыть реакции"
 
 msgid "History window full · Search for older posts"
 msgstr "Более ранние сообщения доступны через поиск"
+
+msgid "Image attachment"
+msgstr "Вложенное изображение"
+
+msgid "Image preview unavailable."
+msgstr "Не удалось показать изображение."
+
+msgid "Images"
+msgstr "Изображения"
 
 msgid "In the workspace, outside the message editor."
 msgstr "Работает вне редактора сообщений."
@@ -688,6 +703,12 @@ msgstr "Новый канал"
 msgid "New message"
 msgstr "Новое сообщение"
 
+msgid "Next"
+msgstr "Далее"
+
+msgid "Next image"
+msgstr "Следующее изображение"
+
 msgid "No available drafts."
 msgstr "Нет доступных черновиков."
 
@@ -862,6 +883,12 @@ msgstr "Просмотр недоступен. Закройте окно и на
 msgid "Previews share message text with macOS. Dock bounce is independent of Focus."
 msgstr "Для предпросмотра macOS получает текст сообщений. Значок в Dock может прыгать и в режиме фокусирования."
 
+msgid "Previous"
+msgstr "Назад"
+
+msgid "Previous image"
+msgstr "Предыдущее изображение"
+
 msgid "Private"
 msgstr "Закрытый"
 
@@ -972,6 +999,9 @@ msgstr "Сохранить файл"
 
 msgid "Save message"
 msgstr "Сохранить"
+
+msgid "Save selected image"
+msgstr "Сохранить выбранное изображение"
 
 msgid "Saved"
 msgstr "Сохранённые"
@@ -1294,6 +1324,12 @@ msgstr "Продолжить правку можно после проверки
 msgid "Your session expired. Sign in again to continue your saved drafts."
 msgstr "Сессия истекла. Войдите снова, чтобы продолжить работу с черновиками."
 
+msgid "Zoom in"
+msgstr "Увеличить"
+
+msgid "Zoom out"
+msgstr "Уменьшить"
+
 msgid "celebration"
 msgstr "праздник"
 
@@ -1308,6 +1344,9 @@ msgstr "сердце"
 
 msgid "{} / Tab"
 msgstr "{} / Tab"
+
+msgid "{} of {}"
+msgstr "{} из {}"
 
 msgid "{} sends after suggestions close"
 msgstr "{} отправляет после закрытия подсказок"
