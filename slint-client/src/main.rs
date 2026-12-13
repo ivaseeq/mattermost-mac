@@ -411,8 +411,23 @@ fn open_action_result(
         .is_ok();
     // A return must not restore the result list over a route which could
     // still replace the conversation underneath it.
+    if sent {
+        suspend_search_return(ui);
+    }
+}
+
+/// A second navigation can start after Back has already fetched the posts,
+/// while membership checks are still in flight. Discard that read even if
+/// the pending route's snapshots cannot replace the current conversation.
+fn suspend_search_return(ui: &Postroom) {
     let panel = ui.global::<PostActions>();
-    panel.set_opening_original(sent && panel.get_can_return_to_results());
+    if panel.get_can_return_to_results() {
+        if panel.get_checking_return() {
+            // On a parked search Reload only invalidates the pending read.
+            panel.invoke_reload();
+        }
+        panel.set_opening_original(true);
+    }
 }
 
 fn wire_callbacks(
@@ -963,6 +978,7 @@ fn render(
                     .any(|room| view.denied_rooms.contains_key(&room.id))));
     if pending_navigation && !redact {
         drop(current);
+        suspend_search_return(ui);
         let preview = ui.global::<MediaPreview>();
         if !preview.get_file().is_empty() {
             preview.invoke_close(false);
@@ -1005,7 +1021,11 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
-    // A redacted snapshot may reach here while the jump is still in flight.
+    // A redacted snapshot can reach here while the jump is still in
+    // flight. A fast jump might instead finish before any interim snapshot.
+    if pending_navigation || old.intent != view.intent {
+        suspend_search_return(ui);
+    }
     if !pending_navigation {
         ui.global::<PostActions>().set_opening_original(false);
     }

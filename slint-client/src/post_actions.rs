@@ -119,13 +119,7 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_close(move || handler.close());
     let handler = actions.clone();
-    global.on_return_to_results(move || {
-        if let Some(window) = handler.window.upgrade()
-            && !window.global::<PostActions>().get_opening_original()
-        {
-            handler.return_to_results();
-        }
-    });
+    global.on_return_to_results(move || handler.return_to_results());
     let handler = actions.clone();
     global.on_membership_changed(move |room_removed, online| {
         handler.invalidate_membership(room_removed, online);

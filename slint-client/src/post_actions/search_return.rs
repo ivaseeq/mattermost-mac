@@ -57,7 +57,9 @@ impl Actions {
         let (client, session) = self.session()?;
         let window = self.window.upgrade()?;
         let team = window.get_selected_team().to_string();
-        if self.state.borrow().search_return.is_none() {
+        if self.state.borrow().search_return.is_none()
+            || window.global::<PostActions>().get_opening_original()
+        {
             return None;
         }
         if !window.get_signed_in()

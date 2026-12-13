@@ -304,6 +304,98 @@ async fn return_refreshes_edited_and_deleted_posts_and_rejects_obsolete_batches(
     fixture.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_navigation_cannot_restore_a_superseded_search_body() {
+    use crate::{Navigation, Ui, Visibility, controller::Snapshot, next_navigation, render};
+    use std::sync::Arc;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let (client, mut requests, fixture) = fixture().await;
+    let ui = Postroom::new().unwrap();
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let show = |intent, post_revision| {
+        let mut view = Snapshot {
+            signed_in: true,
+            epoch: 1,
+            intent,
+            post_revision,
+            ..Default::default()
+        };
+        view.selection.team = "team".into();
+        view.selection.room = Some("target-room".into());
+        render(
+            &ui,
+            &state,
+            &navigation,
+            &Visibility::default(),
+            Arc::new(view),
+        );
+    };
+    show(0, 0);
+    let actions = wire_actions(
+        &ui,
+        tokio::runtime::Handle::current(),
+        move || Some((client.clone(), 1)),
+        |_| {},
+        |_, _| {},
+        |_, _| {},
+    );
+    let panel = ui.global::<PostActions>();
+    panel.invoke_show_search();
+    panel.set_query("fixture".into());
+    {
+        let mut view = actions.state.borrow_mut();
+        view.query = Some(Query::Search("fixture".into()));
+        view.search.team = Some("team".into());
+        view.accept(page(0..1), None, 0, 0);
+        view.accept(page(1..2), None, 1, 0);
+        view.search.paging_started = true;
+    }
+    panel.invoke_open_result("post-1".into());
+    let returning = actions.begin_return().unwrap();
+    expect_posts(&mut requests, &["post-0", "post-1"])
+        .await
+        .send((
+            "200 OK",
+            json!([
+                wire_post("post-0", "neighbor", 0, 0),
+                wire_post("post-1", "removed while checking", 0, 0)
+            ]),
+        ))
+        .unwrap();
+    let member = next_membership(&mut requests).await;
+    // The original jump had finished. A second route is waiting for HTTP
+    // when the controller reports an edit/deletion with its previous intent.
+    let pending = next_navigation(&navigation);
+    show(0, 1);
+    let _ = member.send(true);
+    returning.await;
+    assert_eq!(
+        panel.get_rows().row_count(),
+        0,
+        "a superseded body was restored"
+    );
+    assert!(!panel.get_visible());
+    assert!(panel.get_can_return_to_results());
+    assert!(!panel.get_checking_return());
+    assert!(actions.begin_return().is_none());
+    show(pending, 1);
+    let retry = actions.begin_return().unwrap();
+    expect_posts(&mut requests, &["post-0", "post-1"])
+        .await
+        .send(("200 OK", json!([wire_post("post-0", "neighbor", 0, 0)])))
+        .unwrap();
+    next_membership(&mut requests).await.send(true).unwrap();
+    retry.await;
+    assert!(panel.get_visible());
+    assert_eq!(panel.get_rows().row_count(), 1);
+    assert_eq!(panel.get_rows().row_data(0).unwrap().body, "neighbor");
+    assert_eq!(panel.get_return_focus_id(), "post-0");
+    assert_eq!(actions.state.borrow().next_request().unwrap().1, 2);
+    fixture.abort();
+}
+
 fn page(ids: std::ops::Range<usize>) -> ActionPage {
     let posts: Vec<_> = ids
         .map(|id| Post {
