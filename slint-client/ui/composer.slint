@@ -31,6 +31,12 @@ export struct ComposerResults {
 }
 
 export global ComposerTools {
+    // Slint reports a logical character even for Command/Ctrl combinations.
+    // Translate only shortcut keys. Ordinary input and preedit keep their text.
+    public pure function shortcut-key(text: string) -> string {
+        let key = text.to-lowercase();
+        return key == "л" ? "k" : key == "и" ? "b" : key == "ш" ? "i" : key;
+    }
     pure callback token(string, int, int) -> ComposerToken;
     pure callback completion(string, ComposerToken, string, bool) -> ComposerEdit;
     pure callback format(string, int, int, string) -> ComposerEdit;
@@ -280,9 +286,10 @@ export component Composer inherits Rectangle {
                         }
                     }
                     if explicit-send {
-                        if event.text == "b" || event.text == "i" || event.text == "k" {
+                        let key = ComposerTools.shortcut-key(event.text);
+                        if key == "b" || key == "i" || key == "k" {
                             if !event.repeat {
-                                root.format(event.text == "b" ? "bold" : event.text == "i" ? "italic" : "link");
+                                root.format(key == "b" ? "bold" : key == "i" ? "italic" : "link");
                             }
                             return accept;
                         }

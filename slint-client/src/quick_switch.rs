@@ -112,16 +112,17 @@ mod tests {
                 .dispatch_event(WindowEvent::KeyReleased { text });
             settle();
         };
-        let shortcut = || {
+        let shortcut_letter = |letter: &str| {
             ui.window().dispatch_event(WindowEvent::KeyPressed {
                 text: Key::Control.into(),
             });
-            press("k".into());
+            press(letter.into());
             ui.window().dispatch_event(WindowEvent::KeyReleased {
                 text: Key::Control.into(),
             });
             settle();
         };
+        let shortcut = || shortcut_letter("k");
         let search = || ElementHandle::find_by_accessible_label(&ui, "Find a conversation").next();
         settle();
         ElementHandle::find_by_accessible_label(&ui, "Search messages")
@@ -208,5 +209,24 @@ mod tests {
         shortcut();
         assert!(search().is_some());
         assert_eq!(links.get(), 1);
+        press(Key::Escape.into());
+
+        // On the Russian layout the same physical key is reported as Л.
+        // Keep Command-K global on Apple and Ctrl-K local to other editors.
+        let text = ui.get_reply_draft();
+        shortcut_letter("л");
+        assert!(
+            search().is_some(),
+            "Command-K was lost in the Russian layout"
+        );
+        assert_eq!(ui.get_reply_draft(), text);
+        press(Key::Escape.into());
+        ui.set_quick_switch_captures_shortcut(false);
+        shortcut_letter("Л");
+        assert!(search().is_none());
+        assert_eq!(links.get(), 2);
+        press("л".into());
+        assert!(search().is_none());
+        assert!(ui.get_reply_draft().contains('л'));
     }
 }

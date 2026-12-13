@@ -273,7 +273,7 @@ export component Postroom inherits Window {
     function quick-switch-key(event: KeyEvent) -> bool {
         // Slint's logical control modifier is Command on Apple platforms.
         return !event.repeat && event.modifiers.control && !event.modifiers.meta
-            && !event.modifiers.alt && !event.modifiers.shift && event.text.to-lowercase() == "k"
+            && !event.modifiers.alt && !event.modifiers.shift && ComposerTools.shortcut-key(event.text) == "k"
             && root.quick-switch-shortcut-allowed() && root.open-quick-switch();
     }
 
