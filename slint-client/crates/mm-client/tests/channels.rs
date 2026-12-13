@@ -1,5 +1,5 @@
 // Run against a fresh loopback Mattermost fixture with two teams and three synthetic accounts.
-use mm_client::{ChannelVisibility, Client, Error};
+use mm_client::{ChannelVisibility, Client, Error, Room};
 use url::Url;
 use uuid::Uuid;
 
@@ -9,6 +9,17 @@ fn fixture(key: &str) -> String {
 
 fn denied(error: Error) -> bool {
     matches!(error.status(), Some(403 | 404))
+}
+
+fn assert_single_search_hit(rooms: &[Room], mut created: Room) {
+    let [hit] = rooms else {
+        panic!("expected one public channel from the selected team");
+    };
+    // A server-generated post can advance activity between creation and
+    // search. Keep the exact comparison for identity and all other fields.
+    assert!(hit.last_post_at >= created.last_post_at);
+    created.last_post_at = hit.last_post_at;
+    assert_eq!(hit, &created);
 }
 
 #[tokio::test]
@@ -63,9 +74,9 @@ async fn channel_directory_membership_and_conversations() {
             .any(|room| room.id == private.id || room.id == sibling.id)
     );
     let searched = b.public_channels(&team, &term, 0).await.unwrap();
-    assert_eq!(searched.rooms, [public.clone()]);
+    assert_single_search_hit(&searched.rooms, public.clone());
     let other_search = a.public_channels(&other, &term, 0).await.unwrap();
-    assert_eq!(other_search.rooms, [sibling]);
+    assert_single_search_hit(&other_search.rooms, sibling);
 
     let refused = b
         .add_channel_member(&private.id, &b.me().id)
