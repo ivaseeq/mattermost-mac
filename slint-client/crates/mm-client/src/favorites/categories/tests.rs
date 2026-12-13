@@ -297,6 +297,69 @@ async fn category_move_transfers_one_joined_channel_and_preserves_favorites_and_
 }
 
 #[tokio::test]
+async fn category_favorite_overlay_preserves_personal_placement_and_unrelated_edits() {
+    timeout(Duration::from_secs(5), async {
+        let mut base = catalog(&["room"], &[]);
+        base["categories"][2]["channel_ids"] = json!(["room", "favorite"]);
+        let mut changed = base.clone();
+        changed["categories"][3]["display_name"] = json!("Renamed");
+        let mut duplicate = base.clone();
+        duplicate["categories"][2]["channel_ids"] = json!(["room", "room"]);
+        let (client, fixture) = server(vec![
+            get(ROOT, base.clone()),
+            get(ROOT, base),
+            write(
+                Method::PUT,
+                "/dest",
+                Some(sent(changed["categories"][3].clone())),
+                json!({}),
+            ),
+            get(ROOT, changed),
+            get(ROOT, duplicate),
+        ])
+        .await;
+        let baseline = client.sidebar_categories("team").await.unwrap();
+        assert_eq!(baseline.categories()[0].channel_ids, ["room", "favorite"]);
+        assert_eq!(baseline.categories()[1].channel_ids, ["room"]);
+        // Never send a whole-channel list that could clear a personal favorite.
+        assert!(matches!(
+            client
+                .change_sidebar_categories(
+                    &baseline,
+                    SidebarCategoryChange::SetCollapsed {
+                        id: "source".into(),
+                        collapsed: true,
+                    }
+                )
+                .await,
+            Err(SidebarCategoryError::Unsupported(_))
+        ));
+        let updated = client
+            .change_sidebar_categories(
+                &baseline,
+                SidebarCategoryChange::Rename {
+                    id: "dest".into(),
+                    name: "Renamed".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            updated.catalog.categories()[..2],
+            baseline.categories()[..2]
+        );
+        assert_eq!(updated.catalog.categories()[2].display_name, "Renamed");
+        assert!(matches!(
+            client.sidebar_categories("team").await,
+            Err(Error::InvalidResponse)
+        ));
+        fixture.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn category_preflight_rejects_scope_duplicates_stale_state_and_unsafe_moves() {
     timeout(Duration::from_secs(5), async {
         let base = catalog(&["room"], &[]);

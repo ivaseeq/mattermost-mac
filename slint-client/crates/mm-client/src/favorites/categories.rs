@@ -140,7 +140,9 @@ impl Catalog {
         }
 
         let mut by_id = HashMap::with_capacity(self.categories.len());
-        let mut channels = HashSet::new();
+        // Favorites is an independent preference. A channel can also retain
+        // its personal placement while it is marked as a favorite.
+        let mut placements = HashSet::new();
         let mut defaults = HashSet::new();
         for category in self.categories {
             if category.user_id != user
@@ -150,10 +152,14 @@ impl Catalog {
                     .id
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-                || category
-                    .channel_ids
-                    .iter()
-                    .any(|id| id.is_empty() || !channels.insert(id.clone()))
+                || if category.kind == "favorites" {
+                    !unique_ids(&category.channel_ids)
+                } else {
+                    category
+                        .channel_ids
+                        .iter()
+                        .any(|id| id.is_empty() || !placements.insert(id.clone()))
+                }
                 || (matches!(
                     category.kind.as_str(),
                     "favorites" | "channels" | "direct_messages"
@@ -320,6 +326,23 @@ impl Write {
             return Err(SidebarCategoryError::Unsupported(
                 "This server uses category settings this client cannot safely replace.",
             ));
+        }
+        // Never round-trip an overlapping channel through a non-Favorites
+        // category PUT, even if preferences and categories disagree briefly.
+        if !write.replaced().is_empty()
+            && let Some(favorites) = categories.iter().find(|row| row.kind == "favorites")
+        {
+            let reserved: HashSet<_> = favorites.channel_ids.iter().collect();
+            if write
+                .replaced()
+                .iter()
+                .flat_map(|row| &row.channel_ids)
+                .any(|id| reserved.contains(id))
+            {
+                return Err(SidebarCategoryError::Unsupported(
+                    "This category update would replace a Favorites preference.",
+                ));
+            }
         }
         Ok(Some(write))
     }

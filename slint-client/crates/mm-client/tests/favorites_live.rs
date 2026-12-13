@@ -1,5 +1,5 @@
 // Run only against the disposable stock fixture.
-use mm_client::{ChannelVisibility, Client, LiveEvent};
+use mm_client::{ChannelVisibility, Client, LiveEvent, SidebarCategoryChange};
 use serde_json::Value;
 use std::time::Duration;
 use uuid::Uuid;
@@ -150,6 +150,74 @@ async fn favorites_live_two_sessions() {
         serde_json::json!([room.id])
     );
     assert_eq!(custom_snapshot(&before), custom_snapshot(&added));
+    // Stock keeps the original personal category placement as well as
+    // the favorite preference. Exercise our own API against that real shape.
+    let initial = user.sidebar_categories(&team).await.unwrap();
+    let placements = |catalog: &mm_client::SidebarCategories| {
+        catalog
+            .categories()
+            .iter()
+            .filter(|row| row.channel_ids.contains(&room.id))
+            .map(|row| (row.id.clone(), row.channel_ids.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(placements(&initial).len(), 2);
+    let created = user
+        .change_sidebar_categories(
+            &initial,
+            SidebarCategoryChange::Create {
+                name: "Side project".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let third = created.created_id.unwrap();
+    let remote = second.sidebar_categories(&team).await.unwrap();
+    let renamed = second
+        .change_sidebar_categories(
+            &remote,
+            SidebarCategoryChange::Rename {
+                id: third.clone(),
+                name: "Another project".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(placements(&renamed.catalog), placements(&initial));
+    let stale = user
+        .change_sidebar_categories(
+            &created.catalog,
+            SidebarCategoryChange::Rename {
+                id: third.clone(),
+                name: "Would overwrite".into(),
+            },
+        )
+        .await;
+    assert!(matches!(
+        stale,
+        Err(mm_client::SidebarCategoryError::Conflict)
+    ));
+    let removed = second
+        .change_sidebar_categories(
+            &renamed.catalog,
+            SidebarCategoryChange::Delete { id: third },
+        )
+        .await
+        .unwrap();
+    assert_eq!(placements(&removed.catalog), placements(&initial));
+    assert_eq!(
+        removed
+            .catalog
+            .categories()
+            .iter()
+            .map(|row| &row.id)
+            .collect::<Vec<_>>(),
+        initial
+            .categories()
+            .iter()
+            .map(|row| &row.id)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         user.favorite_channels(&sibling).await.unwrap(),
         other_before
