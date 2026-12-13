@@ -7,6 +7,7 @@ import { ChannelDirectory } from "channel_directory.slint";
 component RoomItem inherits Rectangle {
     in property <RoomRow> room;
     in property <bool> selected;
+    private property <int> badge-count: root.room.mentions > 0 ? root.room.mentions : root.room.unread;
     callback clicked();
 
     height: Paper.room-row-height;
@@ -31,8 +32,8 @@ component RoomItem inherits Rectangle {
     keys := FocusScope {
         accessible-role: list-item;
         accessible-label: root.room.name;
-        accessible-description: root.room.unread > 0
-            ? "\{root.room.unread} unread. \{root.room.detail}" : root.room.detail;
+        accessible-description: (root.room.mentions > 0 ? "\{root.room.mentions} mentions. " : "")
+            + (root.room.unread > 0 ? "\{root.room.unread} unread. " : "") + root.room.detail;
         accessible-item-selectable: true;
         accessible-item-selected: root.selected;
         accessible-action-default => { root.clicked(); }
@@ -69,22 +70,23 @@ component RoomItem inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
         }
-        if root.room.unread > 0 : Rectangle {
-            width: root.room.unread > 9 ? 32px : 23px;
+        if root.badge-count > 0 : Rectangle {
+            width: (root.badge-count > 9 ? 32px : 23px) + (root.room.mentions > 0 ? 10px : 0px);
             Rectangle {
                 x: 0px;
                 width: parent.width;
                 height: 20px;
                 y: (parent.height - self.height) / 2;
                 border-radius: Paper.pixel-radius;
-                background: Paper.apricot;
+                background: root.room.mentions > 0 ? Paper.apricot : Paper.forest-raised;
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    text: root.room.unread > 99 ? "99+" : "\{root.room.unread}";
+                    text: (root.room.mentions > 0 ? "@" : "")
+                        + (root.badge-count > 99 ? "99+" : "\{root.badge-count}");
                     font-size: 11px;
                     font-weight: 700;
-                    color: Paper.badge-ink;
+                    color: root.room.mentions > 0 ? Paper.badge-ink : Paper.light;
                     vertical-alignment: center;
                     horizontal-alignment: center;
                 }
@@ -115,6 +117,7 @@ export component WorkspaceSidebar inherits Rectangle {
     in property <bool> narrow;
     in-out property <string> filter;
     in-out property <bool> unread-only;
+    in-out property <bool> mentions-only;
     callback select-room(string);
     callback select-team(string);
     callback dismiss();
@@ -223,18 +226,28 @@ export component WorkspaceSidebar inherits Rectangle {
                 a11y-label: "All conversations";
                 on-dark: true;
                 checkable: true;
-                selected: !root.unread-only;
+                selected: !root.unread-only && !root.mentions-only;
                 horizontal-stretch: 1;
-                clicked => { root.unread-only = false; }
+                clicked => { root.unread-only = false; root.mentions-only = false; }
             }
             ActionButton {
                 text: "Unread";
                 a11y-label: "Unread conversations";
                 on-dark: true;
                 checkable: true;
-                selected: root.unread-only;
+                selected: root.unread-only && !root.mentions-only;
                 horizontal-stretch: 1;
-                clicked => { root.unread-only = true; }
+                clicked => { root.mentions-only = false; root.unread-only = true; }
+            }
+            ActionButton {
+                text: "@";
+                a11y-label: "Mentions";
+                on-dark: true;
+                checkable: true;
+                selected: root.mentions-only;
+                min-width: 44px;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; root.mentions-only = true; }
             }
         }
 
@@ -301,7 +314,8 @@ export component WorkspaceSidebar inherits Rectangle {
 
         if root.rooms.length == 0 : Text {
             text: root.has-rooms
-                ? (root.filter != "" ? "No matching conversations." : "No unread conversations.")
+                ? (root.filter != "" ? "No matching conversations."
+                    : root.mentions-only ? "No conversations with unread mentions." : "No unread conversations.")
                 : (root.busy ? "Loading conversations…" : "No conversations available.");
             color: Paper.light-muted;
             font-size: 13px;

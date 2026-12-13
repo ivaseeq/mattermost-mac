@@ -859,6 +859,7 @@ fn render(
     }
     if new_epoch {
         ui.set_unread_only(false);
+        ui.set_mentions_only(false);
         ui.set_room_query("".into());
         ADDONS.with(|addons| {
             if let Some(addons) = addons.borrow().as_ref() {
@@ -1058,6 +1059,7 @@ fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
             name: room.name.as_str().into(),
             detail: room.detail.as_str().into(),
             unread: room.unread,
+            mentions: room.mentions,
             direct: room.direct,
             favorite: ranks.contains_key(room.id.as_str()),
             selected: view.selection.room.as_ref() == Some(&room.id),
@@ -1068,10 +1070,26 @@ fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
 fn filter_rooms(
     rooms: ModelRc<RoomRow>,
     unread_only: bool,
+    mentions_only: bool,
     query: slint::SharedString,
 ) -> ModelRc<RoomRow> {
+    use sidebar_filter::RoomFilter;
+    let mode = if mentions_only {
+        RoomFilter::Mentions
+    } else if unread_only {
+        RoomFilter::Unread
+    } else {
+        RoomFilter::All
+    };
     ModelRc::new(FilterModel::new(rooms, move |room: &RoomRow| {
-        sidebar_filter::matches_room(&room.name, room.unread, unread_only, room.selected, &query)
+        sidebar_filter::matches_room(
+            &room.name,
+            room.unread,
+            room.mentions,
+            mode,
+            room.selected,
+            &query,
+        )
     }))
 }
 

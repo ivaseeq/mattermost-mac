@@ -797,6 +797,7 @@ mod tests {
             name: "Private".into(),
             detail: String::new(),
             unread: 0,
+            mentions: 0,
             direct: false,
         };
 

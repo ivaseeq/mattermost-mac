@@ -266,6 +266,114 @@ mod tests {
 
     #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
+    fn sidebar_mentions_filter_combines_favorites_search_and_server_counts() {
+        use crate::controller::RoomLine;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.on_filter_rooms(crate::filter_rooms);
+        let mut view = Snapshot {
+            rooms: [
+                ("notice", "Build announce", 4, 1),
+                ("open", "Build current", 3, 0),
+                ("logs", "Build logs", 7, 0),
+                ("plan", "Build plan", 5, 2),
+                ("other", "Office news", 6, 3),
+            ]
+            .into_iter()
+            .map(|(id, name, unread, mentions)| RoomLine {
+                id: id.into(),
+                name: name.into(),
+                detail: "Shared channel".into(),
+                unread,
+                mentions,
+                direct: false,
+            })
+            .collect(),
+            favorites: vec!["plan".into(), "other".into()],
+            ..Snapshot::default()
+        };
+        view.selection.room = Some("open".into());
+        ui.set_rooms(ModelRc::new(VecModel::from(crate::sidebar_rows(&view))));
+        ui.set_selected_room("open".into());
+        ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+        ui.show().unwrap();
+        ui.set_signed_in(true);
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let observed = chosen.clone();
+        ui.on_select_room(move |id| observed.borrow_mut().push(id.to_string()));
+
+        let settle = || mock_elapsed_time(Duration::from_millis(32));
+        let find = |name, role| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(move |item| item.accessible_role() == Some(role))
+                .collect::<Vec<_>>()
+        };
+        let rows = |name| find(name, AccessibleRole::ListItem);
+        let click = |item: &ElementHandle| {
+            item.mock_single_click(PointerEventButton::Left);
+            settle();
+        };
+        settle();
+        click(&find("Unread conversations", AccessibleRole::Button)[0]);
+        press(&ui, "\t");
+        press(&ui, "\n");
+        assert!(ui.get_mentions_only());
+        assert!(!ui.get_unread_only());
+        assert_eq!(rows("Office news").len(), 1);
+
+        press(&ui, "\t");
+        press(&ui, "BUILD");
+        assert_eq!(ui.get_room_query(), "BUILD");
+        assert!(rows("Office news").is_empty());
+        assert!(rows("Build logs").is_empty());
+        assert_eq!(rows("Build current").len(), 1);
+        assert_eq!(find("Favorites", AccessibleRole::Text).len(), 1);
+        let plan = rows("Build plan");
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].absolute_position().y < rows("Build announce")[0].absolute_position().y);
+        assert_eq!(
+            plan[0].accessible_description().unwrap(),
+            "2 mentions. 5 unread. Shared channel"
+        );
+        click(&plan[0]);
+        assert_eq!(&*chosen.borrow(), &["plan"]);
+
+        let before = view.clone();
+        view.selection.room = Some("plan".into());
+        let plan = view
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == "plan")
+            .unwrap();
+        plan.mentions = 0;
+        plan.unread = 0;
+        ui.set_selected_room("plan".into());
+        crate::update_sidebar_rooms(&ui, &before, &view);
+        settle();
+        assert!(rows("Build current").is_empty());
+        assert_eq!(rows("Build plan").len(), 1);
+
+        click(&rows("Build announce")[0]);
+        assert_eq!(&*chosen.borrow(), &["plan", "notice"]);
+        let before = view.clone();
+        view.selection.room = Some("notice".into());
+        ui.set_selected_room("notice".into());
+        crate::update_sidebar_rooms(&ui, &before, &view);
+        settle();
+        assert!(rows("Build plan").is_empty());
+        assert!(find("Favorites", AccessibleRole::Text).is_empty());
+
+        click(&find("Unread conversations", AccessibleRole::Button)[0]);
+        assert!(!ui.get_mentions_only());
+        assert_eq!(rows("Build logs").len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
     fn sidebar_favorites_accept_keyboard_and_pointer_without_replacing_the_draft() {
         use crate::RoomRow;
         use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
@@ -302,7 +410,7 @@ mod tests {
 
         element("All conversations", AccessibleRole::Button)
             .mock_single_click(PointerEventButton::Left);
-        for _ in 0..5 {
+        for _ in 0..6 {
             press(&ui, "\t");
         }
         press(&ui, " ");
@@ -350,6 +458,7 @@ mod tests {
                     name: id.into(),
                     detail: String::new(),
                     unread: 1,
+                    mentions: 0,
                     direct: false,
                 })
                 .collect(),

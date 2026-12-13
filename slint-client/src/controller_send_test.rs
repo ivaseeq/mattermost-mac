@@ -262,6 +262,7 @@ async fn delayed_channel_response_keeps_selected_timeline_editors_and_receipt() 
                 detail: String::new(),
                 direct: false,
                 unread: 1,
+                mentions: 0,
             })
             .collect(),
     );
@@ -1445,6 +1446,7 @@ async fn favorites_refresh_preserves_the_draft_and_discards_obsolete_scope() {
         detail: String::new(),
         direct: false,
         unread: 0,
+        mentions: 0,
     };
     controller.workspace.install_rooms(vec![
         room("current", "team"),

@@ -111,10 +111,11 @@ export component Postroom inherits Window {
     in property <bool> favorite-pending;
     callback set-favorite(string, bool);
     in-out property <bool> unread-only;
+    in-out property <bool> mentions-only;
     in-out property <string> room-query;
-    pure callback filter-rooms([RoomRow], bool, string) -> [RoomRow];
-    private property <[RoomRow]> sidebar-rooms: !root.unread-only && root.room-query == "" ? root.rooms
-        : root.filter-rooms(root.rooms, root.unread-only, root.room-query.to-lowercase());
+    pure callback filter-rooms([RoomRow], bool, bool, string) -> [RoomRow];
+    private property <[RoomRow]> sidebar-rooms: !root.unread-only && !root.mentions-only && root.room-query == "" ? root.rooms
+        : root.filter-rooms(root.rooms, root.unread-only, root.mentions-only, root.room-query.to-lowercase());
     in property <[PostRow]> posts;
     in property <[PostRow]> replies;
     in-out property <string> draft;
@@ -358,6 +359,7 @@ export component Postroom inherits Window {
                     set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
+                    mentions-only <=> root.mentions-only;
                     filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;
@@ -885,6 +887,7 @@ export component Postroom inherits Window {
                     set-favorite(id, favorite) => { root.set-favorite(id, favorite); }
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
+                    mentions-only <=> root.mentions-only;
                     filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;

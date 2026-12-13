@@ -532,6 +532,7 @@ mod tests {
                 name: "Source".into(),
                 detail: String::new(),
                 unread: 0,
+                mentions: 0,
                 direct: false,
             }],
             ..Snapshot::default()

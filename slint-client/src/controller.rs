@@ -129,6 +129,7 @@ pub(crate) struct RoomLine {
     pub name: String,
     pub detail: String,
     pub unread: i32,
+    pub mentions: i32,
     pub direct: bool,
 }
 
@@ -953,7 +954,7 @@ impl Controller {
             Job::Read(epoch, result) if self.current(epoch) => {
                 self.receipt_job = None;
                 match result {
-                    Ok(()) => self.directory_dirty = true,
+                    Ok(()) => self.invalidate_directory(),
                     Err(error) if status(error) == Some(401) => self.expired(),
                     Err(_) => self.mark_read = None,
                 }
@@ -962,7 +963,7 @@ impl Controller {
                 self.receipt_job = None;
                 match result {
                     Ok(()) => {
-                        self.directory_dirty = true;
+                        self.invalidate_directory();
                         if self.workspace.selection.room.as_ref() == Some(&room) {
                             self.status = "Marked unread for this visit".into();
                         }
@@ -2407,6 +2408,7 @@ impl Controller {
                     name: room.name.clone(),
                     detail: room.detail.clone(),
                     unread: room.unread.min(i32::MAX as u32) as i32,
+                    mentions: room.mentions.min(i32::MAX as u32) as i32,
                     direct: room.direct,
                 })
                 .collect(),

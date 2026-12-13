@@ -142,7 +142,7 @@ impl Client {
         let rooms = channels
             .into_iter()
             .filter(|row| row.team_id == team && row.kind == "O" && row.delete_at == 0)
-            .map(|row| row.into_room(None, 0))
+            .map(|row| row.into_room(None, None))
             .collect();
         Ok(ChannelPage { rooms, more })
     }
@@ -183,7 +183,7 @@ impl Client {
         if row.team_id != team || row.kind != kind || row.delete_at != 0 {
             return Err(Error::InvalidResponse);
         }
-        Ok(row.into_room(None, 0))
+        Ok(row.into_room(None, None))
     }
 
     pub async fn add_channel_member(&self, channel: &str, user: &str) -> Result<()> {
@@ -416,7 +416,7 @@ impl Client {
         self.resolve_profiles(peer).await;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         let peer_name = peer.and_then(|id| profiles.names.get(id).map(String::as_str));
-        Ok(row.into_room(peer_name, 0))
+        Ok(row.into_room(peer_name, None))
     }
 }
 

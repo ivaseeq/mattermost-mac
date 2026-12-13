@@ -137,6 +137,7 @@ pub struct Room {
     pub detail: String,
     pub direct: bool,
     pub unread: u32,
+    pub mentions: u32,
     pub team_id: String,
 }
 
@@ -408,13 +409,11 @@ impl Client {
         let mut rooms: Vec<_> = channels
             .into_iter()
             .map(|row| {
-                let unread = members
-                    .get(row.id.as_str())
-                    .map_or(0, |member| member.unread(&row));
                 let peer = row
                     .peer(self.me().id.as_str())
                     .and_then(|id| profiles.names.get(id).map(String::as_str));
-                row.into_room(peer, unread)
+                let member = members.get(row.id.as_str()).copied();
+                row.into_room(peer, member)
             })
             .collect();
         rooms.sort_unstable_by(|left, right| {
@@ -692,7 +691,8 @@ impl RawChannel {
     fn direct(&self) -> bool {
         matches!(self.kind.as_str(), "D" | "G")
     }
-    fn into_room(self, peer: Option<&str>, unread: u32) -> Room {
+    fn into_room(self, peer: Option<&str>, member: Option<&ChannelMember>) -> Room {
+        let (unread, mentions) = member.map_or((0, 0), |member| member.counts(&self));
         let direct = self.direct();
         let name = if let Some(peer) = peer {
             format!("@{peer}")
@@ -718,6 +718,7 @@ impl RawChannel {
             detail,
             direct,
             unread,
+            mentions,
             team_id: self.team_id,
         }
     }
@@ -751,7 +752,9 @@ struct ChannelMember {
 }
 
 impl ChannelMember {
-    fn unread(&self, channel: &RawChannel) -> u32 {
+    fn counts(&self, channel: &RawChannel) -> (u32, u32) {
+        // The channel timeline requests collapsed posts. Match its root
+        // counters when present, leaving followed reply mentions to Threads.
         let (total, seen, mentions) = match (channel.total_msg_count_root, self.msg_count_root) {
             (Some(total), Some(seen)) => (total, seen, self.mention_count_root.unwrap_or(0)),
             _ => (channel.total_msg_count, self.msg_count, self.mention_count),
@@ -765,7 +768,71 @@ impl ChannelMember {
         } else {
             total.saturating_sub(seen).max(mentions)
         };
-        u32::try_from(count).unwrap_or(u32::MAX)
+        (
+            u32::try_from(count).unwrap_or(u32::MAX),
+            u32::try_from(mentions).unwrap_or(u32::MAX),
+        )
+    }
+}
+
+#[cfg(test)]
+mod channel_counter_tests {
+    use super::{ChannelMember, RawChannel};
+    use serde_json::json;
+
+    #[test]
+    fn collapsed_channel_counts_keep_ordinary_unread_separate_from_mentions() {
+        let channel: RawChannel = serde_json::from_value(json!({
+            "id": "channel", "type": "O", "name": "team", "display_name": "Team",
+            "total_msg_count": 44, "total_msg_count_root": 21
+        }))
+        .unwrap();
+        let mut member: ChannelMember = serde_json::from_value(json!({
+            "channel_id": "channel", "msg_count": 20, "msg_count_root": 15,
+            "mention_count": 8, "mention_count_root": 0
+        }))
+        .unwrap();
+
+        assert_eq!(member.counts(&channel), (6, 0));
+        member.mention_count_root = None;
+        assert_eq!(member.counts(&channel), (6, 0));
+    }
+
+    #[test]
+    fn direct_and_group_rooms_use_the_server_count_with_mentions_only_policy() {
+        for kind in ["D", "G"] {
+            let channel: RawChannel = serde_json::from_value(json!({
+                "id": "conversation", "type": kind, "name": "conversation", "display_name": "",
+                "total_msg_count": 52, "total_msg_count_root": 42
+            }))
+            .unwrap();
+            let member: ChannelMember = serde_json::from_value(json!({
+                "channel_id": "conversation", "msg_count": 18, "msg_count_root": 15,
+                "mention_count": 4, "mention_count_root": 2, "notify_props": {"mark_unread": "mention"}
+            }))
+            .unwrap();
+
+            let room = channel.into_room(None, Some(&member));
+            assert!(room.direct);
+            assert_eq!((room.unread, room.mentions), (2, 2));
+        }
+    }
+
+    #[test]
+    fn legacy_counts_handle_a_missing_member_and_saturate() {
+        let channel: RawChannel = serde_json::from_value(json!({
+            "id": "legacy", "type": "P", "name": "legacy", "display_name": "Legacy",
+            "total_msg_count": 10
+        }))
+        .unwrap();
+        let member: ChannelMember = serde_json::from_value(json!({
+            "channel_id": "legacy", "msg_count": 11, "mention_count": u64::MAX
+        }))
+        .unwrap();
+
+        assert_eq!(member.counts(&channel), (u32::MAX, u32::MAX));
+        let room = channel.into_room(None, None);
+        assert_eq!((room.unread, room.mentions), (0, 0));
     }
 }
 
