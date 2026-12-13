@@ -939,16 +939,15 @@ async fn rendered_send_removal_and_queued_resubmit_use_each_editors_original_fil
     ];
     for (i, (_, file, text)) in editors.iter().enumerate() {
         let key = controller.workspace.selection.destination(i == 1).unwrap();
-        controller.complete(Job::Upload(
-            controller.epoch,
-            key.clone(),
-            Ok(FileInfo {
+        controller.save_uploaded_attachment(
+            &key,
+            FileInfo {
                 id: file.to_string(),
                 name: file.to_string(),
                 size: None,
                 mime_type: None,
-            }),
-        ));
+            },
+        );
         controller.edit(
             &key,
             Draft {
@@ -969,7 +968,7 @@ async fn rendered_send_removal_and_queued_resubmit_use_each_editors_original_fil
     let (send, mut commands) = mpsc::unbounded_channel();
     crate::wire_callbacks(&ui, &state, &send, &controller.navigation, &visibility);
     #[cfg(not(target_os = "linux"))]
-    crate::wire_files(&ui, &state, &send, &visibility);
+    crate::wire_files(&ui, &state, &send, &visibility, &controller.navigation);
     #[cfg(target_os = "linux")]
     crate::file_portal::wire(
         &ui,
@@ -1074,19 +1073,13 @@ async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<
     let mut controller = sending_controller(&addr, open).await;
     let key = controller.workspace.selection.destination(false).unwrap();
     let epoch = controller.epoch;
-    let upload = |id: &str| {
-        Job::Upload(
-            epoch,
-            key.clone(),
-            Ok(FileInfo {
-                id: id.into(),
-                name: id.into(),
-                size: None,
-                mime_type: None,
-            }),
-        )
+    let upload = |id: &str| FileInfo {
+        id: id.into(),
+        name: id.into(),
+        size: None,
+        mime_type: None,
     };
-    controller.complete(upload(ORIGINAL));
+    controller.save_uploaded_attachment(&key, upload(ORIGINAL));
     controller.edit(
         &key,
         Draft {
@@ -1116,7 +1109,7 @@ async fn queued_submit_with_changed_attachments(text: &str, replacement: Option<
         ORIGINAL.into(),
     ));
     if let Some(id) = replacement {
-        controller.complete(upload(id));
+        controller.save_uploaded_attachment(&key, upload(id));
     }
     finish(&mut controller).await;
     let original = posts.try_recv().unwrap();
@@ -1677,7 +1670,8 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     before.ensure_editors();
     let file = temp.path().join("fixture.txt");
     std::fs::write(&file, "fixture bytes").unwrap();
-    before.upload(key.clone(), file);
+    let scope = AttachmentScope::capture(&before.snapshot(), before.intent, false).unwrap();
+    before.command(Command::PickAttachments(scope, vec![file]));
     finish(&mut before).await;
     assert_eq!(before.snapshot().draft_files[0].id, "fixturefile");
     assert!(open().pending_sends().unwrap().is_empty());
@@ -2265,4 +2259,205 @@ async fn denied_resume_then_password_login_restores_both_drafts() {
     );
     assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "Черновик канала");
     assert_eq!(open(USER).try_draft(ROOM, root).unwrap(), "Thread draft");
+}
+
+#[tokio::test]
+async fn multiple_uploads_keep_the_original_thread_and_report_partial_errors() {
+    const ROOT: &str = "original-root";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        for (name, file_id) in [
+            ("Résumé one.txt", Some("selectedfirst")),
+            ("Too large.txt", None),
+            ("second # file.txt", Some("selectedsecond")),
+        ] {
+            get_draft_fixture(
+                &server,
+                "/api/v4/posts/original-root/thread",
+                json!({"order": [ROOT], "posts": {
+                    (ROOT): {"id": ROOT, "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 1}
+                }}),
+            ).await;
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, bytes) = request(&mut conn).await;
+            let target = line
+                .strip_prefix("POST ")
+                .unwrap()
+                .strip_suffix(" HTTP/1.1")
+                .unwrap();
+            let url = url::Url::parse(&format!("http://fixture{target}")).unwrap();
+            assert_eq!(url.path(), "/api/v4/files");
+            let query: HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(query["channel_id"], ROOM);
+            assert_eq!(query["filename"], name);
+            assert_eq!(bytes, name);
+            if let Some(id) = file_id {
+                json_reply(
+                    conn,
+                    json!({"file_infos": [{"id": id, "name": name, "size": bytes.len()}]}),
+                )
+                .await;
+            } else {
+                conn.write_all(b"HTTP/1.1 413 Content Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            }
+        }
+        assert!(
+            timeout(Duration::from_millis(100), server.accept())
+                .await
+                .is_err()
+        );
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    controller.workspace.selection.thread(Some(ROOT.into()));
+    let paths: Vec<_> = ["Résumé one.txt", "Too large.txt", "second # file.txt"]
+        .into_iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let capture = |controller: &Controller| {
+        AttachmentScope::capture(&controller.snapshot(), controller.intent, true).unwrap()
+    };
+
+    let old_dialog = capture(&controller);
+    controller.workspace.selection.thread(Some("other".into()));
+    controller.workspace.selection.thread(Some(ROOT.into()));
+    controller.command(Command::PickAttachments(old_dialog, paths.clone()));
+    assert!(controller.jobs.is_empty());
+
+    let old_membership = capture(&controller);
+    controller.membership_revision += 1;
+    controller.command(Command::PickAttachments(old_membership, paths.clone()));
+    assert!(controller.jobs.is_empty());
+
+    let over_limit = (0..=MAX_POST_FILES)
+        .map(|index| temp.path().join(index.to_string()))
+        .collect();
+    controller.command(Command::PickAttachments(capture(&controller), over_limit));
+    assert!(controller.jobs.is_empty());
+    assert!(
+        controller
+            .snapshot()
+            .error
+            .contains("at most 5 attachments")
+    );
+
+    let mut selected = paths.clone();
+    selected.insert(1, paths[0].clone());
+    controller.command(Command::PickAttachments(capture(&controller), selected));
+    assert!(controller.snapshot().reply_uploading);
+    finish(&mut controller).await;
+    let between = controller.snapshot();
+    assert!(
+        between.reply_uploading,
+        "Send must remain gated between uploads"
+    );
+    assert_eq!(between.reply_files[0].name, "Résumé one.txt");
+    let key = between.selection.destination(true).unwrap();
+    controller.command(Command::Send(
+        between.epoch,
+        key.clone(),
+        between.reply_draft,
+        vec!["selectedfirst".into()],
+    ));
+
+    controller
+        .workspace
+        .select_room(Some("another-room".into()));
+    controller
+        .workspace
+        .selection
+        .thread(Some("another-root".into()));
+    finish(&mut controller).await; // 413 leaves the following file queued.
+    finish(&mut controller).await;
+    assert!(controller.jobs.is_empty());
+    assert_eq!(
+        open().draft_file_ids(ROOM, Some(ROOT)).unwrap(),
+        ["selectedfirst", "selectedsecond"]
+    );
+    assert!(
+        open()
+            .draft_file_ids("another-room", Some("another-root"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(controller.snapshot().reply_files.is_empty());
+    assert!(!controller.snapshot().error.contains("Too large.txt"));
+
+    controller.workspace.select_room(Some(ROOM.into()));
+    controller.workspace.selection.thread(Some(ROOT.into()));
+    let original = controller.snapshot();
+    assert!(!original.reply_uploading);
+    assert_eq!(
+        original
+            .reply_files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Résumé one.txt", "second # file.txt"]
+    );
+    assert!(
+        original
+            .error
+            .contains("Too large.txt: This file exceeds the server’s upload limit.")
+    );
+    assert!(original.error.contains("Skipped 1 duplicate"));
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn multiple_uploads_stop_after_denial_without_requesting_the_next_file() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, _) = request(&mut conn).await;
+        assert!(line.starts_with("POST /api/v4/files?"));
+        conn.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        drop(conn);
+        assert!(
+            timeout(Duration::from_millis(100), server.accept())
+                .await
+                .is_err()
+        );
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    let paths = ["blocked.txt", "not-sent.txt"]
+        .into_iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let scope = AttachmentScope::capture(&controller.snapshot(), controller.intent, false).unwrap();
+    controller.command(Command::PickAttachments(scope, paths));
+    finish(&mut controller).await;
+    let snapshot = controller.snapshot();
+    assert!(!snapshot.draft_uploading);
+    assert!(snapshot.error.contains("blocked.txt"));
+    assert!(snapshot.error.contains("Skipped 1 remaining attachment."));
+    assert!(open().draft_file_ids(ROOM, None).unwrap().is_empty());
+    timeout(WAIT, fixture).await.unwrap().unwrap();
 }

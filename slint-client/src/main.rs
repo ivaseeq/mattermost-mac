@@ -324,7 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.handle().clone(),
     );
     #[cfg(not(target_os = "linux"))]
-    wire_files(&ui, &state, &commands, &visibility);
+    wire_files(&ui, &state, &commands, &visibility, &navigation);
     let (notification_events, notification_receiver) = mpsc::channel(32);
     let alerts = notifications::wire(
         &ui,
@@ -618,26 +618,39 @@ fn wire_callbacks(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn wire_files(ui: &Postroom, state: &Ui, commands: &Sender, visibility: &Visibility) {
+fn wire_files(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &Sender,
+    visibility: &Visibility,
+    navigation: &Navigation,
+) {
     ui.on_attach_file({
-        let (state, commands, visibility) = (state.clone(), commands.clone(), visibility.clone());
+        let (state, commands, visibility, navigation) = (
+            state.clone(),
+            commands.clone(),
+            visibility.clone(),
+            navigation.clone(),
+        );
         move |reply| {
-            let (epoch, selection) = {
+            let (epoch, scope) = {
                 let state = state.lock().unwrap();
-                (state.view.epoch, state.view.selection.clone())
-            };
-            let Some(key) = selection.destination(reply) else {
-                return;
+                let intent = navigation.load(Ordering::Acquire);
+                let Some(scope) = controller::AttachmentScope::capture(&state.view, intent, reply)
+                else {
+                    return;
+                };
+                (state.view.epoch, scope)
             };
             *visibility.lock().unwrap() = None;
-            let selected = media::pick_file();
+            let selected = media::pick_files();
             let state = state.lock().unwrap();
-            if state.view.epoch != epoch || state.view.selection != selection {
+            if !scope.matches(&state.view, navigation.load(Ordering::Acquire)) {
                 return;
             }
             match selected {
-                Ok(Some(path)) => {
-                    let _ = commands.send(Command::PickAttachment(epoch, key, path));
+                Ok(Some(paths)) => {
+                    let _ = commands.send(Command::PickAttachments(scope, paths));
                 }
                 Ok(None) => {}
                 Err(error) => {

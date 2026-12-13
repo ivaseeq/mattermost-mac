@@ -1,5 +1,8 @@
 //! X11-parented freedesktop FileChooser. No fallback executable or GTK dependency.
-use crate::{Command, ComponentHandle, Navigation, Postroom, Sender, Ui, Visibility};
+use crate::{
+    Command, ComponentHandle, Navigation, Postroom, Sender, Ui, Visibility,
+    controller::AttachmentScope,
+};
 use futures_util::StreamExt;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, fmt, path::PathBuf, sync::atomic::Ordering, time::Duration};
@@ -98,14 +101,16 @@ fn save_name(suggested: &str) -> String {
 
 #[derive(Debug, Eq, PartialEq)]
 enum DialogOutcome {
-    Selected(PathBuf),
+    Attachments(Vec<PathBuf>),
+    Save(PathBuf),
     Cancelled,
     Closed,
 }
 
 const CLOSED_NOTICE: &str = "The file chooser closed without selecting a file.";
 
-fn selected_path(
+fn selected_paths(
+    attach: bool,
     code: u32,
     details: HashMap<String, OwnedValue>,
 ) -> Result<DialogOutcome, DialogError> {
@@ -123,8 +128,23 @@ fn selected_path(
         .map(|(_, v)| v)
         .ok_or(DialogError::InvalidResponse)?;
     let uris = Vec::<String>::try_from(data).map_err(|_| DialogError::InvalidResponse)?;
-    let [uri] = <[String; 1]>::try_from(uris).map_err(|_| DialogError::InvalidResponse)?;
-    let url = url::Url::parse(&uri).map_err(|_| DialogError::InvalidResponse)?;
+    if uris.is_empty() || (!attach && uris.len() != 1) {
+        return Err(DialogError::InvalidResponse);
+    }
+    let paths = uris
+        .iter()
+        .map(|uri| local_path(uri))
+        .collect::<Result<Vec<_>, _>>()?;
+    if attach {
+        Ok(DialogOutcome::Attachments(paths))
+    } else {
+        let [path] = paths.try_into().map_err(|_| DialogError::InvalidResponse)?;
+        Ok(DialogOutcome::Save(path))
+    }
+}
+
+fn local_path(uri: &str) -> Result<PathBuf, DialogError> {
+    let url = url::Url::parse(uri).map_err(|_| DialogError::InvalidResponse)?;
     if url.scheme() != "file"
         || url.host_str().is_some()
         || url.query().is_some()
@@ -132,10 +152,7 @@ fn selected_path(
     {
         return Err(DialogError::InvalidResponse);
     }
-    Ok(DialogOutcome::Selected(
-        url.to_file_path()
-            .map_err(|_| DialogError::InvalidResponse)?,
-    ))
+    url.to_file_path().map_err(|_| DialogError::InvalidResponse)
 }
 
 async fn choose(parent: String, action: Action) -> Result<DialogOutcome, DialogError> {
@@ -166,10 +183,11 @@ async fn choose(parent: String, action: Action) -> Result<DialogOutcome, DialogE
         ("handle_token", Value::from(token)),
         ("modal", Value::from(true)),
     ]);
+    let attach = matches!(action, Action::Attach(_));
     let (method, title) = match action {
         Action::Attach(_) => {
-            options.insert("multiple", Value::from(false));
-            ("OpenFile", "Attach a file")
+            options.insert("multiple", Value::from(true));
+            ("OpenFile", "Attach files")
         }
         Action::Save { name, .. } => {
             options.insert("current_name", Value::from(save_name(&name)));
@@ -211,7 +229,7 @@ async fn choose(parent: String, action: Action) -> Result<DialogOutcome, DialogE
         .body()
         .deserialize()
         .map_err(|_| DialogError::InvalidResponse)?;
-    selected_path(code, details)
+    selected_paths(attach, code, details)
 }
 
 struct DialogContext {
@@ -266,7 +284,7 @@ impl Dialogs {
                 return;
             }
         };
-        let (context, destination) = {
+        let (context, destination, attachment_scope) = {
             let mut ui = self.state.lock().unwrap();
             let intent = self.navigation.load(Ordering::Acquire);
             if !ui.view.signed_in || ui.view.intent != intent {
@@ -285,6 +303,7 @@ impl Dialogs {
                     selection: ui.view.selection.clone(),
                 },
                 destination,
+                AttachmentScope::capture(&ui.view, intent, action.reply()),
             )
         };
         ui.set_file_chooser_feedback("".into());
@@ -310,10 +329,15 @@ impl Dialogs {
             }
             let epoch = context.epoch;
             let command = match (action, result) {
-                (Action::Attach(_), Ok(DialogOutcome::Selected(path))) => {
-                    Command::PickAttachment(epoch, destination, path)
+                (Action::Attach(_), Ok(DialogOutcome::Attachments(paths))) => {
+                    let Some(scope) = attachment_scope.filter(|scope| {
+                        scope.matches(&ui.view, work.navigation.load(Ordering::Acquire))
+                    }) else {
+                        return;
+                    };
+                    Command::PickAttachments(scope, paths)
                 }
-                (Action::Save { id, .. }, Ok(DialogOutcome::Selected(path))) => {
+                (Action::Save { id, .. }, Ok(DialogOutcome::Save(path))) => {
                     Command::Download(epoch, destination, id, path)
                 }
                 (_, Ok(DialogOutcome::Cancelled)) => return,
@@ -325,6 +349,7 @@ impl Dialogs {
                     return;
                 }
                 (_, Err(error)) => Command::Notice(epoch, error.to_string()),
+                _ => Command::Notice(epoch, DialogError::InvalidResponse.to_string()),
             };
             let _ = work.commands.send(command);
         });
@@ -382,22 +407,22 @@ mod tests {
     }
 
     #[test]
-    fn dialog_returns_only_one_local_path_and_distinguishes_cancel() {
+    fn dialog_returns_local_paths_and_distinguishes_cancel() {
         let one = |uri: &str| uri_details(vec![uri.to_owned()]);
         assert_eq!(
-            selected_path(0, one("file:///tmp/R%C3%A9sum%C3%A9%20draft.txt")).unwrap(),
-            DialogOutcome::Selected(PathBuf::from("/tmp/Résumé draft.txt"))
+            selected_paths(false, 0, one("file:///tmp/R%C3%A9sum%C3%A9%20draft.txt")).unwrap(),
+            DialogOutcome::Save(PathBuf::from("/tmp/Résumé draft.txt"))
         );
         assert_eq!(
-            selected_path(1, HashMap::new()),
+            selected_paths(false, 1, HashMap::new()),
             Ok(DialogOutcome::Cancelled)
         );
         assert_eq!(
-            selected_path(2, one("file:///tmp/must-not-be-used")),
+            selected_paths(false, 2, one("file:///tmp/must-not-be-used")),
             Ok(DialogOutcome::Closed)
         );
         assert_eq!(
-            selected_path(3, HashMap::new()),
+            selected_paths(false, 3, HashMap::new()),
             Err(DialogError::InvalidResponse)
         );
         for uri in [
@@ -407,12 +432,40 @@ mod tests {
             "file:///tmp/extra#metadata",
         ] {
             assert_eq!(
-                selected_path(0, one(uri)),
+                selected_paths(false, 0, one(uri)),
                 Err(DialogError::InvalidResponse)
             );
         }
         assert_eq!(
-            selected_path(0, uri_details(vec![])),
+            selected_paths(false, 0, uri_details(vec![])),
+            Err(DialogError::InvalidResponse)
+        );
+        let two = || {
+            uri_details(vec![
+                "file:///tmp/a%20one.txt".into(),
+                "file:///tmp/b.txt".into(),
+            ])
+        };
+        assert_eq!(
+            selected_paths(true, 0, two()),
+            Ok(DialogOutcome::Attachments(vec![
+                "/tmp/a one.txt".into(),
+                "/tmp/b.txt".into()
+            ]))
+        );
+        assert_eq!(
+            selected_paths(false, 0, two()),
+            Err(DialogError::InvalidResponse)
+        );
+        assert_eq!(
+            selected_paths(
+                true,
+                0,
+                uri_details(vec![
+                    "file:///tmp/a.txt".into(),
+                    "file://elsewhere/tmp/b.txt".into(),
+                ])
+            ),
             Err(DialogError::InvalidResponse)
         );
         assert_eq!(save_name("../folder/Bad:name.txt"), "Badname.txt");
@@ -484,7 +537,9 @@ mod tests {
                 .remove("current_name")
                 .map(|v| String::try_from(v).unwrap());
             if kind == "open" {
-                assert!(!bool::try_from(options.remove("multiple").unwrap()).unwrap());
+                assert!(bool::try_from(options.remove("multiple").unwrap()).unwrap());
+            } else {
+                assert!(!options.contains_key("multiple"));
             }
             self.calls.lock().unwrap().push((
                 kind.to_owned(),
@@ -492,9 +547,12 @@ mod tests {
                 save_name.clone(),
             ));
             let (code, entries) = match (title, save_name.as_deref()) {
-                ("Attach a file", _) => (
+                ("Attach files", _) => (
                     0_u32,
-                    uri_details(vec!["file:///tmp/opened%20file.txt".into()]),
+                    uri_details(vec![
+                        "file:///tmp/opened%20file.txt".into(),
+                        "file:///tmp/R%C3%A9sum%C3%A9.txt".into(),
+                    ]),
                 ),
                 ("Save attachment", Some("cancel.txt")) => (1_u32, HashMap::new()),
                 ("Save attachment", Some("closed.txt")) => (2_u32, HashMap::new()),
@@ -569,7 +627,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap(),
-            DialogOutcome::Selected(PathBuf::from("/tmp/opened file.txt"))
+            DialogOutcome::Attachments(vec![
+                "/tmp/opened file.txt".into(),
+                "/tmp/Résumé.txt".into()
+            ])
         );
         assert_eq!(
             tokio::time::timeout(
@@ -585,7 +646,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap(),
-            DialogOutcome::Selected(PathBuf::from("/tmp/selected save.txt"))
+            DialogOutcome::Save(PathBuf::from("/tmp/selected save.txt"))
         );
         assert_eq!(
             tokio::time::timeout(

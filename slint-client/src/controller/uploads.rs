@@ -1,0 +1,322 @@
+mod selection;
+
+use super::*;
+use std::collections::VecDeque;
+
+const RECENT_NOTICES: usize = 8;
+
+pub(crate) struct AttachmentScope {
+    epoch: u64,
+    server: String,
+    intent: u64,
+    selection: Selection,
+    membership: u64,
+    key: Destination,
+}
+
+impl AttachmentScope {
+    pub(crate) fn capture(view: &Snapshot, intent: u64, reply: bool) -> Option<Self> {
+        if !view.signed_in || view.intent != intent {
+            return None;
+        }
+        Some(Self {
+            epoch: view.epoch,
+            server: view.server.clone(),
+            intent,
+            selection: view.selection.clone(),
+            membership: view.membership_revision,
+            key: view.selection.destination(reply)?,
+        })
+    }
+
+    pub(crate) fn matches(&self, view: &Snapshot, intent: u64) -> bool {
+        view.signed_in
+            && self.epoch == view.epoch
+            && self.server == view.server
+            && self.intent == intent
+            && self.intent == view.intent
+            && self.selection == view.selection
+            && self.membership == view.membership_revision
+    }
+}
+
+struct Batch {
+    id: u64,
+    team: String,
+    key: Destination,
+    remaining: VecDeque<PathBuf>,
+    job: Option<AbortHandle>,
+    problems: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Uploads {
+    serial: u64,
+    batch: Option<Batch>,
+    notices: VecDeque<(Destination, String)>,
+}
+
+impl Uploads {
+    pub(super) fn contains(&self, key: &Destination) -> bool {
+        self.batch.as_ref().is_some_and(|batch| &batch.key == key)
+    }
+
+    pub(super) fn notice(&self, key: &Destination) -> Option<&str> {
+        self.notices
+            .iter()
+            .find(|(destination, _)| destination == key)
+            .map(|(_, message)| message.as_str())
+    }
+
+    fn set_notice(&mut self, key: Destination, message: String) {
+        self.notices.retain(|(destination, _)| destination != &key);
+        if !message.is_empty() {
+            if self.notices.len() == RECENT_NOTICES {
+                self.notices.pop_front();
+            }
+            self.notices.push_back((key, message));
+        }
+    }
+
+    fn stop(&mut self, reason: Option<&str>) {
+        let Some(mut batch) = self.batch.take() else {
+            return;
+        };
+        if let Some(job) = batch.job.take() {
+            job.abort();
+        }
+        if let Some(reason) = reason {
+            batch.problems.push(reason.to_owned());
+            let skipped = batch.remaining.len();
+            if skipped != 0 {
+                batch.problems.push(format!(
+                    "Skipped {skipped} remaining attachment{}.",
+                    if skipped == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        self.set_notice(batch.key, batch.problems.join("\n"));
+    }
+}
+
+impl Controller {
+    pub(super) fn queue_attachments(&mut self, scope: AttachmentScope, paths: Vec<PathBuf>) {
+        if !self.current(scope.epoch)
+            || !self
+                .client
+                .as_ref()
+                .is_some_and(|client| client.server() == scope.server)
+            || self.intent != scope.intent
+            || self.workspace.selection != scope.selection
+            || self.membership_revision != scope.membership
+            || !self.can_use_draft_attachments(&scope.key)
+        {
+            return;
+        }
+        let key = scope.key;
+        if self.uploads.batch.is_some()
+            || self.attachment_checks.contains(&key)
+            || self
+                .workspace
+                .drafts
+                .attempts
+                .get(&key)
+                .is_some_and(|attempt| attempt.checking)
+        {
+            self.uploads.set_notice(
+                key,
+                "Attachments or delivery are busy. Try again when they finish.".into(),
+            );
+            return;
+        }
+        if self.storage_failed || !self.load_draft_attachments(&key) {
+            self.uploads
+                .set_notice(key, "Couldn’t open this draft’s attachment storage.".into());
+            return;
+        }
+        let slots = MAX_POST_FILES.saturating_sub(self.attachment_ids(&key).len());
+        let Ok((remaining, duplicates)) = selection::prepare(paths, slots) else {
+            self.uploads.set_notice(key, format!(
+                "A message can contain at most {MAX_POST_FILES} attachments. Choose at most {slots} more."
+            ));
+            return;
+        };
+        if remaining.is_empty() {
+            return;
+        }
+        self.uploads.set_notice(key.clone(), String::new());
+        self.uploads.serial = self.uploads.serial.wrapping_add(1);
+        self.uploads.batch = Some(Batch {
+            id: self.uploads.serial,
+            team: scope.selection.team,
+            key,
+            remaining,
+            job: None,
+            problems: if duplicates == 0 {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "Skipped {duplicates} duplicate selection{}.",
+                    if duplicates == 1 { "" } else { "s" }
+                )]
+            },
+        });
+        self.upload_next();
+    }
+
+    pub(super) fn cancel_inaccessible_upload(&mut self) {
+        if self
+            .upload_room()
+            .is_some_and(|room| self.denied.contains_key(room))
+        {
+            self.stop_room_upload();
+        }
+    }
+
+    pub(super) fn upload_room(&self) -> Option<&str> {
+        self.uploads
+            .batch
+            .as_ref()
+            .map(|batch| batch.key.room.as_str())
+    }
+
+    pub(super) fn cancel_upload_not_in_directory(&mut self, team: &str, rooms: &[Room]) {
+        if self.uploads.batch.as_ref().is_some_and(|batch| {
+            batch.team == team && !rooms.iter().any(|room| room.id == batch.key.room)
+        }) {
+            self.stop_room_upload();
+        }
+    }
+
+    pub(super) fn stop_room_upload(&mut self) {
+        self.uploads.stop(Some(
+            "Upload stopped because this conversation is no longer available.",
+        ));
+    }
+
+    pub(super) fn stop_upload_when_access_changes(&mut self) {
+        self.uploads.stop(Some(
+            "Upload stopped while conversation access was being rechecked. Choose the remaining files again.",
+        ));
+    }
+
+    pub(super) fn cancel_thread_upload(&mut self, room: &str, root: &str) {
+        if self
+            .uploads
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.key.room == room && batch.key.root.as_deref() == Some(root))
+        {
+            self.uploads.stop(Some(
+                "Upload stopped because this thread is no longer available.",
+            ));
+        }
+    }
+
+    pub(super) fn cancel_deleted_thread_upload(
+        &mut self,
+        change: &crate::post_actions::ConfirmedChange,
+    ) {
+        if self.uploads.batch.as_ref().is_some_and(|batch| {
+            batch.key.room == change.room
+                && batch
+                    .key
+                    .root
+                    .as_deref()
+                    .is_some_and(|root| change.removes(root))
+        }) {
+            self.uploads
+                .stop(Some("Upload stopped because this thread was deleted."));
+        }
+    }
+
+    fn upload_next(&mut self) {
+        self.cancel_inaccessible_upload();
+        let Some(batch) = self.uploads.batch.as_mut() else {
+            return;
+        };
+        let Some(path) = batch.remaining.pop_front() else {
+            self.uploads.stop(None);
+            return;
+        };
+        let Some(client) = self.client.clone() else {
+            self.uploads
+                .stop(Some("Upload stopped because the session ended."));
+            return;
+        };
+        let (epoch, id, key) = (self.epoch, batch.id, batch.key.clone());
+        batch.job = Some(self.jobs.spawn(async move {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let result = match &key.root {
+                Some(root) => match client.thread(root).await {
+                    Ok(posts)
+                        if posts.iter().any(|post| {
+                            post.id == *root
+                                && post.channel_id == key.room
+                                && post.root_id.is_empty()
+                        }) =>
+                    {
+                        client.upload_file(&key.room, &path).await
+                    }
+                    Ok(_) => Err(Error::InvalidInput("This thread is no longer available.").into()),
+                    Err(error) => Err(error.into()),
+                },
+                None => client.upload_file(&key.room, &path).await,
+            };
+            Job::Upload(epoch, id, name, result)
+        }));
+    }
+
+    pub(super) fn complete_upload(
+        &mut self,
+        id: u64,
+        name: String,
+        result: std::result::Result<FileInfo, FileError>,
+    ) {
+        self.cancel_inaccessible_upload();
+        let Some(batch) = self.uploads.batch.as_mut().filter(|batch| batch.id == id) else {
+            return;
+        };
+        batch.job = None;
+        let key = batch.key.clone();
+        match result {
+            Ok(file) => {
+                if self.attachment_ids(&key).contains(&file.id) {
+                    if let Some(batch) = self.uploads.batch.as_mut() {
+                        batch.problems.push(format!(
+                            "{name}: the server returned an attachment already in the draft."
+                        ));
+                    }
+                } else {
+                    self.save_uploaded_attachment(&key, file);
+                    if self.storage_failed {
+                        self.uploads.stop(Some(
+                            "Upload stopped because an attachment couldn’t be saved in the draft.",
+                        ));
+                        return;
+                    }
+                }
+            }
+            Err(error) if error.is_unauthorized() => {
+                self.expired();
+                return;
+            }
+            Err(error @ FileError::Api(api))
+                if matches!(status(api), Some(403 | 404))
+                    || matches!(api, Error::InvalidInput(_)) =>
+            {
+                batch.problems.push(format!("{name}: {error}"));
+                self.uploads.stop(Some(
+                    "Upload stopped because the destination is no longer available.",
+                ));
+                return;
+            }
+            Err(error) => batch.problems.push(format!("{name}: {error}")),
+        }
+        self.upload_next();
+    }
+}

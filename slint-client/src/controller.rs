@@ -1,6 +1,9 @@
 pub(crate) mod channel_directory;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
+mod uploads;
+pub(crate) use uploads::AttachmentScope;
+use uploads::Uploads;
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
 use crate::{DeliveryState, draft_io::DraftWriter};
@@ -111,7 +114,7 @@ pub(crate) enum Command {
     SetFavorite(u64, String, String, bool),
     Channel(u64, u64, channel_directory::Action),
     PostChanged(u64, crate::post_actions::ConfirmedChange),
-    PickAttachment(u64, Destination, PathBuf),
+    PickAttachments(AttachmentScope, Vec<PathBuf>),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
     Discard(u64, Destination, String),
@@ -222,7 +225,7 @@ enum Job {
     Read(u64, Result<()>),
     Unread(u64, String, Result<()>),
     Original(u64, u64, u64, Result<Box<(Directory, OpenOriginal)>>),
-    Upload(u64, Destination, std::result::Result<FileInfo, FileError>),
+    Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
     Download(u64, u64, Selection, std::result::Result<(), FileError>),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
@@ -353,7 +356,7 @@ struct Controller {
     attachments: HashMap<Destination, Vec<FileInfo>>,
     restored_files: HashMap<Destination, Option<draft_attachments::CheckedAttachments>>,
     attachment_checks: HashSet<Destination>,
-    uploads: HashSet<Destination>,
+    uploads: Uploads,
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
     receipt_job: Option<AbortHandle>,
@@ -415,7 +418,7 @@ impl Default for Controller {
             attachments: HashMap::new(),
             restored_files: HashMap::new(),
             attachment_checks: HashSet::new(),
-            uploads: HashSet::new(),
+            uploads: Uploads::default(),
             view_generation: Arc::default(),
             view_ready: None,
             receipt_job: None,
@@ -504,6 +507,7 @@ pub(crate) async fn run(
             _ = timer.tick() => { controller.tick(); false }
         };
         if changed {
+            controller.cancel_inaccessible_upload();
             controller.close_channel_panel_if_moved();
             controller.reconcile_draft_panel();
             controller.restore_visible_attachments();
@@ -619,9 +623,7 @@ impl Controller {
             Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
                 self.request_unread(room, post);
             }
-            Command::PickAttachment(epoch, key, path) if self.current(epoch) => {
-                self.upload(key, path)
-            }
+            Command::PickAttachments(scope, paths) => self.queue_attachments(scope, paths),
             Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
                 self.remove_attachment(&key, &id);
             }
@@ -712,7 +714,7 @@ impl Controller {
         self.attachments.clear();
         self.restored_files.clear();
         self.attachment_checks.clear();
-        self.uploads.clear();
+        self.uploads = Uploads::default();
         self.root_post = None;
         *self.slot.lock().unwrap() = None;
         *self.visibility.lock().unwrap() = None;
@@ -795,7 +797,18 @@ impl Controller {
     fn complete(&mut self, job: Job) {
         match job {
             Job::DraftPanel(completion) => self.complete_draft_panel(completion),
-            Job::Channel(completion) => self.complete_channel(completion),
+            Job::Channel(completion) => {
+                let joined_upload_room = self
+                    .upload_room()
+                    .filter(|room| self.workspace.known_rooms.contains(*room))
+                    .map(str::to_owned);
+                self.complete_channel(completion);
+                if joined_upload_room
+                    .is_some_and(|room| !self.workspace.known_rooms.contains(&room))
+                {
+                    self.stop_room_upload();
+                }
+            }
             Job::Auth(epoch, result, remember, attempt) if self.epoch == epoch => {
                 self.auth_busy = false;
                 match result {
@@ -1012,29 +1025,8 @@ impl Controller {
                     }
                 }
             }
-            Job::Upload(epoch, key, result) if self.current(epoch) => {
-                self.uploads.remove(&key);
-                match result {
-                    Ok(file)
-                        if !self.denied.contains_key(&key.room)
-                            && self.workspace.known_rooms.contains(&key.room) =>
-                    {
-                        self.save_uploaded_attachment(&key, file);
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.is_unauthorized() => self.expired(),
-                    Err(error)
-                        if self
-                            .workspace
-                            .selection
-                            .destination(key.root.is_some())
-                            .as_ref()
-                            == Some(&key) =>
-                    {
-                        self.error = error.to_string()
-                    }
-                    Err(_) => {}
-                }
+            Job::Upload(epoch, id, name, result) if self.current(epoch) => {
+                self.complete_upload(id, name, result);
             }
             Job::DraftFiles(check, result) if self.current(check.epoch) => {
                 self.complete_attachment_check(check, result);
@@ -1096,6 +1088,7 @@ impl Controller {
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
                 } else {
+                    self.stop_upload_when_access_changes();
                     self.favorites = None;
                 }
                 self.view_dirty = true;
@@ -1324,6 +1317,7 @@ impl Controller {
             .into_iter()
             .filter(|room| !self.denied.contains_key(&room.id))
             .collect();
+        self.cancel_upload_not_in_directory(&team, &rooms);
         let mut membership_changed = false;
         for room in &self.workspace.rooms {
             if !rooms.iter().any(|joined| joined.id == room.id) {
@@ -1554,6 +1548,11 @@ impl Controller {
                         post.channel_id == room && selection.root.as_ref() == Some(&post.id)
                     })
                     .cloned();
+                if self.root_post.is_none()
+                    && let Some(root) = &selection.root
+                {
+                    self.cancel_thread_upload(room, root);
+                }
                 self.workspace.replies = replies
                     .into_iter()
                     .filter(|post| {
@@ -1567,6 +1566,9 @@ impl Controller {
                     return;
                 }
                 Some(403 | 404) => {
+                    if let Some(root) = &selection.root {
+                        self.cancel_thread_upload(room, root);
+                    }
                     self.workspace.select_thread(None);
                     self.root_post = None;
                     self.read_error = "This thread is no longer available.".into();
@@ -1590,6 +1592,9 @@ impl Controller {
         self.workspace
             .rooms
             .retain(|candidate| candidate.id != room);
+        if self.upload_room() == Some(room) {
+            self.stop_room_upload();
+        }
         self.attachments.retain(|key, _| key.room != room);
         self.restored_files.retain(|key, _| key.room != room);
         if selected {
@@ -1602,6 +1607,7 @@ impl Controller {
     }
 
     fn apply_post_change(&mut self, change: crate::post_actions::ConfirmedChange) {
+        self.cancel_deleted_thread_upload(&change);
         if self.workspace.selection.room.as_deref() != Some(&change.room) {
             return;
         }
@@ -2192,34 +2198,6 @@ impl Controller {
         removed
     }
 
-    fn upload(&mut self, key: Destination, path: PathBuf) {
-        if !self.load_draft_attachments(&key)
-            || !self.can_use_draft_attachments(&key)
-            || self.attachment_checks.contains(&key)
-            || self
-                .attachments
-                .get(&key)
-                .is_some_and(|files| files.len() >= MAX_POST_FILES)
-            || self
-                .workspace
-                .drafts
-                .attempts
-                .get(&key)
-                .is_some_and(|attempt| attempt.checking)
-            || !self.uploads.insert(key.clone())
-        {
-            return;
-        }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let epoch = self.epoch;
-        self.jobs.spawn(async move {
-            let result = client.upload_file(&key.room, &path).await;
-            Job::Upload(epoch, key, result)
-        });
-    }
-
     fn download(&mut self, key: Destination, id: String, path: PathBuf) {
         if self
             .workspace
@@ -2337,6 +2315,11 @@ impl Controller {
                 selection
                     .destination(reply)
                     .and_then(|key| self.draft_attachment_error(&key))
+            }))
+            .chain([false, true].into_iter().filter_map(|reply| {
+                selection
+                    .destination(reply)
+                    .and_then(|key| self.uploads.notice(&key))
             }))
             .chain([&*self.error, &*self.read_error, &*self.storage_error])
             .filter(|entry| !entry.is_empty())

@@ -209,15 +209,24 @@ mod platform {
     use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSSavePanel};
     use objc2_foundation::{NSString, NSURL};
 
-    pub(crate) fn pick_file() -> Result<Option<PathBuf>, DialogError> {
+    pub(crate) fn pick_files() -> Result<Option<Vec<PathBuf>>, DialogError> {
         let main = MainThreadMarker::new().ok_or(DialogError)?;
         let panel = NSOpenPanel::openPanel(main);
         panel.setCanChooseFiles(true);
         panel.setCanChooseDirectories(false);
-        panel.setAllowsMultipleSelection(false);
+        panel.setAllowsMultipleSelection(true);
         panel.setResolvesAliases(true);
         match panel.runModal() {
-            response if response == NSModalResponseOK => selected_path(panel.URL().as_deref()),
+            response if response == NSModalResponseOK => {
+                let urls = panel.URLs();
+                if urls.count() == 0 {
+                    return Err(DialogError);
+                }
+                (0..urls.count())
+                    .map(|index| urls.objectAtIndex(index).to_file_path().ok_or(DialogError))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Some)
+            }
             response if response == NSModalResponseCancel => Ok(None),
             _ => Err(DialogError),
         }
@@ -261,7 +270,7 @@ mod platform {
 mod platform {
     use super::{DialogError, PathBuf};
 
-    pub(crate) fn pick_file() -> Result<Option<PathBuf>, DialogError> {
+    pub(crate) fn pick_files() -> Result<Option<Vec<PathBuf>>, DialogError> {
         Err(DialogError)
     }
 
@@ -271,7 +280,7 @@ mod platform {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) use platform::{pick_file, save_file};
+pub(crate) use platform::{pick_files, save_file};
 
 #[cfg(test)]
 mod tests {
