@@ -231,11 +231,28 @@ async fn favorites_live_two_sessions() {
             .contains(&room.id)
     );
 
+    // Creating and deleting the third category can leave gaps in the
+    // server's numeric sort_order. Check every other field and the complete
+    // order. Unfavoriting must preserve even the new numeric positions.
+    let after_category_changes = read().await;
+    let with_current_positions = |mut snapshot: Value| {
+        for category in snapshot["categories"].as_array_mut().unwrap() {
+            let current = after_category_changes["categories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == category["id"])
+                .unwrap();
+            category["sort_order"] = current["sort_order"].clone();
+        }
+        snapshot
+    };
+    assert_eq!(after_category_changes, with_current_positions(added));
     second
         .set_channel_favorite(&team, &room.id, false)
         .await
         .unwrap();
-    assert_eq!(read().await, before);
+    assert_eq!(read().await, with_current_positions(before));
     assert!(
         !user
             .favorite_channels(&team)
