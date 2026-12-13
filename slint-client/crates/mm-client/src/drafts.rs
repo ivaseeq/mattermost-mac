@@ -13,12 +13,12 @@ impl Client {
         room: &str,
         root: Option<&str>,
     ) -> Result<DraftLocation> {
-        let channel: RawChannel = self.fresh_draft_get(&["channels", room]).await?;
+        let channel: RawChannel = self.fresh_get(&["channels", room]).await?;
         if channel.id != room || channel.delete_at != 0 {
             return Err(Error::Http(StatusCode::NOT_FOUND));
         }
         let thread_label = if let Some(root) = root {
-            let post: RawPost = self.fresh_draft_get(&["posts", root]).await?;
+            let post: RawPost = self.fresh_get(&["posts", root]).await?;
             if post.id != root
                 || post.channel_id != room
                 || !post.root_id.is_empty()
@@ -41,7 +41,7 @@ impl Client {
         };
         let peer = channel.peer(&self.me().id);
         self.resolve_profiles(peer).await;
-        self.require_draft_file_membership(room).await?;
+        self.require_membership(room).await?;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         let name = peer.and_then(|id| profiles.names.get(id).map(String::as_str));
         Ok(DraftLocation {

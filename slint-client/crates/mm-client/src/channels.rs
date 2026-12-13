@@ -158,7 +158,7 @@ impl Client {
         team: &str,
         channel: &str,
     ) -> Result<Option<(String, String, String, ChannelVisibility, Option<bool>)>> {
-        let info: ChannelMetadata = self.fresh_draft_get(&["channels", channel]).await?;
+        let info: ChannelMetadata = self.fresh_get(&["channels", channel]).await?;
         let visibility = info.visibility(team, channel)?;
         // The metadata endpoint can allow discovery without content access.
         // Check the actual content route with one result and discard the response body.
@@ -191,19 +191,27 @@ impl Client {
         )))
     }
 
-    async fn channel_notify_membership(&self, channel: &str) -> Result<Option<Membership>> {
+    async fn own_membership(&self, channel: &str) -> Result<Membership> {
         let user = &self.me().id;
-        let member: Membership = match self
-            .fresh_draft_get(&["channels", channel, "members", user])
-            .await
-        {
-            Err(error) if error.status() == Some(404) => return Ok(None),
-            result => result?,
-        };
+        let member: Membership = self
+            .fresh_get(&["channels", channel, "members", user])
+            .await?;
         if member.channel_id != channel || member.user_id != *user {
             return Err(Error::InvalidResponse);
         }
-        Ok(Some(member))
+        Ok(member)
+    }
+
+    /// Require a fresh, exact membership for this session before exposing channel data.
+    pub async fn require_membership(&self, channel: &str) -> Result<()> {
+        self.own_membership(channel).await.map(|_| ())
+    }
+
+    async fn channel_notify_membership(&self, channel: &str) -> Result<Option<Membership>> {
+        match self.own_membership(channel).await {
+            Err(error) if error.status() == Some(404) => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     /// `None` means the self-membership GET returned 404 before or after the update.
@@ -638,6 +646,58 @@ mod tests {
                     ))),
                 }
                 fixture.await.unwrap();
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn membership_checks_bind_the_fresh_response_to_both_user_and_channel() {
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/", server.local_addr().unwrap());
+            let server = &server;
+            let reply = |expected: &'static str, payload: &'static str| async move {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut conn = BufReader::new(stream);
+                let mut line = String::new();
+                conn.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), expected);
+                let mut fresh = false;
+                loop {
+                    line.clear();
+                    assert!(conn.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    fresh |= line.trim().eq_ignore_ascii_case("cache-control: no-cache, no-store");
+                }
+                conn.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",
+                    payload.len()
+                ).as_bytes()).await.unwrap();
+                fresh
+            };
+            let (client, _) = tokio::join!(Client::resume(&address, "test"), reply(
+                "GET /api/v4/users/me HTTP/1.1", r#"{"id":"reader","username":"fixture"}"#,
+            ));
+            let client = client.unwrap();
+            for (body, expected) in [
+                (r#"{"channel_id":"room","user_id":"another"}"#, Err(Error::InvalidResponse)),
+                (r#"{"channel_id":"room"}"#, Err(Error::InvalidResponse)),
+                (r#"{"channel_id":"different","user_id":"reader"}"#, Err(Error::InvalidResponse)),
+                (r#"{"channel_id":"room","user_id":"reader"}"#, Ok(())),
+            ] {
+                let (result, fresh) = tokio::join!(
+                    client.require_membership("room"),
+                    reply("GET /api/v4/channels/room/members/reader HTTP/1.1", body),
+                );
+                assert_eq!(result, expected, "membership response {body}");
+                assert!(fresh);
             }
         }).await.unwrap();
     }

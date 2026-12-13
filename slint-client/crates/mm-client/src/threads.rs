@@ -315,7 +315,7 @@ mod tests {
                                 if second_session_reads && observed.load(Ordering::Relaxed) == 0 {
                                     unread = 0;
                                 }
-                                serde_json::json!({"channel_id":"room"})
+                                serde_json::json!({"channel_id":"room","user_id":"reader"})
                             }
                             "GET /api/v4/users/reader/teams/team/threads/root" =>
                                 serde_json::json!({"id":"root","unread_replies":unread,"last_reply_at":120}),

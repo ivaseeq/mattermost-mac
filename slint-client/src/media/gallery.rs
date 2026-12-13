@@ -519,7 +519,7 @@ async fn load_pixels(
     file: &str,
     decoder: Arc<tokio::sync::Semaphore>,
 ) -> Load {
-    if client.require_draft_file_membership(room).await.is_err() {
+    if client.require_membership(room).await.is_err() {
         return Load::AccessLost;
     }
     let Ok(bytes) = client.image_thumbnail(file).await else {
@@ -536,7 +536,7 @@ async fn load_pixels(
     .await
     .ok()
     .flatten();
-    if client.require_draft_file_membership(room).await.is_err() {
+    if client.require_membership(room).await.is_err() {
         return Load::AccessLost;
     }
     Load::Available(decoded)

@@ -361,6 +361,16 @@ impl Client {
         body(checked(self.request(Method::GET, path)?.send().await)?).await
     }
 
+    async fn fresh_get<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        body(checked(
+            self.request(Method::GET, path)?
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .send()
+                .await,
+        )?)
+        .await
+    }
+
     pub async fn teams(&self) -> Result<Vec<Team>> {
         #[derive(Deserialize)]
         struct RawTeam {

@@ -169,13 +169,15 @@ async fn respond(connection: TcpStream, denial: Option<&str>, gates: Arc<Request
         "GET /api/v4/channels/a/members/reader HTTP/1.1" if continuation => {
             (denial.unwrap(), json!({}))
         }
-        "GET /api/v4/channels/a/members/reader HTTP/1.1" => ("200 OK", json!({"channel_id":"a"})),
+        "GET /api/v4/channels/a/members/reader HTTP/1.1" => {
+            ("200 OK", json!({"channel_id":"a","user_id":"reader"}))
+        }
         "GET /api/v4/channels/c/members/reader HTTP/1.1" => {
             if continuation && denial.is_some() {
                 gates.room_waiting.notify_one();
                 gates.release_room.notified().await;
             }
-            ("200 OK", json!({"channel_id":"c"}))
+            ("200 OK", json!({"channel_id":"c","user_id":"reader"}))
         }
         "GET /api/v4/users/me/channels HTTP/1.1" if denial.is_some() => {
             // A lagging directory must not undo the point denial.

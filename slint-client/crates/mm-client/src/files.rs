@@ -142,7 +142,7 @@ impl Client {
         }
         let mut files = Vec::with_capacity(ids.len());
         for id in ids {
-            let info: Result<UploadInfo> = self.fresh_draft_get(&["files", id, "info"]).await;
+            let info: Result<UploadInfo> = self.fresh_get(&["files", id, "info"]).await;
             files.push(match info {
                 Ok(info)
                     if info.file.id == *id
@@ -168,7 +168,7 @@ impl Client {
                 root_id: String,
                 delete_at: i64,
             }
-            let post: Root = self.fresh_draft_get(&["posts", root]).await?;
+            let post: Root = self.fresh_get(&["posts", root]).await?;
             if post.id != root
                 || post.channel_id != channel
                 || post.delete_at != 0
@@ -183,32 +183,7 @@ impl Client {
 
     /// Revalidate the authenticated account's channel membership for draft file operations.
     pub async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Member {
-            user_id: String,
-            channel_id: String,
-        }
-        let user = &self.me().id;
-        let member: Member = self
-            .fresh_draft_get(&["channels", channel, "members", user])
-            .await?;
-        if member.user_id != *user || member.channel_id != channel {
-            return Err(Error::InvalidResponse);
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn fresh_draft_get<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &[&str],
-    ) -> Result<T> {
-        body(checked(
-            self.request(Method::GET, path)?
-                .header(header::CACHE_CONTROL, "no-cache, no-store")
-                .send()
-                .await,
-        )?)
-        .await
+        self.require_membership(channel).await
     }
 
     pub async fn upload_file(

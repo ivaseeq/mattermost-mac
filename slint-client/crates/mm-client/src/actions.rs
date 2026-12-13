@@ -4,9 +4,7 @@ use std::collections::{HashMap, HashSet};
 use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    ChannelMember, Client, Error, Post, PostList, RawChannel, RawPost, Result, body, checked,
-};
+use super::{Client, Error, Post, PostList, RawChannel, RawPost, Result, body, checked};
 
 const PAGE_SIZE: usize = 40;
 const POST_IDS_BATCH: usize = 1000;
@@ -280,7 +278,7 @@ impl Client {
         let mut joined = HashSet::new();
         let rooms: HashSet<_> = records.iter().map(|post| post.channel_id.clone()).collect();
         let checks = stream::iter(rooms.into_iter().map(|room| async move {
-            let access = self.require_draft_file_membership(&room).await;
+            let access = self.require_membership(&room).await;
             (room, access)
         }))
         .buffer_unordered(8);
@@ -500,16 +498,6 @@ impl Client {
         Ok(post)
     }
 
-    pub(crate) async fn require_membership(&self, channel_id: &str) -> Result<()> {
-        let member: ChannelMember = self
-            .get(&["channels", channel_id, "members", &self.me().id])
-            .await?;
-        if member.channel_id != channel_id {
-            return Err(Error::InvalidResponse);
-        }
-        Ok(())
-    }
-
     async fn surrounding_posts(&self, channel: &str, side: &str, id: &str) -> Result<Vec<Post>> {
         let response = checked(
             self.request(Method::GET, &["channels", channel, "posts"])?
@@ -714,7 +702,7 @@ mod search_tests {
                             }))
                         }
                         "GET /api/v4/channels/joined/members/reader" =>
-                            ("200 OK", json!({"channel_id":"joined"})),
+                            ("200 OK", json!({"channel_id":"joined","user_id":"reader"})),
                         "GET /api/v4/channels/revoked/members/reader" =>
                             ("403 Forbidden", json!({})),
                         _ => panic!("unexpected request {method}"),
@@ -771,9 +759,9 @@ mod search_tests {
                                 }
                             }
                             "GET /api/v4/channels/a/members/reader" if second => (denial, json!({})),
-                            "GET /api/v4/channels/a/members/reader" => ("200 OK", json!({"channel_id":"a"})),
-                            "GET /api/v4/channels/c/members/reader" => ("200 OK", json!({"channel_id":"c"})),
-                            "GET /api/v4/channels/d/members/reader" if !second => ("200 OK", json!({"channel_id":"d"})),
+                            "GET /api/v4/channels/a/members/reader" => ("200 OK", json!({"channel_id":"a","user_id":"reader"})),
+                            "GET /api/v4/channels/c/members/reader" => ("200 OK", json!({"channel_id":"c","user_id":"reader"})),
+                            "GET /api/v4/channels/d/members/reader" if !second => ("200 OK", json!({"channel_id":"d","user_id":"reader"})),
                             "GET /api/v4/channels/b/members/reader" if second && other_fails =>
                                 ("503 Service Unavailable", json!({})),
                             "GET /api/v4/users/me/channels" if second => {

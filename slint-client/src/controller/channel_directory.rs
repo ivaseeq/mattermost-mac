@@ -690,7 +690,7 @@ impl Controller {
         self.jobs.spawn(async move {
             // This helper reads the authenticated user's exact membership and
             // bypasses cached HTTP responses.
-            let result = client.require_draft_file_membership(&room).await;
+            let result = client.require_membership(&room).await;
             Job::Channel(Completion::MembershipRechecked {
                 epoch,
                 revision,
