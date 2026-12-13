@@ -2246,3 +2246,109 @@ SLINT_EMIT_DEBUG_INFO=1 cargo test --locked --offline --bin postroom \
 The review follow-ups cover the specific shortcut, access-invalidation,
 attachment-membership and pending-attempt issues above. This is scoped review
 evidence. Candidate-wide independent release review remains open.
+
+## Localized pixel preview on Apple Silicon
+
+On 13 December 2026 the ARM64 development ZIP from
+`28a07e85ecd40067fbcf7a8cf3797445e0f60799` passed the package verifier,
+including ad hoc signature and macOS 11.0 deployment target. Its SHA-256 was
+`ebd2e0dacd436d64b42dde7632738089fe1dbb77f46d20ba1a77d75439ec0a77`.
+The app was built offline with Rust 1.99.1, without Slint debug metadata,
+and ran on macOS 27.0.1. Only extracted test copies received distinct bundle
+and credential service identifiers and replacement ad hoc signatures. They
+ran with disposable home and temporary directories. The test authenticated
+an ordinary synthetic member for the current session on loopback stock
+Mattermost Team Edition 12.0.1 build 39742891057. The platform test verified
+the target executable and process before driving it through Accessibility
+and native keys.
+
+The login panel switched to English, selected Dark, then switched to Russian.
+Focus remained on the clicked language button after translation. Escape
+returned to the Appearance opener and Return reopened the panel. The driver
+selected compact timeline density and large message text with the keyboard.
+After sign-in, the workspace panel exposed all four choices as selected.
+Escape returned to the workspace menu and preserved the channel. After quit
+and relaunch with the same disposable profile, the sign-in form was visible
+and the same four choices remained selected. The persisted profile agreed
+with both launches. Server readback found zero ordinary posts in the two
+fixture rooms and the default room.
+
+The initial driver tried to activate the disabled sign-in button on an empty
+form at relaunch and timed out. A fresh run checked the form fields and
+selected settings directly and completed. The verified window showed the
+localized settings panel on the dark workspace with compact density and
+large text. This covers the explicit Dark choice and English-to-Russian
+transition at the tested entry points. Native live system-theme following,
+RTL, VoiceOver, real credential persistence, upgrades and distribution trust
+remain open. Test processes and fixture resources were removed.
+[Appearance UI and regressions](../src/appearance.rs),
+[profile preferences](../crates/local-state/src/appearance.rs).
+
+### Thread unread on the stock fixture
+
+After the window run ended, one targeted `mm-client` test passed with
+seven tests filtered out. An ordinary member followed two roots in one
+channel, and an independent second session of that member read the state.
+Marking one root unread produced two unread replies on that root. The
+neighbor's receipt and the channel's `last_viewed_at`, `msg_count`,
+`msg_count_root` and `mention_count` stayed unchanged. A reply ID, an
+unfollowed root and the target after membership revocation were rejected.
+This is stock-server evidence for the client API. Activation from the
+packaged Inbox and custom server configurations remain open.
+[Server contract](../crates/mm-client/tests/actions.rs).
+
+### Localized component and controller evidence
+
+At `28a07e85ecd40067fbcf7a8cf3797445e0f60799`, the locked offline workspace
+run recorded **156 passed, 39 ignored, zero failed**. A separate headless
+`postroom` application-target run with Slint debug metadata included the
+normally ignored component tests and recorded **119 passed, zero ignored,
+zero failed**. These runs overlap. The targeted live thread test is separate.
+On Apple Silicon with an isolated Cargo target and cached dependencies,
+reproduce from `slint-client/`:
+
+```sh
+SLINT_EMIT_DEBUG_INFO=1 cargo test --locked --offline --workspace \
+  --target aarch64-apple-darwin -- --test-threads=1
+SLINT_EMIT_DEBUG_INFO=1 cargo test --locked --offline --bin postroom \
+  --target aarch64-apple-darwin -- --include-ignored --test-threads=1
+```
+
+- **Localization and layout.** Software-rendered Slint fixtures exercised
+  login and MFA/error states, workspace, Quick Switch, thread, Inbox, code
+  and settings in compact and wide light/dark layouts, including large
+  message text. Component checks verified both editor buttons fit the
+  minimum window after a language change. The thread count test switches
+  between English and Russian and asserts Russian reply forms for 1, 2, 5,
+  11, 21 and 112 as well as mixed reply and mention counts. The renders
+  demonstrate these sampled screens with fixture data. They do not cover
+  all strings, window configurations or assistive technology.
+  [Layout test](../src/appearance/layout_test.rs),
+  [count test](../src/thread_inbox.rs).
+- **Editor focus and clipboard.** Headless F6 and Shift+F6 switch between
+  the visible editors in both directions while preserving drafts and the
+  thread. Completion requests and popups retain priority. The Copy message
+  text test checks access and replaced-row fences, and the Copy code test
+  compares exact source whitespace without fences or the info string and
+  exercises clipboard refusal. Clipboard tests use test backends.
+  The macOS attachment paste path has component tests for focus, selection,
+  marked text, navigation and clipboard representations, plus synthetic
+  controller HTTP evidence for an image submitted to the original reply and
+  oversized input staying local. These tests do not establish native
+  clipboard behavior on the bundle. [Editor tests](../src/composer/tests.rs),
+  [copy tests](../src/rich_body.rs), [paste tests](../src/media/paste.rs).
+- **Navigation and access.** The headless Quick Switch regression and sparse
+  sidebar update checks passed. Same-team revocation tests hide an affected
+  row or clear the active private content while navigation is pending and
+  preserve the unrelated active draft. Inbox tests keep an authorized
+  outstanding receipt across dismiss/reopen and cancel when access is
+  superseded. The pending-navigation redaction in this revision is scoped
+  to the same team; team loss during a superseded route remains an open
+  P1. The native Quick Switch run above stays scoped to `9b4504a0b`.
+  [Snapshot application](../src/main.rs),
+  [access loss tests](../src/tests/access_loss.rs),
+  [Inbox tests](../src/thread_inbox.rs).
+- **Drafts and delivery.** The local state suite also covers listing a
+  pending delivery whose editor has been emptied. This is durable-index
+  evidence. Native Drafts and queued-send observations remain scoped to
+  their earlier previews. [Draft index](../crates/local-state/src/draft_index.rs).

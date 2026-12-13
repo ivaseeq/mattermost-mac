@@ -42,7 +42,7 @@ REVISION = re.compile(r"[0-9a-f]{7,40}")
 SLUG = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 ACTION_ID = re.compile(r"([FDE][0-9]{2})\.([a-z0-9-]+)")
 REPORT = DOCS / "coverage-report.md"
-DEFAULT_REVISION = "9b4504a0be49d39f857e6e4594bdc7dfa76bc8f6"
+DEFAULT_REVISION = "28a07e85ecd40067fbcf7a8cf3797445e0f60799"
 
 
 @dataclass(frozen=True)
