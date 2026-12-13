@@ -13,6 +13,12 @@ msgstr "6 цифр из приложения"
 msgid "A local draft or send record couldn’t be read."
 msgstr "Не удалось прочитать один из черновиков или запись об отправке."
 
+msgid "Accept the highlighted suggestion"
+msgstr "Принять выбранную подсказку"
+
+msgid "Accepts the visible suggestion first. If suggestions are loading, press again after they finish."
+msgstr "Сначала выбирает подсказку. Если список загружается, повторите после загрузки."
+
 msgid "Access changed while opening the message. Try again."
 msgstr "Во время перехода изменился доступ. Попробуйте открыть сообщение ещё раз."
 
@@ -43,6 +49,9 @@ msgstr "Все"
 msgid "All conversations"
 msgstr "Все чаты"
 
+msgid "Also works in the message editor when no input method is composing."
+msgstr "Работает и в редакторе, если вы закончили ввод символа через IME."
+
 msgid "An unread update is already queued. Try again in a moment."
 msgstr "Счётчик непрочитанных ещё обновляется. Повторите попытку чуть позже."
 
@@ -63,6 +72,9 @@ msgstr "Дождитесь завершения загрузки файлов и
 
 msgid "Back"
 msgstr "Назад"
+
+msgid "Back to Appearance"
+msgstr "Назад к оформлению"
 
 msgid "Back to members"
 msgstr "К участникам"
@@ -162,6 +174,9 @@ msgstr "Закрыть просмотр изображения"
 
 msgid "Close message panel"
 msgstr "Закрыть панель сообщений"
+
+msgid "Close suggestions or the active panel"
+msgstr "Закрыть подсказки или открытую панель"
 
 msgid "Close thread"
 msgstr "Закрыть тред"
@@ -409,6 +424,9 @@ msgstr "Включить уведомления"
 msgid "English"
 msgstr "English"
 
+msgid "Enter"
+msgstr "Enter"
+
 msgid "Enter a Mattermost server address without credentials, query or fragment."
 msgstr "Укажите адрес сервера Mattermost без имени пользователя, пароля, параметров или фрагмента."
 
@@ -427,6 +445,9 @@ msgstr "Введите имя пользователя и пароль."
 msgid "Error details"
 msgstr "Подробности ошибки"
 
+msgid "Esc"
+msgstr "Esc"
+
 msgid "F6 or Shift+F6 moves focus to the channel editor"
 msgstr "F6 или Shift+F6 переводит фокус в редактор канала"
 
@@ -442,14 +463,23 @@ msgstr "Избранное"
 msgid "Find a conversation"
 msgstr "Найти чат"
 
+msgid "Finish input-method composition before using editor shortcuts."
+msgstr "При вводе через IME сначала подтвердите или отмените составляемый текст."
+
 msgid "Follow"
 msgstr "Подписаться"
 
 msgid "Follow after first reply"
 msgstr "Подписка после первого ответа"
 
+msgid "Follow the editor’s Return setting"
+msgstr "Действие зависит от настройки редактора"
+
 msgid "Followed threads"
 msgstr "Треды по подписке"
+
+msgid "Format a link"
+msgstr "Вставить ссылку"
 
 msgid "Guest"
 msgstr "Гость"
@@ -463,8 +493,14 @@ msgstr "Скрыть реакции"
 msgid "History window full · Search for older posts"
 msgstr "Более ранние сообщения доступны через поиск"
 
+msgid "In the workspace, outside the message editor."
+msgstr "Работает вне редактора сообщений."
+
 msgid "Inbox"
 msgstr "Входящие"
+
+msgid "Insert a new line"
+msgstr "Перенести строку"
 
 msgid "Italic"
 msgstr "Курсив"
@@ -474,6 +510,9 @@ msgstr "Вступить"
 
 msgid "Join a workspace team to open this conversation."
 msgstr "Чтобы открыть чат, вступите в команду."
+
+msgid "Keyboard shortcuts"
+msgstr "Сочетания клавиш"
 
 msgid "Language"
 msgstr "Язык"
@@ -601,6 +640,9 @@ msgstr "Сообщение"
 msgid "Message Return behavior"
 msgstr "Клавиша Enter в сообщении"
 
+msgid "Message editor"
+msgstr "Редактор сообщений"
+
 msgid "Message link copied"
 msgstr "Ссылка скопирована"
 
@@ -625,8 +667,17 @@ msgstr "Ещё"
 msgid "More message actions by {}"
 msgstr "Действия с сообщением от {}"
 
+msgid "Move through conversations in the switcher"
+msgstr "Выбрать чат в списке"
+
+msgid "Move through suggestions"
+msgstr "Перейти к другой подсказке"
+
 msgid "Name or username"
 msgstr "Имя или логин"
+
+msgid "Navigation"
+msgstr "Навигация"
 
 msgid "New"
 msgstr "Создать"
@@ -712,6 +763,9 @@ msgstr "Отключены для этой сессии"
 msgid "On for this sign-in"
 msgstr "Включены для этой сессии"
 
+msgid "On the Russian layout, Л maps to K, И to B, Ш to I and М to V for these shortcuts."
+msgstr "На русской раскладке используйте Л для K, И для B, Ш для I и М для V."
+
 msgid "Online · checking for updates"
 msgstr "В сети · проверяем обновления"
 
@@ -745,6 +799,9 @@ msgstr "Открыть ссылку на сообщение"
 msgid "Open original"
 msgstr "К сообщению"
 
+msgid "Open the highlighted conversation"
+msgstr "Открыть выбранный чат"
+
 msgid "Open thread"
 msgstr "К треду"
 
@@ -762,6 +819,9 @@ msgstr "Другие чаты"
 
 msgid "Password"
 msgstr "Пароль"
+
+msgid "Paste"
+msgstr "Вставить"
 
 msgid "Paste a Mattermost message link"
 msgstr "Вставьте ссылку на сообщение Mattermost"
@@ -889,6 +949,9 @@ msgstr "Подписаться снова"
 msgid "Retry older posts"
 msgstr "Загрузить ещё раз"
 
+msgid "Return"
+msgstr "Return"
+
 msgid "Return inserts a new line"
 msgstr "Enter переносит строку"
 
@@ -958,6 +1021,9 @@ msgstr "Отправить"
 msgid "Send reply"
 msgstr "Ответить"
 
+msgid "Send the message"
+msgstr "Отправить сообщение"
+
 msgid "Server address"
 msgstr "Адрес сервера"
 
@@ -1015,6 +1081,9 @@ msgstr "Напишите первое сообщение."
 msgid "Strike"
 msgstr "Зачёркнутый"
 
+msgid "Switch between the channel and reply editors"
+msgstr "Перейти между полями сообщения и ответа"
+
 msgid "Switch conversation"
 msgstr "Перейти к чату"
 
@@ -1038,6 +1107,12 @@ msgstr "Черновик изменился. Обновите список и п
 
 msgid "The draft is busy or has changed. Refresh and try again."
 msgstr "Черновик занят или изменился. Обновите список и повторите попытку."
+
+msgid "The editor can attach supported clipboard files or images."
+msgstr "Можно прикрепить файл или изображение из буфера обмена."
+
+msgid "The message editor handles this before the conversation switcher."
+msgstr "В редакторе это сочетание вставляет ссылку вместо перехода к чату."
 
 msgid "The message link is unavailable"
 msgstr "Ссылка на сообщение недоступна"
@@ -1198,6 +1273,9 @@ msgstr "Ждём доставку…"
 msgid "Waiting…"
 msgstr "Подождите…"
 
+msgid "When both editors are visible and no suggestion is open or loading."
+msgstr "Оба поля должны быть видны, а подсказки закрыты. Дождитесь конца загрузки."
+
 msgid "Workspace"
 msgstr "Меню"
 
@@ -1227,6 +1305,9 @@ msgstr "глаза"
 
 msgid "heart"
 msgstr "сердце"
+
+msgid "{} / Tab"
+msgstr "{} / Tab"
 
 msgid "{} sends after suggestions close"
 msgstr "{} отправляет после закрытия подсказок"

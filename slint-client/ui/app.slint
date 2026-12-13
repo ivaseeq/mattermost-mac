@@ -284,6 +284,7 @@ export component Postroom inherits Window {
     }
 
     private property <bool> appearance-requested;
+    private property <bool> appearance-shortcuts-open;
     changed appearance-requested => {
         if root.appearance-requested {
             root.appearance-requested = false;
@@ -293,7 +294,15 @@ export component Postroom inherits Window {
     }
 
     public function open-appearance() {
-        if !root.appearance-open { appearance-overlay.show(); }
+        if !root.appearance-open {
+            root.appearance-shortcuts-open = false;
+            appearance-overlay.show();
+        }
+    }
+
+    function escape-appearance() {
+        if root.appearance-shortcuts-open { root.appearance-shortcuts-open = false; }
+        else { root.close-appearance(); }
     }
 
     function close-appearance() {
@@ -352,7 +361,7 @@ export component Postroom inherits Window {
         }
         key-pressed(event) => {
             if root.appearance-open && event.text == Key.Escape {
-                if !event.repeat { root.close-appearance(); }
+                if !event.repeat { root.escape-appearance(); }
                 return accept;
             }
             if !root.quick-switch-captures-shortcut && root.quick-switch-key(event) { return accept; }
@@ -405,7 +414,7 @@ export component Postroom inherits Window {
                     focus-on-tab-navigation: false;
                     capture-key-pressed(event) => {
                         if event.text == Key.Escape {
-                            if !event.repeat { root.close-appearance(); }
+                            if !event.repeat { root.escape-appearance(); }
                             return accept;
                         }
                         reject
@@ -416,6 +425,10 @@ export component Postroom inherits Window {
                         height: min(self.content-height, parent.height - 28px);
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
+                        apple-shortcuts: root.quick-switch-captures-shortcut;
+                        signed-in: root.signed-in;
+                        shortcuts-open: root.appearance-shortcuts-open;
+                        show-shortcuts(open) => { root.appearance-shortcuts-open = open; }
                         dismiss => { root.close-appearance(); }
                     }
                 }

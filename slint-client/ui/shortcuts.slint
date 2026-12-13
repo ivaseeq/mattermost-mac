@@ -1,0 +1,233 @@
+import { ScrollView } from "std-widgets.slint";
+import { ComposerTools } from "composer.slint";
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+
+component ShortcutHeading inherits Text {
+    color: Paper.ink;
+    font-size: 15px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+component ShortcutRow inherits Rectangle {
+    in property <string> chord;
+    in property <string> action;
+    in property <string> detail;
+
+    height: row-layout.preferred-height;
+    accessible-role: text;
+    accessible-label: root.chord + ": " + root.action;
+    accessible-description: root.detail;
+
+    row-layout := HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 8px;
+
+        Rectangle {
+            width: key-label.preferred-width + 14px;
+            height: 25px;
+            background: Paper.soft;
+            border-color: Paper.line;
+            border-width: 1px;
+            border-radius: Paper.pixel-radius;
+
+            key-label := Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.chord;
+                color: Paper.ink;
+                font-size: 12px;
+                font-weight: 650;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding-top: 3px;
+            spacing: 3px;
+            Text {
+                text: root.action;
+                color: Paper.ink;
+                font-size: 13px;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if root.detail != "" : Text {
+                text: root.detail;
+                color: Paper.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+export component ShortcutsPane inherits Rectangle {
+    in property <bool> apple-shortcuts;
+    in property <bool> signed-in;
+    callback go-back();
+
+    private property <string> modifier: root.apple-shortcuts ? "⌘" : "Ctrl+";
+    private property <string> enter: root.apple-shortcuts ? @tr("Return") : @tr("Enter");
+    private property <string> shift-enter: (root.apple-shortcuts ? "⇧" : "Shift+") + root.enter;
+    private property <length> scroll-limit: min(0px, list.visible-height - list.content-height);
+    changed scroll-limit => {
+        if list.content-y < root.scroll-limit { list.content-y = root.scroll-limit; }
+    }
+
+    public function show-start() {
+        list.content-y = 0px;
+        back.take-focus();
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: root.scroll-limit < 0px;
+        accessible-role: groupbox;
+        accessible-label: @tr("Keyboard shortcuts");
+        key-pressed(event) => {
+            if root.scroll-limit == 0px || event.modifiers.control || event.modifiers.alt
+                || event.modifiers.shift || event.modifiers.meta {
+                return reject;
+            }
+            let page = max(36px, list.visible-height - 28px);
+            let delta = event.text == Key.UpArrow ? 36px : event.text == Key.DownArrow ? -36px
+                : event.text == Key.PageUp ? page : event.text == Key.PageDown ? -page : 0px;
+            if delta == 0px { return reject; }
+            list.content-y = clamp(list.content-y + delta, root.scroll-limit, 0px);
+            return accept;
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Keyboard shortcuts");
+                    font-size: 21px;
+                    font-weight: 650;
+                    color: Paper.ink;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                back := ActionButton {
+                    text: @tr("Back");
+                    a11y-label: @tr("Back to Appearance");
+                    horizontal-stretch: 0;
+                    clicked => { root.go-back(); }
+                }
+            }
+
+            list := ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, shortcuts.preferred-height);
+
+                shortcuts := VerticalLayout {
+                    width: max(0px, list.visible-width - 16px);
+                    height: self.preferred-height;
+                    spacing: 4px;
+
+                    ShortcutHeading { text: @tr("Navigation"); }
+                    ShortcutRow {
+                        chord: root.modifier + "K";
+                        action: @tr("Switch conversation");
+                        detail: root.apple-shortcuts ? @tr("Also works in the message editor when no input method is composing.")
+                            : @tr("In the workspace, outside the message editor.");
+                    }
+                    ShortcutRow {
+                        chord: "↑ / ↓";
+                        action: @tr("Move through conversations in the switcher");
+                    }
+                    ShortcutRow {
+                        chord: root.enter;
+                        action: @tr("Open the highlighted conversation");
+                    }
+                    ShortcutRow {
+                        chord: "F6";
+                        action: @tr("Switch between the channel and reply editors");
+                        detail: @tr("When both editors are visible and no suggestion is open or loading.");
+                    }
+                    ShortcutRow {
+                        chord: @tr("Esc");
+                        action: @tr("Close suggestions or the active panel");
+                    }
+
+                    Rectangle { height: 1px; background: Paper.line; }
+                    ShortcutHeading { text: @tr("Message editor"); }
+                    ShortcutRow {
+                        chord: root.enter;
+                        action: root.signed-in && ComposerTools.return-mode-ready
+                            ? (ComposerTools.send-on-return ? @tr("Send the message") : @tr("Insert a new line"))
+                            : @tr("Follow the editor’s Return setting");
+                    }
+                    ShortcutRow {
+                        chord: root.shift-enter;
+                        action: @tr("Insert a new line");
+                    }
+                    ShortcutRow {
+                        chord: root.modifier + root.enter;
+                        action: @tr("Send the message");
+                        detail: @tr("Accepts the visible suggestion first. If suggestions are loading, press again after they finish.");
+                    }
+                    ShortcutRow {
+                        chord: "↑ / ↓";
+                        action: @tr("Move through suggestions");
+                    }
+                    ShortcutRow {
+                        chord: @tr("{} / Tab", root.enter);
+                        action: @tr("Accept the highlighted suggestion");
+                    }
+                    ShortcutRow {
+                        chord: root.modifier + "B";
+                        action: @tr("Bold");
+                    }
+                    ShortcutRow {
+                        chord: root.modifier + "I";
+                        action: @tr("Italic");
+                    }
+                    if !root.apple-shortcuts : ShortcutRow {
+                        chord: "Ctrl+K";
+                        action: @tr("Format a link");
+                        detail: @tr("The message editor handles this before the conversation switcher.");
+                    }
+                    if ComposerTools.attachment-paste-enabled : ShortcutRow {
+                        chord: root.modifier + "V";
+                        action: @tr("Paste");
+                        detail: @tr("The editor can attach supported clipboard files or images.");
+                    }
+                    Text {
+                        text: @tr("Finish input-method composition before using editor shortcuts.");
+                        color: Paper.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: @tr("On the Russian layout, Л maps to K, И to B, Ш to I and М to V for these shortcuts.");
+                        color: Paper.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        if self.has-focus : Rectangle {
+            border-color: Paper.focus;
+            border-width: 2px;
+            border-radius: Paper.pixel-radius;
+        }
+    }
+}

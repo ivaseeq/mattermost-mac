@@ -1,4 +1,5 @@
 import { ActionButton } from "controls.slint";
+import { ShortcutsPane } from "shortcuts.slint";
 import { AppearanceSettings, Paper } from "theme.slint";
 
 component AppearanceChoices inherits VerticalLayout {
@@ -32,8 +33,17 @@ component AppearanceChoices inherits VerticalLayout {
 }
 
 export component AppearancePane inherits Rectangle {
+    in property <bool> apple-shortcuts;
+    in property <bool> signed-in;
+    in property <bool> shortcuts-open;
+    callback show-shortcuts(bool);
     callback dismiss();
-    out property <length> content-height: settings-layout.preferred-height;
+    out property <length> content-height: root.shortcuts-open ? 560px : settings-layout.preferred-height;
+
+    changed shortcuts-open => {
+        if root.shortcuts-open { shortcut-page.show-start(); }
+        else { shortcuts-button.take-focus(); }
+    }
 
     background: Paper.surface;
     border-color: Paper.line;
@@ -46,6 +56,7 @@ export component AppearancePane inherits Rectangle {
     // The scrim dismisses the pane. Empty space inside it does not.
     TouchArea {}
     settings-layout := VerticalLayout {
+        visible: !root.shortcuts-open;
         height: self.preferred-height;
         padding: 16px;
         spacing: 10px;
@@ -106,6 +117,10 @@ export component AppearancePane inherits Rectangle {
             }
             choose(key) => { AppearanceSettings.select("language", key); }
         }
+        shortcuts-button := ActionButton {
+            text: @tr("Keyboard shortcuts");
+            clicked => { root.show-shortcuts(true); }
+        }
         if AppearanceSettings.language-unavailable || AppearanceSettings.load-failed || AppearanceSettings.save-failed : Text {
             text: AppearanceSettings.language-unavailable ? @tr("This language is unavailable in this build.")
                 : AppearanceSettings.load-failed ? @tr("Could not load saved appearance settings.")
@@ -115,5 +130,14 @@ export component AppearancePane inherits Rectangle {
             wrap: word-wrap;
             accessible-live-region: polite;
         }
+    }
+
+    shortcut-page := ShortcutsPane {
+        visible: root.shortcuts-open;
+        width: parent.width;
+        height: parent.height;
+        apple-shortcuts: root.apple-shortcuts;
+        signed-in: root.signed-in;
+        go-back => { root.show-shortcuts(false); }
     }
 }

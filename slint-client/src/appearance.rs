@@ -191,6 +191,127 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for shortcut labels and focus"]
+    fn shortcuts_page_follows_the_platform_and_restores_focus_on_escape() {
+        use crate::ComposerTools;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.set_signed_in(true);
+        ui.set_selected_team("team".into());
+        ui.set_selected_room("room".into());
+        ui.set_draft("fixture draft".into());
+        let composer = ui.global::<ComposerTools>();
+        let tick = || mock_elapsed_time(Duration::from_millis(32));
+        // Settle the sign-in transition, which intentionally closes existing overlays.
+        ui.global::<AppearanceSettings>().set_ready(true);
+        tick();
+        let find = |label| ElementHandle::find_by_accessible_label(&ui, label).next();
+        let button = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("missing button {label}"))
+        };
+        let focused_item = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .expect("a visible control should hold focus")
+        };
+        let focus_label = || {
+            focused_item()
+                .accessible_string_property(
+                    i_slint_core::accessibility::AccessibleStringProperty::Label,
+                )
+                .unwrap_or_default()
+        };
+        let press = |key: Key| {
+            let text: slint::SharedString = key.into();
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            tick();
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+            tick();
+        };
+
+        for (width, height, apple) in [(640, 500, false), (1180, 790, true)] {
+            slint::select_bundled_translation("en").unwrap();
+            ui.window().set_size(PhysicalSize::new(width, height));
+            ui.set_quick_switch_captures_shortcut(apple);
+            composer.set_send_on_return(apple);
+            ui.invoke_open_appearance();
+            tick();
+            assert!(ui.get_appearance_open());
+            button("Keyboard shortcuts").mock_single_click(PointerEventButton::Left);
+            tick();
+            assert_eq!(focus_label(), "Back to Appearance");
+
+            let switch_label = if apple {
+                "⌘K: Switch conversation"
+            } else {
+                "Ctrl+K: Switch conversation"
+            };
+            let switch_row = find(switch_label).expect("first shortcut");
+            let position = switch_row.absolute_position().y;
+            let return_label = if apple {
+                "Return: Send the message"
+            } else {
+                "Enter: Insert a new line"
+            };
+            let mut saw_return = find(return_label).is_some();
+            press(Key::PageDown);
+            // A completely clipped row drops out of the accessibility walk.
+            // Keep its original handle for checking the change in geometry.
+            assert!(switch_row.absolute_position().y < position);
+            assert_eq!(find("Ctrl+K: Format a link").is_some(), !apple);
+            saw_return |= find(return_label).is_some();
+            assert!(saw_return, "missing {return_label} at {width}");
+            press(Key::PageUp);
+            assert_eq!(find(switch_label).unwrap().absolute_position().y, position);
+
+            let focused = focused_item();
+            slint::select_bundled_translation("ru").unwrap();
+            tick();
+            assert!(
+                focused_item() == focused,
+                "translation replaced the focused item"
+            );
+            slint::select_bundled_translation("en").unwrap();
+            tick();
+
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            tick();
+            assert_eq!(focus_label(), "Keyboard shortcuts");
+            ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+                text: Key::Escape.into(),
+            });
+            tick();
+            assert!(ui.get_appearance_open(), "a held Escape closed both pages");
+            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Escape.into(),
+            });
+            press(Key::Return);
+            assert_eq!(focus_label(), "Back to Appearance");
+            press(Key::Return);
+            assert_eq!(focus_label(), "Keyboard shortcuts");
+            press(Key::Escape);
+            assert!(!ui.get_appearance_open());
+            assert_eq!(focus_label(), "Workspace menu");
+            assert_eq!(ui.get_draft(), "fixture draft");
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for localized buttons and focus"]
     fn appearance_buttons_switch_language_and_restore_focus_at_both_entry_points() {
         use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
