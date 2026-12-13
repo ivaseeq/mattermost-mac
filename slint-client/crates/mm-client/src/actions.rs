@@ -1,7 +1,7 @@
 use futures_util::{StreamExt, stream};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -9,6 +9,7 @@ use super::{
 };
 
 const PAGE_SIZE: usize = 40;
+const POST_IDS_BATCH: usize = 1000;
 const CONTEXT_SIZE: &str = "30";
 const FLAGGED_POST: &str = "flagged_post";
 
@@ -208,6 +209,68 @@ impl Client {
             .make_action_page(records, &granted, has_more, order)
             .await;
         (page, retained)
+    }
+
+    /// Refresh a loaded search window in its original order. The batch post
+    /// route reads current post records independently of the search index.
+    pub async fn refresh_search_results(&self, targets: &[(String, String)]) -> Result<Vec<Post>> {
+        let mut records = Vec::new();
+        for batch in targets.chunks(POST_IDS_BATCH) {
+            let ids: Vec<_> = batch.iter().map(|(id, _)| id.as_str()).collect();
+            let response = checked(
+                self.request(Method::POST, &["posts", "ids"])?
+                    .header(header::CACHE_CONTROL, "no-cache, no-store")
+                    .json(&ids)
+                    .send()
+                    .await,
+            );
+            let posts: Vec<RawPost> = match response {
+                Err(Error::Http(StatusCode::NOT_FOUND)) => continue,
+                response => body(response?).await?,
+            };
+            let mut by_id = HashMap::with_capacity(posts.len());
+            for post in posts {
+                if by_id.insert(post.id.clone(), post).is_some() {
+                    return Err(Error::InvalidResponse);
+                }
+            }
+            for (id, channel) in batch {
+                if let Some(post) = by_id.remove(id) {
+                    if post.channel_id != *channel {
+                        return Err(Error::InvalidResponse);
+                    }
+                    if post.delete_at == 0 {
+                        records.push(post);
+                    }
+                }
+            }
+            if !by_id.is_empty() {
+                return Err(Error::InvalidResponse);
+            }
+        }
+        // The batch route can grant public content access to non-members.
+        // Apply the search panel's joined-room rule once per returned room.
+        let mut joined = HashSet::new();
+        let rooms: HashSet<_> = records.iter().map(|post| post.channel_id.clone()).collect();
+        let checks = stream::iter(rooms.into_iter().map(|room| async move {
+            let access = self.require_draft_file_membership(&room).await;
+            (room, access)
+        }))
+        .buffer_unordered(8);
+        tokio::pin!(checks);
+        while let Some((room, access)) = checks.next().await {
+            match access {
+                Ok(()) => {
+                    joined.insert(room);
+                }
+                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self
+            .make_action_page(records, &joined, false, Vec::new())
+            .await?
+            .posts)
     }
 
     pub async fn recent_mentions(&self, page: u32) -> Result<ActionPage> {

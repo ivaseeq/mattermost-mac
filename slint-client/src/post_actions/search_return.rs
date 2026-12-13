@@ -1,20 +1,40 @@
-use super::{Actions, Client, PostActions, Postroom, Rc};
+use super::{Actions, PostActions, Postroom, Rc};
 use crate::{ChannelDirectory, Drafts, MediaPreview, ThreadInbox};
+use mm_client::Post;
 use slint::ComponentHandle;
-use tokio::task::JoinSet;
+use std::collections::HashMap;
 
 pub(super) struct SearchReturn {
-    id: String,
+    order: Vec<String>,
+    anchor: usize,
     scroll: f32,
+}
+
+impl SearchReturn {
+    fn focus(&self, rows: &[Post]) -> Option<usize> {
+        let current: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.id.as_str(), index))
+            .collect();
+        self.order[self.anchor..]
+            .iter()
+            .chain(self.order[..self.anchor].iter().rev())
+            .find_map(|id| current.get(id.as_str()).copied())
+    }
 }
 
 impl Actions {
     pub(super) fn park_search(&self, window: &Postroom, id: &str) {
         let global = window.global::<PostActions>();
         let mut state = self.state.borrow_mut();
+        let Some(anchor) = state.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
         state.cancel_read();
         state.search_return = Some(SearchReturn {
-            id: id.into(),
+            order: state.rows.iter().map(|row| row.id.clone()).collect(),
+            anchor,
             scroll: global.get_search_scroll(),
         });
         drop(state);
@@ -53,28 +73,36 @@ impl Actions {
             }
             state.cancel_read();
             state.loading = true;
-            let rooms = state.search.visible_rooms.clone();
-            let task = self.runtime.spawn(check_membership(client, rooms));
+            let targets: Vec<_> = state
+                .rows
+                .iter()
+                .map(|row| (row.id.clone(), row.channel_id.clone()))
+                .collect();
+            let task = self
+                .runtime
+                .spawn(async move { client.refresh_search_results(&targets).await });
             state.read = Some(task.abort_handle());
             (state.request, task)
         };
         window.global::<PostActions>().set_checking_return(true);
         let actions = self.clone();
         Some(async move {
-            let allowed = matches!(task.await, Ok(true));
+            let result = task.await;
             let Some(window) = actions.read_window(session, request, Some(&team)) else {
                 return;
             };
-            if !allowed || !window.get_signed_in() {
+            if !window.get_signed_in() {
                 actions.close();
-                if window.get_signed_in() {
-                    (actions.report)(
-                        session,
-                        "The search results are no longer available.".into(),
-                    );
-                }
                 return;
             }
+            let Ok(Ok(rows)) = result else {
+                actions.close();
+                (actions.report)(
+                    session,
+                    "The search results are no longer available.".into(),
+                );
+                return;
+            };
             if window.global::<Drafts>().get_visible()
                 || window.global::<ThreadInbox>().get_visible()
                 || !window
@@ -88,53 +116,56 @@ impl Actions {
                 actions.close();
                 return;
             }
-            actions.restore_search(&window);
+            actions.restore_search(&window, rows);
         })
     }
 
-    fn restore_search(&self, window: &Postroom) {
-        let (history, index) = {
+    pub(super) fn invalidate_pending_return(&self) {
+        self.state.borrow_mut().cancel_read();
+        if let Some(window) = self.window.upgrade() {
+            window.global::<PostActions>().set_checking_return(false);
+        }
+    }
+
+    fn restore_search(&self, window: &Postroom, mut rows: Vec<Post>) {
+        let (scroll, focus) = {
             let mut state = self.state.borrow_mut();
             state.read = None;
             state.loading = false;
             let Some(history) = state.search_return.take() else {
                 return;
             };
-            let Some(index) = state.rows.iter().position(|row| row.id == history.id) else {
-                drop(state);
-                self.close();
-                return;
-            };
-            (history, index)
+            {
+                // A replica can still be behind an edit already confirmed in
+                // this client. Suppress it without reviving cached snippets.
+                let revisions: HashMap<_, _> = state
+                    .rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.edited_at))
+                    .collect();
+                rows.retain(|row| {
+                    revisions
+                        .get(row.id.as_str())
+                        .is_some_and(|edited_at| row.edited_at >= *edited_at)
+                });
+            }
+            let focus = history
+                .focus(&rows)
+                .map(|index| (i32::try_from(index).unwrap_or(-1), rows[index].id.clone()));
+            state.search.visible_rooms = rows.iter().map(|row| row.channel_id.clone()).collect();
+            state.rows = rows;
+            (history.scroll, focus)
         };
         let global = window.global::<PostActions>();
         global.set_checking_return(false);
         global.set_can_return_to_results(false);
-        global.set_return_scroll(history.scroll);
-        global.set_return_focus_index(i32::try_from(index).unwrap_or(-1));
-        global.set_return_focus_id(history.id.into());
+        let (index, id) = focus.unwrap_or((-1, String::new()));
+        global.set_return_scroll(scroll);
+        global.set_return_focus_index(index);
+        global.set_return_focus_id(id.into());
         self.render(window);
         global.set_visible(true);
     }
-}
-
-async fn check_membership(client: Client, rooms: std::collections::HashSet<String>) -> bool {
-    // Check each distinct room for this account against the server before
-    // publishing any of the old rows. Dropping the set cancels outstanding checks.
-    let mut checks = JoinSet::new();
-    for room in rooms {
-        if checks.len() == 8 && !matches!(checks.join_next().await, Some(Ok(true))) {
-            return false;
-        }
-        let client = client.clone();
-        checks.spawn(async move { client.require_draft_file_membership(&room).await.is_ok() });
-    }
-    while let Some(result) = checks.join_next().await {
-        if !matches!(result, Ok(true)) {
-            return false;
-        }
-    }
-    true
 }
 
 #[cfg(test)]

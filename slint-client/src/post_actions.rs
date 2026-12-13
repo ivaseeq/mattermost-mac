@@ -776,11 +776,14 @@ impl Actions {
     }
 
     pub fn invalidate_live(self: &Rc<Self>) {
+        if self.state.borrow().search_return.is_some() {
+            if self.state.borrow().loading {
+                self.invalidate_pending_return();
+            }
+            return;
+        }
         let (query, request) = {
             let mut state = self.state.borrow_mut();
-            if state.search_return.is_some() {
-                return;
-            }
             // Keep an already scheduled refresh so a stream of edits cannot postpone it.
             if state.loading && state.read.is_none() {
                 return;
