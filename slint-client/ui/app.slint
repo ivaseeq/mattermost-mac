@@ -927,7 +927,7 @@ export component Postroom inherits Window {
                                         message: root.parent-post;
                                     }
                                     root-preview-body := Text {
-                                        text: root.parent-post.body;
+                                        text: PostLinks.plain-text(root.parent-post.formatted);
                                         color: Paper.muted;
                                         font-size: Paper.message-font-size - 2px;
                                         wrap: word-wrap;
