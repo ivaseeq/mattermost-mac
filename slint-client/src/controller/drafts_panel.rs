@@ -57,11 +57,16 @@ struct Confirm {
     confirming: Option<PanelGuard>,
 }
 
+struct PanelJob {
+    task: AbortHandle,
+    thread_rooms: HashSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     scope: Option<Scope>,
     guard: Option<PanelGuard>,
-    job: Option<AbortHandle>,
+    job: Option<PanelJob>,
     request: u64,
     candidates: std::collections::VecDeque<DraftListEntry>,
     destinations: HashMap<String, Destination>,
@@ -84,7 +89,7 @@ pub(super) struct Completion {
 impl State {
     fn close(&mut self) {
         if let Some(job) = self.job.take() {
-            job.abort();
+            job.task.abort();
         }
         if let Some(guard) = self.guard.take() {
             guard.store(false, Ordering::Release);
@@ -163,7 +168,7 @@ impl Controller {
             }
             Action::Cancel(id) if self.draft_panel.panel.confirmation == id => {
                 if let Some(job) = self.draft_panel.job.take() {
-                    job.abort();
+                    job.task.abort();
                     self.draft_panel.request = self.draft_panel.request.wrapping_add(1);
                 }
                 self.draft_panel.panel.busy = false;
@@ -181,17 +186,25 @@ impl Controller {
         }
     }
 
-    fn run_draft_panel_job(&mut self, job: impl Future<Output = Result<Outcome>> + Send + 'static) {
+    fn run_draft_panel_job(
+        &mut self,
+        thread_rooms: impl IntoIterator<Item = String>,
+        job: impl Future<Output = Result<Outcome>> + Send + 'static,
+    ) {
         self.draft_panel.panel.busy = true;
         self.draft_panel.panel.message.clear();
         self.draft_panel.request = self.draft_panel.request.wrapping_add(1);
         let request = self.draft_panel.request;
-        self.draft_panel.job = Some(self.jobs.spawn(async move {
+        let task = self.jobs.spawn(async move {
             Job::DraftPanel(Completion {
                 request,
                 result: job.await,
             })
-        }));
+        });
+        self.draft_panel.job = Some(PanelJob {
+            task,
+            thread_rooms: thread_rooms.into_iter().collect(),
+        });
     }
 
     fn load_draft_list(&mut self) {
@@ -226,7 +239,12 @@ impl Controller {
         if entries.is_empty() {
             return;
         }
-        self.run_draft_panel_job(async move {
+        let thread_rooms: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.address.root_id.is_some())
+            .map(|entry| entry.address.room_id.clone())
+            .collect();
+        self.run_draft_panel_job(thread_rooms, async move {
             let teams = Arc::new(client.teams().await?);
             let mut checks = JoinSet::new();
             for (index, entry) in entries.into_iter().enumerate() {
@@ -264,7 +282,7 @@ impl Controller {
             return;
         };
         let team = self.workspace.selection.team.clone();
-        self.run_draft_panel_job(async move {
+        self.run_draft_panel_job(key.root.is_some().then(|| key.room.clone()), async move {
             let directory = draft_directory(&client, &key, &team).await?;
             Ok(Outcome::Route(key, directory))
         });
@@ -326,7 +344,7 @@ impl Controller {
         }
         let key = confirm.key.clone();
         confirm.confirming = Some(guard);
-        self.run_draft_panel_job(async move {
+        self.run_draft_panel_job(key.root.is_some().then(|| key.room.clone()), async move {
             client
                 .verify_draft_location(&key.room, key.root.as_deref())
                 .await?;
@@ -435,15 +453,28 @@ impl Controller {
             return;
         }
         let Some(store) = &self.store else { return };
-        let (Ok(text), Ok(files)) = (
-            store.try_draft(&key.room, key.root.as_deref()),
-            store.draft_file_ids(&key.room, key.root.as_deref()),
-        ) else {
+        let Ok((text, files, pending)) =
+            store.draft_with_pending_send(&key.room, key.root.as_deref())
+        else {
             self.draft_panel.panel.message =
                 "Couldn’t read this draft. Refresh and try again.".into();
             return;
         };
-        if text.trim().is_empty() && files.is_empty() {
+        self.reconcile_draft_panel();
+        if !self.draft_panel.panel.visible {
+            return;
+        }
+        if text.trim().is_empty()
+            && files.is_empty()
+            && pending.is_none()
+            && !self
+                .workspace
+                .drafts
+                .attempts
+                .get(&key)
+                .is_some_and(|attempt| attempt.checking)
+        {
+            self.sync_open_draft_attempt(&key, None);
             self.draft_panel.panel.message =
                 "This draft is no longer saved. Refresh the list.".into();
             return;
@@ -477,6 +508,7 @@ impl Controller {
             .entry(key.clone())
             .or_default()
             .text = text;
+        self.sync_open_draft_attempt(&key, pending);
         self.attachments.remove(&key);
         self.restored_files.remove(&key);
         self.workspace.select_room(Some(key.room));
@@ -486,6 +518,33 @@ impl Controller {
         self.read_error.clear();
         self.refresh_favorites();
         self.restart_view();
+    }
+
+    fn sync_open_draft_attempt(&mut self, key: &Destination, pending: Option<PendingSend>) {
+        let existing = self.workspace.drafts.attempts.get(key);
+        // A live job still owns this revision even if another handle changed
+        // its reservation. Preserve its delivery fence until it completes.
+        if existing.is_some_and(|attempt| attempt.checking)
+            || existing.map(|attempt| &attempt.id) == pending.as_ref().map(|send| &send.pending_id)
+        {
+            return;
+        }
+        self.delivery_errors.remove(key);
+        if let Some(send) = pending {
+            self.workspace.drafts.attempts.insert(
+                key.clone(),
+                Attempt {
+                    id: send.pending_id,
+                    draft: Draft {
+                        text: send.body,
+                        edit: 0,
+                    },
+                    checking: false,
+                },
+            );
+        } else {
+            self.workspace.drafts.attempts.remove(key);
+        }
     }
 
     pub(super) fn remember_open_drafts(&mut self) {
@@ -523,13 +582,35 @@ impl Controller {
     }
 
     pub(super) fn draft_post_changed(&mut self, room: Option<&str>) {
-        let affected =
-            |key: &Destination| key.root.is_some() && room.is_none_or(|room| key.room == room);
-        if self.draft_panel.panel.visible
-            && (self.draft_panel.destinations.values().any(affected)
-                || self.draft_panel.job.is_some())
+        if !self.draft_panel.panel.visible {
+            return;
+        }
+        let affected_room = |key: &str| room.is_none_or(|room| key == room);
+        if self
+            .draft_panel
+            .job
+            .as_ref()
+            .is_some_and(|job| job.thread_rooms.iter().any(|key| affected_room(key)))
         {
             self.close_draft_panel();
+            return;
+        }
+        let affected_thread = |key: &Destination| key.root.is_some() && affected_room(&key.room);
+        self.draft_panel
+            .destinations
+            .retain(|_, key| !affected_thread(key));
+        self.draft_panel
+            .panel
+            .rows
+            .retain(|row| self.draft_panel.destinations.contains_key(&row.id));
+        if self
+            .draft_panel
+            .confirm
+            .as_ref()
+            .is_some_and(|confirm| affected_thread(&confirm.key))
+        {
+            self.draft_panel.confirm = None;
+            self.clear_draft_confirmation();
         }
     }
 }

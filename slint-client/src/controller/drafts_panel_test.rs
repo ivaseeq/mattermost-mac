@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::{io::AsyncWriteExt, net::TcpListener};
 
 const USER: &str = "viewer";
+const FOREIGN_ATTEMPT: &str = "attempt-from-second-handle";
 
 fn channel(id: &str) -> Value {
     let team = if id == "oldroom" {
@@ -40,6 +41,25 @@ async fn fixture() -> (String, Arc<AtomicBool>, AbortHandle) {
                     "/api/v4/users/me/teams/newteam/channels/members" => {
                         json!([{"channel_id": "target"}])
                     }
+                    "/api/v4/users/viewer/teams/newteam/channels/categories" => {
+                        json!({"categories": [{
+                            "user_id": USER, "team_id": "newteam", "type": "favorites", "channel_ids": []
+                        }]})
+                    }
+                    "/api/v4/channels/target/posts?per_page=60" => {
+                        json!({"order": ["receipt"], "posts": {"receipt": {
+                            "id": "receipt", "channel_id": "target", "root_id": "root",
+                            "user_id": USER, "create_at": 2, "message": "submitted",
+                            "props": {"postroom_pending_id": FOREIGN_ATTEMPT}
+                        }}})
+                    }
+                    "/api/v4/channels/target/posts?per_page=60&collapsedThreads=true" => {
+                        json!({"order": [], "posts": {}})
+                    }
+                    "/api/v4/posts/root/thread" => json!({"order": ["root"], "posts": {"root": {
+                        "id": "root", "channel_id": "target", "user_id": USER,
+                        "create_at": 1, "message": "root"
+                    }}}),
                     "/api/v4/channels/target/members/viewer"
                         if !revoked.load(Ordering::Acquire) =>
                     {
@@ -59,6 +79,7 @@ async fn fixture() -> (String, Arc<AtomicBool>, AbortHandle) {
                         let id = path.rsplit('/').next().unwrap();
                         let room = match id {
                             "wrongroom" => "oldroom",
+                            "old-root" => "oldroom",
                             "private-root" => "private",
                             _ => "target",
                         };
@@ -128,6 +149,224 @@ fn prepare(controller: &mut Controller, room: &str, root: Option<&str>) -> Strin
     let id = controller.draft_panel().confirmation;
     assert!(!id.is_empty());
     id
+}
+
+fn pending_in_other_process(body: &str) -> PendingSend {
+    PendingSend {
+        pending_id: FOREIGN_ATTEMPT.into(),
+        channel_id: "target".into(),
+        root_id: Some("root".into()),
+        body: body.into(),
+        file_ids: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn opening_a_refreshed_draft_exposes_the_attempt_from_a_second_handle() {
+    let base = tempfile::tempdir().unwrap();
+    let (addr, _, server) = fixture().await;
+    let mut controller = controller(&addr, base.path()).await;
+    controller.restore_attempts();
+    let mut other = LocalState::open_at(base.path(), &addr, USER).unwrap();
+    other
+        .set_draft("target", Some("root"), "submitted")
+        .unwrap();
+    show(&mut controller).await;
+    assert!(!controller.draft_panel().rows[0].pending);
+    let attempt = pending_in_other_process("submitted");
+    other.record_draft_send(&attempt).unwrap();
+    other
+        .set_draft("target", Some("root"), "newer text")
+        .unwrap();
+    action(&mut controller, Action::Refresh);
+    finish(&mut controller).await;
+    assert!(controller.draft_panel().rows[0].pending);
+
+    let row = row_for(&controller, "target", Some("root"));
+    action(&mut controller, Action::Open(row));
+    finish(&mut controller).await;
+    let view = controller.snapshot();
+    assert_eq!(view.reply_draft.text, "newer text");
+    assert_eq!(
+        view.thread_delivery.attempt.as_str(),
+        attempt.pending_id,
+        "Open must expose the exact durable attempt for Check delivery"
+    );
+    assert!(!view.thread_delivery.busy);
+    let key = controller.workspace.selection.destination(true).unwrap();
+    controller.command(Command::CheckDelivery(
+        controller.epoch,
+        key,
+        attempt.pending_id,
+    ));
+    while !controller.jobs.is_empty() {
+        finish(&mut controller).await;
+    }
+    assert!(controller.snapshot().thread_delivery.attempt.is_empty());
+    assert_eq!(controller.snapshot().reply_draft.text, "newer text");
+    assert!(
+        other
+            .pending_send("target", Some("root"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        other.try_draft("target", Some("root")).unwrap(),
+        "newer text"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn opening_a_draft_drops_a_restored_attempt_already_removed_by_a_second_handle() {
+    let base = tempfile::tempdir().unwrap();
+    let (addr, _, server) = fixture().await;
+    let mut controller = controller(&addr, base.path()).await;
+    let mut other = LocalState::open_at(base.path(), &addr, USER).unwrap();
+    other
+        .set_draft("target", Some("root"), "submitted")
+        .unwrap();
+    let attempt = pending_in_other_process("submitted");
+    other.record_draft_send(&attempt).unwrap();
+    controller.restore_attempts();
+    show(&mut controller).await;
+    assert!(controller.draft_panel().rows[0].pending);
+
+    let row = row_for(&controller, "target", Some("root"));
+    action(&mut controller, Action::Open(row));
+    assert!(
+        other
+            .discard_send("target", Some("root"), &attempt.pending_id)
+            .unwrap()
+    );
+    finish(&mut controller).await;
+    let view = controller.snapshot();
+    assert_eq!(view.reply_draft.text, "submitted");
+    assert!(view.thread_delivery.attempt.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_unrelated_post_change_does_not_cancel_refresh_open_or_discard() {
+    let base = tempfile::tempdir().unwrap();
+    let (addr, _, server) = fixture().await;
+    let mut controller = controller(&addr, base.path()).await;
+    let store = controller.store.as_mut().unwrap();
+    store.set_draft("target", Some("root"), "to open").unwrap();
+    store
+        .set_draft("target", Some("sibling"), "to discard")
+        .unwrap();
+    show(&mut controller).await;
+
+    action(&mut controller, Action::Refresh);
+    controller.live_event(Some(LiveEvent::PostChanged(Some("unrelated".into()))));
+    assert!(
+        controller.draft_panel().busy,
+        "unrelated post cancelled Refresh"
+    );
+    finish(&mut controller).await;
+
+    let id = prepare(&mut controller, "target", Some("sibling"));
+    action(&mut controller, Action::Confirm(id, guard()));
+    controller.live_event(Some(LiveEvent::PostChanged(Some("unrelated".into()))));
+    assert!(
+        controller.draft_panel().busy,
+        "unrelated post cancelled Discard"
+    );
+    finish(&mut controller).await;
+    assert!(
+        controller
+            .store
+            .as_ref()
+            .unwrap()
+            .try_draft("target", Some("sibling"))
+            .unwrap()
+            .is_empty()
+    );
+
+    let row = row_for(&controller, "target", Some("root"));
+    action(&mut controller, Action::Open(row));
+    controller.live_event(Some(LiveEvent::PostChanged(Some("unrelated".into()))));
+    assert!(
+        controller.draft_panel().busy,
+        "unrelated post cancelled Open"
+    );
+    finish(&mut controller).await;
+    assert_eq!(controller.workspace.selection.root.as_deref(), Some("root"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn opening_does_not_replace_a_live_attempt_or_enable_another_post() {
+    let base = tempfile::tempdir().unwrap();
+    let (addr, _, server) = fixture().await;
+    let mut controller = controller(&addr, base.path()).await;
+    let mut other = LocalState::open_at(base.path(), &addr, USER).unwrap();
+    other
+        .set_draft("target", Some("root"), "submitted")
+        .unwrap();
+    let attempt = pending_in_other_process("submitted");
+    other.record_draft_send(&attempt).unwrap();
+    controller.restore_attempts();
+    let key = Destination {
+        room: "target".into(),
+        root: Some("root".into()),
+    };
+    let local = controller.workspace.drafts.attempts.get_mut(&key).unwrap();
+    local.draft.edit = 7;
+    local.checking = true;
+    show(&mut controller).await;
+
+    let row = row_for(&controller, "target", Some("root"));
+    action(&mut controller, Action::Open(row));
+    assert!(
+        other
+            .discard_send("target", Some("root"), &attempt.pending_id)
+            .unwrap()
+    );
+    finish(&mut controller).await;
+    let local = &controller.workspace.drafts.attempts[&key];
+    assert_eq!(local.id, attempt.pending_id);
+    assert_eq!(local.draft.edit, 7);
+    assert!(controller.snapshot().thread_delivery.busy);
+    server.abort();
+}
+
+#[tokio::test]
+async fn post_change_removes_affected_thread_labels_but_only_cancels_affected_jobs() {
+    let base = tempfile::tempdir().unwrap();
+    let (addr, _, server) = fixture().await;
+    let mut controller = controller(&addr, base.path()).await;
+    controller.workspace.select_room(None);
+    let store = controller.store.as_mut().unwrap();
+    store
+        .set_draft("oldroom", Some("old-root"), "thread label")
+        .unwrap();
+    store.set_draft("oldroom", None, "channel draft").unwrap();
+    store.set_draft("target", Some("root"), "target").unwrap();
+    show(&mut controller).await;
+
+    let id = prepare(&mut controller, "target", Some("root"));
+    action(&mut controller, Action::Confirm(id, guard()));
+    controller.live_event(Some(LiveEvent::PostChanged(Some("oldroom".into()))));
+    assert!(controller.draft_panel().busy);
+    assert_eq!(controller.draft_panel().rows.len(), 2);
+    assert!(
+        !controller
+            .draft_panel()
+            .rows
+            .iter()
+            .any(|row| row.detail == "Thread · old-root")
+    );
+    finish(&mut controller).await;
+    assert_eq!(controller.draft_panel().rows.len(), 1);
+    assert_eq!(controller.draft_panel().rows[0].detail, "Channel draft");
+
+    action(&mut controller, Action::Refresh);
+    controller.live_event(Some(LiveEvent::PostChanged(Some("oldroom".into()))));
+    assert!(!controller.draft_panel().visible);
+    assert!(controller.draft_panel().rows.is_empty());
+    server.abort();
 }
 
 #[tokio::test]

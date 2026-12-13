@@ -1,4 +1,7 @@
-use crate::{Error, Result, outbox::RecordedSend};
+use crate::{
+    Error, Result,
+    outbox::{PendingSend, RecordedSend},
+};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -110,6 +113,23 @@ impl LocalState {
         let path = self.path(room, root)?;
         let _lock = self.lock_active()?;
         Ok(self.read_destination(&path)?.draft)
+    }
+
+    /// Read the editor and its current outbox reservation under the same lock.
+    pub fn draft_with_pending_send(
+        &self,
+        room: &str,
+        root: Option<&str>,
+    ) -> Result<(String, Vec<String>, Option<PendingSend>)> {
+        let path = self.path(room, root)?;
+        let _lock = self.lock_active()?;
+        let state = self.read_destination(&path)?;
+        let files = self.read_draft_file_ids(&path)?;
+        Ok((
+            state.draft,
+            files,
+            state.pending.map(|attempt| attempt.send),
+        ))
     }
 
     pub fn draft_file_ids(&self, room: &str, root: Option<&str>) -> Result<Vec<String>> {
