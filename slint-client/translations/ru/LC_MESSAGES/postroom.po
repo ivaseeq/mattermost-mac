@@ -94,6 +94,9 @@ msgstr "К участникам"
 msgid "Back to message search"
 msgstr "К поиску сообщений"
 
+msgid "Back to search results"
+msgstr "Вернуться к результатам поиска"
+
 msgid "Beginning of channel"
 msgstr "Начало переписки"
 
@@ -408,6 +411,9 @@ msgstr "Удалить черновик вместе с вложениями? {}
 
 msgid "Discard…"
 msgstr "Удалить…"
+
+msgid "Dismiss search results"
+msgstr "Закрыть результаты поиска"
 
 msgid "Display name"
 msgstr "Отображаемое имя"
@@ -901,6 +907,9 @@ msgstr "Открыть ссылку на сообщение"
 msgid "Open original"
 msgstr "К сообщению"
 
+msgid "Open original by {}"
+msgstr "Открыть сообщение от {}"
+
 msgid "Open the highlighted conversation"
 msgstr "Открыть выбранный чат"
 
@@ -1266,6 +1275,9 @@ msgstr "Сообщение исчезнет у всех. При удалении
 
 msgid "The post may be delivered. Couldn’t confirm the saved attempt."
 msgstr "Сообщение могло быть доставлено. Подтвердить отправку не удалось."
+
+msgid "The search results are no longer available."
+msgstr "Результаты поиска больше недоступны."
 
 msgid "The server did not return a valid Mattermost response."
 msgstr "Сервер вернул ответ в неизвестном формате."

@@ -34,6 +34,12 @@ export global PostActions {
     in-out property <bool> retry-search;
     in-out property <string> search-page-stop;
     in-out property <string> query;
+    in-out property <bool> can-return-to-results;
+    in-out property <bool> checking-return;
+    in-out property <float> search-scroll;
+    in-out property <float> return-scroll;
+    in-out property <string> return-focus-id;
+    in-out property <int> return-focus-index: -1;
     in-out property <string> error-text;
     in-out property <string> notice;
     in-out property <[ActionRow]> rows;
@@ -50,6 +56,7 @@ export global PostActions {
     callback confirm-mutation();
     callback recheck-edit();
     callback close();
+    callback return-to-results();
     callback membership-changed(bool, bool);
     callback submit-search(string);
     callback search-edited(string);
@@ -68,6 +75,8 @@ export component PostActionsPane inherits Rectangle {
     preferred-width: 420px;
     private property <bool> search-mode: !PostActions.saved-mode && !PostActions.mentions-mode
         && !PostActions.pinned-mode && !PostActions.link-mode;
+    private property <string> pending-focus;
+    private property <length> result-height: 106px;
 
     VerticalBox {
         padding: 14px;
@@ -108,7 +117,10 @@ export component PostActionsPane inherits Rectangle {
             Timer {
                 interval: 1ms;
                 running: true;
-                triggered => { self.running = false; input.focus(); }
+                triggered => {
+                    self.running = false;
+                    if PostActions.return-focus-id == "" { input.focus(); }
+                }
             }
             Button {
                 text: PostActions.link-mode ? @tr("Open") : @tr("Search");
@@ -150,11 +162,43 @@ export component PostActionsPane inherits Rectangle {
                 : @tr("No matching messages.");
             color: Paper.muted;
         }
-        ListView {
+        Timer {
+            interval: 25ms;
+            running: PostActions.return-focus-id != "";
+            triggered => {
+                self.running = false;
+                let index = PostActions.return-focus-index;
+                let id = PostActions.return-focus-id;
+                if id == "" { return; }
+                if index < 0 || index >= PostActions.rows.length || PostActions.rows[index].id != id {
+                    close-button.focus();
+                    return;
+                }
+                rows.content-y = clamp(-PostActions.return-scroll * 1px,
+                    min(0px, rows.visible-height - rows.content-height), 0px);
+                // A resize while away can put the action outside the saved viewport.
+                let bottom = (index + 1) * root.result-height + rows.content-y;
+                if bottom < 0px || bottom - 25px > rows.visible-height {
+                    rows.ensure-row-visible(index, ScrollBehavior.instant);
+                }
+                root.pending-focus = id;
+            }
+        }
+        rows := ListView {
             vertical-stretch: 1;
-            for result in PostActions.rows : Rectangle {
-                height: 106px;
+            for result in PostActions.rows : entry := Rectangle {
+                height: root.result-height;
                 background: Paper.surface;
+                property <bool> requested: root.pending-focus == result.id
+                    && PostActions.return-focus-id == result.id;
+                function fulfill-focus() {
+                    if self.requested {
+                        open-original.focus();
+                        root.pending-focus = "";
+                    }
+                }
+                init => { self.fulfill-focus(); }
+                changed requested => { self.fulfill-focus(); }
                 VerticalBox {
                     padding: 8px;
                     spacing: 4px;
@@ -183,10 +227,14 @@ export component PostActionsPane inherits Rectangle {
                         padding: 0px;
                         spacing: 6px;
                         alignment: start;
-                        Button {
+                        open-original := Button {
                             text: @tr("Open original");
+                            accessible-label: root.search-mode ? @tr("Open original by {}", result.author) : self.text;
                             enabled: !root.search-mode || !PostActions.busy;
-                            clicked => { PostActions.open-result(result.id); }
+                            clicked => {
+                                PostActions.search-scroll = -rows.content-y / 1px;
+                                PostActions.open-result(result.id);
+                            }
                         }
                         if PostActions.pinned-mode : Button {
                             text: @tr("Unpin");

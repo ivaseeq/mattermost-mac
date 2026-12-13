@@ -10,10 +10,12 @@ use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 use crate::{ActionRow, PostActions, Postroom};
 
 mod mutations;
+mod search_return;
 #[cfg(test)]
 mod search_revocation_test;
 pub(crate) use mutations::ConfirmedChange;
 use mutations::MutationTarget;
+use search_return::SearchReturn;
 
 #[derive(Clone)]
 enum Query {
@@ -74,6 +76,7 @@ struct ViewState {
     next_page: u32,
     has_more: bool,
     search: SearchPages,
+    search_return: Option<SearchReturn>,
 }
 
 pub struct Actions {
@@ -115,6 +118,8 @@ pub fn wire_actions(
     global.on_show_mentions(move || handler.show(Some(Query::Mentions)));
     let handler = actions.clone();
     global.on_close(move || handler.close());
+    let handler = actions.clone();
+    global.on_return_to_results(move || handler.return_to_results());
     let handler = actions.clone();
     global.on_membership_changed(move |room_removed, online| {
         handler.invalidate_membership(room_removed, online);
@@ -177,6 +182,7 @@ impl ViewState {
 
     fn clear_results(&mut self) {
         self.cancel_read();
+        self.search_return = None;
         self.rows.clear();
         self.has_more = false;
         self.next_page = 0;
@@ -302,6 +308,10 @@ impl Actions {
         } else if self.suspend_edit() && online {
             self.recheck_edit();
         }
+        if self.state.borrow().search_return.is_some() {
+            self.close();
+            return;
+        }
         let (query, generation) = {
             let mut state = self.state.borrow_mut();
             state.clear_results();
@@ -312,6 +322,7 @@ impl Actions {
             return;
         };
         let global = window.global::<PostActions>();
+        global.set_return_focus_id("".into());
         global.set_has_more(false);
         global.set_searched(false);
         global.set_error_text("".into());
@@ -347,15 +358,23 @@ impl Actions {
     }
 
     fn close(&self) {
-        {
+        let discarded_return = {
             let mut state = self.state.borrow_mut();
+            let discarded = state.search_return.is_some();
             state.clear_results();
             state.query = None;
-        }
+            discarded
+        };
         self.model.set_vec(Vec::new());
         if let Some(window) = self.window.upgrade() {
             let global = window.global::<PostActions>();
             global.set_visible(false);
+            global.set_can_return_to_results(false);
+            global.set_checking_return(false);
+            global.set_return_focus_id("".into());
+            if discarded_return {
+                global.set_query("".into());
+            }
             global.set_pinned_mode(false);
             global.set_mutation_error("".into());
             global.set_error_text("".into());
@@ -368,6 +387,10 @@ impl Actions {
     }
 
     fn clear_search(&self) {
+        if self.state.borrow().search_return.is_some() {
+            self.close();
+            return;
+        }
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -380,6 +403,7 @@ impl Actions {
             state.query = None;
         }
         let global = window.global::<PostActions>();
+        global.set_return_focus_id("".into());
         global.set_busy(false);
         global.set_searched(false);
         global.set_error_text("".into());
@@ -429,6 +453,7 @@ impl Actions {
             state.clear_results();
             state.query = None;
         }
+        global.set_return_focus_id("".into());
         self.reset_search_feedback(&window);
         self.render(&window);
         global.set_link_mode(!global.get_link_mode());
@@ -469,6 +494,7 @@ impl Actions {
             state.clear_results();
             state.query = None;
         }
+        global.set_return_focus_id("".into());
         self.reset_search_feedback(&window);
         self.render(&window);
         global.set_searched(false);
@@ -718,29 +744,37 @@ impl Actions {
             return;
         };
         let global = window.global::<PostActions>();
-        let available = {
+        let is_search = {
             let state = self.state.borrow();
-            let current_search = match &state.query {
-                Some(Query::Search(terms)) => {
-                    !global.get_busy()
-                        && state.search.team.as_deref() == Some(window.get_selected_team().as_str())
-                        && terms == global.get_query().trim()
+            if !global.get_visible() || !state.rows.iter().any(|post| post.id == id) {
+                return;
+            }
+            if let Some(Query::Search(terms)) = &state.query {
+                if global.get_busy()
+                    || state.search.team.as_deref() != Some(window.get_selected_team().as_str())
+                    || terms != global.get_query().trim()
+                {
+                    return;
                 }
-                _ => true,
-            };
-            global.get_visible() && current_search && state.rows.iter().any(|post| post.id == id)
+                true
+            } else {
+                false
+            }
         };
-        if available {
-            // The conversation controller reserves its own newer navigation
-            // generation before it asks the backend for an authorized context.
+        if is_search {
+            self.park_search(&window, &id);
+        } else {
             self.close();
-            (self.open_result)(id);
         }
+        (self.open_result)(id);
     }
 
     pub fn invalidate_live(self: &Rc<Self>) {
         let (query, request) = {
             let mut state = self.state.borrow_mut();
+            if state.search_return.is_some() {
+                return;
+            }
             // Keep an already scheduled refresh so a stream of edits cannot postpone it.
             if state.loading && state.read.is_none() {
                 return;
@@ -904,6 +938,9 @@ impl Actions {
     fn render(&self, window: &Postroom) {
         let global = window.global::<PostActions>();
         let state = self.state.borrow();
+        if state.search_return.is_some() {
+            return;
+        }
         let saved_view = global.get_saved_mode();
         let rows: Vec<_> = state
             .rows

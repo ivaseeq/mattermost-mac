@@ -917,6 +917,32 @@ export component Postroom inherits Window {
 
                     Rectangle { height: 1px; background: Paper.line; }
 
+                    if PostActions.can-return-to-results && root.active-inbox-overlay == "" : HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 6px;
+                        ActionButton {
+                            text: PostActions.checking-return ? @tr("Checking access…") : @tr("Back to search results");
+                            icon: @image-url("assets/pixel-back.svg");
+                            enabled: !PostActions.checking-return;
+                            clicked => { PostActions.return-to-results(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionButton {
+                            text: "×";
+                            a11y-label: @tr("Dismiss search results");
+                            quiet: true;
+                            width: 34px;
+                            horizontal-padding: 4px;
+                            clicked => {
+                                PostActions.close();
+                                search-button.take-focus();
+                            }
+                        }
+                    }
+
                     HorizontalLayout {
                         vertical-stretch: 1;
 
