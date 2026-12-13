@@ -1,5 +1,5 @@
 import { Feedback } from "feedback.slint";
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import { ActionButton, Field } from "controls.slint";
 import { Paper } from "theme.slint";
 
@@ -36,6 +36,7 @@ export global ChannelDirectory {
     in property <bool> can-leave;
     in property <bool> info-available;
     in property <ChannelDetails> info;
+    in property <string> info-edit;
     in property <[DirectoryRow]> rows;
     in property <[DirectoryRow]> peers;
 
@@ -43,6 +44,7 @@ export global ChannelDirectory {
     callback search(string);
     callback action(string, string);
     callback create(string, string, bool);
+    callback save-info(string, string, string);
 }
 
 component DetailText inherits VerticalLayout {
@@ -133,6 +135,70 @@ component DirectoryItem inherits Rectangle {
     }
 }
 
+component ChannelInfoEditor inherits VerticalLayout {
+    private property <string> header: ChannelDirectory.info.header;
+    private property <string> purpose: ChannelDirectory.info.purpose;
+    private property <bool> conflict: ChannelDirectory.info-edit == "conflict";
+    spacing: 8px;
+
+    Text {
+        text: @tr("Header (up to 1024 characters)");
+        color: Paper.ink;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    header-editor := TextEdit {
+        text <=> root.header;
+        accessible-label: @tr("Channel header");
+        read-only: ChannelDirectory.saving;
+        min-height: 60px;
+        preferred-height: 78px;
+        wrap: word-wrap;
+    }
+    Timer {
+        interval: 1ms;
+        running: true;
+        triggered => { self.running = false; header-editor.focus(); }
+    }
+    Text {
+        text: @tr("Description (up to 250 characters)");
+        color: Paper.ink;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    TextEdit {
+        text <=> root.purpose;
+        accessible-label: @tr("Channel description");
+        read-only: ChannelDirectory.saving;
+        min-height: 60px;
+        preferred-height: 78px;
+        wrap: word-wrap;
+    }
+    if root.conflict : Text {
+        text: @tr("The channel details changed on the server. Cancel to reload the latest details.");
+        color: Paper.ember;
+        wrap: word-wrap;
+        font-size: 13px;
+        accessible-live-region: polite;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        ActionButton {
+            text: @tr("Cancel");
+            enabled: !ChannelDirectory.saving;
+            clicked => { ChannelDirectory.action("cancel-info", ChannelDirectory.info.room-id); }
+        }
+        ActionButton {
+            text: ChannelDirectory.saving ? @tr("Saving…") : @tr("Save");
+            a11y-label: @tr("Save channel details");
+            emphasized: true;
+            enabled: !ChannelDirectory.saving && !root.conflict
+                && (root.header != ChannelDirectory.info.header || root.purpose != ChannelDirectory.info.purpose);
+            clicked => { ChannelDirectory.save-info(ChannelDirectory.info.room-id, root.header, root.purpose); }
+        }
+    }
+}
+
 export component ChannelDirectoryPane inherits Rectangle {
     private property <string> mode: ChannelDirectory.page;
     out property <length> info-content-height: panel-layout.preferred-height;
@@ -143,6 +209,7 @@ export component ChannelDirectoryPane inherits Rectangle {
     private property <bool> private-channel;
     private property <DirectoryRow> selected-member;
     private property <string> confirm;
+    private property <bool> editing-info: ChannelDirectory.info-edit == "editing" || ChannelDirectory.info-edit == "conflict";
     private property <bool> working: ChannelDirectory.loading || ChannelDirectory.saving;
 
     background: Paper.surface;
@@ -159,6 +226,9 @@ export component ChannelDirectoryPane inherits Rectangle {
         root.private-channel = false;
         root.selected-member = { };
         root.confirm = "";
+    }
+    changed editing-info => {
+        if !root.editing-info && root.mode == "info" { close-button.take-focus(); }
     }
     changed working => {
         if root.working { root.selected-member = { }; root.confirm = ""; }
@@ -279,7 +349,15 @@ export component ChannelDirectoryPane inherits Rectangle {
             font-size: 13px;
             accessible-live-region: polite;
         }
-        if root.mode == "info" && ChannelDirectory.info.ready : FocusScope {
+        if root.mode == "info" && (ChannelDirectory.info-edit == "saved" || ChannelDirectory.info-edit == "unavailable") : Text {
+            text: ChannelDirectory.info-edit == "saved" ? @tr("Channel details saved.") : @tr("Channel details are no longer available.");
+            color: ChannelDirectory.info-edit == "saved" ? Paper.ink : Paper.ember;
+            wrap: word-wrap;
+            font-size: 13px;
+            accessible-live-region: polite;
+        }
+        if root.mode == "info" && ChannelDirectory.info.ready && root.editing-info : ChannelInfoEditor {}
+        if root.mode == "info" && ChannelDirectory.info.ready && !root.editing-info : FocusScope {
             property <length> bottom-offset: info-scroll.visible-height - info-scroll.content-height;
             focus-on-tab-navigation: self.bottom-offset < 0px;
             accessible-role: groupbox;
@@ -349,7 +427,7 @@ export component ChannelDirectoryPane inherits Rectangle {
             }
         }
 
-        if root.mode == "info" && ChannelDirectory.info.ready : HorizontalLayout {
+        if root.mode == "info" && ChannelDirectory.info.ready && !root.editing-info : HorizontalLayout {
             alignment: start;
             cross-axis-alignment: center;
             spacing: 12px;
@@ -372,6 +450,15 @@ export component ChannelDirectoryPane inherits Rectangle {
                     ChannelDirectory.action(
                         ChannelDirectory.info.muted ? "unmute" : "mute", ChannelDirectory.info.room-id);
                 }
+            }
+        }
+
+        if root.mode == "info" && ChannelDirectory.info.ready && !root.editing-info : HorizontalLayout {
+            ActionButton {
+                text: @tr("Edit details");
+                a11y-label: @tr("Edit channel details");
+                enabled: !root.working && ChannelDirectory.info.room-id != "";
+                clicked => { ChannelDirectory.action("edit-info", ChannelDirectory.info.room-id); }
             }
         }
 

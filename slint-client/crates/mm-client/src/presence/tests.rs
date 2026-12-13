@@ -6,7 +6,7 @@ use tokio::{
     net::TcpListener,
 };
 
-type Exchange = (&'static str, Option<Value>, &'static str, Value);
+pub(super) type Exchange = (&'static str, Option<Value>, &'static str, Value);
 
 fn identity(id: &str) -> Value {
     json!({"id":id,"username":id})
@@ -16,11 +16,11 @@ fn status(id: &str, status: &str, manual: bool, end: i64) -> Value {
     json!({"user_id":id,"status":status,"manual":manual,"dnd_end_time":end})
 }
 
-fn ok(path: &'static str, body: Value) -> Exchange {
+pub(super) fn ok(path: &'static str, body: Value) -> Exchange {
     (path, None, "200 OK", body)
 }
 
-fn me(id: &str) -> Exchange {
+pub(super) fn me(id: &str) -> Exchange {
     ok("GET /api/v4/users/me", identity(id))
 }
 
@@ -28,7 +28,7 @@ fn read(status: Value) -> Exchange {
     ok("GET /api/v4/users/self-account/status", status)
 }
 
-async fn fixture(steps: Vec<Exchange>) -> (Client, tokio::task::JoinHandle<()>) {
+pub(super) async fn fixture(steps: Vec<Exchange>) -> (Client, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}/", listener.local_addr().unwrap());
     let job = tokio::spawn(async move {

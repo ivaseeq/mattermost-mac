@@ -7,6 +7,7 @@ export struct FileRow {
     name: string,
     detail: string,
     previewable: bool,
+    animated-gif: bool,
 }
 
 export global MediaPreview {
@@ -20,10 +21,13 @@ export global MediaPreview {
     in-out property <int> position;
     in-out property <int> count;
     in-out property <bool> can-save;
+    in-out property <bool> animated;
+    in-out property <bool> playing;
     callback open(string);
     callback open-draft(string, bool);
     callback close(bool);
     callback step(int);
+    callback toggle-playback();
     callback selected-for-save() -> string;
 }
 
@@ -80,6 +84,12 @@ export component ImagePreview inherits Rectangle {
                     horizontal-stretch: 1;
                     overflow: elide;
                     vertical-alignment: center;
+                }
+                if MediaPreview.animated : ActionButton {
+                    text: MediaPreview.playing ? @tr("Pause") : @tr("Play");
+                    a11y-label: MediaPreview.playing ? @tr("Pause GIF") : @tr("Play GIF");
+                    horizontal-stretch: 0;
+                    clicked => { MediaPreview.toggle-playback(); }
                 }
                 ActionButton {
                     text: @tr("Close");
@@ -222,7 +232,7 @@ export component FileList inherits VerticalLayout {
                 overflow: elide;
             }
         }
-        if file.previewable : ActionButton {
+        if file.previewable || (!root.removable && file.animated-gif) : ActionButton {
             property <string> focus-key: !root.removable ? file.id
                 : root.draft-source + ":" + file.id;
             property <bool> restoring: MediaPreview.return-focus == self.focus-key;

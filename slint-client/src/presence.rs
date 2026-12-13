@@ -5,6 +5,7 @@ use slint::{ComponentHandle, Weak};
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 
 use crate::{Availability, Postroom, controller::ClientSlot};
+mod custom_status;
 
 #[derive(Clone, Eq, PartialEq)]
 struct Owner {
@@ -34,20 +35,23 @@ struct State {
     request: u64,
     job: Option<AbortHandle>,
     watch_stop: Option<oneshot::Sender<()>>,
+    custom: custom_status::Editor,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Request {
     Read,
     Apply {
         expected: SelfPresence,
         selected: Presence,
     },
+    Custom(custom_status::Request),
 }
 
 enum Reply {
     Status(SelfPresence),
     Update(PresenceUpdate),
+    Custom(custom_status::Reply),
 }
 
 pub(crate) struct Dialog {
@@ -80,6 +84,7 @@ pub(crate) fn wire(
     global.on_refresh(move || panel.launch(Request::Read));
     let panel = dialog.clone();
     global.on_apply(move || panel.apply());
+    custom_status::wire(&global, &dialog);
     dialog
 }
 
@@ -92,20 +97,35 @@ impl Dialog {
     fn open(self: &Rc<Self>) {
         let Some(client) = self.enter() else { return };
         let mut revisions = client.self_presence_changes();
+        let mut custom_revisions = client.self_custom_status_changes();
         let (stop, mut stopped) = oneshot::channel();
         self.state.borrow_mut().watch_stop = Some(stop);
         let panel = Rc::downgrade(self);
         if slint::spawn_local(async move {
             loop {
-                tokio::select! {
+                let custom = tokio::select! {
                     _ = &mut stopped => return,
                     update = revisions.changed() => {
                         if update.is_err() { return; }
-                        let Some(panel) = panel.upgrade() else { return };
-                        if panel.state.borrow().job.is_none() {
-                            panel.launch(Request::Read);
-                        }
+                        false
                     }
+                    update = custom_revisions.changed() => {
+                        if update.is_err() { return; }
+                        true
+                    }
+                };
+                let Some(panel) = panel.upgrade() else { return };
+                let Some(window) = panel.window.upgrade() else {
+                    return;
+                };
+                if window.global::<Availability>().get_custom_mode() == custom
+                    && panel.state.borrow().job.is_none()
+                {
+                    panel.launch(if custom {
+                        Request::Custom(custom_status::Request::Read(custom_status::Read::Live))
+                    } else {
+                        Request::Read
+                    });
                 }
             }
         })
@@ -133,6 +153,7 @@ impl Dialog {
         }
         state.owner = None;
         state.current = None;
+        state.custom = Default::default();
         state.watch_stop = None;
         state.request = state.request.wrapping_add(1);
         drop(state);
@@ -145,6 +166,7 @@ impl Dialog {
             global.set_editable(false);
             global.set_timed_dnd(false);
             global.set_feedback("".into());
+            custom_status::reset(&global);
         }
     }
 
@@ -182,37 +204,51 @@ impl Dialog {
             return None;
         };
         let global = window.global::<Availability>();
+        let custom = matches!(&request, Request::Custom(_));
+        if global.get_custom_mode() != custom {
+            return None;
+        }
         let mut state = self.state.borrow_mut();
         if state.job.is_some() {
             return None;
         }
         state.request = state.request.wrapping_add(1);
         let generation = state.request;
-        let revisions = client.self_presence_changes();
+        let revisions = if custom {
+            client.self_custom_status_changes()
+        } else {
+            client.self_presence_changes()
+        };
         let started = *revisions.borrow();
-        let write_guard = revisions.clone();
+        let write_revision = revisions.clone();
         let slot = self.slot.clone();
         let scope = owner.clone();
+        let operation = request.clone();
         let job = self.runtime.spawn(async move {
-            match request {
+            let still_current = || {
+                *write_revision.borrow() == started
+                    && slot
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|(client, current)| scope.matches(client, *current))
+            };
+            match operation {
                 Request::Read => client.self_presence().await.map(Reply::Status),
                 Request::Apply { expected, selected } => client
-                    .update_self_presence(expected, selected, || {
-                        *write_guard.borrow() == started
-                            && slot
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .is_some_and(|(client, current)| scope.matches(client, *current))
-                    })
+                    .update_self_presence(expected, selected, still_current)
                     .await
                     .map(Reply::Update),
+                Request::Custom(request) => request
+                    .execute(&client, still_current)
+                    .await
+                    .map(Reply::Custom),
             }
         });
         state.job = Some(job.abort_handle());
         drop(state);
         global.set_busy(true);
-        if matches!(request, Request::Apply { .. }) {
+        if matches!(&request, Request::Apply { .. }) {
             global.set_feedback("".into());
         }
         let panel = self.clone();
@@ -234,7 +270,19 @@ impl Dialog {
             };
             let global = window.global::<Availability>();
             let newer_live = *revisions.borrow() != started;
-            panel.finish(&global, request, reply, newer_live);
+            if let Request::Custom(request) = request {
+                panel.finish_custom(
+                    &global,
+                    request,
+                    reply.and_then(|reply| match reply {
+                        Reply::Custom(reply) => Ok(reply),
+                        _ => Err(Error::InvalidResponse),
+                    }),
+                    newer_live,
+                );
+            } else {
+                panel.finish(&global, request, reply, newer_live);
+            }
         })
     }
 
@@ -295,10 +343,12 @@ impl Dialog {
                     (Request::Read, false) => "read-failed",
                     (Request::Apply { .. }, true) => "write-denied",
                     (Request::Apply { .. }, false) => "unconfirmed",
+                    (Request::Custom(_), _) => return,
                 };
                 global.set_feedback(message.into());
                 None
             }
+            Ok(Reply::Custom(_)) => return,
         };
         let snapshot = snapshot.filter(|_| !newer_live);
         self.state.borrow_mut().current = snapshot;

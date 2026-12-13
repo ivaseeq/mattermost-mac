@@ -4,6 +4,9 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod edit;
+pub use edit::{ChannelEdit, ChannelText, CheckedChannelEdit};
+
 const DIRECTORY_PAGE: usize = 60;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,19 +163,7 @@ impl Client {
     ) -> Result<Option<(String, String, String, ChannelVisibility, Option<bool>)>> {
         let info: ChannelMetadata = self.fresh_get(&["channels", channel]).await?;
         let visibility = info.visibility(team, channel)?;
-        // The metadata endpoint can allow discovery without content access.
-        // Check the actual content route with one result and discard the response body.
-        let response = checked(
-            self.request(Method::GET, &["channels", channel, "posts"])?
-                .query(&[("per_page", "1"), ("skipFetchThreads", "true")])
-                .header(header::CACHE_CONTROL, "no-cache, no-store")
-                .send()
-                .await,
-        )?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(Error::InvalidResponse);
-        }
-        drop(response);
+        self.require_channel_content(channel).await?;
         // A discoverable public channel must still belong to this account's directory.
         let Some(member) = self.channel_notify_membership(channel).await? else {
             return Ok(None);
@@ -189,6 +180,22 @@ impl Client {
             visibility,
             member.muted(),
         )))
+    }
+
+    async fn require_channel_content(&self, channel: &str) -> Result<()> {
+        // The metadata endpoint can allow discovery without content access.
+        // Check the actual content route with one result and discard the response body.
+        let response = checked(
+            self.request(Method::GET, &["channels", channel, "posts"])?
+                .query(&[("per_page", "1"), ("skipFetchThreads", "true")])
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .send()
+                .await,
+        )?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(())
     }
 
     async fn own_membership(&self, channel: &str) -> Result<Membership> {

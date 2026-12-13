@@ -316,6 +316,55 @@ impl Client {
         Ok(bytes)
     }
 
+    /// Recheck the exact posted attachment, then current membership. This
+    /// proof is independent of cached timeline and thumbnail metadata.
+    pub async fn require_post_attachment(&self, room: &str, post: &str, file: &str) -> Result<()> {
+        if !valid_file_id(file) {
+            return Err(Error::InvalidInput("Invalid attachment identifier."));
+        }
+        #[derive(Deserialize)]
+        struct AttachmentPost {
+            id: String,
+            channel_id: String,
+            delete_at: i64,
+            file_ids: Option<Vec<String>>,
+        }
+        let response = checked(
+            self.request(Method::GET, &["posts", post])?
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )?;
+        let proof = bounded_preview_bytes(response, 512 * 1024).await?;
+        let source: AttachmentPost =
+            serde_json::from_slice(&proof).map_err(|_| Error::InvalidResponse)?;
+        if source.id != post
+            || source.channel_id != room
+            || source.delete_at != 0
+            || !source
+                .file_ids
+                .is_some_and(|ids| ids.iter().any(|id| id == file))
+        {
+            return Err(Error::Http(StatusCode::NOT_FOUND));
+        }
+        self.require_membership(room).await
+    }
+
+    /// Fetch the authenticated original for a bounded GIF preview.
+    pub async fn post_gif_original(&self, room: &str, post: &str, file: &str) -> Result<Vec<u8>> {
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        self.require_post_attachment(room, post, file).await?;
+        let response = checked(
+            self.request(Method::GET, &["files", file])?
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )?;
+        bounded_preview_bytes(response, MAX_BYTES).await
+    }
+
     /// Stream into a sibling temporary file and publish only to a free path.
     /// A chooser result does not authorize replacing a file.
     pub async fn download_file(&self, id: &str, path: &Path) -> std::result::Result<(), FileError> {
@@ -413,6 +462,27 @@ impl Client {
         .await?;
         self.post_from_raw(raw).await
     }
+}
+
+async fn bounded_preview_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|n| n > max_bytes as u64)
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let mut bytes = Vec::with_capacity(max_bytes);
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+        if chunk.len() > max_bytes - bytes.len() {
+            return Err(Error::InvalidResponse);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

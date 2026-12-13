@@ -17,7 +17,8 @@ mod threads;
 
 pub use actions::{ActionPage, OpenOriginal};
 pub use channels::{
-    ChannelMemberPermissions, ChannelPage, ChannelVisibility, RosterMember, RosterPage,
+    ChannelEdit, ChannelMemberPermissions, ChannelPage, ChannelText, ChannelVisibility,
+    CheckedChannelEdit, RosterMember, RosterPage,
 };
 pub use composer::CompletionName;
 pub use drafts::DraftLocation;
@@ -31,7 +32,10 @@ pub use notifications::{
     MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,
     PreparedNotification,
 };
-pub use presence::{Presence, PresenceUpdate, SelfPresence};
+pub use presence::{
+    CUSTOM_STATUS_TEXT_LIMIT, CustomStatus, CustomStatusSnapshot, CustomStatusUpdate, Presence,
+    PresenceUpdate, SelfPresence,
+};
 pub use reactions::ReactionCount;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode, redirect};
@@ -183,6 +187,7 @@ pub struct Client {
     me: Arc<Me>,
     profiles: Arc<RwLock<Profiles>>,
     presence_changes: tokio::sync::watch::Sender<u64>,
+    custom_status_changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl Client {
@@ -345,6 +350,7 @@ impl Client {
             me: Arc::new(me),
             profiles,
             presence_changes: tokio::sync::watch::channel(0).0,
+            custom_status_changes: tokio::sync::watch::channel(0).0,
         })
     }
 

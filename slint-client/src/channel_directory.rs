@@ -1,6 +1,6 @@
 use crate::controller::{
     Command, Snapshot,
-    channel_directory::{Action, Page},
+    channel_directory::{Action, InfoEdit, Page},
 };
 use crate::{ChannelDirectory, DirectoryRow, Postroom, Sender, Ui};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -37,6 +37,18 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
         let send = send.clone();
         move |name, url, private| send(Action::Create(name.into(), url.into(), private))
     });
+    panel.on_save_info({
+        let send = send.clone();
+        move |id, header, purpose| {
+            send(Action::SaveInfo(
+                id.into(),
+                mm_client::ChannelText {
+                    header: header.into(),
+                    purpose: purpose.into(),
+                },
+            ));
+        }
+    });
     panel.on_action(move |action, id| {
         let action = match action.as_str() {
             "open" => Action::Open(id.into()),
@@ -48,6 +60,8 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
             "more" => Action::More,
             "start" => Action::Start,
             "leave" => Action::Leave,
+            "edit-info" => Action::EditInfo(id.into()),
+            "cancel-info" => Action::CancelEditInfo(id.into()),
             "mute" => Action::SetMuted(id.into(), true),
             "unmute" => Action::SetMuted(id.into(), false),
             _ => return,
@@ -172,6 +186,16 @@ pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
             muted: info.muted.unwrap_or_default(),
         }
     }));
+    target.set_info_edit(
+        match panel.info_edit {
+            InfoEdit::Closed => "",
+            InfoEdit::Editing => "editing",
+            InfoEdit::Conflict => "conflict",
+            InfoEdit::Saved => "saved",
+            InfoEdit::Unavailable => "unavailable",
+        }
+        .into(),
+    );
     target.set_page(
         match panel.page {
             Page::Closed => "",
@@ -881,6 +905,102 @@ mod tests {
         view.channel_panel = Panel::default();
         install(&view, &before);
         assert!(!directory.get_info().mute_known && directory.get_info().room_id.is_empty());
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered channel controls"]
+    fn channel_details_editor_keyboard_and_retry_at_minimum_size() {
+        use crate::controller::channel_directory::{ChannelInfo, Panel};
+        use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+        use slint::platform::Key;
+        use std::sync::Arc;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        let state = Ui::default();
+        let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        wire(&ui, &state, &sender);
+        let mut view = Snapshot::default();
+        view.signed_in = true;
+        view.epoch = 2;
+        view.intent = 7;
+        view.selection.room = Some("room".into());
+        view.channel_panel = Panel {
+            page: Page::Info,
+            info: Some(ChannelInfo {
+                name: "Fixture channel".into(),
+                header: "Original header".into(),
+                purpose: "A long description. ".repeat(12),
+                visibility: mm_client::ChannelVisibility::Private,
+                muted: None,
+            }),
+            ..Panel::default()
+        };
+        let install = |view: &Snapshot, old: &Snapshot| {
+            state.lock().unwrap().view = Arc::new(view.clone());
+            render(&ui, view, old);
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        ui.set_signed_in(true);
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        install(&view, &Snapshot::default());
+
+        let enter: slint::SharedString = Key::Return.into();
+        tab_to(&ui, "Edit channel details");
+        press(&ui, enter.as_str());
+        assert!(matches!(commands.try_recv(),
+            Ok(Command::Channel(2, 7, Action::EditInfo(room))) if room == "room"));
+
+        let before = view.clone();
+        view.channel_panel.info_edit = InfoEdit::Editing;
+        install(&view, &before);
+        // The conditional editor is mounted on the next Slint update. Let
+        // its initial focus timer run before dispatching a real keystroke.
+        mock_elapsed_time(Duration::from_millis(32));
+        press(&ui, "!");
+        let save = ElementHandle::find_by_accessible_label(&ui, "Save channel details")
+            .next()
+            .unwrap();
+        assert_eq!(
+            save.accessible_enabled(),
+            Some(true),
+            "typing into the newly mounted header must enable saving"
+        );
+        tab_to(&ui, "Save channel details");
+        assert!(save.absolute_position().y >= 0.0);
+        assert!(save.absolute_position().y + save.size().height <= 500.0);
+        press(&ui, enter.as_str());
+        let Ok(Command::Channel(2, 7, Action::SaveInfo(room, typed))) = commands.try_recv() else {
+            panic!("Save must send the editor contents");
+        };
+        assert_eq!(room, "room");
+        assert_eq!(typed.header.replace('!', ""), "Original header");
+        assert!(typed.header.contains('!'));
+        assert_eq!(typed.purpose, "A long description. ".repeat(12));
+
+        let before = view.clone();
+        view.channel_panel.error = "Mattermost denied access to that operation.".into();
+        install(&view, &before);
+        press(&ui, enter.as_str());
+        assert!(matches!(commands.try_recv(),
+            Ok(Command::Channel(2, 7, Action::SaveInfo(room, again))) if room == "room" && again == typed));
+
+        let before = view.clone();
+        view.channel_panel = Panel::default();
+        view.selection.room = Some("other".into());
+        view.intent += 1;
+        install(&view, &before);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Save channel details")
+                .next()
+                .is_none()
+        );
+        assert!(!ui.global::<ChannelDirectory>().get_info().ready);
         ui.hide().unwrap();
     }
 

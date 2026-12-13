@@ -1,5 +1,6 @@
 mod draft_preview;
 mod gallery;
+mod gif;
 mod paste;
 #[cfg(test)]
 pub(crate) use gallery::owning_post;
@@ -112,6 +113,7 @@ pub(crate) fn rows(files: &[FileInfo]) -> ModelRc<FileRow> {
                 .into(),
                 detail: file.size.map(size_label).unwrap_or_default().into(),
                 previewable: previewable(file),
+                animated_gif: gif::is_gif(file),
             })
             .collect::<Vec<_>>(),
     ))
@@ -518,7 +520,7 @@ mod tests {
         assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
         i_slint_backend_testing::init_no_event_loop();
         let ui = Postroom::new().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(670, 680));
+        ui.window().set_size(slint::PhysicalSize::new(640, 680));
         ui.show().unwrap();
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -527,7 +529,14 @@ mod tests {
         let files = ["first", "second"].map(|name| FileInfo {
             id: name.into(),
             name: name.into(),
-            mime_type: Some("image/png".into()),
+            mime_type: Some(
+                if name == "first" {
+                    "image/gif"
+                } else {
+                    "image/png"
+                }
+                .into(),
+            ),
             size: Some(1),
         });
         ui.set_posts(ModelRc::new(VecModel::from(vec![PostRow {
@@ -546,6 +555,8 @@ mod tests {
             )));
             preview.set_state("ready".into());
             preview.set_can_save(true);
+            preview.set_animated(index == 1);
+            preview.set_playing(false);
         };
         let weak = ui.as_weak();
         preview.on_open(move |_| make_ready(&weak.unwrap().global::<MediaPreview>(), 1, "first"));
@@ -561,6 +572,12 @@ mod tests {
         });
         let weak = ui.as_weak();
         preview.on_selected_for_save(move || weak.unwrap().global::<MediaPreview>().get_file());
+        let weak = ui.as_weak();
+        preview.on_toggle_playback(move || {
+            let ui = weak.unwrap();
+            let preview = ui.global::<MediaPreview>();
+            preview.set_playing(!preview.get_playing());
+        });
         let weak = ui.as_weak();
         preview.on_close(move |_| weak.unwrap().global::<MediaPreview>().set_file("".into()));
         let saved = Rc::new(RefCell::new(Vec::new()));
@@ -589,12 +606,18 @@ mod tests {
         };
         settle();
         click("Preview image first");
+        assert!(!preview.get_playing());
+        click("Play GIF");
+        assert!(preview.get_playing());
+        click("Pause GIF");
+        assert!(!preview.get_playing());
         let fitted = image("first").size().width;
         click("Zoom in");
         assert!(image("first").size().width > fitted);
 
         press(slint::platform::Key::RightArrow);
         assert_eq!(preview.get_file(), "second");
+        assert!(!preview.get_animated() && !preview.get_playing());
         assert!((image("second").size().width - fitted).abs() < 1.0);
         press(slint::platform::Key::RightArrow);
         click("Save selected image");

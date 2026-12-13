@@ -1,7 +1,8 @@
 use super::{Controller, DIRECTORY_REFRESH, Job, Result, navigation_is_current};
 use crate::workspace::Selection;
 use mm_client::{
-    ChannelMemberPermissions, ChannelVisibility, Client, Error, Me, Room, RosterMember,
+    ChannelEdit, ChannelMemberPermissions, ChannelText, ChannelVisibility, Client, Error, Me, Room,
+    RosterMember,
 };
 use std::{collections::HashMap, sync::Arc};
 use tokio::{task::AbortHandle, time::Instant};
@@ -15,6 +16,10 @@ mod membership_rejoin_test;
 #[cfg(test)]
 #[path = "channel_directory/mute_access_loss_test.rs"]
 mod mute_access_loss_test;
+
+#[cfg(test)]
+#[path = "channel_directory/edit_test.rs"]
+mod edit_test;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Page {
@@ -41,6 +46,9 @@ pub(crate) enum Action {
     Admin(String, bool),
     Leave,
     SetMuted(String, bool),
+    EditInfo(String),
+    CancelEditInfo(String),
+    SaveInfo(String, ChannelText),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,11 +76,22 @@ pub(crate) struct ChannelInfo {
     pub muted: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum InfoEdit {
+    #[default]
+    Closed,
+    Editing,
+    Conflict,
+    Saved,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Panel {
     pub page: Page,
     pub title: String,
     pub info: Option<ChannelInfo>,
+    pub info_edit: InfoEdit,
     pub rooms: Vec<Room>,
     pub people: Vec<Me>,
     pub members: Vec<RosterMember>,
@@ -132,6 +151,7 @@ impl State {
 pub(super) enum Completion {
     Read(Scope, u64, usize, Result<Results>),
     Write(Scope, u64, Result<Change>),
+    Edit(Scope, u64, Result<ChannelEdit>),
     MembershipRechecked {
         epoch: u64,
         revision: u64,
@@ -365,9 +385,53 @@ impl Controller {
                 Write::Conversation(panel.peers.iter().map(|peer| peer.id.clone()).collect())
             }
             Action::Leave if panel.page == Page::Members && panel.can_leave => Write::Leave(room),
+            Action::EditInfo(id)
+                if panel.page == Page::Info && panel.info.is_some() && id == room =>
+            {
+                self.channels.view.info_edit = InfoEdit::Editing;
+                self.channels.view.error.clear();
+                return;
+            }
+            Action::CancelEditInfo(id)
+                if panel.page == Page::Info && panel.info.is_some() && id == room =>
+            {
+                if panel.info_edit == InfoEdit::Conflict {
+                    self.show_channel_page(Page::Info);
+                } else {
+                    self.channels.view.info_edit = InfoEdit::Closed;
+                    self.channels.view.error.clear();
+                }
+                return;
+            }
+            Action::SaveInfo(id, text)
+                if panel.page == Page::Info
+                    && panel.info_edit == InfoEdit::Editing
+                    && id == room
+                    && !self.denied.contains_key(&room) =>
+            {
+                let Some(info) = &panel.info else {
+                    return;
+                };
+                let original = ChannelText {
+                    header: info.header.clone(),
+                    purpose: info.purpose.clone(),
+                };
+                self.channels.write = true;
+                self.channels.view.saving = true;
+                self.channels.view.error.clear();
+                let revision = self.channels.revision;
+                self.jobs.spawn(async move {
+                    let result = client
+                        .check_channel_edit(&scope.selection.team, &room, &original, text)
+                        .await;
+                    Job::Channel(Completion::Edit(scope, revision, result))
+                });
+                return;
+            }
             Action::SetMuted(id, muted)
                 if panel.page == Page::Info
                     && !room.is_empty()
+                    && !matches!(panel.info_edit, InfoEdit::Editing | InfoEdit::Conflict)
                     && id == room
                     && panel.info.as_ref().and_then(|info| info.muted) == Some(!muted) =>
             {
@@ -416,9 +480,9 @@ impl Controller {
 
     pub(super) fn complete_channel(&mut self, job: Completion) {
         let (scope, revision) = match &job {
-            Completion::Read(scope, revision, ..) | Completion::Write(scope, revision, ..) => {
-                (scope, *revision)
-            }
+            Completion::Read(scope, revision, ..)
+            | Completion::Write(scope, revision, ..)
+            | Completion::Edit(scope, revision, ..) => (scope, *revision),
             Completion::MembershipRechecked {
                 epoch,
                 revision,
@@ -480,9 +544,10 @@ impl Controller {
             &job,
             Completion::Read(_, _, _, Ok(Results::Info(None)))
                 | Completion::Write(_, _, Ok(Change::Muted(None)))
+                | Completion::Edit(_, _, Ok(ChannelEdit::MembershipMissing))
         ) && let Some(room) = scope.selection.room.as_deref()
         {
-            if matches!(&job, Completion::Write(..)) {
+            if matches!(&job, Completion::Write(..) | Completion::Edit(..)) {
                 self.channels.write = false;
                 self.channels.view.saving = false;
             }
@@ -507,6 +572,41 @@ impl Controller {
                         }
                         panel.error = error.to_string();
                     }
+                }
+            }
+            Completion::Edit(scope, revision, result) => {
+                self.channels.write = false;
+                self.channels.view.saving = false;
+                match result {
+                    Ok(ChannelEdit::Ready(edit)) if current => {
+                        if let Some(client) = self.client.clone() {
+                            self.channels.write = true;
+                            self.channels.view.saving = true;
+                            self.jobs.spawn(async move {
+                                let result = client.confirm_channel_edit(edit).await;
+                                Job::Channel(Completion::Edit(scope, revision, result))
+                            });
+                        }
+                    }
+                    Err(error) if error.is_unauthorized() => self.expired(),
+                    Ok(ChannelEdit::Saved(text)) if current => {
+                        if let Some(info) = &mut self.channels.view.info {
+                            info.header = text.header;
+                            info.purpose = text.purpose;
+                            self.channels.view.info_edit = InfoEdit::Saved;
+                        }
+                    }
+                    Ok(ChannelEdit::Conflict) if current => {
+                        self.channels.view.info_edit = InfoEdit::Conflict;
+                    }
+                    Ok(ChannelEdit::Unavailable) if current => {
+                        self.channels.view.info = None;
+                        self.channels.view.info_edit = InfoEdit::Unavailable;
+                    }
+                    Err(error) if current => {
+                        self.channels.view.error = error.to_string();
+                    }
+                    _ => {}
                 }
             }
             Completion::Write(scope, _, result) => {

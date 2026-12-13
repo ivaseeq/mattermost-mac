@@ -4,6 +4,11 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::{Client, Error, Result, body, checked};
+mod custom_status;
+pub(crate) use custom_status::is_self_custom_status_event;
+pub use custom_status::{
+    CUSTOM_STATUS_TEXT_LIMIT, CustomStatus, CustomStatusSnapshot, CustomStatusUpdate,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Presence {

@@ -1,4 +1,4 @@
-use super::{draft_preview, previewable, raster};
+use super::{draft_preview, gif, previewable, raster};
 use crate::{
     MediaPreview, Postroom, Ui,
     controller::{ClientSlot, Navigation, PostLine, Snapshot},
@@ -10,8 +10,15 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     rc::Rc,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+fn published_image(file: &FileInfo) -> bool {
+    previewable(file) || gif::is_gif(file)
+}
 
 fn posts(view: &Snapshot) -> impl Iterator<Item = &PostLine> {
     view.posts
@@ -24,7 +31,7 @@ pub(crate) fn owning_post(view: &Snapshot, file: &str) -> Option<String> {
     let mut matches = posts(view).filter(|post| {
         post.files
             .iter()
-            .any(|item| item.id == file && previewable(item))
+            .any(|item| item.id == file && published_image(item))
     });
     let first = matches.next()?;
     // The same root can appear in the channel and thread models, but a file
@@ -41,7 +48,7 @@ fn images<'a>(view: &'a Snapshot, post: &str) -> Option<Vec<&'a FileInfo>> {
         row.files
             .iter()
             .filter(|file| {
-                previewable(file) && !file.id.is_empty() && seen.insert(file.id.as_str())
+                published_image(file) && !file.id.is_empty() && seen.insert(file.id.as_str())
             })
             .collect(),
     )
@@ -118,12 +125,13 @@ impl Gallery {
     }
 }
 
-type Pixels = (u32, u32, Vec<u8>);
+pub(super) type Pixels = (u32, u32, Vec<u8>);
 
 pub(super) enum Load {
     AccessLost,
     Missing,
     Available(Option<Pixels>),
+    Animation(gif::Playback),
 }
 
 #[derive(Default)]
@@ -149,6 +157,19 @@ struct State {
     gallery: Option<Gallery>,
     request: Request,
     pending: Option<tokio::task::JoinHandle<()>>,
+    cancelled: Option<Arc<AtomicBool>>,
+    animation: Option<gif::Playback>,
+}
+
+impl State {
+    fn cancel_pending(&mut self) {
+        if let Some(cancelled) = self.cancelled.take() {
+            cancelled.store(true, Ordering::Release);
+        }
+        if let Some(task) = self.pending.take() {
+            task.abort();
+        }
+    }
 }
 
 struct Preview {
@@ -158,6 +179,7 @@ struct Preview {
     slot: ClientSlot,
     navigation: Navigation,
     decoder: Arc<tokio::sync::Semaphore>,
+    playback_timer: slint::Timer,
     state: RefCell<State>,
 }
 
@@ -175,6 +197,7 @@ pub(crate) fn wire_preview(
         slot,
         navigation,
         decoder: Arc::new(tokio::sync::Semaphore::new(1)),
+        playback_timer: slint::Timer::default(),
         state: RefCell::default(),
     });
     let global = ui.global::<MediaPreview>();
@@ -186,6 +209,8 @@ pub(crate) fn wire_preview(
     global.on_close(move |restore| work.close(restore));
     let work = preview.clone();
     global.on_step(move |step| work.step(step));
+    let work = preview.clone();
+    global.on_toggle_playback(move || work.toggle_playback());
     global.on_selected_for_save(move || preview.selected_for_save());
 }
 
@@ -261,7 +286,7 @@ impl Preview {
             return;
         };
         ui.global::<MediaPreview>().set_return_focus("".into());
-        self.load(&ui, gallery, client, id, index, files.len());
+        self.load(&ui, gallery, client, files[index], index, files.len());
     }
 
     fn open_draft(self: &Rc<Self>, id: SharedString, reply: bool) {
@@ -282,11 +307,11 @@ impl Preview {
         let Some((view, client)) = self.current(&gallery) else {
             return;
         };
-        if draft_image(&view, reply, id.as_str()).is_none() {
+        let Some(file) = draft_image(&view, reply, id.as_str()) else {
             return;
-        }
+        };
         ui.global::<MediaPreview>().set_return_focus("".into());
-        self.load(&ui, gallery, client, id, 0, 1);
+        self.load(&ui, gallery, client, file, 0, 1);
     }
 
     fn step(self: &Rc<Self>, step: i32) {
@@ -313,14 +338,7 @@ impl Preview {
         let Some(next) = adjacent(index, files.len(), step) else {
             return;
         };
-        self.load(
-            &ui,
-            gallery,
-            client,
-            files[next].id.as_str().into(),
-            next,
-            files.len(),
-        );
+        self.load(&ui, gallery, client, files[next], next, files.len());
     }
 
     fn selected_for_save(&self) -> SharedString {
@@ -350,10 +368,10 @@ impl Preview {
     }
 
     fn close(&self, restore: bool) {
+        self.playback_timer.stop();
         let mut state = self.state.borrow_mut();
-        if let Some(task) = state.pending.take() {
-            task.abort();
-        }
+        state.cancel_pending();
+        state.animation = None;
         state.request.replace("".into());
         let gallery = state.gallery.take();
         drop(state);
@@ -368,6 +386,8 @@ impl Preview {
             preview.set_pixels(slint::Image::default());
             preview.set_state("".into());
             preview.set_can_save(false);
+            preview.set_animated(false);
+            preview.set_playing(false);
             preview.set_position(0);
             preview.set_count(0);
             preview.set_return_focus(if restore { opener } else { "".into() });
@@ -379,13 +399,15 @@ impl Preview {
         ui: &Postroom,
         gallery: Gallery,
         client: Client,
-        id: SharedString,
+        selected: &FileInfo,
         index: usize,
         count: usize,
     ) {
         let Some(room) = gallery.selection.room.clone() else {
             return;
         };
+        let id: SharedString = selected.id.as_str().into();
+        let is_gif = gif::is_gif(selected);
         let preview = ui.global::<MediaPreview>();
         if preview.get_file().is_empty() {
             // The popup otherwise saves the current control and restores it
@@ -402,6 +424,8 @@ impl Preview {
             }
         }
         preview.set_can_save(false);
+        preview.set_animated(false);
+        preview.set_playing(false);
         preview.set_name("".into());
         preview.set_pixels(slint::Image::default());
         preview.set_state("loading".into());
@@ -419,10 +443,10 @@ impl Preview {
         preview.set_count(count as i32);
         preview.set_file(id.clone());
 
+        self.playback_timer.stop();
         let mut state = self.state.borrow_mut();
-        if let Some(task) = state.pending.take() {
-            task.abort();
-        }
+        state.cancel_pending();
+        state.animation = None;
         state.gallery = Some(gallery.clone());
         let ticket = state.request.replace(id.clone());
         let decoder = self.decoder.clone();
@@ -430,9 +454,14 @@ impl Preview {
         let view = self.view.clone();
         let slot = self.slot.clone();
         let navigation = self.navigation.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        state.cancelled = Some(cancelled.clone());
         let (tx, rx) = tokio::sync::oneshot::channel();
         state.pending = Some(self.runtime.spawn(async move {
             let result = match gallery.origin {
+                Origin::Post(post) if is_gif => {
+                    gif::load(client, &room, &post, &file, decoder, cancelled).await
+                }
                 Origin::Post(_) => load_pixels(client, &room, &file, decoder).await,
                 Origin::Draft(reply) => {
                     let root = reply.then_some(gallery.selection.root.as_deref()).flatten();
@@ -485,7 +514,7 @@ impl Preview {
             Origin::Post(post) => posts(&view).find(|row| &row.id == post).and_then(|row| {
                 row.files
                     .iter()
-                    .find(|file| file.id == id.as_str() && previewable(file))
+                    .find(|file| file.id == id.as_str() && published_image(file))
             }),
             Origin::Draft(reply) => draft_image(&view, *reply, id.as_str()),
         };
@@ -499,18 +528,144 @@ impl Preview {
             Load::Available(decoded) => {
                 preview.set_name(info.name.as_str().into());
                 preview.set_can_save(matches!(gallery.origin, Origin::Post(_)));
-                if let Some((width, height, bytes)) = decoded {
-                    let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                        &bytes, width, height,
-                    );
-                    preview.set_pixels(slint::Image::from_rgba8(pixels));
+                if let Some(pixels) = decoded {
+                    set_pixels(&preview, &pixels);
                     preview.set_state("ready".into());
                 } else {
                     preview.set_state("error".into());
                 }
             }
+            Load::Animation(animation) => {
+                if !matches!(gallery.origin, Origin::Post(_)) || !gif::is_gif(info) {
+                    self.close(false);
+                    return;
+                }
+                preview.set_name(info.name.as_str().into());
+                preview.set_can_save(true);
+                // Reduce Motion integration point: GIFs are paused on open
+                // in every mode. An explicit Play is required.
+                preview.set_animated(animation.animated());
+                set_pixels(&preview, animation.pixels());
+                preview.set_state("ready".into());
+                self.state.borrow_mut().animation = Some(animation);
+            }
         }
     }
+
+    fn animation_scope(&self, ui: &Postroom, id: &str) -> Option<(Client, String, String)> {
+        if !ui.window().is_visible() || ui.window().is_minimized() {
+            return None;
+        }
+        let gallery = self.state.borrow().gallery.clone()?;
+        let (view, client) = self.current(&gallery)?;
+        let Origin::Post(post) = gallery.origin else {
+            return None;
+        };
+        let row = posts(&view).find(|row| row.id == post)?;
+        row.files
+            .iter()
+            .any(|file| file.id == id && gif::is_gif(file))
+            .then_some((client, gallery.selection.room?, post))
+    }
+
+    fn toggle_playback(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let preview = ui.global::<MediaPreview>();
+        let id = preview.get_file();
+        let Some((client, room, post)) = self.animation_scope(&ui, id.as_str()) else {
+            self.close(false);
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        let Some(animation) = state.animation.as_mut().filter(|gif| gif.animated()) else {
+            return;
+        };
+        if animation.playing() {
+            animation.toggle();
+            drop(state);
+            self.playback_timer.stop();
+            preview.set_playing(false);
+            return;
+        }
+        if state.pending.is_some() {
+            return;
+        }
+        let ticket = state.request.ticket;
+        let file = id.to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state.pending = Some(self.runtime.spawn(async move {
+            let _ = tx.send(
+                client
+                    .require_post_attachment(&room, &post, &file)
+                    .await
+                    .is_ok(),
+            );
+        }));
+        let work = self.clone();
+        let _ = slint::spawn_local(async move {
+            if let Ok(allowed) = rx.await {
+                work.playback_verified(ticket, id, allowed);
+            }
+        });
+    }
+
+    fn playback_verified(self: &Rc<Self>, ticket: u64, id: SharedString, allowed: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.state.borrow().request.accepts(ticket, &id)
+            || ui.global::<MediaPreview>().get_file() != id
+        {
+            return;
+        }
+        if !allowed || self.animation_scope(&ui, id.as_str()).is_none() {
+            self.close(false);
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        state.pending.take();
+        if let Some(animation) = state.animation.as_mut() {
+            animation.toggle();
+        }
+        drop(state);
+        self.show_playback(&ui, ticket, id);
+    }
+
+    fn show_playback(self: &Rc<Self>, ui: &Postroom, ticket: u64, id: SharedString) {
+        let state = self.state.borrow();
+        let Some(animation) = state.animation.as_ref() else {
+            return;
+        };
+        let preview = ui.global::<MediaPreview>();
+        preview.set_playing(animation.playing());
+        if !animation.playing() {
+            return;
+        }
+        set_pixels(&preview, animation.pixels());
+        let weak = Rc::downgrade(self);
+        self.playback_timer
+            .start(slint::TimerMode::SingleShot, animation.delay(), move || {
+                let Some(work) = weak.upgrade() else { return };
+                let Some(ui) = work.ui.upgrade() else { return };
+                if !work.state.borrow().request.accepts(ticket, &id)
+                    || ui.global::<MediaPreview>().get_file() != id
+                {
+                    return;
+                }
+                if work.animation_scope(&ui, id.as_str()).is_none() {
+                    work.close(false);
+                    return;
+                }
+                if let Some(animation) = work.state.borrow_mut().animation.as_mut() {
+                    animation.advance();
+                }
+                work.show_playback(&ui, ticket, id.clone());
+            });
+    }
+}
+
+fn set_pixels(preview: &MediaPreview<'_>, (width, height, bytes): &Pixels) {
+    let pixels =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(bytes, *width, *height);
+    preview.set_pixels(slint::Image::from_rgba8(pixels));
 }
 
 async fn load_pixels(
@@ -626,6 +781,7 @@ mod tests {
             slot: ClientSlot::default(),
             navigation: Navigation::default(),
             decoder: Arc::new(tokio::sync::Semaphore::new(1)),
+            playback_timer: slint::Timer::default(),
             state: RefCell::default(),
         };
         let preview = ui.global::<MediaPreview>();
@@ -715,6 +871,26 @@ mod tests {
         assert!(!gallery.matches(&revoked, 7));
         view.posts[0].files.clear();
         assert_eq!(position(&images(&view, "post").unwrap(), "first"), None);
+    }
+
+    #[test]
+    fn posted_gifs_join_only_their_gallery_and_stay_out_of_draft_preview() {
+        let gif = file("animation", "image/gif");
+        let mut view = Snapshot {
+            posts: vec![
+                post("first", vec![gif.clone(), file("photo", "image/jpeg")]),
+                post("second", vec![file("other", "image/gif")]),
+            ],
+            draft_files: vec![gif],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("room".into()));
+        assert_eq!(owning_post(&view, "animation").as_deref(), Some("first"));
+        let files = images(&view, "first").unwrap();
+        assert_eq!(position(&files, "animation"), Some(0));
+        assert_eq!(position(&files, "photo"), Some(1));
+        assert_eq!(position(&files, "other"), None);
+        assert!(draft_image(&view, false, "animation").is_none());
     }
 
     #[test]
