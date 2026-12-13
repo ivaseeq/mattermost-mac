@@ -2040,6 +2040,96 @@ async fn logout_fixture(password: bool) -> (TcpListener, Client) {
 }
 
 #[tokio::test]
+async fn unreadable_draft_keeps_editor_changes_and_blocks_close_without_overwriting_a_repaired_file()
+ {
+    use crate::{Postroom, RoomRow, TeamRow, Ui};
+    use slint::{ModelRc, VecModel};
+    use std::fs;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let (_server, client) = logout_fixture(false).await;
+    let temp = tempfile::tempdir().unwrap();
+    let server = client.server().to_owned();
+    let open = || LocalState::open_at(temp.path(), &server, USER).unwrap();
+    open().set_draft(ROOM, None, "earlier draft").unwrap();
+    let account = fs::read_dir(temp.path().join("drafts-v1"))
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let file = fs::read_dir(&account)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .find(|path| fs::read(path).is_ok_and(|v| v == b"earlier draft"))
+        .unwrap();
+    fs::write(&file, [0xff, 0x80]).unwrap();
+    assert!(open().try_draft(ROOM, None).is_err());
+    let mut controller = Controller {
+        store: Some(open()),
+        writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+        ..Controller::default()
+    };
+    controller.install_directory(tests::directory_fixture("alpha", &[ROOM]));
+    controller.client = Some(client);
+    let ui = Postroom::new().unwrap();
+    ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    let state = Ui::default();
+    let (send, mut commands) = mpsc::unbounded_channel();
+    crate::wire_callbacks(
+        &ui,
+        &state,
+        &send,
+        &controller.navigation,
+        &controller.visibility,
+    );
+    let render = |c: &Controller| {
+        crate::render(
+            &ui,
+            &state,
+            &c.navigation,
+            &c.visibility,
+            Arc::new(c.snapshot()),
+        )
+    };
+    let close = |c: &mut Controller| {
+        let (response, mut result) = tokio::sync::oneshot::channel();
+        c.command(Command::CheckDrafts(response));
+        result.try_recv().unwrap()
+    };
+    render(&controller);
+    assert_eq!(ui.get_selected_room(), ROOM);
+    assert!(
+        close(&mut controller),
+        "a read failure alone is not a local edit"
+    );
+    for text in ["draft", "draft with latest changes"] {
+        ui.invoke_change_draft(text.into(), false);
+        controller.command(commands.try_recv().unwrap());
+        assert!(
+            !close(&mut controller),
+            "the editor still holds an unsaved change"
+        );
+        render(&controller);
+        assert_eq!(ui.get_draft(), text);
+        assert_eq!(fs::read(&file).unwrap(), [0xff, 0x80]);
+    }
+    fs::write(&file, b"earlier draft").unwrap();
+    assert!(!close(&mut controller));
+    ui.invoke_send_post("draft with latest changes".into());
+    controller.command(commands.try_recv().unwrap());
+    assert!(controller.jobs.is_empty());
+    assert_eq!(open().draft(ROOM, None), "earlier draft");
+    assert_eq!(
+        controller.snapshot().draft.text,
+        "draft with latest changes"
+    );
+    fs::remove_file(file).unwrap();
+    assert!(close(&mut controller));
+    assert_eq!(open().draft(ROOM, None), "draft with latest changes");
+}
+
+#[tokio::test]
 async fn quit_can_recover_an_unwritten_draft_when_startup_storage_returns() {
     for unseen in ["", "an older draft on disk"] {
         let (_server, client) = logout_fixture(false).await;

@@ -445,6 +445,9 @@ impl Controller {
     }
 
     fn forward_draft_revision(&self, key: &Destination) -> std::result::Result<u64, Issue> {
+        if self.unreadable_drafts.contains(key) {
+            return Err(Issue::Storage);
+        }
         if self.workspace.drafts.attempts.contains_key(key)
             || self.uploads.contains(key)
             || self.attachment_checks.contains(key)

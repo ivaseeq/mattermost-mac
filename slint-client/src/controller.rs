@@ -421,6 +421,7 @@ struct Controller {
     recent_emoji: Vec<String>,
     writer: Option<DraftWriter>,
     unwritten_edits: HashMap<Destination, String>,
+    unreadable_drafts: HashSet<Destination>,
     storage_failed: bool,
     retired: Option<LocalState>,
     clear_saved_session: bool,
@@ -497,6 +498,7 @@ impl Default for Controller {
             recent_emoji: Vec::new(),
             writer: None,
             unwritten_edits: HashMap::new(),
+            unreadable_drafts: HashSet::new(),
             storage_failed: false,
             retired: None,
             clear_saved_session: false,
@@ -902,6 +904,7 @@ impl Controller {
         self.recent_emoji.clear();
         self.writer = None;
         self.unwritten_edits.clear();
+        self.unreadable_drafts.clear();
         self.storage_failed = false;
         self.auth_busy = false;
         self.mfa_attempt = None;
@@ -2253,7 +2256,9 @@ impl Controller {
 
     fn ensure_draft(&mut self, key: &Destination) {
         self.load_draft_attachments(key);
-        if self.workspace.drafts.entries.contains_key(key) {
+        if self.workspace.drafts.entries.contains_key(key)
+            && (!self.unreadable_drafts.contains(key) || self.unwritten_edits.contains_key(key))
+        {
             return;
         }
         let text = match self
@@ -2264,10 +2269,19 @@ impl Controller {
             Some(Ok(text)) => text,
             Some(Err(_)) => {
                 self.storage_error = "Couldn’t read this draft from disk.".into();
+                // The editor is still usable. Its blank placeholder is not
+                // proof that the file is empty or that it can be overwritten.
+                self.unreadable_drafts.insert(key.clone());
+                self.workspace
+                    .drafts
+                    .entries
+                    .entry(key.clone())
+                    .or_default();
                 return;
             }
             None => String::new(),
         };
+        self.unreadable_drafts.remove(key);
         self.workspace
             .drafts
             .entries
@@ -2291,9 +2305,8 @@ impl Controller {
             }
             return;
         }
-        self.ensure_draft(key);
-        if !self.workspace.drafts.entries.contains_key(key) {
-            return;
+        if !self.unreadable_drafts.contains(key) {
+            self.ensure_draft(key);
         }
         self.edit_local_draft(key, draft);
     }
@@ -2317,6 +2330,16 @@ impl Controller {
         let Some(draft) = self.workspace.drafts.entries.get(key) else {
             return;
         };
+        if self.unreadable_drafts.contains(key) {
+            if draft.text.is_empty() {
+                self.unwritten_edits.remove(key);
+            } else {
+                self.unwritten_edits.entry(key.clone()).or_default();
+            }
+            self.storage_error =
+                "Couldn’t save this draft to disk. The text is still in the editor.".into();
+            return;
+        }
         if self
             .writer
             .as_ref()
@@ -2338,8 +2361,8 @@ impl Controller {
     // This command follows all editor changes on the same queue. A failed
     // fence retains the batch so the user can fix the disk and try again.
     fn drafts_ready_for_exit(&mut self) -> bool {
-        if let Some(writer) = &self.writer {
-            return writer.fence() && self.unwritten_edits.is_empty();
+        if self.writer.as_ref().is_some_and(|writer| !writer.fence()) {
+            return false;
         }
         if self.unwritten_edits.is_empty() {
             return true;
@@ -2358,9 +2381,13 @@ impl Controller {
             let Some(current) = self.workspace.drafts.entries.get(key) else {
                 return true;
             };
-            !store
+            let saved = store
                 .recover_draft(&key.room, key.root.as_deref(), original, &current.text)
-                .unwrap_or(false)
+                .unwrap_or(false);
+            if saved {
+                self.unreadable_drafts.remove(key);
+            }
+            !saved
         });
         self.unwritten_edits.is_empty()
     }
@@ -2457,6 +2484,10 @@ impl Controller {
     }
 
     fn dispatch_send(&mut self, key: Destination, draft: Draft, file_ids: Vec<String>) {
+        if self.unreadable_drafts.contains(&key) {
+            self.error = "Draft storage is unavailable. Your message stays in the editor.".into();
+            return;
+        }
         if self.posting_restriction(&key).is_some() {
             return;
         }
