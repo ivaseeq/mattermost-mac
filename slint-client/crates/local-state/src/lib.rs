@@ -7,6 +7,7 @@
 mod appearance;
 mod draft_index;
 mod drafts;
+mod emoji_history;
 mod outbox;
 mod session;
 
@@ -15,6 +16,7 @@ pub use appearance::{
 };
 pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry};
 pub use drafts::LocalState;
+pub use emoji_history::RECENT_EMOJI_LIMIT;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
 pub use session::{SavedSession, forget_session, load_session, save_session};
 

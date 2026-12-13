@@ -21,6 +21,7 @@ struct State {
     next_identity: u64,
     posts: HashMap<String, Row>,
     in_flight: HashSet<(u64, String)>,
+    on_confirmed_emoji: Option<Box<dyn Fn(u64, String, &'static str)>>,
 }
 
 struct Row {
@@ -53,6 +54,7 @@ pub(crate) fn wire_reactions(
         next_identity: 0,
         posts: HashMap::new(),
         in_flight: HashSet::new(),
+        on_confirmed_emoji: None,
     }));
     let panel = ui.global::<ReactionPanel>();
     let rows = state.clone();
@@ -154,6 +156,13 @@ pub(crate) fn wire_reactions(
 }
 
 impl Reactions {
+    pub(crate) fn on_confirmed_emoji(
+        &self,
+        callback: impl Fn(u64, String, &'static str) + 'static,
+    ) {
+        self.state.borrow_mut().on_confirmed_emoji = Some(Box::new(callback));
+    }
+
     /// Replace the visible membership and update only rows whose counts changed.
     pub(crate) fn show_posts(&self, posts: impl IntoIterator<Item = (String, Vec<ReactionCount>)>) {
         let mut state = self.state.borrow_mut();
@@ -282,6 +291,11 @@ fn finish_reaction(state: &mut State, completed: Completion) {
         row.publish();
         return;
     }
+    let used = crate::composer::emoji_history::acknowledged_reaction(
+        &completed.emoji,
+        completed.present,
+        completed.write.is_ok(),
+    );
     row.notice = match (&completed.write, &completed.counts) {
         (Err(error), _) => format!("Could not confirm the reaction change. {error}").into(),
         (Ok(()), Err(_)) => {
@@ -318,4 +332,7 @@ fn finish_reaction(state: &mut State, completed: Completion) {
         row.counts.retain(|count| count.count > 0);
     }
     row.publish();
+    if let (Some(glyph), Some(confirm)) = (used, &state.on_confirmed_emoji) {
+        confirm(completed.epoch, completed.post, glyph);
+    }
 }

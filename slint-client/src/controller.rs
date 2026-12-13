@@ -114,6 +114,7 @@ pub(crate) enum Command {
     SetFavorite(u64, String, String, bool),
     Channel(u64, u64, channel_directory::Action),
     PostChanged(u64, crate::post_actions::ConfirmedChange),
+    ReactionEmojiUsed(u64, String, &'static str),
     PickAttachments(AttachmentScope, crate::media::AttachmentSelection),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
@@ -223,6 +224,7 @@ pub(crate) struct Snapshot {
     pub reply_uploading: bool,
     pub channel_delivery: DeliveryState,
     pub thread_delivery: DeliveryState,
+    pub recent_emoji: Vec<String>,
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -368,6 +370,7 @@ fn merge_older(current: &mut Vec<Post>, mut older: Vec<Post>, room: &str) -> usi
 struct Controller {
     client: Option<Client>,
     store: Option<LocalState>,
+    recent_emoji: Vec<String>,
     writer: Option<DraftWriter>,
     storage_failed: bool,
     retired: Option<LocalState>,
@@ -433,6 +436,7 @@ impl Default for Controller {
         Self {
             client: None,
             store: None,
+            recent_emoji: Vec::new(),
             writer: None,
             storage_failed: false,
             retired: None,
@@ -681,6 +685,22 @@ impl Controller {
             Command::PostChanged(epoch, change) if self.current(epoch) => {
                 self.apply_post_change(change);
             }
+            Command::ReactionEmojiUsed(epoch, id, glyph) if self.current(epoch) => {
+                let accessible = self
+                    .workspace
+                    .posts
+                    .iter()
+                    .chain(&self.workspace.replies)
+                    .chain(&self.root_post)
+                    .any(|post| {
+                        post.id == id
+                            && self.workspace.known_rooms.contains(&post.channel_id)
+                            && !self.denied.contains_key(&post.channel_id)
+                    });
+                if accessible {
+                    self.remember_emoji(&[glyph]);
+                }
+            }
             Command::SetFavorite(epoch, team, room, favorite) if self.current(epoch) => {
                 self.set_favorite(team, room, favorite);
             }
@@ -764,6 +784,7 @@ impl Controller {
         self.live = None;
         self.client = None;
         self.store = None;
+        self.recent_emoji.clear();
         self.writer = None;
         self.storage_failed = false;
         self.auth_busy = false;
@@ -895,6 +916,7 @@ impl Controller {
                         }
                         match open_account(client.server(), &client.me().id) {
                             Ok(store) => {
+                                self.recent_emoji = store.recent_emoji().unwrap_or_default();
                                 self.store = Some(store);
                                 let epoch = self.epoch;
                                 let errors = self.io_errors.clone();
@@ -2261,6 +2283,18 @@ impl Controller {
                 };
                 match store.confirm_send(proof) {
                     Ok(Some(completed)) => {
+                        if !self.denied.contains_key(&key.room) {
+                            let glyphs = self
+                                .workspace
+                                .drafts
+                                .attempts
+                                .get(&key)
+                                .map(|attempt| {
+                                    crate::composer::emoji_history::delivered(&attempt.draft.text)
+                                })
+                                .unwrap_or_default();
+                            self.remember_emoji(&glyphs);
+                        }
                         if completed.draft_cleared {
                             let cleared = self.workspace.drafts.acknowledge(&key, &id);
                             if !cleared {
@@ -2437,6 +2471,15 @@ impl Controller {
         });
     }
 
+    fn remember_emoji(&mut self, glyphs: &[&str]) {
+        if !glyphs.is_empty()
+            && let Some(store) = &self.store
+            && let Ok(history) = store.record_recent_emoji(glyphs)
+        {
+            self.recent_emoji = history;
+        }
+    }
+
     fn snapshot(&self) -> Snapshot {
         let view = &self.workspace;
         let selection = &view.selection;
@@ -2515,6 +2558,7 @@ impl Controller {
                 .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
             draft_panel: self.draft_panel(),
+            recent_emoji: self.recent_emoji.clone(),
             epoch: self.epoch,
             intent: self.intent,
             channel_panel: self.channel_panel(),

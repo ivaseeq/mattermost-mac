@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered composer controls"]
+fn recent_emoji_picker_labels_its_section_and_keyboard_selection_edits_only() {
+    use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+    use slint::platform::PointerEventButton;
+
+    assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+    i_slint_backend_testing::init_no_event_loop();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ui = Postroom::new().unwrap();
+    wire(
+        &ui,
+        runtime.handle().clone(),
+        ClientSlot::default(),
+        Ui::default(),
+    );
+    ui.window().set_size(slint::PhysicalSize::new(640, 640));
+    ui.show().unwrap();
+    ui.set_signed_in(true);
+    ui.set_selected_team("team".into());
+    ui.set_selected_room("room".into());
+    ui.on_send_post(|_| panic!("Choosing a recent emoji must never send"));
+    let weak = ui.as_weak();
+    ui.global::<ComposerTools>()
+        .on_search(move |marker, _, reply, picker| {
+            assert_eq!(marker, ":");
+            assert!(picker && !reply);
+            let (choices, recent_count) = emoji_history::picker(&["🦀".into()]);
+            show_results(&weak.unwrap(), reply, 17, choices, recent_count);
+            17
+        });
+
+    let tick = || mock_elapsed_time(Duration::from_millis(32));
+    tick();
+    ElementHandle::find_by_accessible_label(&ui, "Choose emoji")
+        .next()
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    tick();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Recently used")
+            .next()
+            .is_some()
+    );
+    assert!(ui.get_draft().is_empty());
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "\n".into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: "\n".into() });
+    tick();
+    assert_eq!(ui.get_draft(), "🦀");
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Recently used")
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn emoji_search_prioritizes_an_exact_shortcode_and_limits_results() {
     assert_eq!(standard_emoji("rocket")[0].value, "🚀");
     assert_eq!(standard_emoji("+1")[0].value, "👍");
@@ -38,7 +98,7 @@ fn both_editors_route_completion_formatting_and_ime_before_submit() {
     let next = serial.clone();
     let weak = ui.as_weak();
     ui.global::<ComposerTools>()
-        .on_search(move |marker, _, reply| {
+        .on_search(move |marker, _, reply, _| {
             let request = next.get() + 1;
             next.set(request);
             let choices = match marker.as_str() {
@@ -54,7 +114,7 @@ fn both_editors_route_completion_formatting_and_ime_before_submit() {
                     ..Default::default()
                 })
                 .collect();
-            show_results(&weak.unwrap(), reply, request, choices);
+            show_results(&weak.unwrap(), reply, request, choices, 0);
             request
         });
     let sends = Rc::new(RefCell::new(Vec::new()));
@@ -167,6 +227,7 @@ fn both_editors_route_completion_formatting_and_ime_before_submit() {
             value: "@stale".into(),
             ..Default::default()
         }],
+        0,
     );
     tick();
     press("\n");
@@ -207,7 +268,7 @@ fn return_mode_in_both_editors_respects_modifiers_repeat_and_candidate_confirmat
             .global::<ComposerTools>()
             .set_send_on_return(mode)
     });
-    tools.on_search(|_, _, _| 17);
+    tools.on_search(|_, _, _, _| 17);
 
     let sent = Rc::new(RefCell::new(Vec::new()));
     let observed = sent.clone();
@@ -289,6 +350,7 @@ fn return_mode_in_both_editors_respects_modifiers_repeat_and_candidate_confirmat
             value: "@river".into(),
             ..Default::default()
         }],
+        0,
     );
     tick();
     modified("\u{11}", "\n");
@@ -377,6 +439,7 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
                     detail: "Private channel title".into(),
                     value: "~private-b".into(),
                 }],
+                0,
             );
         }
         assert_eq!(tools.get_channel().choices.row_count(), 1);
@@ -417,6 +480,7 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
                 detail: "Private channel title".into(),
                 value: "~private-b".into(),
             }],
+            0,
         );
         assert_eq!(tools.get_reply().choices.row_count(), 0);
         assert_eq!(ui.get_draft(), "~pri");
@@ -600,7 +664,7 @@ fn f6_switches_visible_editors_and_respects_popup_priority() {
         *observed.borrow_mut() = query;
         rooms
     });
-    ui.global::<ComposerTools>().on_search(|_, _, _| 17);
+    ui.global::<ComposerTools>().on_search(|_, _, _, _| 17);
 
     let tick = || {
         mock_elapsed_time(Duration::from_millis(32));
@@ -671,6 +735,7 @@ fn f6_switches_visible_editors_and_respects_popup_priority() {
             value: "@river".into(),
             ..Default::default()
         }],
+        0,
     );
     tick();
     assert!(

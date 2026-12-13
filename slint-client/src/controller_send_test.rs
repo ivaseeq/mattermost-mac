@@ -831,6 +831,92 @@ async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Contro
 }
 
 #[tokio::test]
+async fn emoji_history_records_only_current_confirmed_delivery_and_accessible_reactions() {
+    let (_server, client) = logout_fixture(false).await;
+    let base = tempfile::tempdir().unwrap();
+    let server = client.server().to_owned();
+    let open = || LocalState::open_at(base.path(), &server, USER).unwrap();
+    let mut store = open();
+    let key = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
+    let original = PendingSend {
+        pending_id: "pending".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "private fixture 🚀".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&original).unwrap();
+    let mut controller = Controller {
+        client: Some(client),
+        store: Some(store),
+        writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+        epoch: 7,
+        ..Controller::default()
+    };
+    controller.workspace.selection.room(Some(ROOM.into()));
+    controller.workspace.known_rooms.insert(ROOM.into());
+    controller.workspace.drafts.attempts.insert(
+        key.clone(),
+        Attempt {
+            id: original.pending_id.clone(),
+            draft: Draft {
+                text: original.body,
+                edit: 1,
+            },
+            checking: true,
+        },
+    );
+    controller.edit(
+        &key,
+        Draft {
+            text: "new unsent draft 👀".into(),
+            edit: 2,
+        },
+    );
+    controller.complete(Job::Delivery(
+        7,
+        key.clone(),
+        "pending".into(),
+        Err(Error::Transport),
+        false,
+    ));
+    let mut post = super::tests::history_post("confirmed", 1, ROOM);
+    post.user_id = USER.into();
+    post.pending_id = "pending".into();
+    controller.complete(Job::Delivery(
+        6,
+        key.clone(),
+        "pending".into(),
+        Ok(Some(post.clone())),
+        true,
+    ));
+    assert!(open().recent_emoji().unwrap().is_empty());
+
+    controller.complete(Job::Delivery(
+        7,
+        key.clone(),
+        "pending".into(),
+        Ok(Some(post.clone())),
+        true,
+    ));
+    assert_eq!(controller.snapshot().recent_emoji, ["🚀"]);
+    assert_eq!(controller.snapshot().draft.text, "new unsent draft 👀");
+
+    controller.workspace.posts.push(post);
+    controller.command(Command::ReactionEmojiUsed(6, "confirmed".into(), "👀"));
+    controller.command(Command::ReactionEmojiUsed(7, "confirmed".into(), "🎉"));
+    assert_eq!(open().recent_emoji().unwrap(), ["🎉", "🚀"]);
+    Arc::make_mut(&mut controller.denied).insert(ROOM.into(), "revoked".into());
+    controller.command(Command::ReactionEmojiUsed(7, "confirmed".into(), "✅"));
+    assert_eq!(controller.snapshot().recent_emoji, ["🎉", "🚀"]);
+    controller.reset();
+    assert!(controller.snapshot().recent_emoji.is_empty());
+}
+
+#[tokio::test]
 async fn queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}/", server.local_addr().unwrap());

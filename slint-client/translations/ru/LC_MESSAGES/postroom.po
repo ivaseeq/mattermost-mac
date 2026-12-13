@@ -748,6 +748,9 @@ msgstr "Размер текста сообщений"
 msgid "More"
 msgstr "Ещё"
 
+msgid "More emoji"
+msgstr "Другие эмодзи"
+
 msgid "More message actions by {}"
 msgstr "Действия с сообщением от {}"
 
@@ -1011,6 +1014,9 @@ msgstr "Недавняя активность"
 
 msgid "Recent mentions"
 msgstr "Недавние упоминания"
+
+msgid "Recently used"
+msgstr "Недавние"
 
 msgid "Reconnecting…"
 msgstr "Восстанавливаем связь…"

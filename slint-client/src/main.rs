@@ -312,6 +312,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     composer::wire(&ui, runtime.handle().clone(), slot.clone(), state.clone());
     let reactions = reactions::wire_reactions(&ui, runtime.handle().clone(), current_client);
+    let reaction_commands = commands.clone();
+    reactions.on_confirmed_emoji(move |epoch, post, glyph| {
+        let _ = reaction_commands.send(Command::ReactionEmojiUsed(epoch, post, glyph));
+    });
     ADDONS.with(|addons| {
         addons.replace(Some(Addons {
             actions,

@@ -1,4 +1,5 @@
 mod edit;
+pub(crate) mod emoji_history;
 mod enter;
 
 use crate::{ComposerChoice, ComposerResults, ComposerTools, Postroom, Ui, controller::ClientSlot};
@@ -67,16 +68,21 @@ pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
     });
     tools.on_search({
         let weak = ui.as_weak();
-        move |marker, query, reply| {
+        move |marker, query, reply, picker| {
             let mut pending = pending.borrow_mut();
             let lookup = &mut pending[usize::from(reply)];
             let request = lookup.invalidate();
-            let (epoch, membership, selection) = {
+            let (epoch, membership, selection, recent) = {
                 let state = state.lock().unwrap();
                 (
                     state.view.epoch,
                     state.view.membership_revision,
                     state.view.selection.clone(),
+                    if picker {
+                        state.view.recent_emoji.clone()
+                    } else {
+                        Vec::new()
+                    },
                 )
             };
             let Some(destination) = selection.destination(reply) else {
@@ -101,16 +107,23 @@ pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
                 if !query.is_empty() || marker != ":" {
                     sleep(Duration::from_millis(140)).await;
                 }
-                let choices = search(
-                    client.as_ref(),
-                    marker.as_str(),
-                    query.as_str(),
-                    &ticket.team,
-                    &ticket.destination.room,
-                )
-                .await;
+                let (choices, recent_count) = if picker {
+                    emoji_history::picker(&recent)
+                } else {
+                    (
+                        search(
+                            client.as_ref(),
+                            marker.as_str(),
+                            query.as_str(),
+                            &ticket.team,
+                            &ticket.destination.room,
+                        )
+                        .await,
+                        0,
+                    )
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ticket.publish(&ui, &state, choices);
+                    ticket.publish(&ui, &state, choices, recent_count);
                 });
             }));
             request
@@ -128,7 +141,7 @@ struct CompletionTicket {
 }
 
 impl CompletionTicket {
-    fn publish(self, ui: &Postroom, state: &Ui, choices: Vec<ComposerChoice>) {
+    fn publish(self, ui: &Postroom, state: &Ui, choices: Vec<ComposerChoice>, recent_count: i32) {
         let reply = self.destination.root.is_some();
         let current = state.lock().unwrap();
         if self.request != self.serial.load(Ordering::Relaxed)
@@ -140,7 +153,7 @@ impl CompletionTicket {
             return;
         }
         drop(current);
-        show_results(ui, reply, self.request, choices);
+        show_results(ui, reply, self.request, choices, recent_count);
     }
 }
 
@@ -156,10 +169,17 @@ pub(crate) fn invalidate_access(ui: &Postroom) {
     tools.set_access_revision(tools.get_access_revision().wrapping_add(1));
 }
 
-fn show_results(ui: &Postroom, reply: bool, request: i32, choices: Vec<ComposerChoice>) {
+fn show_results(
+    ui: &Postroom,
+    reply: bool,
+    request: i32,
+    choices: Vec<ComposerChoice>,
+    recent_count: i32,
+) {
     let results = ComposerResults {
         request,
         choices: ModelRc::new(VecModel::from(choices)),
+        recent_count,
     };
     let tools = ui.global::<ComposerTools>();
     if reply {

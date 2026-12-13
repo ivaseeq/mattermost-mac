@@ -3889,6 +3889,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "url",
  "uuid",
  "webbrowser",

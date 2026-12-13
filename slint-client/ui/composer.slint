@@ -28,6 +28,7 @@ export struct ComposerEdit {
 export struct ComposerResults {
     request: int,
     choices: [ComposerChoice],
+    recent-count: int,
 }
 
 export global ComposerTools {
@@ -41,7 +42,7 @@ export global ComposerTools {
     pure callback completion(string, ComposerToken, string, bool) -> ComposerEdit;
     pure callback format(string, int, int, string) -> ComposerEdit;
     callback replace-selection(string);
-    callback search(string, string, bool) -> int;
+    callback search(string, string, bool, bool) -> int;
     callback cancel(bool);
     callback paste-attachments(bool) -> bool;
     in property <bool> attachment-paste-enabled;
@@ -120,7 +121,7 @@ export component Composer inherits Rectangle {
         root.selected = 0;
         root.requested-key = root.lookup-key;
         if root.lookup-key != "" && root.lookup-key != root.dismissed-key {
-            root.request = ComposerTools.search(root.token.marker, root.token.query, root.reply);
+            root.request = ComposerTools.search(root.token.marker, root.token.query, root.reply, root.emoji-picker);
         } else {
             root.request = 0;
             ComposerTools.cancel(root.reply);
@@ -632,43 +633,53 @@ export component Composer inherits Rectangle {
                 height: 24px;
                 vertical-alignment: center;
             }
-            for choice[index] in root.results.choices : Rectangle {
-                height: 28px;
-                border-radius: 5px;
-                background: root.selected == index || pointer.has-hover ? Paper.soft : transparent;
-                border-width: root.selected == index ? 1px : 0px;
-                border-color: Paper.focus;
-                accessible-role: list-item;
-                accessible-item-selectable: true;
-                accessible-item-selected: root.selected == index;
-                accessible-label: choice.detail == "" ? choice.label : choice.label + ", " + choice.detail;
-                accessible-action-default => { root.choose(index); }
-
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 8px;
-                    Text {
-                        text: choice.label;
-                        color: Paper.ink;
-                        font-size: 13px;
-                        font-weight: 650;
-                        max-width: root.width * 0.55;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: choice.detail;
-                        color: Paper.muted;
-                        font-size: 12px;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
+            for choice[index] in root.results.choices : VerticalLayout {
+                if root.emoji-picker && root.results.recent-count > 0
+                    && (index == 0 || index == root.results.recent-count) : Text {
+                    text: index == 0 ? @tr("Recently used") : @tr("More emoji");
+                    color: Paper.muted;
+                    font-size: 12px;
+                    height: 20px;
+                    vertical-alignment: center;
                 }
-                pointer := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.choose(index); }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 5px;
+                    background: root.selected == index || pointer.has-hover ? Paper.soft : transparent;
+                    border-width: root.selected == index ? 1px : 0px;
+                    border-color: Paper.focus;
+                    accessible-role: list-item;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: root.selected == index;
+                    accessible-label: choice.detail == "" ? choice.label : choice.label + ", " + choice.detail;
+                    accessible-action-default => { root.choose(index); }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text {
+                            text: choice.label;
+                            color: Paper.ink;
+                            font-size: 13px;
+                            font-weight: 650;
+                            max-width: root.width * 0.55;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: choice.detail;
+                            color: Paper.muted;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                    pointer := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.choose(index); }
+                    }
                 }
             }
         }
