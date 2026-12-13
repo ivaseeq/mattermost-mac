@@ -2108,3 +2108,141 @@ same canonical server address as the production login path and fresh
 markers. The fixture, database volume, relay-free local connections and
 scratch target were removed. No packaged window or physical input was
 used for this comparison.
+
+## Apple Silicon queued-send control on a38369d
+
+The macOS 27.0.1 ARM64 preview from
+`a38369db43172ae6eade9c2c5467124defcf6bb7` had ZIP SHA-256
+`00caa34e0a416f8a14c5ce8263f145455604048c9bf8ce0a5b50d792c8e49149`.
+The verifier accepted the ad hoc signed bundle and its macOS 11.0 deployment
+target. An extracted test copy used a fresh home and distinct bundle and
+credential-service identifiers, with a replacement ad hoc runtime signature.
+The app used session-only password sign-in. An ordinary synthetic member sent
+in a loopback stock Mattermost Team Edition 12.0.1 build 39742891057 with MFA
+disabled. A peer account read directly from the server.
+
+Two native Send clicks 12.65 ms apart produced one relayed create-post request
+and one matching post. Retyping the same content and explicitly sending
+produced a second post with a different post ID and pending ID. A newer edit
+typed before the held acknowledgement survived in the editor and on disk and
+had no matching server post. The click sequence demonstrates that UI and
+server outcome. It does not establish how many Submit commands Slint delivered
+or that acknowledgement landed between clicks.
+
+Two targeted tests built from the same source separately passed:
+`queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit` and
+`dropped_reply_can_be_discarded_and_retried_without_reusing_the_attempt`.
+Those exercise deterministic command ordering and deliberate reply retry.
+The isolated app, profile and server were disposed of. The native observation
+applies to this preview. [Controller regressions](../src/controller_send_test.rs).
+
+## Pixel interface acceptance on Apple Silicon
+
+The preview ZIPs used the regular developer packaging and verification
+scripts. Both passed checksum, archive and ARM64 bundle checks and used ad hoc
+signatures. Only extracted test copies were given unique bundle and credential
+service identifiers and replacement ad hoc runtime signatures. They ran on
+macOS 27.0.1 in fresh homes, with session-only password sign-in. The isolated
+loopback server was stock Mattermost Team Edition 12.0.1 build 39742891057.
+An ordinary synthetic member used the app and a second synthetic account read
+back server history. No installation, Developer ID, Gatekeeper acceptance,
+notification authorization or Keychain grant is evidenced by these checks.
+Native key and Accessibility automation exercised the app without changing
+the system input source. [Package procedure](../e2e/README.md).
+
+| Preview source | ARM64 ZIP SHA-256 |
+| --- | --- |
+| `3a0e17a54234ee9aaff06f4af1f7a93214034225` | `cd50642bd63a6031d9458e1c101df445cad0a14e6a7cc02296368b0adf8b1f09` |
+| `9b4504a0be49d39f857e6e4594bdc7dfa76bc8f6` | `f419d913e3af742957e768637c223aad6cfeb8b7d56668b077528ac0a287ac70` |
+
+- **Quick Switch and Return.** With the same native driver using explicit
+  modifier down/up events, Command-K left focus in the editor on `3a0e17a54`.
+  The toolbar control provided a passing comparison. On `9b4504a0b` the
+  shortcut opened the switcher with the Russian layout, a Russian query
+  matched two synthetic rooms, and Escape restored the original editor and
+  draft. Down and Return selected the intended other room, whose separate
+  editor started empty. Changing the Return setting restored editor focus.
+  Shift-Return inserted a line break and the original newline setting was
+  restored. Peer readback found zero ordinary messages in either room.
+- **Drafts.** On `9b4504a0b` Workspace → Drafts listed the exact destinations
+  of two distinct channel drafts. Cancelling a discard kept the second draft.
+  A fresh confirmed discard emptied only its editor. Reopening the first
+  recovered its text and another switch preserved it. Peer readback found
+  zero ordinary messages. Native cross-team thread opening and live access
+  revocation of an open Drafts panel were outside this run.
+- **Multiple attachments.** Earlier driver attempts stopped in the system
+  dialog before a verified pair selection and sent no messages. The final
+  run on `9b4504a0b` verified each of two generated file rows and the
+  native selection count before accepting the chooser. Both exact filename
+  chips disappeared on leaving the channel and returned on reentry. One
+  explicit send produced one post in the original channel and none in the
+  other. The peer verified sender and destination, two distinct file IDs,
+  exact names and byte-identical downloads. This run exercised the channel
+  composer. It did not count transport requests or cover a revoked channel,
+  a partial upload error or the thread chooser in the native package.
+
+These observations apply to the tested Apple Silicon previews, roles and
+server configuration. Native VoiceOver, active IME composition, other
+platforms, custom-server behavior and distribution trust are open.
+
+### Pixel interface component and controller checks
+
+The `9b4504a0b` unoptimized ARM64 `postroom` binary test target ran
+`97` tests with zero failures or skips. This was the headless application
+target with Slint test support, synthetic state and HTTP fixtures where
+applicable. The full workspace and live server gate were separate.
+
+To reproduce the application-target checks on Apple Silicon from
+`slint-client/` with an isolated Cargo target and dependencies already cached:
+
+```sh
+SLINT_EMIT_DEBUG_INFO=1 cargo test --locked --offline --bin postroom \
+  --target aarch64-apple-darwin -- --include-ignored --test-threads=1
+```
+
+- The Quick Switch test reproduced the lost Russian-layout shortcut before
+  `b8536b5085594cd93f2394fd86e2f5ff5e3d23da` and passed with the fix.
+  It also exercises draft preservation and selecting a live result by ID
+  after reordering. The Return test exercises both editors, modifiers, key
+  repeat and synthetic composition. The Mentions checks combine server
+  count models, the selected room, favorites and text filtering. The scoped
+  sidebar count refresh rejects results that became stale while a read
+  changed. Native Mentions filtering and live comparison against Web remain
+  open. [Quick Switch tests](../src/quick_switch.rs),
+  [composer tests](../src/composer/tests.rs),
+  [sidebar tests](../src/channel_directory.rs).
+- The Drafts test initially retained private rows and a confirmation while
+  another route was pending. With
+  `f0f6223ec0962fe5523084026da613b21f27f41a` it clears both immediately on
+  access invalidation. Controller fixtures also verify exact cross-team
+  thread routing, stale discard rejection, membership rechecks and pending
+  attempt reconciliation across storage handles. On `9b4504a0b` an unrelated
+  post change leaves independent draft work in progress and an affected
+  thread loses its stale label. This verifies the modeled UI and controller
+  cases. Persistent revocation purge is a separate action.
+  [Draft panel test](../src/drafts_panel.rs),
+  [controller fixtures](../src/controller/drafts_panel_test.rs).
+- After `2ef67f97f6f61cd12169034212e3936f5316fe9c` three targeted tests
+  passed for queued text and attachment changes. The controller checks the
+  original draft revision and file IDs before a queued send. The candidate
+  suite also covers attachment-only replacement and rendered submission in
+  both editors. The upload tests cover partial errors, stopping after
+  denial, the original thread across a team switch and a membership recheck
+  before each upload. These are deterministic regressions with synthetic
+  HTTP. [Send and upload tests](../src/controller_send_test.rs).
+- The controller and UI share published `Arc<Snapshot>` values from
+  `3a0e17a54`. The room-removal predicate from
+  `ade1364bceb40e4d300fadaf80a43b91a1696a2e` was checked against the
+  previous implementation for short sequences, large lists, insertions,
+  reorders, metadata changes and revocation. A standalone paired Rust
+  microbenchmark used generated IDs, one warm-up and nine measured batches
+  per case. At 5,000 rows the median for an unchanged list was
+  19.29 ms before and 13.42 µs after; removing the tail was 16.12 ms before
+  and 62.67 µs after. This measures the predicate only. Package latency,
+  end-to-end invalidation and memory effects of shared snapshots require
+  separate measurement. [Publication and invalidation](../src/main.rs),
+  [room predicate and tests](../src/room_membership.rs).
+
+The review follow-ups cover the specific shortcut, access-invalidation,
+attachment-membership and pending-attempt issues above. This is scoped review
+evidence. Candidate-wide independent release review remains open.
