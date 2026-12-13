@@ -320,3 +320,73 @@ fn return_mode_in_both_editors_respects_modifiers_repeat_and_candidate_confirmat
     assert_eq!(ui.get_reply_draft(), "\n@river 日本\n");
     assert_eq!(sent.borrow().len(), 4);
 }
+
+#[test]
+fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
+    use crate::{
+        Navigation, Visibility,
+        controller::{RoomLine, Snapshot},
+    };
+    use slint::Model;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1180, 790));
+    ui.show().unwrap();
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let visibility = Visibility::default();
+    let mut frame = Snapshot::default();
+    frame.signed_in = true;
+    frame.selection.team = "team".into();
+    frame.selection.room(Some("a".into()));
+    frame.selection.thread(Some("root".into()));
+    frame.draft.text = "~pri".into();
+    frame.reply_draft.text = "keep the reply".into();
+    frame.rooms = ["a", "b"]
+        .into_iter()
+        .map(|id| RoomLine {
+            id: id.into(),
+            name: id.into(),
+            detail: String::new(),
+            direct: false,
+            unread: 0,
+            mentions: 0,
+        })
+        .collect();
+    crate::render(&ui, &state, &navigation, &visibility, frame.clone());
+    let tools = ui.global::<ComposerTools>();
+    let cancelled = Rc::new(RefCell::new([false, false]));
+    let observed = cancelled.clone();
+    tools.on_cancel(move |reply| observed.borrow_mut()[usize::from(reply)] = true);
+    let seed = || {
+        for reply in [false, true] {
+            show_results(
+                &ui,
+                reply,
+                19,
+                vec![ComposerChoice {
+                    label: "~private-b".into(),
+                    detail: "Private channel title".into(),
+                    value: "~private-b".into(),
+                }],
+            );
+        }
+        assert_eq!(tools.get_channel().choices.row_count(), 1);
+        assert_eq!(tools.get_reply().choices.row_count(), 1);
+        *cancelled.borrow_mut() = [false, false];
+    };
+    frame.rooms.pop();
+    for stale_navigation in [false, true] {
+        seed();
+        frame.membership_revision += 1;
+        if stale_navigation {
+            crate::next_navigation(&navigation);
+        }
+        crate::render(&ui, &state, &navigation, &visibility, frame.clone());
+        assert_eq!(tools.get_channel().choices.row_count(), 0);
+        assert_eq!(tools.get_reply().choices.row_count(), 0);
+        assert_eq!(*cancelled.borrow(), [true, true]);
+        assert_eq!(ui.get_draft(), "~pri");
+        assert_eq!(ui.get_reply_draft(), "keep the reply");
+    }
+}

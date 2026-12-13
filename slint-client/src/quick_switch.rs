@@ -153,6 +153,10 @@ mod tests {
         shortcut();
         press("ПРО".into());
         press(Key::DownArrow.into());
+        // A live resort moves the highlighted ID down one position. The
+        // highlight stays on the same conversation and Return must follow it.
+        rooms.insert(0, row("new", "Проект Avalon", false));
+        settle();
         press(Key::Return.into());
         assert_eq!(chosen.borrow().as_slice(), ["group"]);
         assert!(search().is_none());
