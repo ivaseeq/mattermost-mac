@@ -501,7 +501,7 @@ impl Controller {
         self.workspace.selection.team = directory.selected;
         self.workspace.teams = directory.teams;
         self.workspace.install_rooms(directory.rooms);
-        self.denied.remove(&key.room);
+        self.allow_room(&key.room);
         self.workspace
             .drafts
             .entries

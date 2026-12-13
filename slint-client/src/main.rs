@@ -813,42 +813,55 @@ fn native_unobscured() -> bool {
 // still-authorized workspace shell. Do not expose any fallback room, draft or
 // preview until navigation resolves. The next diff must start at this same
 // empty selection, not at the hidden/revoked conversation.
-fn workspace_after_revocation(visible: &Snapshot, view: &Snapshot, active_lost: bool) -> Snapshot {
-    if !active_lost {
-        // This exceptional path only runs for an actual removal while a route
-        // is pending. Keep the current, authorized editor and timeline. Do not
-        // adopt other changes from the obsolete route (including new rooms).
-        let mut retained = visible.clone();
-        let allowed: std::collections::HashSet<_> =
-            view.rooms.iter().map(|room| &room.id).collect();
-        retained.rooms.retain(|room| allowed.contains(&room.id));
-        retained.favorites.retain(|id| allowed.contains(id));
-        retained.membership_revision = view.membership_revision;
-        retained.post_access_online = view.post_access_online;
-        retained.channel_panel = Default::default();
-        retained.draft_panel = Default::default();
-        return retained;
-    }
-    Snapshot {
-        signed_in: view.signed_in,
-        epoch: view.epoch,
-        intent: view.intent,
-        membership_revision: view.membership_revision,
-        post_access_online: view.post_access_online,
-        team: view.team.clone(),
-        teams: view.teams.clone(),
-        selection: workspace::Selection {
-            team: view.selection.team.clone(),
+fn workspace_after_revocation(
+    visible: &Snapshot,
+    view: &Snapshot,
+    active_lost: bool,
+    team_lost: bool,
+) -> Snapshot {
+    let mut safe = if active_lost {
+        Snapshot {
+            signed_in: visible.signed_in,
+            epoch: visible.epoch,
+            intent: visible.intent,
+            account: visible.account.clone(),
+            server: visible.server.clone(),
+            status: view.status.clone(),
+            error: "This conversation is no longer available.".into(),
             ..Default::default()
-        },
-        rooms: view.rooms.clone(),
-        favorites: view.favorites.clone(),
-        account: view.account.clone(),
-        server: view.server.clone(),
-        status: view.status.clone(),
-        error: "This conversation is no longer available.".into(),
-        ..Default::default()
+        }
+    } else {
+        visible.clone()
+    };
+    safe.membership_revision = view.membership_revision;
+    safe.denied_rooms = Arc::clone(&view.denied_rooms);
+    safe.post_access_online = view.post_access_online;
+    safe.channel_panel = Default::default();
+    safe.draft_panel = Default::default();
+    safe.teams = view.teams.clone();
+    if team_lost {
+        return safe;
     }
+    // The incoming directory is authoritative only for its own team. A
+    // different team's rooms must neither replace nor authorize visible rows.
+    let allowed = (visible.selection.team == view.selection.team).then(|| {
+        view.rooms
+            .iter()
+            .map(|room| room.id.as_str())
+            .collect::<std::collections::HashSet<_>>()
+    });
+    let permitted = |id: &str| {
+        !view.denied_rooms.contains_key(id) && allowed.as_ref().is_none_or(|ids| ids.contains(id))
+    };
+    if active_lost {
+        safe.team = visible.team.clone();
+        safe.selection.team = visible.selection.team.clone();
+        safe.rooms = visible.rooms.clone();
+        safe.favorites = visible.favorites.clone();
+    }
+    safe.rooms.retain(|room| permitted(&room.id));
+    safe.favorites.retain(|id| permitted(id));
+    safe
 }
 
 fn render(
@@ -865,27 +878,42 @@ fn render(
     {
         return;
     }
+    let displayed = &current.view;
+    let same_team = displayed.selection.team == view.selection.team;
+    let team_removed = !new_epoch
+        && !same_team
+        && !displayed.selection.team.is_empty()
+        && displayed
+            .teams
+            .iter()
+            .any(|(id, _)| id == &displayed.selection.team)
+        && !view
+            .teams
+            .iter()
+            .any(|(id, _)| id == &displayed.selection.team);
     let membership_changed =
-        !new_epoch && current.view.membership_revision != view.membership_revision;
-    let editing_room_removed = !new_epoch
-        && current.view.selection.team == view.selection.team
-        && current
-            .view
-            .selection
-            .room
-            .as_ref()
-            .is_some_and(|selected| {
-                current.view.rooms.iter().any(|room| &room.id == selected)
-                    && !view.rooms.iter().any(|room| &room.id == selected)
-            });
+        team_removed || (!new_epoch && displayed.membership_revision != view.membership_revision);
+    let editing_room_removed = team_removed
+        || (!new_epoch
+            && displayed.selection.room.as_ref().is_some_and(|selected| {
+                view.denied_rooms.contains_key(selected)
+                    || (same_team
+                        && displayed.rooms.iter().any(|room| &room.id == selected)
+                        && !view.rooms.iter().any(|room| &room.id == selected))
+            }));
     let pending_navigation = !new_epoch && view.intent != navigation.load(Ordering::Acquire);
     let redact = pending_navigation
         && membership_changed
-        && current.view.selection.team == view.selection.team
         && (editing_room_removed
-            || room_membership::has_removed_room(&current.view.rooms, &view.rooms, |room| {
-                &room.id
-            }));
+            || (same_team
+                && room_membership::has_removed_room(&displayed.rooms, &view.rooms, |room| {
+                    &room.id
+                }))
+            || (!view.denied_rooms.is_empty()
+                && displayed
+                    .rooms
+                    .iter()
+                    .any(|room| view.denied_rooms.contains_key(&room.id))));
     if pending_navigation && !redact {
         drop(current);
         // A newer navigation does not supersede an access revocation.
@@ -910,6 +938,7 @@ fn render(
             &current.view,
             &view,
             editing_room_removed,
+            team_removed,
         ))
     } else {
         view

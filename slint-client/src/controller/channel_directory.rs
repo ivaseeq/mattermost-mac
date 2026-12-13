@@ -410,7 +410,7 @@ impl Controller {
         match change {
             Change::Open(room) if current => {
                 let id = room.id.clone();
-                self.denied.remove(&id);
+                self.allow_room(&id);
                 self.workspace.known_rooms.insert(id.clone());
                 if !self.workspace.rooms.iter().any(|entry| entry.id == id) {
                     self.workspace.rooms.push(room);

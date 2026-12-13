@@ -19,8 +19,9 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    for with_other in [true, false] {
+    for (with_other, lost_team) in [(true, false), (false, false), (true, true)] {
         let ui = Postroom::new().unwrap();
+        rich_body::wire(&ui);
         ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
         ui.on_filter_rooms(filter_rooms);
         ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
@@ -60,6 +61,10 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
             reply_files: vec![file],
             ..Default::default()
         };
+        original.teams = vec![
+            ("team".into(), "Test".into()),
+            ("second".into(), "Second".into()),
+        ];
         original.selection.team = "team".into();
         original.selection.room(Some("secret".into()));
         original.selection.thread(Some("parent".into()));
@@ -73,20 +78,32 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
             membership_revision: 1,
             ..Default::default()
         };
+        next.teams = original.teams.clone();
         next.selection.team = "team".into();
+        if lost_team {
+            next.teams.remove(0);
+            next.selection.team = "second".into();
+            next.team = "Second".into();
+        }
         if with_other {
             let other = RoomLine {
                 id: "other".into(),
                 name: "Other channel".into(),
                 ..private_room()
             };
-            original.rooms.push(other.clone());
+            if !lost_team {
+                original.rooms.push(other.clone());
+            }
             next.channel = other.name.clone();
             next.selection.room(Some(other.id.clone()));
             next.rooms.push(other);
             next.draft.text = "unselected draft".into();
         }
         show(original.clone());
+        let row = ui.get_posts().row_data(0).unwrap();
+        let links = ui.global::<PostLinks>();
+        let revision = || ui.global::<PostActions>().get_access_revision();
+        assert!(links.invoke_copy_message_text(row.id.clone(), revision(), row.formatted.clone()));
         let preview = ui.global::<MediaPreview>();
         preview.set_file("private-file".into());
         preview.set_name("private.png".into());
@@ -111,6 +128,15 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
         navigation.store(1, Ordering::Release);
         show(next.clone());
         assert!(ui.get_signed_in());
+        // A menu opened after revocation uses the current revision.
+        assert!(
+            !links.invoke_copy_message_text(row.id, revision(), row.formatted),
+            "could still copy after revocation, lost_team={lost_team}"
+        );
+        if lost_team {
+            assert!(ui.get_teams().iter().all(|team| team.id != "team"));
+            assert!(ui.get_rooms().row_count() == 0);
+        }
         assert!(
             ui.get_selected_room().is_empty(),
             "selected {} during access loss",
@@ -210,4 +236,89 @@ fn revoking_another_room_during_navigation_hides_its_name_and_preserves_the_acti
     let held = state.lock().unwrap();
     assert!(held.view.favorites.is_empty());
     assert_eq!(held.view.rooms.len(), 1);
+}
+
+#[test]
+fn sequential_revocations_do_not_adopt_a_superseded_teams_directory() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.on_filter_rooms(filter_rooms);
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let visibility = Visibility::default();
+    let show = |view: Snapshot| render(&ui, &state, &navigation, &visibility, Arc::new(view));
+    let room = |id: &str| RoomLine {
+        id: id.into(),
+        name: id.into(),
+        ..private_room()
+    };
+    let mut shown = Snapshot {
+        signed_in: true,
+        rooms: ["x", "a", "y"].into_iter().map(room).collect(),
+        favorites: vec!["x".into(), "y".into()],
+        teams: vec![("one".into(), "One".into()), ("two".into(), "Two".into())],
+        team: "One".into(),
+        channel: "a".into(),
+        posts: vec![post("private")],
+        epoch: 7,
+        ..Default::default()
+    };
+    shown.selection.team = "one".into();
+    shown.selection.room(Some("a".into()));
+    shown.draft.text = "keep until a is revoked".into();
+    for cross_team in [true, false] {
+        shown.epoch += 1;
+        navigation.store(0, Ordering::Release);
+        show(shown.clone());
+        navigation.store(2, Ordering::Release);
+        let mut incoming = shown.clone();
+        incoming.intent = 1;
+        incoming.draft.text = "unrequested".into();
+        incoming.posts = vec![post("new-post")];
+        incoming.rooms.push(room("new"));
+        incoming.selection.room(Some("new".into()));
+        if cross_team {
+            incoming.selection.team = "two".into();
+            incoming.team = "Two".into();
+            incoming.rooms = vec![room("new")];
+        }
+        for (index, id) in ["x", "a", "y"].into_iter().enumerate() {
+            incoming.membership_revision += 1;
+            if cross_team {
+                Arc::make_mut(&mut incoming.denied_rooms).insert(id.into(), "two".into());
+            } else {
+                incoming.rooms.retain(|row| row.id != id);
+            }
+            show(incoming.clone());
+            assert_eq!(ui.get_selected_team(), "one");
+            assert_eq!(ui.get_rooms().row_count(), 2 - index);
+            assert!(
+                ui.get_rooms()
+                    .iter()
+                    .all(|row| row.id != id && row.id != "new")
+            );
+            if index == 0 {
+                assert_eq!(ui.get_selected_room(), "a");
+                assert_eq!(ui.get_draft(), "keep until a is revoked");
+                assert_eq!(ui.get_posts().row_data(0).unwrap().id, "private");
+            } else {
+                assert!(ui.get_selected_room().is_empty());
+                assert!(ui.get_draft().is_empty());
+                assert_eq!(ui.get_posts().row_count(), 0);
+            }
+        }
+        // Even a matching intent may carry an older set of access rights.
+        let mut late = shown.clone();
+        late.intent = 2;
+        show(late);
+        assert_eq!(ui.get_rooms().row_count(), 0);
+        assert!(state.lock().unwrap().view.favorites.is_empty());
+        incoming.intent = 2;
+        show(incoming);
+        assert_eq!(ui.get_selected_room(), "new");
+        assert_eq!(ui.get_draft(), "unrequested");
+        assert_eq!(ui.get_posts().row_data(0).unwrap().id, "new-post");
+    }
 }

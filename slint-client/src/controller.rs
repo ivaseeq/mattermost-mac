@@ -162,6 +162,10 @@ pub(crate) struct Snapshot {
     pub thread_revision: u64,
     pub post_revision: u64,
     pub membership_revision: u64,
+    // A navigation may already have switched the controller to a different
+    // team while the old team is still visible. Carry explicit room denials
+    // independently of the current team's directory.
+    pub denied_rooms: Arc<HashMap<String, String>>,
     pub post_access_online: bool,
     pub history_visible: bool,
     pub history_loading: bool,
@@ -380,7 +384,7 @@ struct Controller {
     view_dirty: bool,
     directory_dirty: bool,
     mark_read: Option<(String, String)>,
-    denied: HashMap<String, String>,
+    denied: Arc<HashMap<String, String>>,
     status: String,
     error: String,
     read_error: String,
@@ -442,7 +446,7 @@ impl Default for Controller {
             view_dirty: false,
             directory_dirty: false,
             mark_read: None,
-            denied: HashMap::new(),
+            denied: Arc::default(),
             status: String::new(),
             error: String::new(),
             read_error: String::new(),
@@ -729,7 +733,7 @@ impl Controller {
         self.directory_dirty = false;
         self.view_dirty = false;
         self.mark_read = None;
-        self.denied.clear();
+        self.denied = Arc::default();
         self.workspace = Workspace::default();
         self.status.clear();
         self.error.clear();
@@ -1083,12 +1087,12 @@ impl Controller {
                 true
             }
             Some(LiveEvent::MembershipChanged(revoked_room)) => {
-                self.membership_revision = self.membership_revision.wrapping_add(1);
                 self.invalidate_directory();
                 self.cancel_favorites_read();
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
                 } else {
+                    self.membership_revision = self.membership_revision.wrapping_add(1);
                     self.stop_upload_when_access_changes();
                     self.favorites = None;
                 }
@@ -1298,6 +1302,14 @@ impl Controller {
     }
 
     fn install_directory(&mut self, directory: Directory) {
+        // A shared DM can be present in both directories even when access
+        // to the previous team has been lost.
+        let mut membership_changed = !self.workspace.selection.team.is_empty()
+            && self.workspace.selection.team != directory.selected
+            && !directory
+                .teams
+                .iter()
+                .any(|team| team.id == self.workspace.selection.team);
         self.workspace.teams = directory.teams;
         let team = directory.selected;
         if self.workspace.selection.team != team {
@@ -1306,20 +1318,21 @@ impl Controller {
             self.workspace.selection.team = team.clone();
             self.workspace.select_room(None);
         }
-        self.denied.retain(|room, denied_team| {
-            denied_team != &team
-                || directory
-                    .rooms
-                    .iter()
-                    .any(|candidate| &candidate.id == room)
-        });
+        if !self.denied.is_empty() {
+            Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
+                denied_team != &team
+                    || directory
+                        .rooms
+                        .iter()
+                        .any(|candidate| &candidate.id == room)
+            });
+        }
         let rooms: Vec<_> = directory
             .rooms
             .into_iter()
             .filter(|room| !self.denied.contains_key(&room.id))
             .collect();
         self.cancel_upload_not_in_directory(&team, &rooms);
-        let mut membership_changed = false;
         for id in removed_room_ids(&self.workspace.rooms, &rooms, |room| &room.id) {
             self.workspace.known_rooms.remove(id);
             membership_changed = true;
@@ -1579,10 +1592,18 @@ impl Controller {
         self.remember_open_drafts();
     }
 
+    fn allow_room(&mut self, room: &str) {
+        if self.denied.contains_key(room) {
+            Arc::make_mut(&mut self.denied).remove(room);
+        }
+    }
+
     fn revoke_room(&mut self, room: &str) {
+        // Both the live event and a denied history fetch retire old results.
+        self.membership_revision = self.membership_revision.wrapping_add(1);
         let selected = self.workspace.selection.room.as_deref() == Some(room);
         if self.workspace.known_rooms.remove(room) || selected {
-            self.denied
+            Arc::make_mut(&mut self.denied)
                 .insert(room.into(), self.workspace.selection.team.clone());
         }
         if let Some(ids) = &mut self.favorites {
@@ -1822,7 +1843,7 @@ impl Controller {
         self.workspace.install_rooms(directory.rooms);
         self.refresh_favorites();
         let room = original.post.channel_id;
-        self.denied.remove(&room);
+        self.allow_room(&room);
         self.workspace.select_room(Some(room.clone()));
         self.history.reset(Some(room.clone()));
         self.observe_read_room();
@@ -2354,6 +2375,7 @@ impl Controller {
             thread_revision: self.thread_revision,
             post_revision: self.post_revision,
             membership_revision: self.membership_revision,
+            denied_rooms: Arc::clone(&self.denied),
             post_access_online: self.live_online,
             history_visible: self.active_context.is_none()
                 && self.history.room == selection.room
@@ -2612,6 +2634,52 @@ mod tests {
             controller.workspace.known_rooms,
             HashSet::from(["alpha-room".into(), "beta-room".into()])
         );
+    }
+
+    #[test]
+    fn access_loss_survives_switching_the_controller_team_before_the_ui_catches_up() {
+        let mut controller = Controller::default();
+        controller.install_directory(directory_fixture("alpha", &["private", "other"]));
+        let initial = controller.snapshot();
+        controller.select_team("beta".into());
+        controller.install_directory(directory_fixture("beta", &["unrelated"]));
+        assert!(controller.live_event(Some(LiveEvent::MembershipChanged(Some("private".into())))));
+        let revoked = controller.snapshot();
+        assert!(initial.denied_rooms.is_empty());
+        assert_eq!(revoked.selection.team, "beta");
+        assert_eq!(revoked.membership_revision, initial.membership_revision + 1);
+        assert!(revoked.denied_rooms.contains_key("private"));
+        assert!(controller.live_event(Some(LiveEvent::MembershipChanged(Some("other".into())))));
+        assert!(!revoked.denied_rooms.contains_key("other"));
+        assert_eq!(controller.snapshot().denied_rooms.len(), 2);
+    }
+
+    #[test]
+    fn access_loss_from_history_or_team_removal_advances_the_membership_revision() {
+        for status in ["403", "404"] {
+            let mut controller = Controller::default();
+            controller.install_directory(directory_fixture("alpha", &["private", "other"]));
+            let selection = controller.workspace.selection.clone();
+            let revision = controller.membership_revision;
+            controller.install_view(selection, Err(Error::Http(status.parse().unwrap())), None);
+            assert_eq!(
+                controller.membership_revision,
+                revision + 1,
+                "HTTP {status}"
+            );
+            assert_eq!(
+                controller.workspace.selection.room.as_deref(),
+                Some("other")
+            );
+        }
+        // Shared DM identifiers may survive the automatic switch of team.
+        let mut controller = Controller::default();
+        controller.install_directory(directory_fixture("alpha", &["direct"]));
+        let revision = controller.membership_revision;
+        let mut remaining = directory_fixture("beta", &["direct"]);
+        remaining.teams.retain(|team| team.id == "beta");
+        controller.install_directory(remaining);
+        assert_eq!(controller.membership_revision, revision + 1);
     }
 
     #[test]
