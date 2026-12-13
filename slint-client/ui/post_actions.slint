@@ -1,9 +1,9 @@
 import { Feedback } from "feedback.slint";
-import { ActionButton } from "controls.slint";
+import { ActionButton, MultilineField } from "controls.slint";
 import { PostRow } from "models.slint";
 import { Paper } from "theme.slint";
 import { SearchFiltersPane, SearchFilterLabels } from "search_filters.slint";
-import { HorizontalBox, ListView, TextEdit, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 
 export struct ActionRow {
     id: string,
@@ -474,11 +474,10 @@ export component MessageMutationPane inherits Rectangle {
         }
         if !root.deleting && !PostActions.edit-suspended : VerticalLayout {
             vertical-stretch: 1;
-            editor := TextEdit {
+            editor := MultilineField {
                 text <=> PostActions.edit-text;
-                accessible-label: @tr("Message text");
+                label: @tr("Message text");
                 read-only: PostActions.mutating;
-                wrap: word-wrap;
             }
             Timer {
                 interval: 1ms;

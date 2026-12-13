@@ -1,4 +1,5 @@
 import { Paper } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
 
 export component PostalWordmark inherits Image {
     in property <brush> ink: Paper.brand-on-forest;
@@ -154,6 +155,54 @@ export component ActionButton inherits Rectangle {
         enabled: root.enabled && !root.collapsed;
         mouse-cursor: MouseCursor.pointer;
         clicked => { keys.focus(); root.clicked(); }
+    }
+}
+
+export component MultilineField inherits Rectangle {
+    in property <string> label;
+    in property <bool> read-only;
+    in-out property <string> text <=> edit.text;
+    forward-focus: edit;
+    min-height: 60px;
+    preferred-height: 78px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    border-radius: Paper.pixel-radius;
+    border-width: edit.has-focus ? Paper.focus-width : 1px;
+    border-color: edit.has-focus ? Paper.focus : Paper.field-line;
+    background: Paper.surface;
+
+    viewport := ScrollView {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        height: parent.height - 14px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, edit.preferred-height + 3px);
+        changed content-height => {
+            self.content-y = clamp(self.content-y, min(0px, self.visible-height - self.content-height), 0px);
+        }
+        edit := TextInput {
+            width: viewport.visible-width;
+            height: viewport.content-height;
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            font-size: 14px;
+            vertical-alignment: top;
+            accessible-label: root.label;
+            color: Paper.ink;
+            selection-background-color: Paper.forest-raised;
+            selection-foreground-color: Paper.light;
+            cursor-position-changed(pos) => {
+                if pos.y + 19px > viewport.visible-height - viewport.content-y {
+                    viewport.content-y = min(0px, viewport.visible-height - pos.y - 19px);
+                } else if pos.y < -viewport.content-y {
+                    viewport.content-y = -pos.y;
+                }
+            }
+        }
     }
 }
 

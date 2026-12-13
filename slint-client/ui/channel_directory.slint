@@ -1,6 +1,6 @@
 import { Feedback } from "feedback.slint";
-import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, Field } from "controls.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { ActionButton, Field, MultilineField } from "controls.slint";
 import { Paper } from "theme.slint";
 
 export struct DirectoryRow {
@@ -147,13 +147,10 @@ component ChannelInfoEditor inherits VerticalLayout {
         font-size: 13px;
         wrap: word-wrap;
     }
-    header-editor := TextEdit {
+    header-editor := MultilineField {
         text <=> root.header;
-        accessible-label: @tr("Channel header");
+        label: @tr("Channel header");
         read-only: ChannelDirectory.saving;
-        min-height: 60px;
-        preferred-height: 78px;
-        wrap: word-wrap;
     }
     Timer {
         interval: 1ms;
@@ -166,13 +163,10 @@ component ChannelInfoEditor inherits VerticalLayout {
         font-size: 13px;
         wrap: word-wrap;
     }
-    TextEdit {
+    MultilineField {
         text <=> root.purpose;
-        accessible-label: @tr("Channel description");
+        label: @tr("Channel description");
         read-only: ChannelDirectory.saving;
-        min-height: 60px;
-        preferred-height: 78px;
-        wrap: word-wrap;
     }
     if root.conflict : Text {
         text: @tr("The channel details changed on the server. Cancel to reload the latest details.");
