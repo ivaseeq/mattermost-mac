@@ -1386,6 +1386,7 @@ fn update_sidebar_rooms(ui: &Postroom, old: &Snapshot, view: &Snapshot) {
         return;
     }
     update_rows(rooms, &sidebar_rows(old), &sidebar_rows(view), Clone::clone);
+    post_actions::refresh_result_rooms(ui);
 }
 
 fn sidebar_counter_change<'a>(

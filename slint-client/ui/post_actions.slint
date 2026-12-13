@@ -7,6 +7,14 @@ import { HorizontalBox, ListView, TextEdit, VerticalBox } from "std-widgets.slin
 
 export struct ActionRow {
     id: string,
+    channel-id: string,
+    room: string,
+    direct: bool,
+    month: int,
+    day: int,
+    time: string,
+    filename: string,
+    file-count: int,
     author: string,
     body: string,
     thread-reply: bool,
@@ -301,6 +309,13 @@ export component PostActionsPane inherits Rectangle {
             for result in PostActions.rows : entry := Rectangle {
                 height: root.result-height;
                 background: Paper.surface;
+                private property <string> location: result.room == "" ? ""
+                    : result.direct ? @tr("DM · {}", result.room) : "#" + result.room;
+                private property <string> timestamp: Feedback.post-time(result.month, result.day, result.time);
+                private property <string> summary: result.body != "" ? result.body
+                    : result.file-count == 1 && result.filename != "" ? @tr("File · {}", result.filename)
+                    : result.file-count > 0 ? @tr("{n} attachment" | "{n} attachments" % result.file-count)
+                    : @tr("Message with no text");
                 Rectangle { y: parent.height - 1px; height: 1px; background: Paper.line; }
                 property <bool> requested: root.pending-focus == result.id
                     && PostActions.return-focus-id == result.id;
@@ -317,20 +332,32 @@ export component PostActionsPane inherits Rectangle {
                     spacing: 4px;
                     HorizontalBox {
                         padding: 0px;
-                        spacing: 10px;
+                        spacing: 7px;
                         Text {
                             text: result.author;
                             color: Paper.ink;
                             font-weight: 600;
+                            max-width: entry.location != "" ? entry.width * 0.34 : entry.width * 0.57;
                             overflow: elide;
                         }
-                        if result.thread-reply : Text {
-                            text: @tr("Thread reply");
+                        Text {
+                            text: entry.location;
+                            color: Paper.link;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: entry.timestamp;
                             color: Paper.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
                         }
                     }
                     Text {
-                        text: result.body;
+                        text: entry.summary;
                         color: Paper.ink;
                         wrap: word-wrap;
                         overflow: elide;
@@ -343,6 +370,8 @@ export component PostActionsPane inherits Rectangle {
                         open-original := ActionButton {
                             text: @tr("Open original");
                             a11y-label: root.search-mode ? @tr("Open original by {}", result.author) : self.text;
+                            a11y-description: entry.location + (entry.location != "" && entry.timestamp != "" ? " · " : "")
+                                + entry.timestamp + (result.thread-reply ? " · " + @tr("Thread reply") : "");
                             enabled: !root.editing-filters && (!root.search-mode || !PostActions.busy);
                             clicked => {
                                 PostActions.search-scroll = -rows.content-y / 1px;
@@ -360,6 +389,13 @@ export component PostActionsPane inherits Rectangle {
                             quiet: root.search-mode;
                             enabled: !root.editing-filters && !PostActions.saving;
                             clicked => { PostActions.set-saved(result.id, !result.saved); }
+                        }
+                        if result.thread-reply : Text {
+                            text: "↳ " + @tr("Thread reply");
+                            color: Paper.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }
@@ -424,7 +460,8 @@ export component MessageMutationPane inherits Rectangle {
             font-weight: 700;
         }
         if root.deleting : Text {
-            text: PostActions.edit-text;
+            text: PostActions.edit-text != "" ? PostActions.edit-text
+                : PostActions.edit-has-files ? @tr("Message with attachments") : @tr("Message with no text");
             color: Paper.muted;
             max-height: 44px;
             wrap: word-wrap;

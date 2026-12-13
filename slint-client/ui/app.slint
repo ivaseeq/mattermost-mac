@@ -426,8 +426,8 @@ export component Postroom inherits Window {
             || workspace-menu.is-open || inbox-menu.is-open || (root.compact && root.sidebar-open) {
             return false;
         }
-        let backward = apple ? event.text == "[" : event.text == Key.LeftArrow;
-        let forward = apple ? event.text == "]" : event.text == Key.RightArrow;
+        let backward = apple ? (event.text == "[" || event.text == "х" || event.text == "Х") : event.text == Key.LeftArrow;
+        let forward = apple ? (event.text == "]" || event.text == "ъ" || event.text == "Ъ") : event.text == Key.RightArrow;
         return (backward || forward) && event.modifiers.control == apple
             && event.modifiers.alt != apple && NavigationHistory.shortcut-allowed(apple)
             && NavigationHistory.step(forward);

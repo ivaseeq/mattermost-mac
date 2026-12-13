@@ -107,7 +107,7 @@ fn history_wiring_restores_editor_and_ignores_cancelled_navigation() {
     ));
     show(snapshot("b", 4, true));
     assert!(history.get_can_forward());
-    shortcut("[");
+    shortcut("х");
     assert!(matches!(
         received.try_recv(),
         Ok(Command::VisitHistory(1, 5, address, _)) if address.room == "a"

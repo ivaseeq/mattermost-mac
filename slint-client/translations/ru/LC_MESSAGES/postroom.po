@@ -433,6 +433,9 @@ msgstr "Свои эмодзи"
 msgid "DM"
 msgstr "ЛС"
 
+msgid "DM · {}"
+msgstr "ЛС · {}"
+
 msgid "Dark"
 msgstr "Тёмная"
 
@@ -592,6 +595,9 @@ msgstr "Избранное"
 msgid "Feb {}, {}"
 msgstr "{} февр., {}"
 
+msgid "File · {}"
+msgstr "Файл · {}"
+
 msgid "Filters"
 msgstr "Фильтры"
 
@@ -633,6 +639,9 @@ msgstr "Назад по истории (Alt+←)"
 
 msgid "Go back in history (Command+[)"
 msgstr "Назад по истории (⌘[)"
+
+msgid "Go back or forward in history"
+msgstr "Назад или вперёд по истории"
 
 msgid "Go forward in history (Alt+Right)"
 msgstr "Вперёд по истории (Alt+→)"
@@ -874,6 +883,12 @@ msgstr "Текст сообщения скопирован"
 msgid "Message text size"
 msgstr "Размер текста сообщений"
 
+msgid "Message with attachments"
+msgstr "Сообщение с вложениями"
+
+msgid "Message with no text"
+msgstr "Сообщение без текста"
+
 msgid "More"
 msgstr "Ещё"
 
@@ -1009,6 +1024,9 @@ msgstr "Не в сети"
 msgid "On for this sign-in"
 msgstr "Включены для этой сессии"
 
+msgid "On the Russian layout, use ⌘Х and ⌘Ъ."
+msgstr "В русской раскладке используйте ⌘Х и ⌘Ъ."
+
 msgid "On the Russian layout, Л maps to K, И to B, Ш to I and М to V for these shortcuts."
 msgstr "На русской раскладке используйте Л для K, И для B, Ш для I и М для V."
 
@@ -1080,6 +1098,9 @@ msgstr "Вне офиса"
 
 msgid "Out of office is managed in Mattermost."
 msgstr "Режим «Вне офиса» настраивается в Mattermost."
+
+msgid "Outside text fields."
+msgstr "Вне полей ввода."
 
 msgid "Password"
 msgstr "Пароль"
@@ -1734,6 +1755,12 @@ msgid_plural "Attach {n} dropped files"
 msgstr[0] "Прикрепить {n} файл"
 msgstr[1] "Прикрепить {n} файла"
 msgstr[2] "Прикрепить {n} файлов"
+
+msgid "{n} attachment"
+msgid_plural "{n} attachments"
+msgstr[0] "{n} вложение"
+msgstr[1] "{n} вложения"
+msgstr[2] "{n} вложений"
 
 msgid "{n} mention"
 msgid_plural "{n} mentions"

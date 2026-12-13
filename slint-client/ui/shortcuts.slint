@@ -148,6 +148,12 @@ export component ShortcutsPane inherits Rectangle {
                             : @tr("In the workspace, outside the message editor.");
                     }
                     ShortcutRow {
+                        chord: root.apple-shortcuts ? "⌘[ / ⌘]" : "Alt+← / Alt+→";
+                        action: @tr("Go back or forward in history");
+                        detail: root.apple-shortcuts ? @tr("On the Russian layout, use ⌘Х and ⌘Ъ.")
+                            : @tr("Outside text fields.");
+                    }
+                    ShortcutRow {
                         chord: "↑ / ↓";
                         action: @tr("Move through conversations in the switcher");
                     }

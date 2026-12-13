@@ -1,10 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use mm_client::{ActionPage, Client, Post};
-use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
 use crate::{ActionRow, PostActions, Postroom};
@@ -989,10 +989,7 @@ impl Actions {
             return;
         }
         let state = self.state.borrow();
-        let suffix: Vec<_> = state.rows[first_new..]
-            .iter()
-            .map(|post| action_row(post, state.saved.contains(&post.id)))
-            .collect();
+        let suffix = result_rows(window, &state.rows[first_new..], &state.saved, false);
         let has_more = state.has_more;
         let stop = state.search.stop.unwrap_or_default();
         drop(state);
@@ -1011,11 +1008,7 @@ impl Actions {
             return;
         }
         let saved_view = global.get_saved_mode();
-        let rows: Vec<_> = state
-            .rows
-            .iter()
-            .map(|post| action_row(post, saved_view || state.saved.contains(&post.id)))
-            .collect();
+        let rows = result_rows(window, &state.rows, &state.saved, saved_view);
         let has_more = state.has_more;
         let search_stop = state.search.stop.unwrap_or_default();
         drop(state);
@@ -1042,21 +1035,95 @@ impl Actions {
     }
 }
 
+// Use the full joined directory, independent of sidebar search and filters.
+// A saved result from another team can have no matching local label.
+fn label_rooms(window: &Postroom, rows: &mut [ActionRow]) {
+    let mut labels: HashMap<SharedString, _> = rows
+        .iter()
+        .map(|row| (row.channel_id.clone(), (SharedString::default(), false)))
+        .collect();
+    if labels.is_empty() {
+        return;
+    }
+    for room in window.get_rooms().iter() {
+        if let Some(label) = labels.get_mut(&room.id) {
+            *label = (room.name, room.direct);
+        }
+    }
+    for row in rows {
+        (row.room, row.direct) = labels[&row.channel_id].clone();
+    }
+}
+
+pub(super) fn refresh_result_rooms(window: &Postroom) {
+    let model = window.global::<PostActions>().get_rows();
+    let Some(model) = model.as_any().downcast_ref::<VecModel<ActionRow>>() else {
+        return;
+    };
+    let mut rows: Vec<_> = model.iter().collect();
+    label_rooms(window, &mut rows);
+    for (index, row) in rows.into_iter().enumerate() {
+        if model
+            .row_data(index)
+            .is_some_and(|old| old.room != row.room || old.direct != row.direct)
+        {
+            model.set_row_data(index, row);
+        }
+    }
+}
+
+fn result_rows(
+    window: &Postroom,
+    posts: &[Post],
+    saved: &HashSet<String>,
+    saved_view: bool,
+) -> Vec<ActionRow> {
+    let mut rows: Vec<_> = posts
+        .iter()
+        .map(|post| action_row(post, saved_view || saved.contains(&post.id)))
+        .collect();
+    label_rooms(window, &mut rows);
+    rows
+}
+
 fn action_row(post: &Post, saved: bool) -> ActionRow {
+    use chrono::{DateTime, Datelike, Local, Timelike};
+    let time = (post.created_at > 0)
+        .then(|| DateTime::from_timestamp_millis(post.created_at))
+        .flatten()
+        .map(|stamp| stamp.with_timezone(&Local));
     ActionRow {
         id: post.id.as_str().into(),
+        channel_id: post.channel_id.as_str().into(),
         author: post.author.as_str().into(),
         body: snippet(&post.body).into(),
+        month: time.map_or(0, |stamp| stamp.month() as i32),
+        day: time.map_or(0, |stamp| stamp.day() as i32),
+        time: time
+            .map(|stamp| {
+                format!(
+                    "{} · {:02}:{:02}",
+                    stamp.year(),
+                    stamp.hour(),
+                    stamp.minute()
+                )
+                .into()
+            })
+            .unwrap_or_default(),
+        file_count: post.files.len() as i32,
+        filename: post
+            .files
+            .first()
+            .map(|file| file.name.as_str().into())
+            .unwrap_or_default(),
         thread_reply: !post.root_id.is_empty(),
         saved,
+        ..Default::default()
     }
 }
 
 fn snippet(body: &str) -> String {
     let body = body.trim();
-    if body.is_empty() {
-        return "Message with no text".to_owned();
-    }
     let mut characters = body.chars();
     let mut snippet: String = characters.by_ref().take(260).collect();
     if characters.next().is_some() {
@@ -1068,6 +1135,131 @@ fn snippet(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Query, ViewState};
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for visible search result controls"]
+    fn results_show_authorized_room_date_and_file_without_replacing_actions() {
+        use crate::{AppearanceSettings, PostActions, Postroom, RoomRow};
+        use chrono::{Local, TimeZone};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::{ComponentHandle, Model, ModelRc, VecModel};
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        ui.set_signed_in(true);
+        ui.set_selected_team("team".into());
+        ui.set_selected_room("other".into());
+        let actions = super::wire_actions(
+            &ui,
+            runtime.handle().clone(),
+            || None,
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+        );
+        let room = |id: &str, name: &str, direct: bool| RoomRow {
+            id: id.into(),
+            name: name.into(),
+            direct,
+            ..Default::default()
+        };
+        ui.set_rooms(ModelRc::new(VecModel::from(vec![
+            room("room", "product", false),
+            room("direct", "Мария", true),
+        ])));
+        ui.set_room_query("filters do not determine the destination".into());
+        let mut page = search_fixture_page(&["first", "second"], true);
+        for p in &mut page.posts {
+            p.created_at = Local
+                .with_ymd_and_hms(2025, 12, 5, 13, 8, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis();
+        }
+        page.posts[1].channel_id = "direct".into();
+        page.posts[1].root_id = "parent".into();
+        page.posts[1].body.clear();
+        let info = mm_client::FileInfo {
+            id: "file".into(),
+            name: "Карта.pdf".into(),
+            mime_type: None,
+            size: None,
+        };
+        page.posts[1].files.push(info.clone());
+        let panel = ui.global::<PostActions>();
+        ui.show().unwrap();
+        let frame = || mock_elapsed_time(Duration::from_millis(45));
+        frame();
+        {
+            let mut state = actions.state.borrow_mut();
+            state.query = Some(Query::Search("match".into()));
+            state.accept(page, None, 0, 0);
+        }
+        panel.set_visible(true);
+        panel.set_searched(true);
+        actions.render(&ui);
+        let found = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some()
+        };
+        for (lang, theme, dm, clock, filename, opener) in [
+            (
+                "en",
+                "light",
+                "DM · Мария",
+                "Dec 5, 2025 · 13:08",
+                "File · Карта.pdf",
+                "Open original by Author",
+            ),
+            (
+                "ru",
+                "dark",
+                "ЛС · Мария",
+                "5 дек., 2025 · 13:08",
+                "Файл · Карта.pdf",
+                "Открыть сообщение от Author",
+            ),
+        ] {
+            slint::select_bundled_translation(lang).unwrap();
+            ui.global::<AppearanceSettings>().set_theme(theme.into());
+            frame();
+            frame();
+            assert!(found("#product"));
+            assert!(found(dm), "{dm}");
+            assert!(found(clock), "{clock}");
+            assert!(found(filename), "{filename}");
+            let open = ElementHandle::find_by_accessible_label(&ui, opener)
+                .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .nth(1)
+                .unwrap();
+            let description = open.accessible_description().unwrap();
+            assert!(description.contains(dm) && description.contains(clock));
+        }
+        let model = panel.get_rows();
+        ui.set_rooms(ModelRc::new(VecModel::from(vec![room(
+            "room", "maps", false,
+        )])));
+        super::refresh_result_rooms(&ui);
+        frame();
+        assert!(found("#maps") && !found("#product") && !found("ЛС · Мария"));
+        assert!(model.row_data(1).unwrap().room.is_empty());
+        assert_eq!(model.row_data(0).unwrap().id, "first");
+        {
+            let mut state = actions.state.borrow_mut();
+            state.rows[1].files.push(info);
+        }
+        actions.render(&ui);
+        frame();
+        assert!(found("2 вложения"));
+        actions.invalidate_membership(true, true);
+        assert_eq!(model.row_count(), 0);
+        assert!(!found("#maps"));
+        ui.hide().unwrap();
+    }
 
     #[test]
     fn search_retry_keeps_the_page_and_merges_overlap_in_server_order() {

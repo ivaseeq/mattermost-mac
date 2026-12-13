@@ -39,6 +39,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> icon-only;
     in property <bool> accent;
     in property <string> a11y-label: root.text;
+    in property <string> a11y-description;
     in property <bool> enabled: true;
     in property <bool> emphasized;
     in property <bool> on-dark;
@@ -76,6 +77,7 @@ export component ActionButton inherits Rectangle {
         enabled: root.enabled && !root.collapsed;
         accessible-role: button;
         accessible-label: root.a11y-label;
+        accessible-description: root.a11y-description;
         accessible-enabled: root.enabled && !root.collapsed;
         accessible-checkable: root.checkable;
         accessible-checked: root.checkable && root.selected;
