@@ -7,6 +7,8 @@ export struct BodyBlock {
     code: bool,
     copy-source: string,
     language: string,
+    list-depth: int,
+    quote-depth: int,
 }
 
 export global PostLinks {
@@ -26,9 +28,20 @@ export component RichBody inherits VerticalLayout {
         changed copy-payload => { self.copy-notice = ""; }
         border-radius: Paper.pixel-radius;
         background: block.code ? Paper.soft : transparent;
+        private property <int> quote-rails: min(block.quote-depth, 4);
+        private property <length> indent: min(block.list-depth, 5) * 10px;
+        private property <length> code-padding: block.code ? (Paper.compact-timeline ? 5px : 8px) : 0px;
+
+        for rail in block-view.quote-rails : Rectangle {
+            x: block-view.indent + block-view.code-padding + rail * 6px;
+            width: 2px;
+            height: parent.height;
+            background: Paper.field-line;
+        }
 
         VerticalLayout {
-            padding: block.code ? (Paper.compact-timeline ? 5px : 8px) : 0px;
+            padding: block-view.code-padding;
+            padding-left: block-view.code-padding + block-view.indent + block-view.quote-rails * 6px;
             spacing: block.code ? (Paper.compact-timeline ? 2px : 4px) : 0px;
             if block.code : HorizontalLayout {
                 spacing: 4px;

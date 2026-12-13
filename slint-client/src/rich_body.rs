@@ -1,10 +1,10 @@
 use crate::{BodyBlock, PostActions, PostLinks, Postroom};
 use i_slint_core::{styled_text::get_raw_text, with_existing_context};
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-use slint::{
-    ComponentHandle, Model, ModelRc, SharedString, StyledText, VecModel, platform::Clipboard,
-};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Clipboard};
 use url::Url;
+
+mod markdown;
+use markdown::blocks;
 
 pub(crate) fn format(body: &str) -> ModelRc<BodyBlock> {
     ModelRc::new(VecModel::from(blocks(body)))
@@ -21,87 +21,12 @@ pub(crate) fn plain_text(blocks: &ModelRc<BodyBlock>) -> SharedString {
         if !result.is_empty() {
             result.push('\n');
         }
+        for _ in 0..block.list_depth {
+            result.push_str("    ");
+        }
         result.push_str(&text);
     }
     result.into()
-}
-
-fn blocks(body: &str) -> Vec<BodyBlock> {
-    if !body.contains("```") && !body.contains("~~~") {
-        return vec![prose(body)];
-    }
-
-    let mut blocks = Vec::new();
-    let mut remaining = 0;
-    let mut depth = 0;
-    let mut events = Parser::new(body).into_offset_iter();
-    while let Some((event, range)) = events.next() {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if depth == 0 => {
-                let before = &body[remaining..range.start];
-                if !before.trim().is_empty() {
-                    blocks.push(prose(before));
-                }
-                let block_end = range.end;
-                let copy_start = body[range.clone()]
-                    .find('\n')
-                    .map_or(block_end, |newline| range.start + newline + 1);
-                let mut copy_end = copy_start;
-                let mut literal = String::new();
-                for (event, range) in events.by_ref() {
-                    match event {
-                        Event::Text(text) => {
-                            literal.push_str(&text);
-                            copy_end = copy_end.max(range.end);
-                        }
-                        Event::End(TagEnd::CodeBlock) => {
-                            remaining = range.end;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                // Use original offsets for the clipboard. The displayed Markdown
-                // literal can normalize line endings and remove fence indentation.
-                if body[copy_end..block_end].trim().is_empty() {
-                    copy_end = block_end;
-                }
-                // The final line ending separates the content from the closing fence.
-                let literal = literal.strip_suffix('\n').unwrap_or(&literal);
-                blocks.push(BodyBlock {
-                    text: StyledText::from_plain_text(literal),
-                    source: literal.into(),
-                    code: true,
-                    copy_source: body[copy_start..copy_end].into(),
-                    language: info.split_whitespace().next().unwrap_or_default().into(),
-                });
-            }
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth -= 1,
-            _ => {}
-        }
-    }
-    if blocks.is_empty() || !body[remaining..].trim().is_empty() {
-        blocks.push(prose(&body[remaining..]));
-    }
-    blocks
-}
-
-fn prose(source: &str) -> BodyBlock {
-    // Slint accepts some HTML styling. Treat HTML as literal user text.
-    let text = if source.contains('<')
-        && Parser::new(source).any(|event| matches!(event, Event::Html(_) | Event::InlineHtml(_)))
-    {
-        StyledText::from_plain_text(source)
-    } else {
-        StyledText::from_markdown(source).unwrap_or_else(|_| StyledText::from_plain_text(source))
-    };
-    BodyBlock {
-        text,
-        source: source.into(),
-        code: false,
-        ..BodyBlock::default()
-    }
 }
 
 fn web_link(value: &str) -> Option<Url> {
@@ -179,6 +104,7 @@ fn copy_to_clipboard(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::StyledText;
 
     #[test]
     fn plain_text_uses_rendered_link_labels_and_visible_code_spacing() {
@@ -194,6 +120,15 @@ mod tests {
             ..BodyBlock::default()
         }]));
         assert!(plain_text(&blocks).is_empty());
+    }
+
+    #[test]
+    fn plain_text_keeps_list_markers_and_nested_content() {
+        let body = "3. parent\n   - child\n\n   > quoted **text**\n\n6. next";
+        assert_eq!(
+            plain_text(&format(body)).as_str(),
+            "3. parent\n    ◦ child\nquoted text\n4. next"
+        );
     }
 
     #[test]
@@ -412,14 +347,10 @@ mod tests {
 
     #[test]
     fn preserves_unsupported_syntax_and_inline_backticks_as_prose() {
-        for body in [
-            "<font size='200'>Hello</font>",
-            "> Quote\n> ```\n> code\n> ```",
-        ] {
-            let block = &blocks(body)[0];
-            assert!(!block.code);
-            assert_eq!(block.text, StyledText::from_plain_text(body));
-        }
+        let body = "<font size='200'>Hello</font>";
+        let block = &blocks(body)[0];
+        assert!(!block.code);
+        assert_eq!(block.text, StyledText::from_plain_text(body));
         let blocks = blocks("Inline ````a `quoted` word````.\r\n\r\n~~~lang\r\n    x\r\n~~~");
         assert_eq!(blocks.len(), 2);
         assert!(!blocks[0].code);
