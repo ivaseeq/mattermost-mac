@@ -364,6 +364,103 @@ async fn file_return_cannot_revoke_another_session() {
 }
 
 #[tokio::test]
+async fn a_global_result_denial_follows_the_room_into_its_own_team() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+    ui.on_filter_rooms(crate::filter_rooms);
+    for rejoined in [false, true] {
+        timeout(Duration::from_secs(5), async {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", server.local_addr().unwrap());
+            let (client, ()) = tokio::join!(
+                Client::resume(&url, "fixture"),
+                answer(
+                    &server,
+                    "users/me",
+                    json!({"id":"viewer","username":"viewer"})
+                )
+            );
+            let mut ctrl = Controller {
+                favorite_pending: true,
+                live_online: true,
+                ..Default::default()
+            };
+            ctrl.install_directory(directory_fixture("beta", &["other"]));
+            ctrl.client = Some(client.unwrap());
+            *ctrl.slot.lock().unwrap() = Some((ctrl.client.clone().unwrap(), ctrl.epoch));
+            let state = Ui::default();
+            let render = |ctrl: &Controller| {
+                crate::render(
+                    &ui,
+                    &state,
+                    &ctrl.navigation,
+                    &ctrl.visibility,
+                    Arc::new(ctrl.snapshot()),
+                );
+            };
+            render(&ctrl);
+            assert_eq!(ui.get_selected_team(), "beta");
+            let (tx, mut commands) = mpsc::unbounded_channel();
+            let (observed, _) = crate::action_client(&ui, ctrl.slot.clone(), tx)().unwrap();
+            let path = "channels/private/members/viewer";
+            let (error, ()) = tokio::join!(observed.require_membership("private"), async {
+                reply(request(&server, path).await, "404 Not Found", b"{}").await;
+            });
+            assert_eq!(error.unwrap_err().status(), Some(404));
+            ctrl.command(commands.recv().await.unwrap());
+            assert!(ctrl.denied.contains_key("private"));
+            assert!(ctrl.workspace.rooms.iter().any(|room| room.id == "other"));
+            let pending = request(&server, path).await;
+            if rejoined {
+                reply(pending, "404 Not Found", b"{}").await;
+                let denied = ctrl.jobs.join_next().await.unwrap().unwrap();
+                ctrl.complete(denied);
+                ctrl.live_event(Some(mm_client::LiveEvent::MembershipAdded {
+                    room: "private".into(),
+                    team: "alpha".into(),
+                }));
+                assert_eq!(
+                    ctrl.jobs.len(),
+                    1,
+                    "a cross-team rejoin must start an exact probe"
+                );
+                answer(
+                    &server,
+                    path,
+                    json!({"channel_id":"private","user_id":"viewer"}),
+                )
+                .await;
+            } else {
+                ctrl.install_directory(directory_fixture("alpha", &["neighbor", "private"]));
+                render(&ctrl);
+                assert!(ui.get_rooms().iter().all(|row| row.id != "private"));
+                reply(
+                    pending,
+                    "200 OK",
+                    br#"{"channel_id":"private","user_id":"viewer"}"#,
+                )
+                .await;
+            }
+            let proof = ctrl.jobs.join_next().await.unwrap().unwrap();
+            ctrl.complete(proof);
+            assert!(ctrl.denied.contains_key("private"));
+            ctrl.install_directory(directory_fixture("alpha", &["neighbor", "private"]));
+            render(&ctrl);
+            assert!(ui.get_rooms().iter().any(|row| row.id == "neighbor"));
+            assert!(
+                ui.get_rooms().iter().any(|row| row.id == "private"),
+                "a fresh alpha directory must release its verified private channel"
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn missing_source_post_alone_does_not_revoke_the_channel() {
     run(Case::MissingPost).await;
 }

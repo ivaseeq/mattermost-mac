@@ -216,14 +216,15 @@ fn action_client(
     let window = window.as_weak();
     move || {
         let (client, epoch) = slot.lock().unwrap().clone()?;
-        let team = window.upgrade()?.get_selected_team().to_string();
+        window.upgrade()?;
         let commands = commands.clone();
         // Send the evidence from the membership GET itself. Waiting for the
         // search, another room, or the originating popup can lose the denial.
         let client = client.on_missing_membership(move |room| {
             let _ = commands.send(Command::MissingMembership {
                 epoch,
-                team: team.clone(),
+                // Global results and saved posts can come from a different team.
+                team: None,
                 room: room.into(),
             });
         });
@@ -488,6 +489,11 @@ fn suspend_search_return(ui: &Postroom) {
     // Notification navigation also enters here before its first snapshot.
     rich_body::reading::close(ui);
     let panel = ui.global::<PostActions>();
+    // A channel file has no parked search. Closing it also retires the
+    // verification whose completion would otherwise start a later route.
+    if panel.get_channel_files_mode() {
+        panel.invoke_close();
+    }
     if panel.get_can_return_to_results() {
         if panel.get_checking_return() {
             // On a parked search Reload only invalidates the pending read.

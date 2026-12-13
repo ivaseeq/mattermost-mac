@@ -72,6 +72,7 @@ async fn channel_files_uses_exact_row_and_discards_late_results_after_room_or_se
     });
 
     let client = Client::resume(&address, "synthetic-token").await.unwrap();
+    let expected = (client.clone(), 1);
     let ui = Postroom::new().unwrap();
     slint::select_bundled_translation("en").unwrap();
     ui.window().set_size(PhysicalSize::new(640, 500));
@@ -163,6 +164,51 @@ async fn channel_files_uses_exact_row_and_discards_late_results_after_room_or_se
     }
 
     ui.set_selected_room("room".into());
+    // A notification can start a new route before a single snapshot changes.
+    // Retire this exact click even if the room and account still match.
+    show_files();
+    let page = actions.begin_channel_file_page(false).unwrap();
+    next_membership(&mut membership).await.send(()).unwrap();
+    next_membership(&mut membership).await.send(()).unwrap();
+    page.await;
+    let opening = actions.begin_open_channel_file("fileB").unwrap();
+    next_membership(&mut membership).await.send(()).unwrap();
+    let last = next_membership(&mut membership).await;
+    let state = crate::Ui::default();
+    state.lock().unwrap().view = std::sync::Arc::new(crate::Snapshot {
+        signed_in: true,
+        epoch: expected.1,
+        server: expected.0.server().into(),
+        account: expected.0.me().username.clone(),
+        ..Default::default()
+    });
+    let slot = crate::ClientSlot::default();
+    *slot.lock().unwrap() = Some(expected.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let navigation = crate::Navigation::default();
+    crate::notifications::dispatch_open(
+        &ui,
+        &state,
+        &slot,
+        &tx,
+        &navigation,
+        &expected,
+        "notification".into(),
+    );
+    assert!(
+        matches!(rx.try_recv(), Ok(crate::Command::OpenOriginal(1, 1, id, false)) if id == "notification")
+    );
+    let _ = last.send(());
+    opening.await;
+    assert_eq!(
+        opened.borrow().as_slice(),
+        ["postB"],
+        "late channel file displaced notification"
+    );
+    assert!(!panel.get_visible());
+    assert!(!panel.get_channel_files_mode());
+    assert!(rx.try_recv().is_err());
+
     show_files();
     let revoked = actions.begin_channel_file_page(false).unwrap();
     next_membership(&mut membership).await.send(()).unwrap();

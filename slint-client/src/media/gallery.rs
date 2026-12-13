@@ -270,7 +270,7 @@ impl Preview {
             if selection.room.as_deref() == Some(room) {
                 let _ = sender.send(crate::controller::Command::MissingMembership {
                     epoch,
-                    team: selection.team.clone(),
+                    team: Some(selection.team.clone()),
                     room: room.to_owned(),
                 });
             }

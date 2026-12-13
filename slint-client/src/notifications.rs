@@ -289,7 +289,7 @@ fn sync(window: &Postroom, state: &Ui, slot: &ClientSlot, session: &mut Session,
     session.posts = posts;
 }
 
-fn dispatch_open(
+pub(crate) fn dispatch_open(
     window: &Postroom,
     state: &Ui,
     slot: &ClientSlot,

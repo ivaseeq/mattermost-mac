@@ -133,7 +133,7 @@ pub(crate) enum Command {
     PickAttachments(AttachmentScope, crate::media::AttachmentSelection),
     MissingMembership {
         epoch: u64,
-        team: String,
+        team: Option<String>,
         room: String,
     },
     CancelUpload(AttachmentScope, u64),
@@ -783,11 +783,20 @@ impl Controller {
             Command::MissingMembership { epoch, team, room }
                 if self.current(epoch)
                     && !room.is_empty()
-                    && !team.is_empty()
+                    && team.as_ref().is_none_or(|team| !team.is_empty())
                     && !self.denied.contains_key(&room) =>
             {
                 // A gallery or search request can outlive its popup and overlap a rejoin.
                 // Hide the channel first and require a new proof before release.
+                let team = team
+                    .or_else(|| {
+                        self.workspace
+                            .rooms
+                            .iter()
+                            .any(|row| row.id == room)
+                            .then(|| self.workspace.selection.team.clone())
+                    })
+                    .unwrap_or_default();
                 self.reject_room_membership(&room, &team, None);
             }
             Command::CancelUpload(scope, id) => self.cancel_upload(scope, id),

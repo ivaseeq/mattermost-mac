@@ -921,7 +921,11 @@ impl Controller {
         self.channels
             .membership_add_checks
             .remove(&(team.to_owned(), room.clone()));
-        if self.denied.get(&room).is_some_and(|origin| origin == team) {
+        if self
+            .denied
+            .get(&room)
+            .is_some_and(|origin| origin == team || origin.is_empty())
+        {
             // A probe started before the add can still return an old denial.
             // Replace its revision with one issued after the add.
             if !matches!(
@@ -950,7 +954,17 @@ impl Controller {
         let now = Instant::now();
         let mut retries = Vec::new();
         Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
-            if denied_team != team {
+            if denied_team.is_empty() {
+                // A global result can identify a room without identifying its team.
+                // No other directory's omission may release that denial.
+                if !rooms.iter().any(|row| {
+                    &row.id == room
+                        && (row.team_id == team || (row.direct && row.team_id.is_empty()))
+                }) {
+                    return true;
+                }
+                *denied_team = team.to_owned();
+            } else if denied_team != team {
                 return true;
             }
             match self.channels.membership_rechecks.get(room) {
