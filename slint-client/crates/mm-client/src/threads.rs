@@ -176,7 +176,6 @@ impl Client {
         team: &str,
         root: &str,
     ) -> Result<ThreadReadState> {
-        let row = self.followed_thread(team, root).await?;
         let post: RawPost = self.get(&["posts", root]).await?;
         if post.id != root || !post.root_id.is_empty() || post.delete_at != 0 {
             return Err(Error::Http(StatusCode::NOT_FOUND));
@@ -190,6 +189,9 @@ impl Client {
             return Err(Error::Http(StatusCode::FORBIDDEN));
         }
         self.require_membership(&post.channel_id).await?;
+        // Check subscription and the receipt after authorization. Another session
+        // may have marked the thread read while the channel checks were pending.
+        let row = self.followed_thread(team, root).await?;
         if row.last_reply_at == 0 {
             return Err(Error::InvalidInput(
                 "This thread has no replies to mark unread.",
@@ -260,6 +262,80 @@ fn read_through(displayed_at: u64, last_reply_at: u64, last_viewed_at: u64) -> O
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn mark_unread_checks_for_another_sessions_read_after_access_checks() {
+        use super::Client;
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        timeout(Duration::from_secs(6), async {
+            for second_session_reads in [true, false] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = format!("http://{}/", listener.local_addr().unwrap());
+                let writes = Arc::new(AtomicUsize::new(0));
+                let observed = writes.clone();
+                let fixture = tokio::spawn(async move {
+                    let mut unread = 1;
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut received = Vec::new();
+                        while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                            let mut chunk = [0; 1024];
+                            let size = stream.read(&mut chunk).await.unwrap();
+                            assert_ne!(size, 0);
+                            received.extend_from_slice(&chunk[..size]);
+                        }
+                        let request = std::str::from_utf8(&received).unwrap().lines().next().unwrap();
+                        let response = match request.strip_suffix(" HTTP/1.1").unwrap() {
+                            "GET /api/v4/users/me" => serde_json::json!({"id":"reader","username":"fixture"}),
+                            "GET /api/v4/posts/root" => serde_json::json!({
+                                "id":"root","channel_id":"room","user_id":"peer","message":"root","create_at":50
+                            }),
+                            "GET /api/v4/users/me/channels" => serde_json::json!([{
+                                "id":"room","team_id":"team","type":"P","display_name":"Fixture","name":"fixture"
+                            }]),
+                            "GET /api/v4/users/me/teams/team/channels/members" =>
+                                serde_json::json!([{"channel_id":"room"}]),
+                            "GET /api/v4/channels/room/members/reader" => {
+                                if second_session_reads && observed.load(Ordering::Relaxed) == 0 {
+                                    unread = 0;
+                                }
+                                serde_json::json!({"channel_id":"room"})
+                            }
+                            "GET /api/v4/users/reader/teams/team/threads/root" =>
+                                serde_json::json!({"id":"root","unread_replies":unread,"last_reply_at":120}),
+                            "POST /api/v4/users/reader/teams/team/threads/root/set_unread/root" => {
+                                observed.fetch_add(1, Ordering::Relaxed);
+                                serde_json::json!({"id":"root","unread_replies":3,"last_reply_at":120})
+                            }
+                            _ => panic!("unexpected fixture request {request}"),
+                        }.to_string();
+                        let bytes = format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                            response.len()
+                        );
+                        stream.write_all(bytes.as_bytes()).await.unwrap();
+                    }
+                });
+                let client = Client::resume(&address, "fixture-token").await.unwrap();
+                let updated = client.mark_followed_thread_unread("team", "root").await.unwrap();
+                fixture.abort();
+                assert_eq!(writes.load(Ordering::Relaxed), usize::from(second_session_reads));
+                assert_eq!(updated.unread_replies, if second_session_reads { 3 } else { 1 });
+            }
+        }).await.unwrap();
+    }
+
     #[test]
     fn receipts_are_bounded_and_never_intentionally_go_backwards() {
         assert_eq!(super::read_through(100, 120, 80), Some(100));

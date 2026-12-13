@@ -17,6 +17,13 @@ enum Receipt {
     Unread,
 }
 
+struct PendingReceipt {
+    epoch: u64,
+    team: String,
+    root: String,
+    abort: AbortHandle,
+}
+
 type Session = Box<dyn Fn() -> Option<(Client, u64)>>;
 
 pub struct Inbox {
@@ -31,7 +38,7 @@ pub struct Inbox {
     follow_revision: Cell<u64>,
     cutoffs: RefCell<HashMap<String, u64>>,
     receipt_revision: Cell<u64>,
-    receipt_job: RefCell<Option<AbortHandle>>,
+    receipt_job: RefCell<Option<PendingReceipt>>,
     live_dirty: Cell<bool>,
     live_timer: Cell<bool>,
     paged: Cell<bool>,
@@ -137,7 +144,7 @@ impl Inbox {
     fn cancel_receipt(&self) {
         Self::advance(&self.receipt_revision);
         if let Some(job) = self.receipt_job.borrow_mut().take() {
-            job.abort();
+            job.abort.abort();
         }
         if let Some(window) = self.window.upgrade() {
             window.global::<ThreadInbox>().set_marking("".into());
@@ -145,7 +152,16 @@ impl Inbox {
     }
 
     pub fn close(&self) {
-        self.cancel_receipt();
+        // The selected receipt belongs to the account and thread, not the popup.
+        // A team switch is also wired to Close in Slint, so fence that scope separately.
+        if self.receipt_job.borrow().is_some()
+            && self
+                .window
+                .upgrade()
+                .is_some_and(|window| !self.is_selected_team(&window))
+        {
+            self.cancel_receipt();
+        }
         Self::advance(&self.list_revision);
         self.model.set_vec(Vec::new());
         self.cursor.replace(None);
@@ -156,12 +172,14 @@ impl Inbox {
             let global = window.global::<ThreadInbox>();
             global.set_visible(false);
             global.set_error_text("".into());
+            global.set_marking("".into());
             global.set_more(false);
             global.set_busy(false);
         }
     }
 
     pub fn reset(&self) {
+        self.cancel_receipt();
         self.close();
         Self::advance(&self.follow_revision);
         if let Some(window) = self.window.upgrade() {
@@ -173,6 +191,7 @@ impl Inbox {
     }
 
     pub fn invalidate_membership(self: &Rc<Self>) {
+        self.cancel_receipt();
         if let Some(window) = self.window.upgrade()
             && window.global::<ThreadInbox>().get_visible()
         {
@@ -185,14 +204,22 @@ impl Inbox {
     }
 
     fn show(self: &Rc<Self>, team: String) {
-        if team.is_empty() || (self.session)().is_none() {
-            self.close();
+        let Some((_, epoch)) = (self.session)().filter(|_| !team.is_empty()) else {
+            self.reset();
             return;
+        };
+        if self
+            .receipt_job
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| pending.epoch != epoch || pending.team != team)
+        {
+            self.cancel_receipt();
         }
-        self.cancel_receipt();
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        Self::advance(&self.list_revision);
         self.model.set_vec(Vec::new());
         self.team.replace(team);
         self.cursor.replace(None);
@@ -201,6 +228,13 @@ impl Inbox {
         self.live_dirty.set(false);
         let global = window.global::<ThreadInbox>();
         global.set_visible(true);
+        global.set_marking(
+            self.receipt_job
+                .borrow()
+                .as_ref()
+                .map_or("", |pending| pending.root.as_str())
+                .into(),
+        );
         global.set_notice("".into());
         global.set_more(false);
         self.fetch(false);
@@ -400,7 +434,7 @@ impl Inbox {
         let global = window.global::<ThreadInbox>();
         if !global.get_visible()
             || global.get_busy()
-            || !global.get_marking().is_empty()
+            || self.receipt_job.borrow().is_some()
             || !self.is_selected_team(&window)
         {
             return;
@@ -412,7 +446,9 @@ impl Inbox {
         global.set_notice("".into());
         global.set_error_text("".into());
         let revision = Self::advance(&self.receipt_revision);
-        let job_team = self.team.borrow().clone();
+        let origin_view = self.list_revision.get();
+        let team = self.team.borrow().clone();
+        let job_team = team.clone();
         let job_root = root.clone();
         let task = self.runtime.spawn(async move {
             match receipt {
@@ -428,7 +464,12 @@ impl Inbox {
                 }
             }
         });
-        self.receipt_job.replace(Some(task.abort_handle()));
+        self.receipt_job.replace(Some(PendingReceipt {
+            epoch,
+            team,
+            root: root.clone(),
+            abort: task.abort_handle(),
+        }));
         let work = self.clone();
         if slint::spawn_local(async move {
             let result = task.await;
@@ -444,6 +485,11 @@ impl Inbox {
             let global = window.global::<ThreadInbox>();
             global.set_marking("".into());
             if global.get_visible() && work.is_selected_team(&window) {
+                if work.list_revision.get() != origin_view {
+                    // A reopened pane obtains fresh data without inheriting this result or notice.
+                    work.invalidate_live();
+                    return;
+                }
                 match result {
                     Ok(Ok(updated)) => {
                         work.apply_receipt(&root, receipt, &updated);
@@ -516,6 +562,15 @@ impl Inbox {
         let Some((client, epoch)) = (self.session)() else {
             return;
         };
+        if intent == Some(false)
+            && self
+                .receipt_job
+                .borrow()
+                .as_ref()
+                .is_some_and(|pending| pending.team == team && pending.root == root)
+        {
+            self.cancel_receipt();
+        }
         global.set_follow_state(
             if intent.is_some() {
                 "changing"
@@ -588,6 +643,89 @@ mod keyboard_tests {
         ui.window()
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+    }
+
+    #[test]
+    fn closing_or_opening_another_thread_keeps_a_held_receipt_but_revocation_cancels_it() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.set_selected_team("team".into());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let captured = opened.clone();
+        let inbox = wire(
+            &ui,
+            runtime.handle().clone(),
+            || None,
+            move |root| captured.borrow_mut().push(root),
+        );
+        inbox.team.replace("team".into());
+        let global = ui.global::<ThreadInbox>();
+
+        for (receipt, open_other) in [
+            (Receipt::Unread, false),
+            (Receipt::Unread, true),
+            (Receipt::Read(100), false),
+            (Receipt::Read(100), true),
+        ] {
+            inbox.model.set_vec(vec![
+                FollowedRow {
+                    id: "target".into(),
+                    unread: if matches!(receipt, Receipt::Read(_)) {
+                        "1".into()
+                    } else {
+                        "".into()
+                    },
+                    ..Default::default()
+                },
+                FollowedRow {
+                    id: "other".into(),
+                    ..Default::default()
+                },
+            ]);
+            inbox.cutoffs.borrow_mut().insert("target".into(), 100);
+            assert!(
+                inbox
+                    .receipt_for("target", matches!(receipt, Receipt::Unread))
+                    .is_some()
+            );
+            global.set_visible(true);
+            let (release, held_get) = tokio::sync::oneshot::channel();
+            let held = runtime.spawn(async move { held_get.await.unwrap() });
+            inbox.receipt_job.replace(Some(PendingReceipt {
+                epoch: 1,
+                team: "team".into(),
+                root: "target".into(),
+                abort: held.abort_handle(),
+            }));
+            let origin_view = inbox.list_revision.get();
+            let operation = inbox.receipt_revision.get();
+            if open_other {
+                global.invoke_open("other".into());
+            } else {
+                global.invoke_close();
+            }
+            assert_ne!(inbox.list_revision.get(), origin_view);
+            assert_eq!(inbox.receipt_revision.get(), operation);
+            assert!(inbox.receipt_job.borrow().is_some());
+            assert!(!global.get_visible());
+            assert_eq!(inbox.model.row_count(), 0);
+            release.send(()).unwrap();
+            runtime.block_on(held).unwrap();
+            inbox.receipt_job.replace(None);
+        }
+        assert_eq!(opened.borrow().as_slice(), ["other", "other"]);
+
+        let held = runtime.spawn(std::future::pending::<()>());
+        inbox.receipt_job.replace(Some(PendingReceipt {
+            epoch: 1,
+            team: "team".into(),
+            root: "target".into(),
+            abort: held.abort_handle(),
+        }));
+        inbox.invalidate_membership();
+        assert!(runtime.block_on(held).unwrap_err().is_cancelled());
+        assert!(inbox.receipt_job.borrow().is_none());
     }
 
     #[test]
