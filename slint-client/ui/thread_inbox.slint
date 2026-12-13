@@ -9,6 +9,7 @@ export struct FollowedRow {
 
     body: string,
     unread: string,
+    has-replies: bool,
 }
 
 export global ThreadInbox {
@@ -25,6 +26,7 @@ export global ThreadInbox {
     callback load-more();
     callback refresh();
     callback mark-read(string);
+    callback mark-unread(string);
     callback open(string);
     callback adjacent-unread(int, int) -> int;
     callback context(string, string);
@@ -147,15 +149,19 @@ export component FollowedThreadsPane inherits Rectangle {
                             a11y-label: "Open followed thread: " + result.room + " · " + result.body;
                             clicked => { ThreadInbox.open(result.id); }
                         }
-                        if result.unread != "" : ActionButton {
-                            text: ThreadInbox.marking == result.id ? "Marking…" : "Mark read";
+                        if result.unread != "" || result.has-replies : ActionButton {
+                            text: ThreadInbox.marking == result.id ? @tr("Marking…") :
+                                result.unread == "" ? @tr("Mark unread") : @tr("Mark read");
                             quiet: true;
                             vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
-                            a11y-label: "Mark thread read: " + result.room + " · " + result.body;
+                            a11y-label: result.unread == ""
+                                ? @tr("Mark thread unread · {} · {}", result.room, result.body)
+                                : @tr("Mark thread read · {} · {}", result.room, result.body);
                             enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
                             clicked => {
                                 open-thread.take-focus();
-                                ThreadInbox.mark-read(result.id);
+                                if result.unread == "" { ThreadInbox.mark-unread(result.id); }
+                                else { ThreadInbox.mark-read(result.id); }
                             }
                         }
                     }

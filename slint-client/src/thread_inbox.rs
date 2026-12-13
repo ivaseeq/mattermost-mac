@@ -7,9 +7,15 @@ use std::{
 
 use mm_client::{Client, FollowedPage};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, task::AbortHandle};
 
 use crate::{FollowedRow, Postroom, ThreadInbox};
+
+#[derive(Clone, Copy)]
+enum Receipt {
+    Read(u64),
+    Unread,
+}
 
 type Session = Box<dyn Fn() -> Option<(Client, u64)>>;
 
@@ -24,7 +30,8 @@ pub struct Inbox {
     list_revision: Cell<u64>,
     follow_revision: Cell<u64>,
     cutoffs: RefCell<HashMap<String, u64>>,
-    read_revision: Cell<u64>,
+    receipt_revision: Cell<u64>,
+    receipt_job: RefCell<Option<AbortHandle>>,
     live_dirty: Cell<bool>,
     live_timer: Cell<bool>,
     paged: Cell<bool>,
@@ -47,7 +54,8 @@ pub fn wire(
         list_revision: Cell::default(),
         follow_revision: Cell::default(),
         cutoffs: RefCell::default(),
-        read_revision: Cell::default(),
+        receipt_revision: Cell::default(),
+        receipt_job: RefCell::default(),
         live_dirty: Cell::default(),
         live_timer: Cell::default(),
         paged: Cell::default(),
@@ -60,7 +68,9 @@ pub fn wire(
     global.on_close(move || work.close());
     let work = inbox.clone();
     global.on_open(move |id| {
-        if (0..work.model.row_count())
+        if work.window.upgrade().is_some_and(|window| {
+            window.global::<ThreadInbox>().get_visible() && work.is_selected_team(&window)
+        }) && (0..work.model.row_count())
             .any(|i| work.model.row_data(i).is_some_and(|row| row.id == id))
         {
             work.close();
@@ -75,7 +85,9 @@ pub fn wire(
         work.fetch(false);
     });
     let work = inbox.clone();
-    global.on_mark_read(move |id| work.mark_read(id.into()));
+    global.on_mark_read(move |id| work.mark(id.into(), false));
+    let work = inbox.clone();
+    global.on_mark_unread(move |id| work.mark(id.into(), true));
     let work = inbox.clone();
     global.on_adjacent_unread(move |from, direction| {
         adjacent_unread(work.model.as_ref(), from, direction)
@@ -122,7 +134,18 @@ impl Inbox {
         next
     }
 
+    fn cancel_receipt(&self) {
+        Self::advance(&self.receipt_revision);
+        if let Some(job) = self.receipt_job.borrow_mut().take() {
+            job.abort();
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.global::<ThreadInbox>().set_marking("".into());
+        }
+    }
+
     pub fn close(&self) {
+        self.cancel_receipt();
         Self::advance(&self.list_revision);
         self.model.set_vec(Vec::new());
         self.cursor.replace(None);
@@ -141,7 +164,6 @@ impl Inbox {
     pub fn reset(&self) {
         self.close();
         Self::advance(&self.follow_revision);
-        Self::advance(&self.read_revision);
         if let Some(window) = self.window.upgrade() {
             let global = window.global::<ThreadInbox>();
             global.set_follow_state("".into());
@@ -151,20 +173,23 @@ impl Inbox {
     }
 
     pub fn invalidate_membership(self: &Rc<Self>) {
-        if self
-            .window
-            .upgrade()
-            .is_some_and(|w| w.global::<ThreadInbox>().get_visible())
+        if let Some(window) = self.window.upgrade()
+            && window.global::<ThreadInbox>().get_visible()
         {
-            let team = self.team.borrow().clone();
-            self.show(team);
+            self.show(window.get_selected_team().into());
         }
+    }
+
+    fn is_selected_team(&self, window: &Postroom) -> bool {
+        window.get_selected_team().as_str() == self.team.borrow().as_str()
     }
 
     fn show(self: &Rc<Self>, team: String) {
         if team.is_empty() || (self.session)().is_none() {
+            self.close();
             return;
         }
+        self.cancel_receipt();
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -189,7 +214,7 @@ impl Inbox {
             return;
         };
         let global = window.global::<ThreadInbox>();
-        if !global.get_visible() || (more && global.get_busy()) {
+        if !global.get_visible() || !self.is_selected_team(&window) || (more && global.get_busy()) {
             return;
         }
         let before = if more {
@@ -221,6 +246,10 @@ impl Inbox {
             let Some(window) = work.window.upgrade() else {
                 return;
             };
+            if !work.is_selected_team(&window) {
+                work.close();
+                return;
+            }
             let global = window.global::<ThreadInbox>();
             global.set_busy(false);
             match result {
@@ -255,6 +284,7 @@ impl Inbox {
                     snippet.into()
                 },
                 unread: unread.into(),
+                has_replies: thread.last_reply_at > 0,
             });
         }
         // Leave surviving rows mounted and in place on a live refresh, so an
@@ -329,7 +359,28 @@ impl Inbox {
         });
     }
 
-    fn mark_read(self: &Rc<Self>, root: String) {
+    fn receipt_for(&self, root: &str, unread: bool) -> Option<Receipt> {
+        let row = (0..self.model.row_count())
+            .filter_map(|i| self.model.row_data(i))
+            .find(|row| row.id.as_str() == root)?;
+        let through = self
+            .cutoffs
+            .borrow()
+            .get(root)
+            .copied()
+            .filter(|time| *time > 0)?;
+        if unread == row.unread.is_empty() {
+            Some(if unread {
+                Receipt::Unread
+            } else {
+                Receipt::Read(through)
+            })
+        } else {
+            None
+        }
+    }
+
+    fn mark(self: &Rc<Self>, root: String, unread: bool) {
         let Some((client, epoch)) = (self.session)() else {
             return;
         };
@@ -337,86 +388,109 @@ impl Inbox {
             return;
         };
         let global = window.global::<ThreadInbox>();
-        if !global.get_visible() || global.get_busy() || !global.get_marking().is_empty() {
-            return;
-        }
-        if !(0..self.model.row_count())
-            .filter_map(|i| self.model.row_data(i))
-            .any(|row| row.id.as_str() == root && !row.unread.is_empty())
+        if !global.get_visible()
+            || global.get_busy()
+            || !global.get_marking().is_empty()
+            || !self.is_selected_team(&window)
         {
             return;
         }
-        let Some(through) = self
-            .cutoffs
-            .borrow()
-            .get(&root)
-            .copied()
-            .filter(|cutoff| *cutoff > 0)
-        else {
+        let Some(receipt) = self.receipt_for(&root, unread) else {
             return;
         };
-        let team = self.team.borrow().clone();
         global.set_marking(root.as_str().into());
         global.set_notice("".into());
         global.set_error_text("".into());
-        let revision = Self::advance(&self.read_revision);
-        let job_team = team.clone();
+        let revision = Self::advance(&self.receipt_revision);
+        let job_team = self.team.borrow().clone();
         let job_root = root.clone();
         let task = self.runtime.spawn(async move {
-            client
-                .mark_followed_thread_read_through(&job_team, &job_root, through)
-                .await
+            match receipt {
+                Receipt::Read(through) => {
+                    client
+                        .mark_followed_thread_read_through(&job_team, &job_root, through)
+                        .await
+                }
+                Receipt::Unread => {
+                    client
+                        .mark_followed_thread_unread(&job_team, &job_root)
+                        .await
+                }
+            }
         });
+        self.receipt_job.replace(Some(task.abort_handle()));
         let work = self.clone();
-        let _ = slint::spawn_local(async move {
+        if slint::spawn_local(async move {
             let result = task.await;
-            if work.read_revision.get() != revision
+            if work.receipt_revision.get() != revision
                 || (work.session)().map(|(_, e)| e) != Some(epoch)
             {
                 return;
             }
+            work.receipt_job.replace(None);
             let Some(window) = work.window.upgrade() else {
                 return;
             };
             let global = window.global::<ThreadInbox>();
             global.set_marking("".into());
-            if global.get_visible() && *work.team.borrow() == team {
+            if global.get_visible() && work.is_selected_team(&window) {
                 match result {
                     Ok(Ok(updated)) => {
-                        for i in 0..work.model.row_count() {
-                            if let Some(mut row) =
-                                work.model.row_data(i).filter(|r| r.id.as_str() == root)
-                            {
-                                row.unread =
-                                    unread_label(updated.unread_replies, updated.unread_mentions)
-                                        .into();
-                                work.model.set_row_data(i, row);
-                                // A newer server reply must first surface in inbox data
-                                // before a later click is allowed to acknowledge it.
-                                if updated.last_reply_at <= through {
-                                    work.cutoffs
-                                        .borrow_mut()
-                                        .insert(root.clone(), updated.last_reply_at);
-                                }
-                                break;
-                            }
-                        }
-                        global.set_notice(
-                            if updated.unread_replies == 0 && updated.unread_mentions == 0 {
-                                "Thread marked read."
-                            } else {
-                                "Marked earlier replies read. Newer replies remain unread."
-                            }
-                            .into(),
-                        );
+                        work.apply_receipt(&root, receipt, &updated);
+                        global.set_notice(match receipt {
+                            Receipt::Unread if updated.unread_replies == 0 && updated.unread_mentions == 0 =>
+                                "No unread replies were reported. Refresh the thread list to check its state.",
+                            Receipt::Unread => "Thread marked unread.",
+                            Receipt::Read(_) if updated.unread_replies == 0 && updated.unread_mentions == 0 =>
+                                "Thread marked read.",
+                            Receipt::Read(_) => "Marked earlier replies read. Newer replies remain unread.",
+                        }.into());
                     }
-                    Ok(Err(error)) => global
-                        .set_error_text(format!("Could not confirm Mark read: {error}").into()),
-                    Err(_) => global.set_error_text("Could not confirm Mark read.".into()),
+                    Ok(Err(error)) => {
+                        if matches!(error.status(), Some(403 | 404)) {
+                            work.remove_receipt_row(&root);
+                        }
+                        global.set_error_text(format!("Could not confirm {}. {error}", if unread { "Mark unread" } else { "Mark read" }).into());
+                    }
+                    Err(_) => global.set_error_text(if unread { "Could not confirm Mark unread." } else { "Could not confirm Mark read." }.into()),
                 }
             }
             work.schedule_live();
+        }).is_err() {
+            self.cancel_receipt();
+            global.set_error_text("Could not start the thread receipt request.".into());
+        }
+    }
+
+    fn remove_receipt_row(&self, root: &str) {
+        let index = (0..self.model.row_count()).find(|&index| {
+            self.model
+                .row_data(index)
+                .is_some_and(|row| row.id.as_str() == root)
         });
+        if let Some(index) = index {
+            self.model.remove(index);
+        }
+        self.cutoffs.borrow_mut().remove(root);
+    }
+
+    fn apply_receipt(&self, root: &str, receipt: Receipt, updated: &mm_client::ThreadReadState) {
+        for i in 0..self.model.row_count() {
+            if let Some(mut row) = self.model.row_data(i).filter(|row| row.id.as_str() == root) {
+                row.unread = unread_label(updated.unread_replies, updated.unread_mentions).into();
+                self.model.set_row_data(i, row);
+                // An unread receipt never advances the displayed cutoff. A newer
+                // reply must appear in inbox data before a later read can cover it.
+                if let Receipt::Read(through) = receipt
+                    && updated.last_reply_at <= through
+                {
+                    self.cutoffs
+                        .borrow_mut()
+                        .insert(root.to_owned(), updated.last_reply_at);
+                }
+                break;
+            }
+        }
     }
 
     fn follow(self: &Rc<Self>, team: String, root: String, intent: Option<bool>) {
@@ -507,6 +581,51 @@ mod keyboard_tests {
     }
 
     #[test]
+    fn acknowledged_unread_updates_only_the_selected_root_and_keeps_the_read_cutoff() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let inbox = wire(&ui, runtime.handle().clone(), || None, |_| {});
+        inbox.model.set_vec(
+            ["target", "neighbor", "empty"]
+                .into_iter()
+                .map(|id| FollowedRow {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        );
+        inbox
+            .cutoffs
+            .borrow_mut()
+            .extend([("target".into(), 100), ("neighbor".into(), 110)]);
+        assert!(matches!(
+            inbox.receipt_for("target", true),
+            Some(Receipt::Unread)
+        ));
+        assert!(inbox.receipt_for("target", false).is_none());
+        assert!(inbox.receipt_for("empty", true).is_none());
+        assert!(inbox.receipt_for("missing", true).is_none());
+
+        inbox.apply_receipt(
+            "target",
+            Receipt::Unread,
+            &mm_client::ThreadReadState {
+                unread_replies: 2,
+                unread_mentions: 0,
+                last_reply_at: 120,
+            },
+        );
+        assert_eq!(inbox.model.row_data(0).unwrap().unread, "2 unread replies");
+        assert!(inbox.model.row_data(1).unwrap().unread.is_empty());
+        assert!(inbox.receipt_for("target", true).is_none());
+        assert!(matches!(
+            inbox.receipt_for("target", false),
+            Some(Receipt::Read(100))
+        ));
+    }
+
+    #[test]
     fn triage_scrolls_to_an_unread_target_and_never_marks_on_open() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = Postroom::new().unwrap();
@@ -521,6 +640,7 @@ mod keyboard_tests {
                     room: "Triage".into(),
                     author: "Test".into(),
                     body: format!("Item {i}").into(),
+                    has_replies: true,
                     unread: if matches!(i, 2 | 20) {
                         "1 unread".into()
                     } else {
@@ -542,12 +662,53 @@ mod keyboard_tests {
         let marked = Rc::new(RefCell::new(Vec::new()));
         let observed = marked.clone();
         global.on_mark_read(move |id| observed.borrow_mut().push(id));
+        let marked_unread = Rc::new(RefCell::new(Vec::new()));
+        let observed = marked_unread.clone();
+        global.on_mark_unread(move |id| observed.borrow_mut().push(id));
         let target = ui.as_weak();
         global.on_close(move || target.unwrap().global::<ThreadInbox>().set_visible(false));
         global.set_visible(true);
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
 
-        press(&ui, "\u{f701}"); // Down from Close goes to row 2.
+        let focused = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .and_then(|item| {
+                    item.accessible_string_property(
+                        i_slint_core::accessibility::AccessibleStringProperty::Label,
+                    )
+                })
+                .unwrap_or_default()
+        };
+        // The list viewport itself can take a Tab stop before the row.
+        // Activate only the exact action that is currently focused.
+        let mut path = vec![focused()];
+        for _ in 0..8 {
+            press(&ui, "\t");
+            path.push(focused());
+            if focused() == "Mark thread unread · Triage · Item 0" {
+                break;
+            }
+        }
+        assert_eq!(
+            focused(),
+            "Mark thread unread · Triage · Item 0",
+            "focus path: {path:?}"
+        );
+        assert!(
+            path.iter()
+                .any(|label| label == "Open followed thread: Triage · Item 0"),
+            "Tab skipped the row's open action: {path:?}"
+        );
+        assert!(marked_unread.borrow().is_empty());
+        press(&ui, "\n");
+        assert_eq!(marked_unread.borrow().as_slice(), ["row-0"]);
+        assert!(opened.borrow().is_empty());
+        assert!(marked.borrow().is_empty());
+
+        press(&ui, "\u{f701}"); // Down from row 0 goes to row 2.
         press(&ui, "\u{f701}"); // Skip the read rows to off-screen row 20.
         press(&ui, "\u{f701}"); // Boundary does not wrap.
         assert!(opened.borrow().is_empty());
@@ -581,6 +742,7 @@ mod keyboard_tests {
         assert_eq!(ui.get_draft(), "ax\nb");
         assert_eq!(opened.borrow().len(), 2);
         assert_eq!(marked.borrow().len(), 1);
+        assert_eq!(marked_unread.borrow().as_slice(), ["row-0"]);
         ui.hide().unwrap();
     }
 }

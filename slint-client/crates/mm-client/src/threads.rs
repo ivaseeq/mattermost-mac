@@ -170,6 +170,60 @@ impl Client {
         Ok(updated.into())
     }
 
+    /// Reset the read position to the root so the thread's replies are unread.
+    pub async fn mark_followed_thread_unread(
+        &self,
+        team: &str,
+        root: &str,
+    ) -> Result<ThreadReadState> {
+        let row = self.followed_thread(team, root).await?;
+        let post: RawPost = self.get(&["posts", root]).await?;
+        if post.id != root || !post.root_id.is_empty() || post.delete_at != 0 {
+            return Err(Error::Http(StatusCode::NOT_FOUND));
+        }
+        if !self
+            .rooms(team)
+            .await?
+            .iter()
+            .any(|room| room.id == post.channel_id)
+        {
+            return Err(Error::Http(StatusCode::FORBIDDEN));
+        }
+        self.require_membership(&post.channel_id).await?;
+        if row.last_reply_at == 0 {
+            return Err(Error::InvalidInput(
+                "This thread has no replies to mark unread.",
+            ));
+        }
+        // A newer receipt may already have made this thread unread on another device.
+        if row.unread_replies != 0 || row.unread_mentions != 0 {
+            return Ok(row.into());
+        }
+        let response = checked(
+            self.request(
+                Method::POST,
+                &[
+                    "users",
+                    &self.me().id,
+                    "teams",
+                    team,
+                    "threads",
+                    root,
+                    "set_unread",
+                    root,
+                ],
+            )?
+            .send()
+            .await,
+        )?;
+        let updated: RawThread = body(response).await?;
+        if updated.id != root {
+            return Err(Error::InvalidResponse);
+        }
+        self.require_membership(&post.channel_id).await?;
+        Ok(updated.into())
+    }
+
     pub async fn is_following_thread(&self, team: &str, root: &str) -> Result<bool> {
         match self.followed_thread(team, root).await {
             Ok(_) => Ok(true),

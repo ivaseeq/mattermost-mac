@@ -1292,3 +1292,171 @@ async fn notification_channel_policy_followed_reply_and_revoked_activation() {
         std::panic::resume_unwind(failure);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the disposable loopback Mattermost fixture with two users"]
+async fn marking_one_followed_thread_unread_syncs_without_changing_channel_receipt() {
+    let env = |name: &str| std::env::var(name).unwrap();
+    let base = Url::parse(&env("MM_TEST_URL")).unwrap();
+    assert!(matches!(
+        base.host_str(),
+        Some("127.0.0.1" | "[::1]" | "localhost")
+    ));
+    assert!(base.path() == "/" && base.username().is_empty() && base.password().is_none());
+    // Exercise the ordinary member. The peer owns the temporary channel.
+    let token = env("MM_TEST_TOKEN_B");
+    let peer_token = env("MM_TEST_TOKEN_A");
+    let actor = Client::resume(base.as_str(), &token).await.unwrap();
+    let observer = Client::login(
+        base.as_str(),
+        &env("MM_TEST_USER_B"),
+        &env("MM_TEST_PASSWORD_B"),
+    )
+    .await
+    .unwrap();
+    let peer = Client::resume(base.as_str(), &peer_token).await.unwrap();
+    assert_eq!(actor.me().id, observer.me().id);
+    assert_ne!(peer.me().id, observer.me().id);
+    let team = env("MM_TEST_TEAM");
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .build()
+        .unwrap();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let channel: Value = fixture_request(&http, &base, &peer_token, Method::POST, "channels", Some(json!({
+        "name": format!("postroom-thread-unread-{nonce}"), "display_name": "Postroom thread unread",
+        "team_id": team, "type": "O"
+    }))).await;
+    let channel = channel["id"].as_str().unwrap();
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &peer_token,
+        Method::POST,
+        &format!("channels/{channel}/members"),
+        Some(json!({"user_id": actor.me().id})),
+    )
+    .await;
+
+    let mut roots = Vec::new();
+    let mut reply_id = String::new();
+    for (index, reply_count) in [2, 1].into_iter().enumerate() {
+        let root = peer
+            .send(
+                channel,
+                None,
+                "Fixture thread",
+                &format!("root-{nonce}-{index}"),
+            )
+            .await
+            .unwrap();
+        for reply in 0..reply_count {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            let sent = peer
+                .send(
+                    channel,
+                    Some(&root.id),
+                    "Fixture reply",
+                    &format!("reply-{nonce}-{index}-{reply}"),
+                )
+                .await
+                .unwrap();
+            if index == 0 {
+                reply_id.clone_from(&sent.id);
+            }
+        }
+        actor
+            .set_thread_following(&team, &root.id, true)
+            .await
+            .unwrap();
+        roots.push(root.id);
+    }
+    let target = &roots[0];
+    let neighbor = &roots[1];
+    let snapshot = || async {
+        let page = observer.followed_threads(&team, None).await.unwrap();
+        roots
+            .iter()
+            .map(|id| {
+                let row = page.threads.iter().find(|row| &row.root.id == id).unwrap();
+                (row.unread_replies, row.unread_mentions, row.last_reply_at)
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = snapshot().await;
+    for (id, &(_, _, cutoff)) in roots.iter().zip(&initial) {
+        let read = actor
+            .mark_followed_thread_read_through(&team, id, cutoff)
+            .await
+            .unwrap();
+        assert_eq!(read.unread_replies, 0);
+    }
+
+    actor.mark_read(channel).await.unwrap();
+    let member_path = format!("channels/{channel}/members/{}", actor.me().id);
+    let receipt =
+        || fixture_request::<Value>(&http, &base, &token, Method::GET, &member_path, None);
+    let before = receipt().await;
+    let before_threads = snapshot().await;
+    assert_eq!(before_threads[0].0, 0);
+    assert_eq!(before_threads[1].0, 0);
+    assert!(
+        actor
+            .mark_followed_thread_unread(&team, &reply_id)
+            .await
+            .is_err()
+    );
+    let marked = actor
+        .mark_followed_thread_unread(&team, target)
+        .await
+        .unwrap();
+    assert_eq!(marked.unread_replies, 2);
+    let after = snapshot().await;
+    assert_eq!(after[0].0, 2);
+    assert_eq!(
+        after[1], before_threads[1],
+        "the neighboring root stays read"
+    );
+    let after_channel = receipt().await;
+    for field in [
+        "last_viewed_at",
+        "msg_count",
+        "msg_count_root",
+        "mention_count",
+    ] {
+        assert_eq!(
+            after_channel[field], before[field],
+            "channel receipt field {field}"
+        );
+    }
+
+    actor
+        .set_thread_following(&team, neighbor, false)
+        .await
+        .unwrap();
+    assert!(
+        actor
+            .mark_followed_thread_unread(&team, neighbor)
+            .await
+            .is_err()
+    );
+    let _: Value = fixture_request(
+        &http,
+        &base,
+        &peer_token,
+        Method::DELETE,
+        &member_path,
+        None,
+    )
+    .await;
+    assert!(
+        actor
+            .mark_followed_thread_unread(&team, target)
+            .await
+            .is_err()
+    );
+}
