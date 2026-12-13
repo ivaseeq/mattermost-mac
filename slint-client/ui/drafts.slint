@@ -38,7 +38,7 @@ export component DraftsPane inherits Rectangle {
             padding: 0px;
             spacing: 8px;
             Text {
-                text: "Drafts";
+                text: @tr("Drafts");
                 color: Paper.ink;
                 font-size: 18px;
                 font-weight: 700;
@@ -46,19 +46,19 @@ export component DraftsPane inherits Rectangle {
                 horizontal-stretch: 1;
             }
             ActionButton {
-                text: "Refresh";
-                a11y-label: "Refresh drafts";
+                text: @tr("Refresh");
+                a11y-label: @tr("Refresh drafts");
                 enabled: !Drafts.busy && !root.confirming;
                 clicked => { Drafts.refresh(); }
             }
             close-button := ActionButton {
-                text: "Close";
-                a11y-label: "Close drafts";
+                text: @tr("Close");
+                a11y-label: @tr("Close drafts");
                 clicked => { Drafts.close(); }
             }
         }
         if root.confirming : Text {
-            text: "Discard this local draft and its attachments? " + Drafts.confirmation-label;
+            text: @tr("Discard this local draft and its attachments? {}", Drafts.confirmation-label);
             color: Paper.ink;
             wrap: word-wrap;
             accessible-live-region: polite;
@@ -68,17 +68,17 @@ export component DraftsPane inherits Rectangle {
             spacing: 8px;
             visible: root.confirming;
             cancel-button := ActionButton {
-                text: "Cancel";
+                text: @tr("Cancel");
                 clicked => { Drafts.cancel(Drafts.confirmation); }
             }
             ActionButton {
-                text: "Discard draft";
+                text: @tr("Discard draft");
                 enabled: !Drafts.busy;
                 clicked => { Drafts.confirm(Drafts.confirmation); }
             }
         }
         if Drafts.busy : Text {
-            text: "Checking draft access…";
+            text: @tr("Checking draft access…");
             color: Paper.muted;
             accessible-live-region: polite;
         }
@@ -89,7 +89,7 @@ export component DraftsPane inherits Rectangle {
             accessible-live-region: polite;
         }
         if !Drafts.busy && Drafts.rows.length == 0 && Drafts.message == "" : Text {
-            text: "No available drafts.";
+            text: @tr("No available drafts.");
             color: Paper.muted;
         }
         ListView {
@@ -102,7 +102,7 @@ export component DraftsPane inherits Rectangle {
                     spacing: 4px;
                     Text { text: row.title; color: Paper.ink; font-weight: 600; overflow: elide; }
                     Text {
-                        text: row.pending ? row.detail + " · Delivery unconfirmed" : row.detail;
+                        text: row.pending ? @tr("{} · Delivery unconfirmed", row.detail) : row.detail;
                         color: Paper.muted;
                         overflow: elide;
                     }
@@ -111,15 +111,15 @@ export component DraftsPane inherits Rectangle {
                         alignment: start;
                         spacing: 8px;
                         ActionButton {
-                            text: "Open";
-                            a11y-label: "Open draft: " + row.title + " · " + row.detail;
+                            text: @tr("Open");
+                            a11y-label: @tr("Open draft: {} · {}", row.title, row.detail);
                             quiet: true;
                             enabled: !Drafts.busy && !root.confirming;
                             clicked => { Drafts.open(row.id); }
                         }
                         ActionButton {
-                            text: "Discard…";
-                            a11y-label: "Discard draft: " + row.title + " · " + row.detail;
+                            text: @tr("Discard…");
+                            a11y-label: @tr("Discard draft: {} · {}", row.title, row.detail);
                             quiet: true;
                             enabled: !Drafts.busy && !root.confirming && !row.pending;
                             clicked => { Drafts.prepare(row.id); }
@@ -129,7 +129,7 @@ export component DraftsPane inherits Rectangle {
             }
         }
         if Drafts.more : ActionButton {
-            text: "Load more";
+            text: @tr("Load more");
             enabled: !Drafts.busy && !root.confirming;
             clicked => { Drafts.load-more(); }
         }

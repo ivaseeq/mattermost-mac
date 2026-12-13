@@ -37,7 +37,7 @@ export component NotificationSettings inherits Rectangle {
             padding: 12px;
             spacing: 6px;
 
-            Text { text: "Notifications"; color: Paper.ink; font-size: 15px; font-weight: 650; }
+            Text { text: @tr("Notifications"); color: Paper.ink; font-size: 15px; font-weight: 650; }
             Text { text: root.status; color: Paper.muted; font-size: 12px; }
             consent := ActionButton {
                 text: root.action;
@@ -45,36 +45,36 @@ export component NotificationSettings inherits Rectangle {
                 clicked => { root.toggle(); }
             }
             ActionButton {
-                text: root.preview ? "Message previews on" : "Message previews off";
+                text: root.preview ? @tr("Message previews on") : @tr("Message previews off");
                 selected: root.preview;
                 enabled: !root.pending;
                 clicked => { root.change-option("preview", !root.preview); }
             }
             ActionButton {
-                text: root.sound ? "Play server-enabled sound" : "Alert sound off";
+                text: root.sound ? @tr("Play server-enabled sound") : @tr("Alert sound off");
                 selected: root.sound;
                 enabled: !root.pending;
                 clicked => { root.change-option("sound", !root.sound); }
             }
             ActionButton {
-                text: root.bounce ? "Dock bounce on" : "Dock bounce off";
+                text: root.bounce ? @tr("Dock bounce on") : @tr("Dock bounce off");
                 selected: root.bounce;
                 enabled: !root.pending;
                 clicked => { root.change-option("bounce", !root.bounce); }
             }
             ActionButton {
-                text: root.dock ? "Dock unread count on" : "Dock unread count off";
+                text: root.dock ? @tr("Dock unread count on") : @tr("Dock unread count off");
                 selected: root.dock;
                 enabled: !root.pending;
                 clicked => { root.change-option("dock", !root.dock); }
             }
             Text {
-                text: "Previews share message text with macOS. Dock bounce is independent of Focus.";
+                text: @tr("Previews share message text with macOS. Dock bounce is independent of Focus.");
                 color: Paper.muted;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            ActionButton { text: "Done"; clicked => { root.close(); } }
+            ActionButton { text: @tr("Done"); clicked => { root.close(); } }
         }
     }
 }

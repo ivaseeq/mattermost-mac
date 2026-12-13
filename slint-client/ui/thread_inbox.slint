@@ -51,21 +51,21 @@ export component FollowedThreadsPane inherits Rectangle {
             padding: 0px;
             alignment: space-between;
             Text {
-                text: "Followed threads";
+                text: @tr("Followed threads");
                 color: Paper.ink;
                 font-size: 18px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
             ActionButton {
-                text: "Refresh";
-                a11y-label: "Refresh followed threads";
+                text: @tr("Refresh");
+                a11y-label: @tr("Refresh followed threads");
                 enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
                 clicked => { ThreadInbox.refresh(); }
             }
             close-button := ActionButton {
-                text: "Close";
-                a11y-label: "Close followed threads";
+                text: @tr("Close");
+                a11y-label: @tr("Close followed threads");
                 vertical-navigation(direction) => {
                     root.move-unread(direction > 0 ? -1 : ThreadInbox.rows.length, direction);
                     return true;
@@ -80,7 +80,7 @@ export component FollowedThreadsPane inherits Rectangle {
             running: true;
             triggered => { self.running = false; close-button.take-focus(); }
         }
-        if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: "Loading threads…"; color: Paper.muted; }
+        if ThreadInbox.busy && ThreadInbox.rows.length == 0 : Text { text: @tr("Loading threads…"); color: Paper.muted; }
         if ThreadInbox.notice != "" : Text {
             text: ThreadInbox.notice;
             color: Paper.muted;
@@ -94,11 +94,11 @@ export component FollowedThreadsPane inherits Rectangle {
             accessible-live-region: polite;
         }
         if ThreadInbox.rows.length == 0 && !ThreadInbox.busy && ThreadInbox.error-text == "" : Text {
-            text: "No followed threads in this team.";
+            text: @tr("No followed threads in this team.");
             color: Paper.muted;
         }
         if ThreadInbox.rows.length > 0 : Text {
-            text: "↑ ↓ Jump between unread threads · Enter opens the focused action";
+            text: @tr("↑ ↓ Jump between unread threads · Enter opens the focused action");
             color: Paper.muted;
             wrap: word-wrap;
         }
@@ -143,10 +143,10 @@ export component FollowedThreadsPane inherits Rectangle {
                         alignment: start;
                         spacing: 8px;
                         open-thread := ActionButton {
-                            text: "Open thread";
+                            text: @tr("Open thread");
                             quiet: true;
                             vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
-                            a11y-label: "Open followed thread: " + result.room + " · " + result.body;
+                            a11y-label: @tr("Open followed thread: {} · {}", result.room, result.body);
                             clicked => { ThreadInbox.open(result.id); }
                         }
                         if result.unread != "" || result.has-replies : ActionButton {
@@ -169,7 +169,7 @@ export component FollowedThreadsPane inherits Rectangle {
             }
         }
         if ThreadInbox.more : ActionButton {
-            text: "Load more";
+            text: @tr("Load more");
             enabled: !ThreadInbox.busy && ThreadInbox.marking == "";
             clicked => { ThreadInbox.load-more(); }
         }

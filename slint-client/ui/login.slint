@@ -84,7 +84,7 @@ export component SignInScreen inherits Rectangle {
                     height: 28px;
                 }
                 Text {
-                    text: "Mattermost for desktop";
+                    text: @tr("Mattermost for desktop");
                     color: Paper.light-muted;
                     font-size: 14px;
                     horizontal-alignment: center;
@@ -104,7 +104,7 @@ export component SignInScreen inherits Rectangle {
             horizontal-stretch: 1;
             focus-on-tab-navigation: self.scrollable;
             accessible-role: groupbox;
-            accessible-label: "Sign-in form";
+            accessible-label: @tr("Sign-in form");
 
             key-pressed(event) => {
                 if self.scrollable && !event.modifiers.control && !event.modifiers.alt
@@ -163,15 +163,15 @@ export component SignInScreen inherits Rectangle {
                     VerticalLayout {
                         spacing: 4px;
                         Text {
-                            text: root.mfa-required ? "Verify your sign-in" : "Connect to your workspace";
+                            text: root.mfa-required ? @tr("Verify your sign-in") : @tr("Connect to your workspace");
                             wrap: word-wrap;
                             font-size: root.short-window ? 24px : 27px;
                             font-weight: 650;
                             color: Paper.ink;
                         }
                         Text {
-                            text: root.mfa-required ? "Enter the six-digit code from your authenticator app."
-                                : "Sign in with your Mattermost account.";
+                            text: root.mfa-required ? @tr("Enter the six-digit code from your authenticator app.")
+                                : @tr("Sign in with your Mattermost account.");
                             color: Paper.muted;
                             font-size: 14px;
                             wrap: word-wrap;
@@ -188,7 +188,7 @@ export component SignInScreen inherits Rectangle {
                         alignment: start;
                         spacing: 8px;
                         ActionButton {
-                            text: "Password";
+                            text: @tr("Password");
                             selected: !root.use-token;
                             checkable: true;
                             enabled: !root.busy && !root.mfa-required;
@@ -201,7 +201,7 @@ export component SignInScreen inherits Rectangle {
                             }
                         }
                         ActionButton {
-                            text: "Access token";
+                            text: @tr("Access token");
                             selected: root.use-token;
                             checkable: true;
                             enabled: !root.busy && !root.mfa-required;
@@ -223,7 +223,7 @@ export component SignInScreen inherits Rectangle {
                             collapsed: root.mfa-required;
                             input-height: root.input-height;
                             spacing: 4px;
-                            label: "Server address";
+                            label: @tr("Server address");
                             hint: "https://mattermost.example.com";
                             value <=> root.server-address;
                             enabled: !root.busy && !root.mfa-required;
@@ -237,7 +237,7 @@ export component SignInScreen inherits Rectangle {
                             collapsed: root.use-token || root.mfa-required;
                             input-height: root.input-height;
                             spacing: 4px;
-                            label: "Username or email";
+                            label: @tr("Username or email");
                             enabled: !root.busy && !root.use-token && !root.mfa-required;
                             accepted => { secret.take-focus(); }
                         }
@@ -247,7 +247,7 @@ export component SignInScreen inherits Rectangle {
                             collapsed: root.mfa-required;
                             input-height: root.input-height;
                             spacing: 4px;
-                            label: root.use-token ? "Personal access token" : "Password";
+                            label: root.use-token ? @tr("Personal access token") : @tr("Password");
                             enabled: !root.busy && !root.mfa-required;
                             secret: true;
                             accepted => { root.submit(); }
@@ -257,8 +257,8 @@ export component SignInScreen inherits Rectangle {
                             collapsed: !root.mfa-required;
                             input-height: root.input-height;
                             spacing: 4px;
-                            label: "Verification code";
-                            hint: "6 digits from your authenticator";
+                            label: @tr("Verification code");
+                            hint: @tr("6 digits from your authenticator");
                             enabled: root.mfa-required && !root.busy;
                             secret: true;
                             value <=> root.verification;
@@ -268,9 +268,9 @@ export component SignInScreen inherits Rectangle {
                     }
 
                     ActionButton {
-                        text: root.mfa-required ? (root.busy ? "Verifying…" : "Verify and sign in")
-                            : (root.busy ? "Signing in…" : "Sign in");
-                        a11y-label: root.mfa-required ? "Verify and sign in" : "Sign in";
+                        text: root.mfa-required ? (root.busy ? @tr("Verifying…") : @tr("Verify and sign in"))
+                            : (root.busy ? @tr("Signing in…") : @tr("Sign in"));
+                        a11y-label: root.mfa-required ? @tr("Verify and sign in") : @tr("Sign in");
                         height: root.short-window ? 40px : 43px;
                         emphasized: true;
                         enabled: !root.busy && (root.mfa-required ? root.verification != "" :
@@ -279,7 +279,7 @@ export component SignInScreen inherits Rectangle {
                     }
 
                     if root.mfa-required : ActionButton {
-                        text: "Start over";
+                        text: @tr("Start over");
                         enabled: !root.busy;
                         clicked => { root.start-over(); }
                     }
@@ -303,14 +303,14 @@ export component SignInScreen inherits Rectangle {
                         spacing: 7px;
                         Text {
                             text: root.use-token
-                                ? "Use a personal access token only if your organization allows it."
-                                : "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.";
+                                ? @tr("Use a personal access token only if your organization allows it.")
+                                : @tr("Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.");
                             color: Paper.muted;
                             font-size: 13px;
                             wrap: word-wrap;
                         }
                         ActionButton {
-                            text: "Open workspace in browser";
+                            text: @tr("Open workspace in browser");
                             enabled: !root.busy && server.value != "";
                             clicked => { root.open-browser(server.value); }
                         }

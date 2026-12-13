@@ -69,15 +69,15 @@ export component PostActionsPane inherits Rectangle {
             alignment: space-between;
             spacing: 8px;
             Text {
-                text: PostActions.pinned-mode ? "Pinned messages" : PostActions.saved-mode ? "Saved messages" : PostActions.mentions-mode ? "Recent mentions" : PostActions.link-mode ? "Open message link" : "Search messages";
+                text: PostActions.pinned-mode ? @tr("Pinned messages") : PostActions.saved-mode ? @tr("Saved messages") : PostActions.mentions-mode ? @tr("Recent mentions") : PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
                 color: Paper.ink;
                 font-weight: 700;
                 font-size: 18px;
                 vertical-alignment: center;
             }
             close-button := Button {
-                text: "Close";
-                accessible-label: "Close message panel";
+                text: @tr("Close");
+                accessible-label: @tr("Close message panel");
                 clicked => { PostActions.close(); }
             }
         }
@@ -91,8 +91,8 @@ export component PostActionsPane inherits Rectangle {
             spacing: 8px;
             input := LineEdit {
                 text <=> PostActions.query;
-                placeholder-text: PostActions.link-mode ? "Paste a Mattermost message link" : "Search messages";
-                accessible-label: PostActions.link-mode ? "Open message link" : "Search messages";
+                placeholder-text: PostActions.link-mode ? @tr("Paste a Mattermost message link") : @tr("Search messages");
+                accessible-label: PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
                 horizontal-stretch: 1;
                 accepted(text) => { PostActions.submit-search(text); }
             }
@@ -102,13 +102,13 @@ export component PostActionsPane inherits Rectangle {
                 triggered => { self.running = false; input.focus(); }
             }
             Button {
-                text: PostActions.link-mode ? "Open" : "Search";
+                text: PostActions.link-mode ? @tr("Open") : @tr("Search");
                 enabled: PostActions.query != "";
                 clicked => { PostActions.submit-search(PostActions.query); }
             }
             Button {
-                text: PostActions.link-mode ? "Search instead" : "Open link…";
-                accessible-label: PostActions.link-mode ? "Back to message search" : "Open a message link";
+                text: PostActions.link-mode ? @tr("Search instead") : @tr("Open link…");
+                accessible-label: PostActions.link-mode ? @tr("Back to message search") : @tr("Open a message link");
                 clicked => { PostActions.toggle-link-mode(); input.focus(); }
             }
         }
@@ -129,11 +129,11 @@ export component PostActionsPane inherits Rectangle {
             color: Paper.muted;
         }
         if PostActions.busy : Text {
-            text: PostActions.pinned-mode ? "Loading pinned messages…" : PostActions.saved-mode ? "Loading saved messages…" : PostActions.mentions-mode ? "Looking up mentions…" : "Searching…";
+            text: PostActions.pinned-mode ? @tr("Loading pinned messages…") : PostActions.saved-mode ? @tr("Loading saved messages…") : PostActions.mentions-mode ? @tr("Looking up mentions…") : @tr("Searching…");
             color: Paper.muted;
         }
         if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0 && PostActions.error-text == "" : Text {
-            text: PostActions.pinned-mode ? "No pinned messages in this conversation." : PostActions.saved-mode ? "No saved messages." : PostActions.mentions-mode ? "No matching mentions." : "No matching messages.";
+            text: PostActions.pinned-mode ? @tr("No pinned messages in this conversation.") : PostActions.saved-mode ? @tr("No saved messages.") : PostActions.mentions-mode ? @tr("No matching mentions.") : @tr("No matching messages.");
             color: Paper.muted;
         }
         ListView {
@@ -154,7 +154,7 @@ export component PostActionsPane inherits Rectangle {
                             overflow: elide;
                         }
                         if result.thread-reply : Text {
-                            text: "Thread reply";
+                            text: @tr("Thread reply");
                             color: Paper.muted;
                         }
                     }
@@ -170,17 +170,17 @@ export component PostActionsPane inherits Rectangle {
                         spacing: 6px;
                         alignment: start;
                         Button {
-                            text: "Open original";
+                            text: @tr("Open original");
                             clicked => { PostActions.open-result(result.id); }
                         }
                         if PostActions.pinned-mode : Button {
-                            text: "Unpin";
-                            accessible-label: "Unpin message by " + result.author;
+                            text: @tr("Unpin");
+                            accessible-label: @tr("Unpin message by {}", result.author);
                             enabled: !PostActions.mutating;
                             clicked => { PostActions.pin-message(result.id, false); }
                         }
                         if !PostActions.pinned-mode : Button {
-                            text: result.saved ? "Remove saved message" : "Save message";
+                            text: result.saved ? @tr("Remove saved message") : @tr("Save message");
                             enabled: !PostActions.saving;
                             clicked => { PostActions.set-saved(result.id, !result.saved); }
                         }
@@ -189,12 +189,12 @@ export component PostActionsPane inherits Rectangle {
             }
         }
         if PostActions.pinned-mode : Button {
-            text: "Refresh pinned messages";
+            text: @tr("Refresh pinned messages");
             enabled: !PostActions.busy;
             clicked => { PostActions.reload(); }
         }
         if PostActions.has-more : Button {
-            text: "Load more";
+            text: @tr("Load more");
             enabled: !PostActions.busy && !PostActions.saving;
             clicked => { PostActions.load-more(); }
         }
@@ -209,7 +209,7 @@ export component MessageMutationPane inherits Rectangle {
         padding: 14px;
         spacing: 10px;
         Text {
-            text: root.deleting ? "Delete message?" : "Edit message";
+            text: root.deleting ? @tr("Delete message?") : @tr("Edit message");
             color: Paper.ink;
             font-size: 18px;
             font-weight: 700;
@@ -222,7 +222,7 @@ export component MessageMutationPane inherits Rectangle {
             overflow: elide;
         }
         if root.deleting : Text {
-            text: "The message will be removed for everyone. Deleting a thread’s first message also removes its replies.";
+            text: @tr("The message will be removed for everyone. Deleting a thread’s first message also removes its replies.");
             color: Paper.ink;
             wrap: word-wrap;
         }
@@ -230,7 +230,7 @@ export component MessageMutationPane inherits Rectangle {
             vertical-stretch: 1;
             editor := TextEdit {
                 text <=> PostActions.edit-text;
-                accessible-label: "Message text";
+                accessible-label: @tr("Message text");
                 read-only: PostActions.mutating;
                 wrap: word-wrap;
             }
@@ -241,7 +241,7 @@ export component MessageMutationPane inherits Rectangle {
             }
         }
         if PostActions.edit-suspended : Text {
-            text: PostActions.edit-checking ? "Checking access…" : "Your edit is paused until access is confirmed.";
+            text: PostActions.edit-checking ? @tr("Checking access…") : @tr("Your edit is paused until access is confirmed.");
             wrap: word-wrap;
             color: Paper.muted;
             accessible-live-region: polite;
@@ -257,7 +257,7 @@ export component MessageMutationPane inherits Rectangle {
             spacing: 8px;
             alignment: end;
             cancel := ActionButton {
-                text: PostActions.mutating ? "Close" : "Cancel";
+                text: PostActions.mutating ? @tr("Close") : @tr("Cancel");
                 clicked => { PostActions.cancel-mutation(); }
             }
             Timer {
@@ -266,14 +266,14 @@ export component MessageMutationPane inherits Rectangle {
                 triggered => { self.running = false; cancel.take-focus(); }
             }
             if PostActions.edit-suspended : ActionButton {
-                text: "Check access";
+                text: @tr("Check access");
                 enabled: !PostActions.edit-checking && !PostActions.mutating;
                 clicked => { PostActions.recheck-edit(); }
             }
             if !PostActions.edit-suspended : ActionButton {
                 emphasized: root.deleting;
-                text: PostActions.mutating ? (root.deleting ? "Deleting…" : "Saving…") :
-                    (root.deleting ? "Delete message" : "Save changes");
+                text: PostActions.mutating ? (root.deleting ? @tr("Deleting…") : @tr("Saving…")) :
+                    (root.deleting ? @tr("Delete message") : @tr("Save changes"));
                 enabled: !PostActions.mutating && (root.deleting || PostActions.edit-text != "" || PostActions.edit-has-files);
                 clicked => { PostActions.confirm-mutation(); }
             }

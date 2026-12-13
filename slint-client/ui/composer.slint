@@ -205,7 +205,7 @@ export component Composer inherits Rectangle {
                 y: 0px;
                 width: parent.width;
                 height: 20px;
-                text: root.reply ? "Reply to this thread…" : "Write a message…";
+                text: root.reply ? @tr("Reply to this thread…") : @tr("Write a message…");
                 color: Paper.muted;
                 font-size: 15px;
             }
@@ -217,7 +217,7 @@ export component Composer inherits Rectangle {
                 color: Paper.ink;
                 font-size: 15px;
                 enabled: root.enabled;
-                accessible-label: root.reply ? "Reply message" : "Message";
+                accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
                 selection-background-color: Paper.forest-raised;
                 selection-foreground-color: Paper.light;
                 edited => {
@@ -340,8 +340,8 @@ export component Composer inherits Rectangle {
                 alignment: start;
                 spacing: 4px;
                 for command in [
-                    { action: "bold", title: "Bold" }, { action: "italic", title: "Italic" },
-                    { action: "strike", title: "Strike" }, { action: "link", title: "Link" },
+                    { action: "bold", title: @tr("Bold") }, { action: "italic", title: @tr("Italic") },
+                    { action: "strike", title: @tr("Strike") }, { action: "link", title: @tr("Link") },
                 ] : ActionButton {
                     text: command.title;
                     height: 27px;
@@ -354,9 +354,9 @@ export component Composer inherits Rectangle {
                 alignment: start;
                 spacing: 4px;
                 for command in [
-                    { action: "inline-code", title: "Code", label: "Code" }, { action: "code-block", title: "Code block", label: "Code block" },
-                    { action: "quote", title: "Quote", label: "Quote" }, { action: "bullet", title: "List", label: "List" },
-                    { action: "numbered", title: "1.", label: "Numbered list" },
+                    { action: "inline-code", title: @tr("Code"), label: @tr("Code") }, { action: "code-block", title: @tr("Code block"), label: @tr("Code block") },
+                    { action: "quote", title: @tr("Quote"), label: @tr("Quote") }, { action: "bullet", title: @tr("List"), label: @tr("List") },
+                    { action: "numbered", title: "1.", label: @tr("Numbered list") },
                 ] : ActionButton {
                     text: command.title;
                     a11y-label: command.label == "" ? command.title : command.label;
@@ -368,7 +368,7 @@ export component Composer inherits Rectangle {
             }
         }
         if root.uploading : Text {
-            text: "Preparing attachments…";
+            text: @tr("Preparing attachments…");
             color: Paper.muted;
             font-size: 12px;
             accessible-live-region: polite;
@@ -380,7 +380,7 @@ export component Composer inherits Rectangle {
                 icon-only: true;
                 horizontal-padding: 8px;
                 quiet: true;
-                a11y-label: root.reply ? "Attach file to reply" : "Attach file";
+                a11y-label: root.reply ? @tr("Attach file to reply") : @tr("Attach file");
                 height: 30px;
                 horizontal-stretch: 0;
                 enabled: root.enabled && !root.uploading && root.files.length < 5;
@@ -389,7 +389,7 @@ export component Composer inherits Rectangle {
             ActionButton {
                 text: "Aa";
                 quiet: !root.formatting;
-                a11y-label: root.formatting ? "Hide Markdown formatting" : "Show Markdown formatting";
+                a11y-label: root.formatting ? @tr("Hide Markdown formatting") : @tr("Show Markdown formatting");
                 height: 30px;
                 horizontal-padding: 9px;
                 horizontal-stretch: 0;
@@ -398,11 +398,11 @@ export component Composer inherits Rectangle {
                 clicked => { root.formatting = !root.formatting; }
             }
             ActionButton {
-                text: "Emoji";
+                text: @tr("Emoji");
                 icon: @image-url("assets/pixel-smile.png");
                 icon-only: true;
                 quiet: true;
-                a11y-label: "Choose emoji";
+                a11y-label: @tr("Choose emoji");
                 height: 30px;
                 horizontal-padding: 9px;
                 horizontal-stretch: 0;
@@ -418,8 +418,9 @@ export component Composer inherits Rectangle {
             }
             return-button := ActionButton {
                 text: "";
-                a11y-label: (root.reply ? "Reply Return behavior" : "Message Return behavior")
-                    + (ComposerTools.send-on-return ? ", Return sends" : ", Return inserts a new line");
+                a11y-label: ComposerTools.send-on-return
+                    ? @tr("{}, Return sends", root.reply ? @tr("Reply Return behavior") : @tr("Message Return behavior"))
+                    : @tr("{}, Return inserts a new line", root.reply ? @tr("Reply Return behavior") : @tr("Message Return behavior"));
                 height: 30px;
                 min-width: 28px;
                 preferred-width: 28px;
@@ -482,7 +483,7 @@ export component Composer inherits Rectangle {
                                 padding: 8px;
                                 spacing: 4px;
                                 newline-option := ActionButton {
-                                    text: "Return inserts a new line";
+                                    text: @tr("Return inserts a new line");
                                     height: 28px;
                                     checkable: true;
                                     selected: !ComposerTools.send-on-return;
@@ -496,8 +497,8 @@ export component Composer inherits Rectangle {
                                     }
                                 }
                                 send-option := ActionButton {
-                                    text: "Return sends";
-                                    a11y-label: "Return sends. Shift+Return inserts a new line";
+                                    text: @tr("Return sends");
+                                    a11y-label: @tr("Return sends. Shift+Return inserts a new line");
                                     height: 28px;
                                     horizontal-padding: 4px;
                                     checkable: true;
@@ -512,18 +513,18 @@ export component Composer inherits Rectangle {
                                     }
                                 }
                                 Text {
-                                    text: "Shift+Return for a new line";
+                                    text: @tr("Shift+Return for a new line");
                                     font-size: 12px;
                                     color: Paper.muted;
                                 }
                                 Text {
-                                    text: ComposerTools.explicit-send-shortcut + " sends after suggestions close";
+                                    text: @tr("{} sends after suggestions close", ComposerTools.explicit-send-shortcut);
                                     wrap: word-wrap;
                                     font-size: 12px;
                                     color: Paper.muted;
                                 }
                                 if ComposerTools.return-mode-temporary : Text {
-                                    text: "Choice applies for this session only";
+                                    text: @tr("Choice applies for this session only");
                                     font-size: 12px;
                                     color: Paper.muted;
                                 }
@@ -534,9 +535,9 @@ export component Composer inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             ActionButton {
-                text: root.delivery.busy ? "Waiting…"
-                    : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
-                a11y-label: root.delivery.busy ? "Waiting for delivery…" : self.text;
+                text: root.delivery.busy ? @tr("Waiting…")
+                    : root.delivery.attempt != "" ? @tr("Check delivery") : root.reply ? @tr("Send reply") : @tr("Send");
+                a11y-label: root.delivery.busy ? @tr("Waiting for delivery…") : self.text;
                 emphasized: true;
                 icon: @image-url("assets/pixel-send.png");
                 horizontal-padding: 10px;
@@ -559,12 +560,12 @@ export component Composer inherits Rectangle {
         border-width: 1px;
         border-radius: 8px;
         accessible-role: list;
-        accessible-label: "Composer suggestions";
+        accessible-label: @tr("Composer suggestions");
 
         rows := VerticalLayout {
             padding: 4px;
             if root.emoji-picker : Text {
-                text: "Type :name to find more emoji";
+                text: @tr("Type :name to find more emoji");
                 color: Paper.muted;
                 font-size: 12px;
                 height: 24px;

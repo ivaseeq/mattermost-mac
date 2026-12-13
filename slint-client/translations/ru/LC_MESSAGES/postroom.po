@@ -7,11 +7,140 @@ msgstr ""
 "Language: ru\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+msgid "6 digits from your authenticator"
+msgstr "6 цифр из приложения"
+
+msgid "Access token"
+msgstr "Токен доступа"
+
+msgid "Add members"
+msgstr "Добавить участников"
+
+msgid "Add or remove reactions"
+msgstr "Добавить или убрать реакцию"
+
+msgid "Add to Favorites"
+msgstr "В избранное"
+
+msgid "Add {}"
+msgstr "Добавить {}"
+
+msgid "Alert sound off"
+msgstr "Звук выключен"
+
+msgid "All"
+msgstr "Все"
+
+msgid "All conversations"
+msgstr "Все чаты"
+
 msgid "Appearance"
 msgstr "Оформление"
 
+msgid "Appearance…"
+msgstr "Оформление…"
+
+msgid "Attach file"
+msgstr "Прикрепить файл"
+
+msgid "Attach file to reply"
+msgstr "Прикрепить файл к ответу"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Back to members"
+msgstr "К участникам"
+
+msgid "Back to message search"
+msgstr "К поиску сообщений"
+
+msgid "Bold"
+msgstr "Полужирный"
+
+msgid "Browse"
+msgstr "Обзор"
+
+msgid "Browse channels"
+msgstr "Обзор каналов"
+
+msgid "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser."
+msgstr "При едином входе сессия остаётся в браузере. Если он обязателен, откройте Mattermost в браузере."
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Channel URL name"
+msgstr "Имя канала в ссылке"
+
+msgid "Channel name"
+msgstr "Название канала"
+
+msgid "Channel search"
+msgstr "Поиск по каналам"
+
+msgid "Channels"
+msgstr "Каналы"
+
+msgid "Check access"
+msgstr "Проверить доступ"
+
+msgid "Check delivery"
+msgstr "Проверить доставку"
+
+msgid "Checking access…"
+msgstr "Проверяем доступ…"
+
+msgid "Checking draft access…"
+msgstr "Проверяем доступ к черновикам…"
+
+msgid "Checking…"
+msgstr "Проверяем…"
+
+msgid "Choice applies for this session only"
+msgstr "Выбор действует до конца сеанса"
+
+msgid "Choose a conversation"
+msgstr "Выберите чат"
+
+msgid "Choose emoji"
+msgstr "Выбрать эмодзи"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Close"
+msgstr "Закрыть"
+
 msgid "Close Appearance"
 msgstr "Закрыть настройки оформления"
+
+msgid "Close channel panel"
+msgstr "Закрыть панель канала"
+
+msgid "Close channels"
+msgstr "Закрыть каналы"
+
+msgid "Close drafts"
+msgstr "Закрыть черновики"
+
+msgid "Close followed threads"
+msgstr "Закрыть треды по подписке"
+
+msgid "Close image preview"
+msgstr "Закрыть просмотр изображения"
+
+msgid "Close message panel"
+msgstr "Закрыть панель сообщений"
+
+msgid "Close thread"
+msgstr "Закрыть тред"
+
+msgid "Code"
+msgstr "Код"
+
+msgid "Code block"
+msgstr "Блок кода"
 
 msgid "Comfortable"
 msgstr "Обычная"
@@ -19,11 +148,47 @@ msgstr "Обычная"
 msgid "Compact"
 msgstr "Компактная"
 
+msgid "Composer suggestions"
+msgstr "Подсказки при вводе"
+
+msgid "Confirm leave"
+msgstr "Да, выйти"
+
+msgid "Confirm removal"
+msgstr "Да, удалить"
+
+msgid "Connect to your workspace"
+msgstr "Вход в рабочее пространство"
+
+msgid "Conversations"
+msgstr "Чаты"
+
+msgid "Copy link"
+msgstr "Копировать ссылку"
+
+msgid "Copy message link"
+msgstr "Скопировать ссылку на сообщение"
+
 msgid "Could not load saved appearance settings."
 msgstr "Не удалось загрузить настройки оформления."
 
 msgid "Could not save appearance settings."
 msgstr "Не удалось сохранить настройки оформления."
+
+msgid "Create a channel"
+msgstr "Создание канала"
+
+msgid "Create channel"
+msgstr "Создать канал"
+
+msgid "Creating…"
+msgstr "Создаём…"
+
+msgid "Custom emoji"
+msgstr "Свои эмодзи"
+
+msgid "DM"
+msgstr "ЛС"
 
 msgid "Dark"
 msgstr "Тёмная"
@@ -31,11 +196,113 @@ msgstr "Тёмная"
 msgid "Default"
 msgstr "Обычный"
 
+msgid "Delete message"
+msgstr "Удалить сообщение"
+
+msgid "Delete message?"
+msgstr "Удалить сообщение?"
+
+msgid "Delete message…"
+msgstr "Удалить сообщение…"
+
+msgid "Deleting…"
+msgstr "Удаляем…"
+
+msgid "Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one."
+msgstr "Доставка не подтверждена. Можно проверить, появилось ли сообщение на сервере, без повторной отправки."
+
+msgid "Direct or group message"
+msgstr "Личное или групповое сообщение"
+
+msgid "Discard attempt"
+msgstr "Отменить попытку"
+
+msgid "Discard draft"
+msgstr "Удалить черновик"
+
+msgid "Discard draft: {} · {}"
+msgstr "Удалить черновик: {} · {}"
+
+msgid "Discard pending send"
+msgstr "Сбросить попытку отправки"
+
+msgid "Discard pending send options"
+msgstr "Варианты отмены отправки"
+
+msgid "Discard this local draft and its attachments? {}"
+msgstr "Удалить черновик вместе с вложениями? {}"
+
+msgid "Discard…"
+msgstr "Удалить…"
+
+msgid "Display name"
+msgstr "Отображаемое имя"
+
+msgid "Dock bounce off"
+msgstr "Значок в Dock не прыгает"
+
+msgid "Dock bounce on"
+msgstr "Значок в Dock прыгает"
+
+msgid "Dock unread count off"
+msgstr "Счётчик в Dock выключен"
+
+msgid "Dock unread count on"
+msgstr "Счётчик в Dock включён"
+
 msgid "Done"
 msgstr "Готово"
 
+msgid "Drafts"
+msgstr "Черновики"
+
+msgid "Edit message"
+msgstr "Изменить"
+
+msgid "Edited"
+msgstr "Изменено"
+
+msgid "Emoji"
+msgstr "Эмодзи"
+
+msgid "Emoji name"
+msgstr "Название эмодзи"
+
 msgid "English"
 msgstr "English"
+
+msgid "Enter the six-digit code from your authenticator app."
+msgstr "Введите шестизначный код из приложения для аутентификации."
+
+msgid "Error details"
+msgstr "Подробности ошибки"
+
+msgid "Favorites"
+msgstr "Избранное"
+
+msgid "Find a conversation"
+msgstr "Найти чат"
+
+msgid "Follow"
+msgstr "Подписаться"
+
+msgid "Follow after first reply"
+msgstr "Подписка после первого ответа"
+
+msgid "Followed threads"
+msgstr "Треды по подписке"
+
+msgid "Hide Markdown formatting"
+msgstr "Скрыть панель форматирования"
+
+msgid "Hide reactions"
+msgstr "Скрыть реакции"
+
+msgid "Inbox"
+msgstr "Входящие"
+
+msgid "Italic"
+msgstr "Курсив"
 
 msgid "Language"
 msgstr "Язык"
@@ -43,8 +310,56 @@ msgstr "Язык"
 msgid "Large"
 msgstr "Крупный"
 
+msgid "Leave channel"
+msgstr "Выйти из канала"
+
+msgid "Leave {}?"
+msgstr "Выйти из канала «{}»?"
+
 msgid "Light"
 msgstr "Светлая"
+
+msgid "Link"
+msgstr "Ссылка"
+
+msgid "List"
+msgstr "Список"
+
+msgid "Load more"
+msgstr "Показать ещё"
+
+msgid "Loading conversations…"
+msgstr "Загружаем чаты…"
+
+msgid "Loading image preview…"
+msgstr "Загружаем изображение…"
+
+msgid "Loading messages…"
+msgstr "Загружаем сообщения…"
+
+msgid "Loading pinned messages…"
+msgstr "Загружаем закреплённые…"
+
+msgid "Loading saved messages…"
+msgstr "Загружаем сохранённые…"
+
+msgid "Loading threads…"
+msgstr "Загружаем треды…"
+
+msgid "Loading thread…"
+msgstr "Загружаем тред…"
+
+msgid "Loading…"
+msgstr "Загрузка…"
+
+msgid "Looking up mentions…"
+msgstr "Ищем упоминания…"
+
+msgid "Make admin"
+msgstr "Назначить администратором"
+
+msgid "Mark as unread"
+msgstr "В непрочитанные"
 
 msgid "Mark read"
 msgstr "Прочитано"
@@ -56,19 +371,406 @@ msgid "Mark thread unread · {} · {}"
 msgstr "Отметить тред непрочитанным · {} · {}"
 
 msgid "Mark unread"
-msgstr "Не прочитано"
+msgstr "В непрочитанные"
 
 msgid "Marking…"
 msgstr "Отмечаем…"
 
+msgid "Mattermost for desktop"
+msgstr "Mattermost для компьютера"
+
+msgid "Members"
+msgstr "Участники"
+
+msgid "Mentions"
+msgstr "Упоминания"
+
+msgid "Message"
+msgstr "Сообщение"
+
+msgid "Message Return behavior"
+msgstr "Клавиша Enter в сообщении"
+
+msgid "Message link copied"
+msgstr "Ссылка скопирована"
+
+msgid "Message previews off"
+msgstr "Текст сообщений скрыт"
+
+msgid "Message previews on"
+msgstr "Текст сообщений виден"
+
+msgid "Message text"
+msgstr "Текст сообщения"
+
 msgid "Message text size"
 msgstr "Размер текста сообщений"
+
+msgid "More"
+msgstr "Ещё"
+
+msgid "More message actions by {}"
+msgstr "Действия с сообщением от {}"
+
+msgid "Name or username"
+msgstr "Имя или логин"
+
+msgid "New"
+msgstr "Создать"
+
+msgid "New channel"
+msgstr "Новый канал"
+
+msgid "New message"
+msgstr "Новое сообщение"
+
+msgid "No available drafts."
+msgstr "Нет доступных черновиков."
+
+msgid "No conversations available."
+msgstr "Нет доступных чатов."
+
+msgid "No conversations found."
+msgstr "Чаты не найдены."
+
+msgid "No conversations with unread mentions."
+msgstr "Непрочитанных упоминаний нет."
+
+msgid "No followed threads in this team."
+msgstr "В этой команде вы пока не подписаны на треды."
+
+msgid "No matches found."
+msgstr "Ничего не найдено."
+
+msgid "No matching conversations."
+msgstr "Таких чатов нет."
+
+msgid "No matching mentions."
+msgstr "Упоминания не найдены."
+
+msgid "No matching messages."
+msgstr "Сообщения не найдены."
+
+msgid "No members found."
+msgstr "Участники не найдены."
+
+msgid "No messages yet"
+msgstr "Здесь пока нет сообщений"
+
+msgid "No pinned messages in this conversation."
+msgstr "В этом чате нет закреплённых сообщений."
+
+msgid "No public channels found."
+msgstr "Открытые каналы не найдены."
+
+msgid "No replies yet"
+msgstr "Ответов пока нет"
+
+msgid "No saved messages."
+msgstr "Сохранённых сообщений пока нет."
+
+msgid "No unread conversations."
+msgstr "Все чаты прочитаны."
+
+msgid "Notifications"
+msgstr "Уведомления"
+
+msgid "Notifications…"
+msgstr "Уведомления…"
+
+msgid "Numbered list"
+msgstr "Нумерованный список"
+
+msgid "Only invited members can access this channel."
+msgstr "В этот канал можно войти только по приглашению."
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Open Mattermost in browser"
+msgstr "Открыть в браузере"
+
+msgid "Open a message link"
+msgstr "Перейти по ссылке на сообщение"
+
+msgid "Open draft: {} · {}"
+msgstr "Открыть черновик: {} · {}"
+
+msgid "Open followed thread: {} · {}"
+msgstr "Открыть тред по подписке: {} · {}"
+
+msgid "Open link…"
+msgstr "Открыть ссылку…"
+
+msgid "Open message link"
+msgstr "Открыть ссылку на сообщение"
+
+msgid "Open original"
+msgstr "К сообщению"
+
+msgid "Open thread"
+msgstr "К треду"
+
+msgid "Open thread by {}"
+msgstr "Открыть тред от {}"
+
+msgid "Open workspace in browser"
+msgstr "Открыть рабочее пространство в браузере"
+
+msgid "Optional if generated from the display name"
+msgstr "Можно оставить пустым"
+
+msgid "Other conversations"
+msgstr "Другие чаты"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "Paste a Mattermost message link"
+msgstr "Вставьте ссылку на сообщение Mattermost"
+
+msgid "People on this team can find and join this channel."
+msgstr "Участники команды смогут найти канал и вступить в него."
+
+msgid "Personal access token"
+msgstr "Личный токен доступа"
+
+msgid "Pick a channel or direct message to start reading."
+msgstr "Выберите канал или личную переписку."
+
+msgid "Pin to conversation"
+msgstr "Закрепить"
+
+msgid "Pinned"
+msgstr "Закреплено"
+
+msgid "Pinned messages"
+msgstr "Закреплённые"
+
+msgid "Play server-enabled sound"
+msgstr "Звук по настройкам сервера"
+
+msgid "Preparing attachments…"
+msgstr "Готовим вложения…"
+
+msgid "Preview"
+msgstr "Просмотр"
+
+msgid "Preview image {}"
+msgstr "Открыть изображение {}"
+
+msgid "Preview unavailable. Close it and use Save file to download the attachment."
+msgstr "Просмотр недоступен. Закройте окно и нажмите «Сохранить файл»."
+
+msgid "Previews share message text with macOS. Dock bounce is independent of Focus."
+msgstr "Для предпросмотра macOS получает текст сообщений. Значок в Dock может прыгать и в режиме фокусирования."
+
+msgid "Private"
+msgstr "Закрытый"
+
+msgid "Public"
+msgstr "Открытый"
+
+msgid "Quick switch conversation"
+msgstr "Быстрый переход к чату"
+
+msgid "Quote"
+msgstr "Цитата"
+
+msgid "React"
+msgstr "Реакция"
+
+msgid "Recent mentions"
+msgstr "Недавние упоминания"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Refresh conversations"
+msgstr "Обновить чаты"
+
+msgid "Refresh drafts"
+msgstr "Обновить черновики"
+
+msgid "Refresh followed threads"
+msgstr "Обновить треды по подписке"
+
+msgid "Refresh pinned messages"
+msgstr "Обновить закреплённые сообщения"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Remove admin role"
+msgstr "Снять роль администратора"
+
+msgid "Remove attachment {}"
+msgstr "Убрать вложение {}"
+
+msgid "Remove from Favorites"
+msgstr "Из избранного"
+
+msgid "Remove member"
+msgstr "Удалить участника"
+
+msgid "Remove saved message"
+msgstr "Убрать из сохранённых"
+
+msgid "Remove {}"
+msgstr "Удалить {}"
+
+msgid "Remove {} from this channel?"
+msgstr "Удалить участника {} из канала?"
+
+msgid "Reply"
+msgstr "Ответить"
+
+msgid "Reply Return behavior"
+msgstr "Клавиша Enter в ответе"
+
+msgid "Reply message"
+msgstr "Ответ в треде"
+
+msgid "Reply to this thread…"
+msgstr "Ответить в треде…"
+
+msgid "Retry"
+msgstr "Повторить"
+
+msgid "Retry follow"
+msgstr "Подписаться снова"
+
+msgid "Return inserts a new line"
+msgstr "Enter переносит строку"
+
+msgid "Return sends"
+msgstr "Enter отправляет"
+
+msgid "Return sends. Shift+Return inserts a new line"
+msgstr "Enter отправляет, Shift+Enter переносит строку"
+
+msgid "Save attachment {}"
+msgstr "Сохранить вложение {}"
+
+msgid "Save changes"
+msgstr "Сохранить"
+
+msgid "Save file"
+msgstr "Сохранить файл"
+
+msgid "Save message"
+msgstr "Сохранить"
+
+msgid "Saved"
+msgstr "Сохранённые"
+
+msgid "Saved messages"
+msgstr "Сохранённые сообщения"
+
+msgid "Saving…"
+msgstr "Сохраняем…"
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Search by name to find people."
+msgstr "Введите имя участника."
+
+msgid "Search instead"
+msgstr "Перейти к поиску"
+
+msgid "Search messages"
+msgstr "Поиск сообщений"
+
+msgid "Search people"
+msgstr "Поиск людей"
+
+msgid "Search public channels"
+msgstr "Поиск открытых каналов"
+
+msgid "Searching…"
+msgstr "Ищем…"
+
+msgid "Select team"
+msgstr "Выберите команду"
+
+msgid "Selected"
+msgstr "Выбрано"
+
+msgid "Selected · {} of 7"
+msgstr "Выбрано · {} из 7"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Send reply"
+msgstr "Ответить"
+
+msgid "Server address"
+msgstr "Адрес сервера"
+
+msgid "Shift+Return for a new line"
+msgstr "Shift+Enter для переноса"
+
+msgid "Show Markdown formatting"
+msgstr "Показать панель форматирования"
+
+msgid "Sign in"
+msgstr "Войти"
+
+msgid "Sign in with your Mattermost account."
+msgstr "Используйте учётную запись Mattermost."
+
+msgid "Sign out"
+msgstr "Выйти"
+
+msgid "Sign-in form"
+msgstr "Форма входа"
+
+msgid "Signing in…"
+msgstr "Входим…"
 
 msgid "Small"
 msgstr "Мелкий"
 
+msgid "Start direct message"
+msgstr "Открыть чат"
+
+msgid "Start group message"
+msgstr "Создать групповой чат"
+
+msgid "Start over"
+msgstr "Начать заново"
+
+msgid "Start the conversation with a message."
+msgstr "Напишите первое сообщение."
+
+msgid "Strike"
+msgstr "Зачёркнутый"
+
+msgid "Switch conversation"
+msgstr "Перейти к чату"
+
+msgid "Switch conversation  Ctrl+K"
+msgstr "Перейти к чату  Ctrl+K"
+
+msgid "Switch conversation  ⌘K"
+msgstr "Перейти к чату  ⌘K"
+
+msgid "Switch team"
+msgstr "Сменить команду"
+
 msgid "System"
 msgstr "Как в системе"
+
+msgid "The message link is unavailable"
+msgstr "Ссылка на сообщение недоступна"
+
+msgid "The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate."
+msgstr "Возможно, сообщение уже отправлено. После отмены черновик сохранится. При повторной отправке может появиться копия."
+
+msgid "The message will be removed for everyone. Deleting a thread’s first message also removes its replies."
+msgstr "Сообщение исчезнет у всех. При удалении первого сообщения треда удалятся и ответы."
 
 msgid "Theme"
 msgstr "Тема"
@@ -76,5 +778,158 @@ msgstr "Тема"
 msgid "This language is unavailable in this build."
 msgstr "В этой сборке нет выбранного языка."
 
+msgid "Thread"
+msgstr "Тред"
+
+msgid "Thread reply"
+msgstr "Ответ в треде"
+
+msgid "Threads"
+msgstr "Треды"
+
 msgid "Timeline spacing"
 msgstr "Плотность ленты"
+
+msgid "Toggle named reaction"
+msgstr "Добавить или убрать реакцию по имени"
+
+msgid "Toggle thumbs up reaction"
+msgstr "Добавить или убрать реакцию «Палец вверх»"
+
+msgid "Toggle {} reaction"
+msgstr "Добавить или убрать реакцию «{}»"
+
+msgid "Type :name to find more emoji"
+msgstr "Введите :имя для поиска эмодзи"
+
+msgid "Unfollow"
+msgstr "Отписаться"
+
+msgid "Unpin"
+msgstr "Открепить"
+
+msgid "Unpin from conversation"
+msgstr "Открепить от чата"
+
+msgid "Unpin message by {}"
+msgstr "Открепить сообщение от {}"
+
+msgid "Unread"
+msgstr "Новые"
+
+msgid "Unread conversations"
+msgstr "Непрочитанные чаты"
+
+msgid "Updating Favorites…"
+msgstr "Обновляем избранное…"
+
+msgid "Updating reaction…"
+msgstr "Меняем реакцию…"
+
+msgid "Use a personal access token only if your organization allows it."
+msgstr "Используйте личный токен, только если это разрешено в вашей организации."
+
+msgid "Username or email"
+msgstr "Логин или почта"
+
+msgid "Verification code"
+msgstr "Код подтверждения"
+
+msgid "Verify and sign in"
+msgstr "Подтвердить и войти"
+
+msgid "Verify your sign-in"
+msgstr "Подтвердите вход"
+
+msgid "Verifying…"
+msgstr "Проверяем…"
+
+msgid "Waiting for delivery confirmation…"
+msgstr "Ждём подтверждение доставки…"
+
+msgid "Waiting for delivery…"
+msgstr "Ждём доставку…"
+
+msgid "Waiting…"
+msgstr "Подождите…"
+
+msgid "Workspace"
+msgstr "Меню"
+
+msgid "Workspace menu"
+msgstr "Меню рабочего пространства"
+
+msgid "Write a message…"
+msgstr "Написать сообщение…"
+
+msgid "Your edit is paused until access is confirmed."
+msgstr "Продолжить правку можно после проверки доступа."
+
+msgid "celebration"
+msgstr "праздник"
+
+msgid "check mark"
+msgstr "галочка"
+
+msgid "eyes"
+msgstr "глаза"
+
+msgid "heart"
+msgstr "сердце"
+
+msgid "{} sends after suggestions close"
+msgstr "{} отправляет после закрытия подсказок"
+
+msgid "{} thread"
+msgstr "{} · тред"
+
+msgid "{} · Delivery unconfirmed"
+msgstr "{} · Доставка не подтверждена"
+
+msgid "{}, Return inserts a new line"
+msgstr "{}, Enter переносит строку"
+
+msgid "{}, Return sends"
+msgstr "{}, Enter отправляет"
+
+msgid "↑ ↓  Select      Return  Open      Esc  Cancel"
+msgstr "↑ ↓  Выбор      Enter  Открыть      Esc  Отмена"
+
+msgid "↑ ↓ Jump between unread threads · Enter opens the focused action"
+msgstr "↑ ↓ Переход по непрочитанным тредам · Enter выполняет выбранное действие"
+
+msgid "{n} mention. "
+msgid_plural "{n} mentions. "
+msgstr[0] "{n} упоминание. "
+msgstr[1] "{n} упоминания. "
+msgstr[2] "{n} упоминаний. "
+
+msgid "{n} more emoji"
+msgid_plural "{n} more emoji"
+msgstr[0] "Ещё {n} эмодзи"
+msgstr[1] "Ещё {n} эмодзи"
+msgstr[2] "Ещё {n} эмодзи"
+
+msgid "{n} more emoji in message actions"
+msgid_plural "{n} more emoji in message actions"
+msgstr[0] "Ещё {n} эмодзи в меню сообщения"
+msgstr[1] "Ещё {n} эмодзи в меню сообщения"
+msgstr[2] "Ещё {n} эмодзи в меню сообщения"
+
+msgid "{n} reaction"
+msgid_plural "{n} reactions"
+msgstr[0] "{n} реакция"
+msgstr[1] "{n} реакции"
+msgstr[2] "{n} реакций"
+
+msgid "{n} reply"
+msgid_plural "{n} replies"
+msgstr[0] "{n} ответ"
+msgstr[1] "{n} ответа"
+msgstr[2] "{n} ответов"
+
+msgid "{n} unread. "
+msgid_plural "{n} unread. "
+msgstr[0] "{n} непрочитанное. "
+msgstr[1] "{n} непрочитанных. "
+msgstr[2] "{n} непрочитанных. "

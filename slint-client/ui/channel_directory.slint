@@ -145,10 +145,10 @@ export component ChannelDirectoryPane inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 Text {
-                    text: root.mode == "create" ? "Create a channel"
-                        : root.mode == "members" ? "Members"
-                        : root.mode == "add" ? "Add members"
-                        : root.mode == "people" ? "New message" : "Browse channels";
+                    text: root.mode == "create" ? @tr("Create a channel")
+                        : root.mode == "members" ? @tr("Members")
+                        : root.mode == "add" ? @tr("Add members")
+                        : root.mode == "people" ? @tr("New message") : @tr("Browse channels");
                     color: Paper.ink;
                     font-family: Paper.display-face;
                     font-size: 25px;
@@ -161,8 +161,8 @@ export component ChannelDirectoryPane inherits Rectangle {
                 }
             }
             close-button := ActionButton {
-                text: "Close";
-                a11y-label: "Close channel panel";
+                text: @tr("Close");
+                a11y-label: @tr("Close channel panel");
                 clicked => { ChannelDirectory.show(""); }
             }
         }
@@ -178,7 +178,7 @@ export component ChannelDirectoryPane inherits Rectangle {
         if root.mode == "create" : VerticalLayout {
             spacing: 10px;
             display-field := Field {
-                label: "Display name";
+                label: @tr("Display name");
                 value <=> root.display-name;
                 enabled: !ChannelDirectory.saving;
             }
@@ -188,21 +188,21 @@ export component ChannelDirectoryPane inherits Rectangle {
                 triggered => { self.running = false; display-field.take-focus(); }
             }
             Field {
-                label: "Channel URL name";
-                hint: "Optional if generated from the display name";
+                label: @tr("Channel URL name");
+                hint: @tr("Optional if generated from the display name");
                 value <=> root.address;
                 enabled: !ChannelDirectory.saving;
             }
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton {
-                    text: "Public";
+                    text: @tr("Public");
                     selected: !root.private-channel;
                     enabled: !ChannelDirectory.saving;
                     clicked => { root.private-channel = false; }
                 }
                 ActionButton {
-                    text: "Private";
+                    text: @tr("Private");
                     selected: root.private-channel;
                     enabled: !ChannelDirectory.saving;
                     clicked => { root.private-channel = true; }
@@ -210,8 +210,8 @@ export component ChannelDirectoryPane inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
             }
             Text {
-                text: root.private-channel ? "Only invited members can access this channel."
-                    : "People on this team can find and join this channel.";
+                text: root.private-channel ? @tr("Only invited members can access this channel.")
+                    : @tr("People on this team can find and join this channel.");
                 wrap: word-wrap;
                 color: Paper.muted;
                 font-size: 13px;
@@ -220,12 +220,12 @@ export component ChannelDirectoryPane inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton {
-                    text: "Back";
+                    text: @tr("Back");
                     clicked => { ChannelDirectory.show("browse"); }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 ActionButton {
-                    text: ChannelDirectory.saving ? "Creating…" : "Create channel";
+                    text: ChannelDirectory.saving ? @tr("Creating…") : @tr("Create channel");
                     emphasized: true;
                     enabled: root.display-name != "" && !ChannelDirectory.saving;
                     clicked => { ChannelDirectory.create(root.display-name, root.address, root.private-channel); }
@@ -237,8 +237,8 @@ export component ChannelDirectoryPane inherits Rectangle {
             vertical-stretch: 1;
             spacing: 10px;
             search-field := Field {
-                label: root.mode == "browse" ? "Search public channels" : "Search people";
-                hint: root.mode == "browse" ? "Channel name" : "Name or username";
+                label: root.mode == "browse" ? @tr("Search public channels") : @tr("Search people");
+                hint: root.mode == "browse" ? @tr("Channel name") : @tr("Name or username");
                 value <=> root.query;
                 enabled: !ChannelDirectory.saving;
                 accepted => { root.search(); }
@@ -251,49 +251,49 @@ export component ChannelDirectoryPane inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 ActionButton {
-                    text: "Search";
+                    text: @tr("Search");
                     enabled: !ChannelDirectory.saving;
                     clicked => { root.search(); }
                 }
                 if root.submitted != "" || root.query != "" : ActionButton {
-                    text: "Clear";
+                    text: @tr("Clear");
                     enabled: !ChannelDirectory.saving;
                     clicked => { root.query = ""; root.search(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if root.mode == "browse" : ActionButton {
-                    text: "New channel";
+                    text: @tr("New channel");
                     enabled: !ChannelDirectory.saving;
                     clicked => { ChannelDirectory.show("create"); }
                 }
                 if root.mode == "members" && ChannelDirectory.can-add : ActionButton {
-                    text: "Add members";
+                    text: @tr("Add members");
                     enabled: !ChannelDirectory.saving;
                     clicked => { ChannelDirectory.show("add"); }
                 }
             }
             if root.mode == "people" && ChannelDirectory.peers.length > 0 : VerticalLayout {
                 spacing: 4px;
-                Text { text: "Selected · \{ChannelDirectory.peers.length} of 7"; color: Paper.ink; font-size: 13px; }
+                Text { text: @tr("Selected · {} of 7", ChannelDirectory.peers.length); color: Paper.ink; font-size: 13px; }
                 picked := ListView {
                     height: min(75px, ChannelDirectory.peers.length * 37px);
                     horizontal-scrollbar-policy: always-off;
                     for person in ChannelDirectory.peers : ActionButton {
                         width: picked.visible-width;
                         height: 37px;
-                        text: "Remove \{person.name}";
+                        text: @tr("Remove {}", person.name);
                         enabled: !ChannelDirectory.saving;
                         clicked => { ChannelDirectory.action("peer", person.id); }
                     }
                 }
             }
             if root.working || ChannelDirectory.rows.length == 0 : Text {
-                text: ChannelDirectory.saving ? "Saving…" : ChannelDirectory.loading ? "Loading…"
+                text: ChannelDirectory.saving ? @tr("Saving…") : ChannelDirectory.loading ? @tr("Loading…")
                     : ChannelDirectory.error != "" ? ""
                     : (root.mode == "add" || root.mode == "people") && root.submitted == ""
-                        ? "Search by name to find people."
-                    : root.submitted != "" ? "No matches found."
-                    : root.mode == "members" ? "No members found." : "No public channels found.";
+                        ? @tr("Search by name to find people.")
+                    : root.submitted != "" ? @tr("No matches found.")
+                    : root.mode == "members" ? @tr("No members found.") : @tr("No public channels found.");
                 color: Paper.muted;
                 wrap: word-wrap;
                 font-size: 13px;
@@ -324,8 +324,8 @@ export component ChannelDirectoryPane inherits Rectangle {
             if root.confirm != "" : VerticalLayout {
                 spacing: 5px;
                 Text {
-                    text: root.confirm == "leave" ? "Leave \{ChannelDirectory.context-name}?"
-                        : "Remove \{root.selected-member.name} from this channel?";
+                    text: root.confirm == "leave" ? @tr("Leave {}?", ChannelDirectory.context-name)
+                        : @tr("Remove {} from this channel?", root.selected-member.name);
                     wrap: word-wrap;
                     color: Paper.ink;
                     font-size: 14px;
@@ -333,12 +333,12 @@ export component ChannelDirectoryPane inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     ActionButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.confirm = ""; }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton {
-                        text: root.confirm == "leave" ? "Confirm leave" : "Confirm removal";
+                        text: root.confirm == "leave" ? @tr("Confirm leave") : @tr("Confirm removal");
                         enabled: !root.working;
                         emphasized: true;
                         clicked => {
@@ -358,12 +358,12 @@ export component ChannelDirectoryPane inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 if root.selected-member.can-change-role : ActionButton {
-                    text: root.selected-member.admin ? "Remove admin role" : "Make admin";
+                    text: root.selected-member.admin ? @tr("Remove admin role") : @tr("Make admin");
                     enabled: !root.working;
                     clicked => { ChannelDirectory.action(root.selected-member.admin ? "remove-admin" : "make-admin", root.selected-member.id); }
                 }
                 if root.selected-member.can-remove : ActionButton {
-                    text: "Remove member";
+                    text: @tr("Remove member");
                     enabled: !root.working;
                     clicked => { root.confirm = "remove"; }
                 }
@@ -372,22 +372,22 @@ export component ChannelDirectoryPane inherits Rectangle {
             if root.confirm == "" : HorizontalLayout {
                 spacing: 8px;
                 if root.mode == "add" : ActionButton {
-                    text: "Back to members";
+                    text: @tr("Back to members");
                     clicked => { ChannelDirectory.show("members"); }
                 }
                 if root.mode == "members" && ChannelDirectory.can-leave : ActionButton {
-                    text: "Leave channel";
+                    text: @tr("Leave channel");
                     enabled: !root.working;
                     clicked => { root.confirm = "leave"; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if ChannelDirectory.more : ActionButton {
-                    text: "Load more";
+                    text: @tr("Load more");
                     enabled: !root.working;
                     clicked => { ChannelDirectory.action("more", ""); }
                 }
                 if root.mode == "people" : ActionButton {
-                    text: ChannelDirectory.peers.length > 1 ? "Start group message" : "Start direct message";
+                    text: ChannelDirectory.peers.length > 1 ? @tr("Start group message") : @tr("Start direct message");
                     enabled: !root.working && ChannelDirectory.peers.length > 0;
                     emphasized: true;
                     clicked => { ChannelDirectory.action("start", ""); }

@@ -24,8 +24,8 @@ export global Reactions {
 component ReactionChoice inherits ActionButton {
     in property <ReactionChip> reaction;
     text: root.reaction.symbol + " " + root.reaction.count;
-    a11y-label: (root.reaction.mine ? "Remove " : "Add ") + root.reaction.emoji
-        + ", " + root.reaction.count + (root.reaction.count == 1 ? " reaction" : " reactions");
+    a11y-label: (root.reaction.mine ? @tr("Remove {}", root.reaction.emoji) : @tr("Add {}", root.reaction.emoji))
+        + ", " + @tr("{n} reaction" | "{n} reactions" % root.reaction.count);
     selected: root.reaction.mine;
     height: 26px;
 }
@@ -38,10 +38,10 @@ export component PostReactions inherits VerticalLayout {
     private property <string> copy-notice;
     private property <string> custom-name;
     private property <[{ emoji: string, symbol: string, label: string }]> common: [
-        { emoji: "heart", symbol: "❤️", label: "heart" },
-        { emoji: "tada", symbol: "🎉", label: "celebration" },
-        { emoji: "eyes", symbol: "👀", label: "eyes" },
-        { emoji: "white_check_mark", symbol: "✅", label: "check mark" },
+        { emoji: "heart", symbol: "❤️", label: @tr("heart") },
+        { emoji: "tada", symbol: "🎉", label: @tr("celebration") },
+        { emoji: "eyes", symbol: "👀", label: @tr("eyes") },
+        { emoji: "white_check_mark", symbol: "✅", label: @tr("check mark") },
     ];
 
     spacing: 4px;
@@ -61,8 +61,8 @@ export component PostReactions inherits VerticalLayout {
         alignment: start;
         spacing: 6px;
         picker := ActionButton {
-            text: root.expanded ? "Hide reactions" : "React";
-            a11y-label: root.expanded ? "Hide reactions" : "Add or remove reactions";
+            text: root.expanded ? @tr("Hide reactions") : @tr("React");
+            a11y-label: root.expanded ? @tr("Hide reactions") : @tr("Add or remove reactions");
             selected: root.expanded;
             enabled: root.states.length > 0;
             height: 26px;
@@ -75,8 +75,8 @@ export component PostReactions inherits VerticalLayout {
             }
         }
         ActionButton {
-            text: "Copy link";
-            a11y-label: "Copy message link";
+            text: @tr("Copy link");
+            a11y-label: @tr("Copy message link");
             enabled: root.states.length > 0;
             quiet: true;
             height: 26px;
@@ -86,16 +86,16 @@ export component PostReactions inherits VerticalLayout {
                     clipboard.select-all();
                     clipboard.copy();
                     clipboard.text = "";
-                    root.copy-notice = "Message link copied";
+                    root.copy-notice = @tr("Message link copied");
                 } else {
-                    root.copy-notice = "The message link is unavailable";
+                    root.copy-notice = @tr("The message link is unavailable");
                 }
                 copy-timer.restart();
             }
         }
         if !root.expanded && root.state.chips.length > 1 : Text {
             text: "+" + (root.state.chips.length - 1);
-            accessible-label: "\{root.state.chips.length - 1} more emoji";
+            accessible-label: @tr("{n} more emoji" | "{n} more emoji" % (root.state.chips.length - 1));
             color: Paper.muted;
             font-size: 11px;
             overflow: elide;
@@ -107,7 +107,7 @@ export component PostReactions inherits VerticalLayout {
         alignment: start;
         ReactionChoice {
             reaction: root.state.chips[0];
-            text: (self.reaction.symbol.character-count > 18 ? "Custom emoji" : self.reaction.symbol)
+            text: (self.reaction.symbol.character-count > 18 ? @tr("Custom emoji") : self.reaction.symbol)
                 + " " + self.reaction.count;
             clicked => { Reactions.toggle(root.post-id, self.reaction.emoji); }
         }
@@ -131,13 +131,13 @@ export component PostReactions inherits VerticalLayout {
                 spacing: 4px;
                 first-choice := ActionButton {
                     text: "👍";
-                    a11y-label: "Toggle thumbs up reaction";
+                    a11y-label: @tr("Toggle thumbs up reaction");
                     height: 26px;
                     clicked => { Reactions.toggle(root.post-id, "+1"); }
                 }
                 for option in root.common : ActionButton {
                     text: option.symbol;
-                    a11y-label: "Toggle " + option.label + " reaction";
+                    a11y-label: @tr("Toggle {} reaction", option.label);
                     height: 26px;
                     clicked => { Reactions.toggle(root.post-id, option.emoji); }
                 }
@@ -147,13 +147,13 @@ export component PostReactions inherits VerticalLayout {
                 alignment: start;
                 ReactionChoice {
                     reaction: item;
-                    text: (item.symbol.character-count > 18 ? "Custom emoji" : item.symbol) + " " + item.count;
+                    text: (item.symbol.character-count > 18 ? @tr("Custom emoji") : item.symbol) + " " + item.count;
                     clicked => { Reactions.toggle(root.post-id, item.emoji); }
                 }
             }
 
             Field {
-                label: "Emoji name";
+                label: @tr("Emoji name");
                 hint: ":emoji_name:";
                 value <=> root.custom-name;
                 accepted => { if root.custom-name != "" { Reactions.toggle(root.post-id, root.custom-name); } }
@@ -161,7 +161,7 @@ export component PostReactions inherits VerticalLayout {
             HorizontalLayout {
                 alignment: start;
                 ActionButton {
-                    text: "Toggle named reaction";
+                    text: @tr("Toggle named reaction");
                     enabled: root.custom-name != "";
                     height: 26px;
                     clicked => { Reactions.toggle(root.post-id, root.custom-name); }
@@ -171,7 +171,7 @@ export component PostReactions inherits VerticalLayout {
     }
 
     if root.state.pending || root.copy-notice != "" || root.state.notice != "" : Text {
-        text: root.state.pending ? "Updating reaction…"
+        text: root.state.pending ? @tr("Updating reaction…")
             : root.state.notice != "" ? root.state.notice : root.copy-notice;
         color: Paper.muted;
         font-size: 12px;

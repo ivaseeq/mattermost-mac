@@ -37,7 +37,7 @@ export component InlineNotice inherits Rectangle {
         height: min(96px, content.preferred-height);
         focus-on-tab-navigation: self.scrollable;
         accessible-role: groupbox;
-        accessible-label: "Error details";
+        accessible-label: @tr("Error details");
         key-pressed(event) => {
             if event.text == Key.UpArrow || event.text == Key.DownArrow {
                 let offset = event.text == Key.UpArrow ? 16px : -16px;
@@ -85,7 +85,7 @@ export component InlineNotice inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: self.min-width;
         height: 28px;
-        text: "Retry";
+        text: @tr("Retry");
         enabled: root.retry-enabled;
         clicked => { root.retry(); }
     }
@@ -138,11 +138,11 @@ export component MessageActionsButton inherits Rectangle {
     more-button := ActionButton {
         width: parent.width;
         height: parent.height;
-        text: "More";
+        text: @tr("More");
         icon: @image-url("assets/pixel-more.png");
         icon-only: true;
         horizontal-padding: 6px;
-        a11y-label: "More message actions by " + root.message.author;
+        a11y-label: @tr("More message actions by {}", root.message.author);
         quiet: true;
         clicked => { post-menu.show(); }
     }
@@ -187,7 +187,7 @@ export component MessageActionsButton inherits Rectangle {
                         height: self.preferred-height;
                         spacing: 6px;
                         ActionButton {
-                            text: "Save message";
+                            text: @tr("Save message");
                             quiet: true;
                             init => { self.take-focus(); }
                             clicked => {
@@ -197,7 +197,7 @@ export component MessageActionsButton inherits Rectangle {
                             }
                         }
                         if root.threading : ActionButton {
-                            text: "Mark as unread";
+                            text: @tr("Mark as unread");
                             quiet: true;
                             clicked => {
                                 PostActions.mark-unread(root.message.id);
@@ -206,7 +206,7 @@ export component MessageActionsButton inherits Rectangle {
                             }
                         }
                         if root.message.mine && !root.message.system : ActionButton {
-                            text: "Edit message";
+                            text: @tr("Edit message");
                             enabled: !PostActions.mutating;
                             quiet: true;
                             clicked => {
@@ -217,7 +217,7 @@ export component MessageActionsButton inherits Rectangle {
                             }
                         }
                         if root.message.mine && !root.message.system : ActionButton {
-                            text: "Delete message…";
+                            text: @tr("Delete message…");
                             enabled: !PostActions.mutating;
                             quiet: true;
                             clicked => {
@@ -228,7 +228,7 @@ export component MessageActionsButton inherits Rectangle {
                             }
                         }
                         if !root.message.system : ActionButton {
-                            text: root.message.pinned ? "Unpin from conversation" : "Pin to conversation";
+                            text: root.message.pinned ? @tr("Unpin from conversation") : @tr("Pin to conversation");
                             enabled: !PostActions.mutating;
                             quiet: true;
                             clicked => {
@@ -247,9 +247,9 @@ export component MessageActionsButton inherits Rectangle {
 
 export component MessageIndicators inherits Text {
     in property <PostRow> message;
-    text: (root.message.pinned ? "Pinned" : "") +
+    text: (root.message.pinned ? @tr("Pinned") : "") +
         (root.message.pinned && root.message.edited ? " · " : "") +
-        (root.message.edited ? "Edited" : "");
+        (root.message.edited ? @tr("Edited") : "");
     color: Paper.muted;
     font-size: 11px;
 }
@@ -356,9 +356,9 @@ export component MessageItem inherits Rectangle {
                     accent: root.message.replies > 0;
                     horizontal-padding: 7px;
                     horizontal-stretch: 0;
-                    text: root.message.replies == 0 ? "Reply"
-                        : root.message.replies == 1 ? "1 reply" : "\{root.message.replies} replies";
-                    a11y-label: "Open thread by " + root.message.author;
+                    text: root.message.replies == 0 ? @tr("Reply")
+                        : @tr("{n} reply" | "{n} replies" % root.message.replies);
+                    a11y-label: @tr("Open thread by {}", root.message.author);
                     quiet: true;
                     height: 24px;
                     clicked => { root.open-thread(root.message); }
@@ -384,8 +384,8 @@ export component MessageItem inherits Rectangle {
                 spacing: 5px;
                 ActionButton {
                     text: root.reactions.chips[0].symbol + " " + root.reactions.chips[0].count;
-                    a11y-label: (root.reactions.chips[0].mine ? "Remove " : "Add ") + root.reactions.chips[0].emoji
-                        + ", " + root.reactions.chips[0].count + " reactions";
+                    a11y-label: (root.reactions.chips[0].mine ? @tr("Remove {}", root.reactions.chips[0].emoji) : @tr("Add {}", root.reactions.chips[0].emoji))
+                        + ", " + @tr("{n} reaction" | "{n} reactions" % root.reactions.chips[0].count);
                     selected: root.reactions.chips[0].mine;
                     enabled: !root.reactions.pending;
                     height: 24px;
@@ -396,7 +396,7 @@ export component MessageItem inherits Rectangle {
                     color: Paper.muted;
                     font-size: 11px;
                     vertical-alignment: center;
-                    accessible-label: "\{root.reactions.chips.length - 1} more emoji in message actions";
+                    accessible-label: @tr("{n} more emoji in message actions" | "{n} more emoji in message actions" % (root.reactions.chips.length - 1));
                 }
             }
         }

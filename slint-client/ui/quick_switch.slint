@@ -64,7 +64,7 @@ export component QuickSwitch inherits Rectangle {
             border-color: Paper.focus;
             border-width: 2px;
             accessible-role: groupbox;
-            accessible-label: "Switch conversation";
+            accessible-label: @tr("Switch conversation");
 
             VerticalLayout {
                 padding: 14px;
@@ -72,7 +72,7 @@ export component QuickSwitch inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
-                        text: "Switch conversation";
+                        text: @tr("Switch conversation");
                         font-family: Paper.display-face;
                         font-size: 21px;
                         font-weight: 700;
@@ -81,7 +81,7 @@ export component QuickSwitch inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     ActionButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         horizontal-stretch: 0;
                         clicked => { root.dismiss(); }
                     }
@@ -95,7 +95,7 @@ export component QuickSwitch inherits Rectangle {
                     if query.text == "" && query.preedit-text == "" : Text {
                         x: 10px;
                         height: parent.height;
-                        text: "Find a conversation";
+                        text: @tr("Find a conversation");
                         color: Paper.muted;
                         font-size: 14px;
                         vertical-alignment: center;
@@ -109,7 +109,7 @@ export component QuickSwitch inherits Rectangle {
                         single-line: true;
                         color: Paper.ink;
                         vertical-alignment: center;
-                        accessible-label: "Find a conversation";
+                        accessible-label: @tr("Find a conversation");
                         edited => {
                             root.highlight(0);
                             matches.content-y = 0px;
@@ -145,7 +145,7 @@ export component QuickSwitch inherits Rectangle {
                 }
 
                 if root.results.length == 0 : Text {
-                    text: "No conversations found.";
+                    text: @tr("No conversations found.");
                     color: Paper.muted;
                     accessible-live-region: polite;
                 }
@@ -159,7 +159,7 @@ export component QuickSwitch inherits Rectangle {
                             : row-pointer.has-hover ? Paper.soft : Paper.surface;
                         accessible-role: list-item;
                         accessible-label: room.name;
-                        accessible-description: room.direct ? "Direct or group message" : room.detail;
+                        accessible-description: room.direct ? @tr("Direct or group message") : room.detail;
                         accessible-item-selectable: true;
                         accessible-item-selected: room.id == root.highlighted-id;
                         accessible-action-default => { root.choose(room.id); }
@@ -169,7 +169,7 @@ export component QuickSwitch inherits Rectangle {
                             padding-right: 10px;
                             spacing: 10px;
                             Text {
-                                text: room.direct ? "DM" : "#";
+                                text: room.direct ? @tr("DM") : "#";
                                 width: 29px;
                                 font-size: 12px;
                                 color: room.id == root.highlighted-id ? Paper.apricot : Paper.muted;
@@ -199,7 +199,7 @@ export component QuickSwitch inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "↑ ↓  Select      Return  Open      Esc  Cancel";
+                    text: @tr("↑ ↓  Select      Return  Open      Esc  Cancel");
                     color: Paper.muted;
                     font-size: 12px;
                 }

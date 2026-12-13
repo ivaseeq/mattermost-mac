@@ -36,8 +36,8 @@ export component ImagePreview inherits Rectangle {
                 vertical-alignment: center;
             }
             ActionButton {
-                text: "Close";
-                a11y-label: "Close image preview";
+                text: @tr("Close");
+                a11y-label: @tr("Close image preview");
                 init => { self.take-focus(); }
                 clicked => { MediaPreview.close(true); }
             }
@@ -60,8 +60,8 @@ export component ImagePreview inherits Rectangle {
                 x: 8px;
                 height: parent.height;
                 text: MediaPreview.state == "error"
-                    ? "Preview unavailable. Close it and use Save file to download the attachment."
-                    : "Loading image preview…";
+                    ? @tr("Preview unavailable. Close it and use Save file to download the attachment.")
+                    : @tr("Loading image preview…");
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 wrap: word-wrap;
@@ -74,7 +74,7 @@ export component ImagePreview inherits Rectangle {
 
 export component AttachFileButton inherits ActionButton {
     callback activated();
-    text: "Attach file";
+    text: @tr("Attach file");
     clicked => { root.activated(); }
 }
 
@@ -110,13 +110,13 @@ export component FileList inherits VerticalLayout {
             changed restoring => {
                 if self.restoring { self.take-focus(); MediaPreview.return-focus = ""; }
             }
-            text: "Preview";
-            a11y-label: "Preview image " + file.name;
+            text: @tr("Preview");
+            a11y-label: @tr("Preview image {}", file.name);
             clicked => { MediaPreview.open(file.id); }
         }
         ActionButton {
-            text: root.removable ? "Remove" : "Save file";
-            a11y-label: (root.removable ? "Remove attachment " : "Save attachment ") + file.name;
+            text: root.removable ? @tr("Remove") : @tr("Save file");
+            a11y-label: root.removable ? @tr("Remove attachment {}", file.name) : @tr("Save attachment {}", file.name);
             clicked => { root.activate(file.id); }
         }
     }

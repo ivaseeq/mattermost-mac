@@ -32,8 +32,8 @@ component RoomItem inherits Rectangle {
     keys := FocusScope {
         accessible-role: list-item;
         accessible-label: root.room.name;
-        accessible-description: (root.room.mentions > 0 ? "\{root.room.mentions} mentions. " : "")
-            + (root.room.unread > 0 ? "\{root.room.unread} unread. " : "") + root.room.detail;
+        accessible-description: (root.room.mentions > 0 ? @tr("{n} mention. " | "{n} mentions. " % root.room.mentions) : "")
+            + (root.room.unread > 0 ? @tr("{n} unread. " | "{n} unread. " % root.room.unread) : "") + root.room.detail;
         accessible-item-selectable: true;
         accessible-item-selected: root.selected;
         accessible-action-default => { root.clicked(); }
@@ -154,8 +154,8 @@ export component WorkspaceSidebar inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             if root.narrow : ActionButton {
-                text: "Close";
-                a11y-label: "Close channels";
+                text: @tr("Close");
+                a11y-label: @tr("Close channels");
                 on-dark: true;
                 clicked => { root.dismiss(); }
             }
@@ -165,8 +165,8 @@ export component WorkspaceSidebar inherits Rectangle {
             height: 34px;
             ActionButton {
                 width: parent.width;
-                text: root.team-label == "" ? "Select team" : root.team-label;
-                a11y-label: "Switch team";
+                text: root.team-label == "" ? @tr("Select team") : root.team-label;
+                a11y-label: @tr("Switch team");
                 on-dark: true;
                 clicked => { team-switcher.show(); }
             }
@@ -212,8 +212,8 @@ export component WorkspaceSidebar inherits Rectangle {
         HorizontalLayout {
             spacing: 6px;
             ActionButton {
-                text: "All";
-                a11y-label: "All conversations";
+                text: @tr("All");
+                a11y-label: @tr("All conversations");
                 on-dark: true;
                 checkable: true;
                 selected: !root.unread-only && !root.mentions-only;
@@ -221,8 +221,8 @@ export component WorkspaceSidebar inherits Rectangle {
                 clicked => { root.unread-only = false; root.mentions-only = false; }
             }
             ActionButton {
-                text: "Unread";
-                a11y-label: "Unread conversations";
+                text: @tr("Unread");
+                a11y-label: @tr("Unread conversations");
                 on-dark: true;
                 checkable: true;
                 selected: root.unread-only && !root.mentions-only;
@@ -231,7 +231,7 @@ export component WorkspaceSidebar inherits Rectangle {
             }
             ActionButton {
                 text: "@";
-                a11y-label: "Mentions";
+                a11y-label: @tr("Mentions");
                 on-dark: true;
                 checkable: true;
                 selected: root.mentions-only;
@@ -251,7 +251,7 @@ export component WorkspaceSidebar inherits Rectangle {
                 x: 10px;
                 width: parent.width - 20px;
                 height: parent.height;
-                text: "Find a conversation";
+                text: @tr("Find a conversation");
                 vertical-alignment: center;
                 font-size: 13px;
                 color: Paper.light-muted;
@@ -268,15 +268,15 @@ export component WorkspaceSidebar inherits Rectangle {
                 selection-background-color: Paper.light-muted;
                 selection-foreground-color: Paper.badge-ink;
                 font-size: 13px;
-                accessible-label: "Channel search";
+                accessible-label: @tr("Channel search");
             }
         }
 
         HorizontalLayout {
             spacing: 6px;
             ActionButton {
-                text: "Browse";
-                a11y-label: "Browse channels";
+                text: @tr("Browse");
+                a11y-label: @tr("Browse channels");
                 icon: @image-url("assets/pixel-browse.png");
                 horizontal-padding: 5px;
                 on-dark: true;
@@ -285,8 +285,8 @@ export component WorkspaceSidebar inherits Rectangle {
                 clicked => { ChannelDirectory.show("browse"); }
             }
             ActionButton {
-                text: root.can-favorite ? "New" : "New message";
-                a11y-label: "New message";
+                text: root.can-favorite ? @tr("New") : @tr("New message");
+                a11y-label: @tr("New message");
                 icon: @image-url("assets/pixel-compose.png");
                 horizontal-padding: 5px;
                 on-dark: true;
@@ -294,8 +294,8 @@ export component WorkspaceSidebar inherits Rectangle {
                 clicked => { ChannelDirectory.show("people"); }
             }
             if root.can-favorite : ActionButton {
-                text: root.favorite-pending ? "Updating Favorites…"
-                    : root.selected-favorite ? "Remove from Favorites" : "Add to Favorites";
+                text: root.favorite-pending ? @tr("Updating Favorites…")
+                    : root.selected-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
                 icon: root.selected-favorite ? @image-url("assets/pixel-star-on.png") : @image-url("assets/pixel-star.png");
                 icon-only: true;
                 accent: root.selected-favorite;
@@ -311,9 +311,9 @@ export component WorkspaceSidebar inherits Rectangle {
 
         if root.rooms.length == 0 : Text {
             text: root.has-rooms
-                ? (root.filter != "" ? "No matching conversations."
-                    : root.mentions-only ? "No conversations with unread mentions." : "No unread conversations.")
-                : (root.busy ? "Loading conversations…" : "No conversations available.");
+                ? (root.filter != "" ? @tr("No matching conversations.")
+                    : root.mentions-only ? @tr("No conversations with unread mentions.") : @tr("No unread conversations."))
+                : (root.busy ? @tr("Loading conversations…") : @tr("No conversations available."));
             color: Paper.light-muted;
             font-size: 13px;
             wrap: word-wrap;
@@ -327,7 +327,7 @@ export component WorkspaceSidebar inherits Rectangle {
                 if (index == 0 && room.favorite)
                     || (index > 0 && !room.favorite && root.rooms[index - 1].favorite) : Text {
                     height: 29px;
-                    text: room.favorite ? "Favorites" : "Other conversations";
+                    text: room.favorite ? @tr("Favorites") : @tr("Other conversations");
                     accessible-role: text;
                     accessible-label: self.text;
                     color: Paper.light-muted;

@@ -34,10 +34,10 @@ component SendRecovery inherits VerticalLayout {
     if root.delivery.attempt != "" : VerticalLayout {
         spacing: 5px;
         Text {
-            text: root.delivery.busy ? "Waiting for delivery confirmation…"
+            text: root.delivery.busy ? @tr("Waiting for delivery confirmation…")
                 : root.confirming
-                ? "The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate."
-                : "Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one.";
+                ? @tr("The message may already be posted. Discarding this attempt keeps your draft, but sending it again could create a duplicate.")
+                : @tr("Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one.");
             wrap: word-wrap;
             color: Paper.ember;
             font-size: 12px;
@@ -47,8 +47,8 @@ component SendRecovery inherits VerticalLayout {
             spacing: 6px;
             alignment: end;
             discard-options := ActionButton {
-                text: root.confirming ? "Discard attempt" : "Discard…";
-                a11y-label: root.confirming ? "Discard pending send" : "Discard pending send options";
+                text: root.confirming ? @tr("Discard attempt") : @tr("Discard…");
+                a11y-label: root.confirming ? @tr("Discard pending send") : @tr("Discard pending send options");
                 height: 28px;
                 clicked => {
                     if root.confirming {
@@ -61,7 +61,7 @@ component SendRecovery inherits VerticalLayout {
                 }
             }
             cancel-discard := ActionButton {
-                text: "Cancel";
+                text: @tr("Cancel");
                 collapsed: !root.confirming;
                 height: 28px;
                 clicked => { root.confirmed-target = ""; discard-options.take-focus(); }
@@ -453,7 +453,7 @@ export component Postroom inherits Window {
                             spacing: 8px;
 
                             channels-button := ActionButton {
-                                text: "Channels";
+                                text: @tr("Channels");
                                 icon: @image-url("assets/pixel-channels.png");
                                 horizontal-padding: 8px;
                                 visible: root.compact;
@@ -462,7 +462,7 @@ export component Postroom inherits Window {
                                 clicked => { root.sidebar-open = true; }
                             }
                             Text {
-                                text: root.channel-name != "" ? root.channel-name : "Conversations";
+                                text: root.channel-name != "" ? root.channel-name : @tr("Conversations");
                                 font-size: root.compact ? 20px : 23px;
                                 font-weight: 650;
                                 color: Paper.ink;
@@ -472,7 +472,7 @@ export component Postroom inherits Window {
                             }
                             switch-button := ActionButton {
                                 text: root.quick-switch-captures-shortcut ? "⌘K" : "Ctrl+K";
-                                a11y-label: "Quick switch conversation";
+                                a11y-label: @tr("Quick switch conversation");
                                 icon: @image-url("assets/pixel-keys.png");
                                 horizontal-padding: 7px;
                                 horizontal-stretch: 0;
@@ -480,10 +480,10 @@ export component Postroom inherits Window {
                                 clicked => { root.open-quick-switch(); }
                             }
                             search-button := ActionButton {
-                                text: "Search";
+                                text: @tr("Search");
                                 horizontal-stretch: 0;
                                 quiet: true;
-                                a11y-label: "Search messages";
+                                a11y-label: @tr("Search messages");
                                 icon: @image-url("assets/pixel-search.png");
                                 horizontal-padding: 8px;
                                 clicked => {
@@ -499,40 +499,40 @@ export component Postroom inherits Window {
                                     horizontal-stretch: 0;
                                     spacing: root.condensed-toolbar ? 0px : 4px;
                                     mentions-button := ActionButton {
-                                        text: "Mentions";
+                                        text: @tr("Mentions");
                                         icon: @image-url("assets/pixel-mention.png");
                                         quiet: true;
                                         horizontal-padding: 7px;
                                         horizontal-stretch: 0;
-                                        a11y-label: "Recent mentions";
+                                        a11y-label: @tr("Recent mentions");
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar;
                                         clicked => { root.open-inbox-page("mentions"); }
                                     }
                                     threads-button := ActionButton {
-                                        text: "Threads";
+                                        text: @tr("Threads");
                                         icon: @image-url("assets/pixel-thread.png");
                                         quiet: true;
                                         horizontal-padding: 7px;
                                         horizontal-stretch: 0;
-                                        a11y-label: "Followed threads";
+                                        a11y-label: @tr("Followed threads");
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar && root.selected-team != "";
                                         clicked => { root.open-inbox-page("threads"); }
                                     }
                                     saved-button := ActionButton {
-                                        text: "Saved";
+                                        text: @tr("Saved");
                                         icon: @image-url("assets/pixel-bookmark.png");
                                         quiet: true;
                                         horizontal-padding: 7px;
                                         horizontal-stretch: 0;
-                                        a11y-label: "Saved messages";
+                                        a11y-label: @tr("Saved messages");
                                         collapsed: root.condensed-toolbar;
                                         enabled: !root.condensed-toolbar;
                                         clicked => { root.open-inbox-page("saved"); }
                                     }
                                     ActionButton {
-                                        text: "Refresh";
+                                        text: @tr("Refresh");
                                         icon: @image-url("assets/pixel-refresh.png");
                                         icon-only: true;
                                         quiet: true;
@@ -549,7 +549,7 @@ export component Postroom inherits Window {
                                     height: 34px;
                                     inbox-button := ActionButton {
                                         width: parent.width;
-                                        text: "Inbox";
+                                        text: @tr("Inbox");
                                         enabled: root.condensed-toolbar;
                                         clicked => { inbox-menu.show(); }
                                     }
@@ -579,7 +579,7 @@ export component Postroom inherits Window {
                                                     padding: 8px;
                                                     spacing: 7px;
                                                     ActionButton {
-                                                        text: "Recent mentions";
+                                                        text: @tr("Recent mentions");
                                                         init => { self.take-focus(); }
                                                         clicked => {
                                                             inbox-menu.close();
@@ -587,7 +587,7 @@ export component Postroom inherits Window {
                                                         }
                                                     }
                                                     ActionButton {
-                                                        text: "Followed threads";
+                                                        text: @tr("Followed threads");
                                                         enabled: root.selected-team != "";
                                                         clicked => {
                                                             inbox-menu.close();
@@ -595,7 +595,7 @@ export component Postroom inherits Window {
                                                         }
                                                     }
                                                     ActionButton {
-                                                        text: "Saved messages";
+                                                        text: @tr("Saved messages");
                                                         clicked => {
                                                             inbox-menu.close();
                                                             root.open-inbox-page("saved");
@@ -613,8 +613,8 @@ export component Postroom inherits Window {
                                 height: 34px;
                                 workspace-menu-button := ActionButton {
                                     width: parent.width;
-                                    text: "Workspace";
-                                    a11y-label: "Workspace menu";
+                                    text: @tr("Workspace");
+                                    a11y-label: @tr("Workspace menu");
                                     clicked => {
                                         workspace-actions.showing-notifications = false;
                                         workspace-menu.show();
@@ -658,14 +658,14 @@ export component Postroom inherits Window {
                                                     overflow: elide;
                                                 }
                                                 ActionButton {
-                                                    text: "Drafts";
+                                                    text: @tr("Drafts");
                                                     clicked => {
                                                         Drafts.show();
                                                         workspace-menu.close();
                                                     }
                                                 }
                                                 ActionButton {
-                                                    text: "Members";
+                                                    text: @tr("Members");
                                                     enabled: root.selected-room != "";
                                                     clicked => {
                                                         ChannelDirectory.show("members");
@@ -673,8 +673,8 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 ActionButton {
-                                                    text: root.quick-switch-captures-shortcut ? "Switch conversation  ⌘K" : "Switch conversation  Ctrl+K";
-                                                    a11y-label: "Switch conversation";
+                                                    text: root.quick-switch-captures-shortcut ? @tr("Switch conversation  ⌘K") : @tr("Switch conversation  Ctrl+K");
+                                                    a11y-label: @tr("Switch conversation");
                                                     enabled: root.selected-team != "" && !root.busy;
                                                     clicked => {
                                                         root.switch-requested = true;
@@ -682,7 +682,7 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 ActionButton {
-                                                    text: "Open Mattermost in browser";
+                                                    text: @tr("Open Mattermost in browser");
                                                     init => { self.take-focus(); }
                                                     clicked => {
                                                         root.open-web-workspace();
@@ -690,7 +690,7 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 if root.selected-room != "" : ActionButton {
-                                                    text: "Pinned messages";
+                                                    text: @tr("Pinned messages");
                                                     clicked => {
                                                         root.action-focus = "pinned";
                                                         ThreadInbox.close();
@@ -699,7 +699,7 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 if root.condensed-toolbar : ActionButton {
-                                                    text: "Refresh conversations";
+                                                    text: @tr("Refresh conversations");
                                                     enabled: !root.busy;
                                                     clicked => {
                                                         root.refresh();
@@ -707,7 +707,7 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 if root.supports-notifications : ActionButton {
-                                                    text: "Notifications…";
+                                                    text: @tr("Notifications…");
                                                     clicked => { workspace-actions.showing-notifications = true; }
                                                 }
                                                 ActionButton {
@@ -718,7 +718,7 @@ export component Postroom inherits Window {
                                                     }
                                                 }
                                                 ActionButton {
-                                                    text: "Sign out";
+                                                    text: @tr("Sign out");
                                                     enabled: !root.busy;
                                                     clicked => {
                                                         root.sign-out();
@@ -776,11 +776,11 @@ export component Postroom inherits Window {
                             if root.posts.length == 0 : WaitingState {
                                 vertical-stretch: 1;
                                 loading: root.busy;
-                                title: root.busy ? "Loading messages…" : root.selected-room == ""
-                                    ? "Choose a conversation" : "No messages yet";
+                                title: root.busy ? @tr("Loading messages…") : root.selected-room == ""
+                                    ? @tr("Choose a conversation") : @tr("No messages yet");
                                 detail: root.busy || root.error-text != "" ? "" : root.selected-room == ""
-                                    ? "Pick a channel or direct message to start reading."
-                                    : "Start the conversation with a message.";
+                                    ? @tr("Pick a channel or direct message to start reading.")
+                                    : @tr("Start the conversation with a message.");
                             }
                             if root.history-visible : HorizontalLayout {
                                 alignment: center;
@@ -851,7 +851,7 @@ export component Postroom inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text {
-                                    text: "Thread";
+                                    text: @tr("Thread");
                                     color: Paper.ink;
                                     font-size: 20px;
                                     font-weight: 650;
@@ -859,18 +859,18 @@ export component Postroom inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 ActionButton {
-                                    text: !root.thread-has-replies ? "Follow after first reply"
-                                        : ThreadInbox.follow-state == "followed" ? "Unfollow"
-                                        : ThreadInbox.follow-state == "not-followed" ? "Follow"
-                                        : ThreadInbox.follow-state == "error" ? "Retry follow"
-                                        : "Checking…";
-                                    a11y-label: self.text + " thread";
+                                    text: !root.thread-has-replies ? @tr("Follow after first reply")
+                                        : ThreadInbox.follow-state == "followed" ? @tr("Unfollow")
+                                        : ThreadInbox.follow-state == "not-followed" ? @tr("Follow")
+                                        : ThreadInbox.follow-state == "error" ? @tr("Retry follow")
+                                        : @tr("Checking…");
+                                    a11y-label: @tr("{} thread", self.text);
                                     enabled: root.thread-has-replies && (ThreadInbox.follow-state == "followed" || ThreadInbox.follow-state == "not-followed" || ThreadInbox.follow-state == "error");
                                     clicked => { ThreadInbox.toggle(root.selected-team, root.thread-root); }
                                 }
                                 ActionButton {
-                                    text: root.docked-thread ? "Close" : "Back";
-                                    a11y-label: "Close thread";
+                                    text: root.docked-thread ? @tr("Close") : @tr("Back");
+                                    a11y-label: @tr("Close thread");
                                     clicked => { root.close-thread(); }
                                 }
                             }
@@ -914,7 +914,7 @@ export component Postroom inherits Window {
                             if root.replies.length == 0 : WaitingState {
                                 vertical-stretch: 1;
                                 loading: root.busy;
-                                title: root.busy ? "Loading thread…" : "No replies yet";
+                                title: root.busy ? @tr("Loading thread…") : @tr("No replies yet");
                             }
                             thread-list := MessageList {
                                 visible: root.replies.length > 0;
