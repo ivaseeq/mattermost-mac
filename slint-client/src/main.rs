@@ -869,6 +869,9 @@ fn render(
         });
     }
 
+    if new_epoch || old.signed_in != view.signed_in {
+        ui.global::<ComposerTools>().invoke_return_session_changed();
+    }
     ui.set_signed_in(view.signed_in);
     channel_directory::render(ui, &view, &old);
     ui.set_busy(view.busy);

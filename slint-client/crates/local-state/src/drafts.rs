@@ -24,6 +24,60 @@ impl LocalState {
         Self::open_at(dirs.data_local_dir(), server, user_id)
     }
 
+    /// Open the active storage generation without creating or reviving an account.
+    pub fn open_existing(server: &str, user_id: &str) -> Result<Self> {
+        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")
+            .ok_or(Error::DataDirectoryUnavailable)?;
+        Self::open_existing_at(dirs.data_local_dir(), server, user_id)
+    }
+
+    fn open_existing_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
+        if server.trim().is_empty() || user_id.trim().is_empty() {
+            return Err(Error::InvalidScope);
+        }
+        let drafts_root = base.join("drafts-v1");
+        if !drafts_root.is_dir() {
+            return Err(Error::AccountErased);
+        }
+        let _lock = lock_storage(&drafts_root)?;
+        let account = storage_key("account", [server, user_id]);
+        let directory = drafts_root.join(&account);
+        let generation = fs::read_to_string(directory.join(GENERATION_FILE))?;
+        if generation.is_empty() {
+            return Err(Error::InvalidLocalRecord);
+        }
+        Ok(Self {
+            directory,
+            drafts_root,
+            account,
+            generation,
+        })
+    }
+
+    pub fn send_on_return(&self) -> Result<bool> {
+        let _lock = self.lock_active()?;
+        let file = match File::open(self.directory.join(COMPOSER_ENTER_FILE)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        let mut value = Vec::new();
+        file.take(2).read_to_end(&mut value)?;
+        match value.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(Error::InvalidLocalRecord),
+        }
+    }
+
+    pub fn set_send_on_return(&self, enabled: bool) -> Result<()> {
+        let _lock = self.lock_active()?;
+        let mut pending = NamedTempFile::new_in(&self.directory)?;
+        pending.write_all(if enabled { b"1" } else { b"0" })?;
+        persist_file(pending, &self.directory.join(COMPOSER_ENTER_FILE))?;
+        sync_directory(&self.directory)
+    }
+
     /// Open an account under an explicitly isolated data directory.
     pub fn open_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {
         if server.trim().is_empty() || user_id.trim().is_empty() {
@@ -257,6 +311,7 @@ fn lock_storage(root: &Path) -> Result<File> {
 }
 
 const GENERATION_FILE: &str = ".generation";
+const COMPOSER_ENTER_FILE: &str = ".composer-enter-v1";
 
 fn open_generation(directory: &Path) -> Result<String> {
     let marker = directory.join(GENERATION_FILE);
@@ -382,6 +437,41 @@ mod tests {
     use super::*;
     use std::thread;
     use tempfile::tempdir;
+
+    #[test]
+    fn return_mode_is_scoped_to_account_and_erased_with_its_generation() {
+        let base = tempdir().unwrap();
+        let server = "https://workspace.example/a";
+        let mut first = LocalState::open_at(base.path(), server, "alice").unwrap();
+        let editor = LocalState::open_existing_at(base.path(), server, "alice").unwrap();
+        assert!(!editor.send_on_return().unwrap());
+        editor.set_send_on_return(true).unwrap();
+        first.set_draft("channel", None, "unsent").unwrap();
+        assert!(
+            LocalState::open_existing_at(base.path(), server, "alice")
+                .unwrap()
+                .send_on_return()
+                .unwrap()
+        );
+        assert_eq!(first.draft("channel", None), "unsent");
+        assert!(first.pending_sends().unwrap().is_empty());
+        editor.set_send_on_return(false).unwrap();
+        assert!(!first.send_on_return().unwrap());
+        editor.set_send_on_return(true).unwrap();
+
+        for (other_server, user) in [(server, "bob"), ("https://workspace.example/b", "alice")] {
+            assert!(LocalState::open_existing_at(base.path(), other_server, user).is_err());
+            let other = LocalState::open_at(base.path(), other_server, user).unwrap();
+            assert!(!other.send_on_return().unwrap());
+        }
+
+        first.erase_account().unwrap();
+        assert!(LocalState::open_existing_at(base.path(), server, "alice").is_err());
+        assert!(editor.set_send_on_return(false).is_err());
+        let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
+        assert!(editor.set_send_on_return(true).is_err());
+        assert!(!fresh.send_on_return().unwrap());
+    }
 
     #[test]
     fn drafts_survive_reopen_and_isolate_account_installation_room_and_root() {

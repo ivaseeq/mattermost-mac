@@ -1,4 +1,5 @@
 mod edit;
+mod enter;
 
 use crate::{ComposerChoice, ComposerResults, ComposerTools, Postroom, Ui, controller::ClientSlot};
 use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
@@ -37,6 +38,7 @@ impl Lookup {
 }
 
 pub(crate) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: Ui) {
+    enter::wire(ui, runtime.clone(), clients.clone(), state.clone());
     let tools = ui.global::<ComposerTools>();
     tools.on_token(|text, cursor, anchor| {
         edit::token(text.as_str(), cursor, anchor).unwrap_or_default()

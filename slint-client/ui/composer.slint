@@ -37,6 +37,12 @@ export global ComposerTools {
     callback replace-selection(string);
     callback search(string, string, bool) -> int;
     callback cancel(bool);
+    callback return-session-changed();
+    callback choose-return-mode(bool);
+    in property <bool> return-mode-ready: true;
+    in property <bool> return-mode-temporary;
+    in property <bool> send-on-return;
+    in property <string> explicit-send-shortcut: "Ctrl+Return";
     in property <ComposerResults> channel;
     in property <ComposerResults> reply;
 }
@@ -77,6 +83,8 @@ export component Composer inherits Rectangle {
     private property <bool> suggestions-open: root.lookup-key != ""
         && root.lookup-key == root.requested-key && root.lookup-key != root.dismissed-key
         && root.request != 0 && root.request == root.results.request && root.results.choices.length > 0;
+    private property <bool> suggestions-pending: root.lookup-key != "" && root.lookup-key != root.dismissed-key
+        && (root.lookup-key != root.requested-key || (root.request != 0 && root.request != root.results.request));
 
     changed lookup-key => {
         root.selected = 0;
@@ -230,7 +238,25 @@ export component Composer inherits Rectangle {
                     if root.held-confirmation && event.repeat && (event.text == Key.Return || event.text == Key.Tab) {
                         return accept;
                     }
-                    if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
+                    let unmodified = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
+                    let explicit-send = event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
+                    if event.text == Key.Return && (unmodified || explicit-send) {
+                        if root.suggestions-open {
+                            if !event.repeat {
+                                root.held-confirmation = true;
+                                root.choose(root.selected);
+                            }
+                            return accept;
+                        }
+                        if explicit-send || ComposerTools.send-on-return {
+                            if !event.repeat {
+                                root.held-confirmation = true;
+                                if !root.suggestions-pending { root.send(); }
+                            }
+                            return accept;
+                        }
+                    }
+                    if unmodified {
                         if event.text == Key.Escape && root.lookup-key != "" && root.lookup-key != root.dismissed-key {
                             root.dismiss();
                             return accept;
@@ -241,7 +267,7 @@ export component Composer inherits Rectangle {
                                     0, root.results.choices.length - 1);
                                 return accept;
                             }
-                            if event.text == Key.Return || event.text == Key.Tab {
+                            if event.text == Key.Tab {
                                 if !event.repeat {
                                     root.held-confirmation = true;
                                     root.choose(root.selected);
@@ -250,11 +276,7 @@ export component Composer inherits Rectangle {
                             }
                         }
                     }
-                    if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
-                        if event.text == Key.Return {
-                            if !event.repeat { root.send(); }
-                            return accept;
-                        }
+                    if explicit-send {
                         if event.text == "b" || event.text == "i" || event.text == "k" {
                             if !event.repeat {
                                 root.format(event.text == "b" ? "bold" : event.text == "i" ? "italic" : "link");
@@ -359,10 +381,126 @@ export component Composer inherits Rectangle {
                     root.focus-selection();
                 }
             }
+            return-button := ActionButton {
+                text: "";
+                a11y-label: (root.reply ? "Reply Return behavior" : "Message Return behavior")
+                    + (ComposerTools.send-on-return ? ", Return sends" : ", Return inserts a new line");
+                height: 30px;
+                min-width: 28px;
+                preferred-width: 28px;
+                max-width: 28px;
+                horizontal-stretch: 0;
+                border-radius: 3px;
+                selected: ComposerTools.send-on-return;
+                enabled: root.enabled && !root.composing && ComposerTools.return-mode-ready;
+                clicked => { return-menu.show(); }
+
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    for block in [
+                        { left: 10, top: 1, across: 2, down: 7 },
+                        { left: 3, top: 7, across: 9, down: 2 },
+                        { left: 5, top: 3, across: 2, down: 2 },
+                        { left: 3, top: 5, across: 2, down: 2 },
+                        { left: 1, top: 7, across: 2, down: 2 },
+                        { left: 3, top: 9, across: 2, down: 2 },
+                        { left: 5, top: 11, across: 2, down: 2 },
+                    ] : Rectangle {
+                        x: block.left * 1px;
+                        y: block.top * 1px;
+                        width: block.across * 1px;
+                        height: block.down * 1px;
+                        background: return-button.enabled ? Paper.ink : Paper.muted;
+                    }
+                }
+
+                return-menu := PopupWindow {
+                    x: -118px;
+                    y: -self.height - 6px;
+                    width: 242px;
+                    height: enter-options.preferred-height;
+                    close-policy: close-on-click-outside;
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Paper.field-line;
+                        background: Paper.surface;
+
+                        FocusScope {
+                            width: parent.width;
+                            height: parent.height;
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    return-menu.close();
+                                    return-button.take-focus();
+                                    return accept;
+                                }
+                                reject
+                            }
+                            enter-options := VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+                                newline-option := ActionButton {
+                                    text: "Return inserts a new line";
+                                    height: 28px;
+                                    checkable: true;
+                                    selected: !ComposerTools.send-on-return;
+                                    init => { if self.selected { self.take-focus(); } }
+                                    vertical-navigation(_) => { send-option.take-focus(); true }
+                                    clicked => {
+                                        ComposerTools.choose-return-mode(false);
+                                        return-menu.close();
+                                        root.focus-selection();
+                                        root.held-confirmation = true;
+                                    }
+                                }
+                                send-option := ActionButton {
+                                    text: "Return sends";
+                                    a11y-label: "Return sends. Shift+Return inserts a new line";
+                                    height: 28px;
+                                    horizontal-padding: 4px;
+                                    checkable: true;
+                                    selected: ComposerTools.send-on-return;
+                                    init => { if self.selected { self.take-focus(); } }
+                                    vertical-navigation(_) => { newline-option.take-focus(); true }
+                                    clicked => {
+                                        ComposerTools.choose-return-mode(true);
+                                        return-menu.close();
+                                        root.focus-selection();
+                                        root.held-confirmation = true;
+                                    }
+                                }
+                                Text {
+                                    text: "Shift+Return for a new line";
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                                Text {
+                                    text: ComposerTools.explicit-send-shortcut + " to send";
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                                if ComposerTools.return-mode-temporary : Text {
+                                    text: "Choice applies for this session only";
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Rectangle { horizontal-stretch: 1; }
             ActionButton {
-                text: root.delivery.busy ? "Waiting for delivery…"
+                text: root.delivery.busy ? "Waiting…"
                     : root.delivery.attempt != "" ? "Check delivery" : root.reply ? "Send reply" : "Send";
+                a11y-label: root.delivery.busy ? "Waiting for delivery…" : self.text;
                 emphasized: true;
                 height: 30px;
                 horizontal-stretch: 0;
