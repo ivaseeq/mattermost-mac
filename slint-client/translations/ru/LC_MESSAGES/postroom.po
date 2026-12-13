@@ -67,6 +67,12 @@ msgstr "Прикрепить файл"
 msgid "Attach file to reply"
 msgstr "Прикрепить файл к ответу"
 
+msgid "Attach to channel"
+msgstr "Прикрепить в канале"
+
+msgid "Attach to thread reply"
+msgstr "Прикрепить к ответу в треде"
+
 msgid "Attachments or delivery are busy. Try again when they finish."
 msgstr "Дождитесь завершения загрузки файлов или отправки сообщения."
 
@@ -114,6 +120,9 @@ msgstr "Название канала"
 
 msgid "Channel search"
 msgstr "Поиск по каналам"
+
+msgid "Channel: {}"
+msgstr "Канал: {}"
 
 msgid "Channels"
 msgstr "Каналы"
@@ -405,6 +414,9 @@ msgstr "Черновики"
 
 msgid "Drafts can’t be saved on this device for this session."
 msgstr "В этой сессии не удастся сохранить черновики на устройстве."
+
+msgid "Drop at most five files at a time."
+msgstr "Перетащите не больше пяти файлов за раз."
 
 msgid "Edit message"
 msgstr "Изменить"
@@ -1138,6 +1150,9 @@ msgstr "Черновик изменился. Обновите список и п
 msgid "The draft is busy or has changed. Refresh and try again."
 msgstr "Черновик занят или изменился. Обновите список и повторите попытку."
 
+msgid "The dropped files could not be read as one local selection."
+msgstr "Не удалось получить все файлы. Перетащите их заново или выберите через скрепку."
+
 msgid "The editor can attach supported clipboard files or images."
 msgstr "Можно прикрепить файл или изображение из буфера обмена."
 
@@ -1206,6 +1221,9 @@ msgstr "Ответ в треде"
 
 msgid "Thread without text"
 msgstr "Тред без текста"
+
+msgid "Thread: {}"
+msgstr "Тред: {}"
 
 msgid "Threads"
 msgstr "Треды"
@@ -1371,6 +1389,12 @@ msgstr "↑ ↓ К непрочитанным тредам · Enter выполн
 
 msgid "↑ ↓ Move between matching threads · Enter opens the focused action"
 msgstr "↑ ↓ По результатам · Enter выполнить действие"
+
+msgid "Attach {n} dropped file"
+msgid_plural "Attach {n} dropped files"
+msgstr[0] "Прикрепить {n} файл"
+msgstr[1] "Прикрепить {n} файла"
+msgstr[2] "Прикрепить {n} файлов"
 
 msgid "{n} mention"
 msgid_plural "{n} mentions"

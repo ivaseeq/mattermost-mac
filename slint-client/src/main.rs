@@ -345,7 +345,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.handle().clone(),
         notification_receiver,
     );
-    let reader = track_visibility(&ui, &state, &visibility);
+    let reader = track_visibility(
+        &ui,
+        &state,
+        &visibility,
+        #[cfg(target_os = "macos")]
+        media::FileDrop::new(&ui, &state, &commands, &navigation),
+    );
 
     let ui_weak = ui.as_weak();
     let worker = runtime.spawn(controller::run(
@@ -719,11 +725,18 @@ fn wire_files(
     });
 }
 
-fn track_visibility(ui: &Postroom, state: &Ui, visibility: &Visibility) -> Timer {
+fn track_visibility(
+    ui: &Postroom,
+    state: &Ui,
+    visibility: &Visibility,
+    #[cfg(target_os = "macos")] file_drop: media::FileDrop,
+) -> Timer {
     let occluded = Rc::new(Cell::new(false));
     ui.window().on_winit_window_event({
         let (occluded, visibility) = (occluded.clone(), visibility.clone());
         move |_, event| {
+            #[cfg(target_os = "macos")]
+            file_drop.event(event);
             if let WindowEvent::Occluded(covered) = event {
                 occluded.set(*covered);
             }
@@ -924,6 +937,8 @@ fn render(
         drop(current);
         // A newer navigation does not supersede an access revocation.
         if membership_changed || editing_room_removed {
+            #[cfg(target_os = "macos")]
+            ui.invoke_cancel_file_drop();
             composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
             drafts_panel::invalidate_access(ui);
@@ -959,6 +974,19 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    let room_removed =
+        !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
+    #[cfg(target_os = "macos")]
+    if new_epoch
+        || membership_changed
+        || room_removed
+        || !view.signed_in
+        || (old.post_access_online && !view.post_access_online)
+        || old.selection != view.selection
+        || old.intent != view.intent
+    {
+        ui.invoke_cancel_file_drop();
+    }
     if redact {
         drafts_panel::invalidate_access(ui);
         ADDONS.with(|addons| {
@@ -968,8 +996,6 @@ fn render(
         });
     }
     drafts_panel::render(ui, &view.draft_panel, &old.draft_panel);
-    let room_removed =
-        !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
     if new_epoch
         || membership_changed
         || room_removed

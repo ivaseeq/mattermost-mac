@@ -95,6 +95,21 @@ export component Postroom inherits Window {
     in property <string> status-text;
     in property <string> error-text;
     in-out property <string> file-chooser-feedback;
+    callback cancel-file-drop();
+    out property <string> drop-cancel-label: @tr("Cancel");
+    out property <string> drop-channel-label: @tr("Attach to channel");
+    out property <string> drop-reply-label: @tr("Attach to thread reply");
+    out property <string> drop-limit-notice: @tr("Drop at most five files at a time.");
+    out property <string> drop-invalid-notice: @tr("The dropped files could not be read as one local selection.");
+    public pure function drop-title(count: int) -> string {
+        return @tr("Attach {n} dropped file" | "Attach {n} dropped files" % count);
+    }
+    public pure function drop-channel-context(room: string) -> string {
+        return @tr("Channel: {}", room);
+    }
+    public pure function drop-reply-context(parent-post: string) -> string {
+        return @tr("Thread: {}", parent-post);
+    }
     Timer {
         interval: 5s;
         running: root.file-chooser-feedback != "";
@@ -179,6 +194,13 @@ export component Postroom inherits Window {
     private property <bool> condensed-toolbar: root.width < 1040px;
     private property <bool> sidebar-open;
     private property <bool> docked-thread: root.width >= 1110px;
+    private property <bool> drop-editors-unobstructed: root.signed-in && !root.busy
+        && root.selected-room != "" && ChannelDirectory.page == ""
+        && root.active-inbox-overlay == "" && !quick-switch-overlay.is-open && !root.appearance-open
+        && MediaPreview.file == "" && !(root.compact && root.sidebar-open);
+    out property <bool> drop-channel-visible: root.drop-editors-unobstructed
+        && (root.thread-root == "" || root.docked-thread);
+    out property <bool> drop-reply-visible: root.drop-editors-unobstructed && root.thread-root != "";
     private property <bool> can-switch-editor: root.signed-in && !root.busy && root.docked-thread
         && root.selected-room != "" && root.thread-root != ""
         && ChannelDirectory.page == "" && !PostActions.visible && root.active-inbox-overlay == ""

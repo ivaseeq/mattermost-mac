@@ -4,6 +4,10 @@ mod paste;
 pub(crate) use gallery::owning_post;
 pub(crate) use gallery::{sync_preview, wire_preview};
 pub(crate) use paste::AttachmentSelection;
+#[cfg(any(target_os = "macos", test))]
+mod drop_files;
+#[cfg(target_os = "macos")]
+pub(crate) use drop_files::FileDrop;
 
 use crate::FileRow;
 #[cfg(test)]
