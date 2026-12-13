@@ -143,6 +143,7 @@ export global Feedback {
 
     public pure function upload(value: string) -> string {
         if value == "Attachments or delivery are busy. Try again when they finish." { return @tr("Attachments or delivery are busy. Try again when they finish."); }
+        if value == "The conversation changed while checking the attachment. Choose Save again from the original message." { return @tr("The conversation changed while checking the attachment. Choose Save again from the original message."); }
         if value == "Couldn’t open this draft’s attachment storage." { return @tr("Couldn’t open this draft’s attachment storage."); }
         if value == "Upload stopped because this conversation is no longer available." { return @tr("Upload stopped because this conversation is no longer available."); }
         if value == "Upload stopped while conversation access was being rechecked. Choose the remaining files again." { return @tr("Upload stopped while conversation access was being rechecked. Choose the remaining files again."); }

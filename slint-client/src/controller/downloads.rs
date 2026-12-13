@@ -5,6 +5,8 @@ use mm_client::{Error, FileError, Post, PreparedDownload, Room, Team};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::task::AbortHandle;
 
+const DOWNLOAD_PROOF_CHANGED: &str = "The conversation changed while checking the attachment. Choose Save again from the original message.";
+
 pub(super) struct Completion {
     epoch: u64,
     id: u64,
@@ -32,6 +34,7 @@ struct Source {
 struct Transfer {
     source: Source,
     post_revision: u64,
+    proof_retried: bool,
     intent: u64,
     selection: Selection,
     job: AbortHandle,
@@ -164,6 +167,9 @@ impl Controller {
         let epoch = self.epoch;
         self.downloads.sequence = self.downloads.sequence.wrapping_add(1);
         let id = self.downloads.sequence;
+        if self.error == DOWNLOAD_PROOF_CHANGED {
+            self.error.clear();
+        }
         let job = self.jobs.spawn(async move {
             Job::Download(Completion {
                 epoch,
@@ -176,6 +182,7 @@ impl Controller {
             Transfer {
                 source,
                 post_revision: 0,
+                proof_retried: false,
                 intent: self.intent,
                 selection,
                 job,
@@ -187,7 +194,7 @@ impl Controller {
         if !self.current(completion.epoch) {
             return;
         }
-        let Some(transfer) = self.downloads.active.remove(&completion.id) else {
+        let Some(mut transfer) = self.downloads.active.remove(&completion.id) else {
             return;
         };
         if self.denied.contains_key(&transfer.source.room)
@@ -214,7 +221,14 @@ impl Controller {
                 proof: Ok(()),
             } => {
                 if revision != transfer.post_revision {
-                    self.check_download(completion.id, transfer, prepared);
+                    if transfer.proof_retried {
+                        // This notice contains no source details and can
+                        // follow an explicit Save across rooms of this session.
+                        self.error = DOWNLOAD_PROOF_CHANGED.into();
+                    } else {
+                        transfer.proof_retried = true;
+                        self.check_download(completion.id, transfer, prepared);
+                    }
                     return;
                 }
                 // Publish synchronously in the actor so an event already

@@ -48,15 +48,7 @@ async fn start_download(listener: &TcpListener, path: &std::path::Path) -> (Cont
         mime_type: None,
     });
     controller.workspace.posts.push(post);
-    controller.command(Command::Download(
-        controller.epoch,
-        Destination {
-            room: "private".into(),
-            root: None,
-        },
-        "attachment".into(),
-        path.to_owned(),
-    ));
+    submit_download(&mut controller, path);
     let mut socket = retrieve(listener, "/api/v4/files/attachment").await;
     socket
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello ")
@@ -76,6 +68,18 @@ async fn start_download(listener: &TcpListener, path: &std::path::Path) -> (Cont
     }
     assert!(!path.exists());
     (controller, socket)
+}
+
+fn submit_download(ctrl: &mut Controller, path: &std::path::Path) {
+    ctrl.command(Command::Download(
+        ctrl.epoch,
+        Destination {
+            room: "private".into(),
+            root: None,
+        },
+        "attachment".into(),
+        path.to_owned(),
+    ));
 }
 
 async fn complete_download(ctrl: &mut Controller) {
@@ -230,6 +234,80 @@ async fn stale_positive_download_proof_cannot_publish_after_a_new_post_event() {
         assert!(!ctrl.denied.contains_key("private"));
         assert_eq!(ctrl.jobs.len(), 1, "only the held timeline may remain");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn repeated_neighbor_edits_stop_save_after_one_recheck_and_allow_a_manual_retry() {
+    timeout(Duration::from_secs(5), async {
+        let directory = tempfile::tempdir().unwrap();
+        let selected = directory.path().join("chosen.txt");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut ctrl, stream) = start_download(&listener, &selected).await;
+        finish_body(stream).await;
+        complete_download(&mut ctrl).await;
+
+        for edit in [3, 4] {
+            file_owner(&listener, "attachment", "source").await;
+            post_location(&listener, "source", true).await;
+            let checked = ctrl.jobs.join_next().await.unwrap().unwrap();
+            assert!(matches!(&checked, Job::Download(..)));
+            let refresh = hold_post_refresh(&mut ctrl, &listener).await;
+            metadata(
+                refresh,
+                "200 OK",
+                json!({
+                    "order": ["neighbor", "source"],
+                    "posts": {
+                        "source": {
+                            "id":"source", "channel_id":"private", "user_id":"viewer",
+                            "message":"unchanged", "create_at":1, "file_ids":["attachment"]
+                        },
+                        "neighbor": {
+                            "id":"neighbor", "channel_id":"private", "user_id":"viewer",
+                            "message":"edited", "create_at":2, "edit_at":edit
+                        }
+                    }
+                }),
+            )
+            .await;
+            let timeline = ctrl.jobs.join_next().await.unwrap().unwrap();
+            assert!(matches!(&timeline, Job::View { .. }));
+            ctrl.complete(timeline);
+            assert!(
+                ctrl.workspace
+                    .posts
+                    .iter()
+                    .any(|post| post.id == "neighbor" && post.edited_at == edit)
+            );
+            ctrl.complete(checked);
+            assert!(!selected.exists());
+        }
+
+        assert!(ctrl.jobs.is_empty(), "a third proof was started");
+        assert!(ctrl.error.contains("Save again"));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        assert!(
+            timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+
+        submit_download(&mut ctrl, &selected);
+        assert!(ctrl.error.is_empty());
+        retrieve(&listener, "/api/v4/files/attachment")
+            .await
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello world!",
+            )
+            .await
+            .unwrap();
+        complete_download(&mut ctrl).await;
+        verify_download(&mut ctrl, &listener, "attachment", "source").await;
+        assert_eq!(std::fs::read(&selected).unwrap(), b"hello world!");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     })
     .await
     .unwrap();

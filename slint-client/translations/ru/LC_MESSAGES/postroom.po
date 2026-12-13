@@ -1798,6 +1798,9 @@ msgstr "Канал изменили на сервере. Нажмите «Отм
 msgid "The channel filter narrows the loaded pages."
 msgstr "Фильтр канала применяется только к загруженным результатам."
 
+msgid "The conversation changed while checking the attachment. Choose Save again from the original message."
+msgstr "Пока шла проверка вложения, переписка изменилась. Ещё раз выберите «Сохранить файл» в исходном сообщении."
+
 msgid "The conversation is no longer visible."
 msgstr "Чат больше не отображается."
 
