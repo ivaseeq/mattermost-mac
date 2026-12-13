@@ -178,9 +178,14 @@ impl Inbox {
         }
     }
 
-    pub fn reset(&self) {
+    pub fn retire_list(&self) {
+        // A receipt can outlive the panel, but not its access grant.
         self.cancel_receipt();
         self.close();
+    }
+
+    pub fn reset(&self) {
+        self.retire_list();
         Self::advance(&self.follow_revision);
         if let Some(window) = self.window.upgrade() {
             let global = window.global::<ThreadInbox>();

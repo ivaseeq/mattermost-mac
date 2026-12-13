@@ -111,5 +111,23 @@ fn membership_fences_followed_threads_before_navigation_finishes() {
             Some("public")
         );
     }
+    // Ordinary dismissal lets a receipt finish, but a later revocation
+    // during another pending navigation must cancel even that hidden job.
+    panel.invoke_close();
+    let task = runtime.spawn(std::future::pending::<()>());
+    inbox.receipt_job.replace(Some(PendingReceipt {
+        epoch: snapshot.epoch,
+        team: snapshot.selection.team.clone(),
+        root: "root".into(),
+        abort: task.abort_handle(),
+    }));
+    navigation.store(2, Ordering::Release);
+    snapshot.membership_revision += 1;
+    render(&ui, &state, &navigation, &visibility, snapshot.into());
+    assert!(
+        inbox.receipt_job.borrow().is_none(),
+        "a hidden receipt survived access loss"
+    );
+    assert!(runtime.block_on(task).unwrap_err().is_cancelled());
     ADDONS.with(|slot| slot.take());
 }

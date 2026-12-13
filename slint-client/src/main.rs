@@ -842,13 +842,11 @@ fn render(
             drafts_panel::invalidate_access(ui);
             // Do not refresh against a route that has already been superseded.
             // Retire the visible list and its queued page before returning.
-            if ui.global::<ThreadInbox>().get_visible() {
-                ADDONS.with(|addons| {
-                    if let Some(addons) = addons.borrow().as_ref() {
-                        addons.threads.reset();
-                    }
-                });
-            }
+            ADDONS.with(|addons| {
+                if let Some(addons) = addons.borrow().as_ref() {
+                    addons.threads.retire_list();
+                }
+            });
             ui.global::<PostActions>()
                 .invoke_membership_changed(editing_room_removed, view.post_access_online);
         }
