@@ -723,6 +723,210 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
     .unwrap();
 }
 
+async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Controller {
+    let mut controller = Controller {
+        client: Some(
+            timeout(WAIT, Client::resume(addr, "synthetic-token"))
+                .await
+                .unwrap()
+                .unwrap(),
+        ),
+        store: Some(open()),
+        writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+        ..Controller::default()
+    };
+    controller.workspace.known_rooms.insert(ROOM.into());
+    controller.workspace.selection.room(Some(ROOM.into()));
+    controller
+}
+
+#[tokio::test]
+async fn queued_submit_cannot_resend_an_acknowledged_draft_or_send_a_new_edit() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username":"fixture"}),
+        )
+        .await;
+        for id in ["original", "intentional-repeat"] {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, body) = request(&mut conn).await;
+            assert!(line.starts_with("POST /api/v4/posts "));
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(payload["message"], "same text");
+            assert_eq!(payload["channel_id"], ROOM);
+            assert_eq!(payload["root_id"], "");
+            json_reply(
+                conn,
+                json!({
+                    "id":id, "channel_id":ROOM, "user_id":USER, "message":payload["message"],
+                    "create_at":9, "props":payload["props"]
+                }),
+            )
+            .await;
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    let key = controller.workspace.selection.destination(false).unwrap();
+    let epoch = controller.epoch;
+    let submit = |edit| {
+        Command::Send(
+            epoch,
+            key.clone(),
+            Draft {
+                text: "same text".into(),
+                edit,
+            },
+        )
+    };
+    controller.command(submit(1));
+    finish(&mut controller).await;
+    assert!(controller.snapshot().draft.text.is_empty());
+
+    // The first acknowledgement can win the select before the UI has redrawn.
+    controller.command(submit(1));
+    if !controller.jobs.is_empty() {
+        finish(&mut controller).await;
+        timeout(WAIT, fixture).await.unwrap().unwrap();
+        panic!("the server received two POSTs for the same editor revision");
+    }
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert!(controller.snapshot().draft.text.is_empty());
+
+    let newer = Draft {
+        text: "not ready".into(),
+        edit: 2,
+    };
+    controller.command(Command::Edit(epoch, key.clone(), newer.clone()));
+    controller.command(submit(1));
+    assert!(
+        controller.jobs.is_empty(),
+        "a stale submit dispatched the newer edit"
+    );
+    assert_eq!(controller.snapshot().draft, newer);
+    assert!(controller.fence_drafts());
+    assert_eq!(open().try_draft(ROOM, None).unwrap(), "not ready");
+
+    // Re-typing the same text is a new intent and must still work.
+    controller.command(submit(3));
+    finish(&mut controller).await;
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+    assert!(controller.snapshot().draft.text.is_empty());
+    assert!(open().pending_sends().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dropped_reply_can_be_discarded_and_retried_without_reusing_the_attempt() {
+    const ROOT: &str = "thread-root";
+    const TEXT: &str = "reply survives outage";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        // Neither POST returns a response. Only the explicit retry reaches storage.
+        for committed in [false, true] {
+            let (mut conn, _) = server.accept().await.unwrap();
+            let (line, body) = request(&mut conn).await;
+            assert!(line.starts_with("POST /api/v4/posts "));
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(payload["channel_id"], ROOM);
+            assert_eq!(payload["root_id"], ROOT);
+            assert_eq!(payload["message"], TEXT);
+            drop(conn);
+
+            let history = if committed {
+                json!({"order":["retry"], "posts":{"retry":{
+                    "id":"retry", "channel_id":ROOM, "root_id":ROOT, "user_id":USER,
+                    "message":TEXT, "create_at":9, "props":payload["props"]
+                }}})
+            } else {
+                json!({"order":[], "posts":{}})
+            };
+            get_draft_fixture(
+                &server,
+                "/api/v4/channels/test-room/posts?per_page=60",
+                history,
+            )
+            .await;
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    controller.workspace.selection.thread(Some(ROOT.into()));
+    let channel = controller.workspace.selection.destination(false).unwrap();
+    let thread = controller.workspace.selection.destination(true).unwrap();
+    let draft = Draft {
+        text: TEXT.into(),
+        edit: 1,
+    };
+    let epoch = controller.epoch;
+    controller.edit(
+        &channel,
+        Draft {
+            text: "independent channel draft".into(),
+            edit: 1,
+        },
+    );
+    controller.command(Command::Send(epoch, thread.clone(), draft.clone()));
+    finish(&mut controller).await;
+    let pending_id = || {
+        open()
+            .pending_send(ROOM, Some(ROOT))
+            .unwrap()
+            .unwrap()
+            .pending_id
+    };
+    let first = pending_id();
+    controller.command(Command::CheckDelivery(epoch, thread.clone(), first.clone()));
+    finish(&mut controller).await;
+    assert_eq!(
+        controller.snapshot().thread_delivery.attempt.as_str(),
+        first
+    );
+    controller.command(Command::Discard(epoch, thread.clone(), first.clone()));
+    assert!(controller.jobs.is_empty());
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert_eq!(open().try_draft(ROOM, Some(ROOT)).unwrap(), TEXT);
+    assert_eq!(controller.snapshot().reply_draft, draft);
+
+    controller.command(Command::Send(epoch, thread.clone(), draft));
+    finish(&mut controller).await;
+    let retry = pending_id();
+    assert_ne!(first, retry);
+    // A delayed confirmation for the first attempt must leave this retry checkable.
+    controller.command(Command::Discard(epoch, thread.clone(), first));
+    assert_eq!(
+        controller.snapshot().thread_delivery.attempt.as_str(),
+        retry
+    );
+    controller.command(Command::CheckDelivery(epoch, thread, retry));
+    finish(&mut controller).await;
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert!(open().try_draft(ROOM, Some(ROOT)).unwrap().is_empty());
+    assert!(controller.snapshot().reply_draft.text.is_empty());
+    assert_eq!(
+        controller.snapshot().draft.text,
+        "independent channel draft"
+    );
+    assert_eq!(
+        open().try_draft(ROOM, None).unwrap(),
+        "independent channel draft"
+    );
+}
+
 #[tokio::test]
 async fn restart_recovers_healthy_reply_alongside_corrupt_record() {
     use std::fs;
