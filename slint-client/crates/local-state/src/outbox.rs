@@ -100,7 +100,9 @@ impl LocalState {
             draft_files_bound: check_draft_files,
             preserve_draft: state.draft != send.body,
         });
-        self.write_destination(&path, &state)
+        self.write_destination(&path, &state)?;
+        self.index_draft_after_write(&send.channel_id, send.root_id.as_deref(), &path);
+        Ok(())
     }
 
     pub fn pending_send(

@@ -56,10 +56,10 @@ struct FileRevision {
 }
 
 impl LocalState {
-    /// List known addresses with current, readable draft content. Address
-    /// records are scoped to this account generation. Legacy hash-only drafts
-    /// become discoverable when their address is supplied by an authorized
-    /// caller. Entries do not contain text, file IDs or pending IDs.
+    /// List known addresses with readable editor content or a pending send.
+    /// Address records are scoped to this account generation. Legacy hash-only
+    /// drafts become discoverable when an authorized caller supplies the
+    /// address. Entries contain only the address and pending status.
     pub fn list_drafts(&self) -> Result<Vec<DraftListEntry>> {
         let _lock = self.lock_active()?;
         let mut drafts = Vec::new();
@@ -78,10 +78,15 @@ impl LocalState {
                     return Ok(None);
                 };
                 let (state, ids) = self.read_indexed_draft(&path)?;
-                Ok(has_draft(&state, &ids).then_some(DraftListEntry {
-                    address,
-                    has_pending_send: state.pending.is_some(),
-                }))
+                let has_pending_send = state.pending.is_some();
+                Ok(
+                    (has_pending_send || has_editor_content(&state, &ids)).then_some(
+                        DraftListEntry {
+                            address,
+                            has_pending_send,
+                        },
+                    ),
+                )
             })();
             match candidate {
                 Ok(Some(entry)) => drafts.push(entry),
@@ -100,7 +105,7 @@ impl LocalState {
         let path = self.path(room_id, root_id)?;
         let _lock = self.lock_active()?;
         let (state, ids) = self.read_indexed_draft(&path)?;
-        if has_draft(&state, &ids) {
+        if state.pending.is_some() || has_editor_content(&state, &ids) {
             match self.read_address(&path) {
                 Ok(Some(_)) => return Ok(()),
                 Ok(None) | Err(Error::InvalidLocalRecord) => {}
@@ -219,7 +224,7 @@ impl LocalState {
         if state.pending.is_some() {
             return Err(Error::PendingSendExists);
         }
-        if !has_draft(&state, &ids) {
+        if !has_editor_content(&state, &ids) {
             return Ok(None);
         }
         Ok(Some(DraftRevision {
@@ -264,7 +269,7 @@ fn validate_address(room: &str, root: Option<&str>) -> Result<()> {
     }
 }
 
-fn has_draft(state: &DestinationState, file_ids: &[String]) -> bool {
+fn has_editor_content(state: &DestinationState, file_ids: &[String]) -> bool {
     !state.draft.trim().is_empty() || !file_ids.is_empty()
 }
 
@@ -299,10 +304,107 @@ fn file_revision(path: &Path) -> Result<Option<FileRevision>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PendingSend;
+    use crate::{ConfirmedSend, PendingSend};
 
     const SERVER: &str = "https://fixture.example";
     const USER: &str = "author";
+
+    fn pending_only() -> PendingSend {
+        PendingSend {
+            pending_id: "synthetic-attempt".into(),
+            channel_id: "room".into(),
+            root_id: Some("thread".into()),
+            body: "original submitted text".into(),
+            file_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lists_unconfirmed_delivery_after_the_editor_is_cleared() {
+        for confirm in [true, false] {
+            let base = tempfile::tempdir().unwrap();
+            let open = |server, user| LocalState::open_at(base.path(), server, user).unwrap();
+            let mut state = open(SERVER, USER);
+            let send = pending_only();
+            let root = Some("thread");
+            state.set_draft("room", root, &send.body).unwrap();
+            let discard_before_send = state.prepare_draft_discard("room", root).unwrap().unwrap();
+            state.record_draft_send(&send).unwrap();
+            state.set_draft("room", root, "").unwrap();
+            drop(state);
+
+            let mut state = open(SERVER, USER);
+            assert!(state.try_draft("room", root).unwrap().is_empty());
+            assert!(state.draft_file_ids("room", root).unwrap().is_empty());
+            assert_eq!(
+                state.list_drafts().unwrap(),
+                [DraftListEntry {
+                    address: DraftAddress {
+                        room_id: "room".into(),
+                        root_id: Some("thread".into())
+                    },
+                    has_pending_send: true,
+                }]
+            );
+            assert!(open(SERVER, "other-user").list_drafts().unwrap().is_empty());
+            assert!(
+                open("https://other.example", USER)
+                    .list_drafts()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(matches!(
+                state.prepare_draft_discard("room", root),
+                Err(Error::PendingSendExists)
+            ));
+            assert!(matches!(
+                state.discard_draft(&discard_before_send),
+                Err(Error::PendingSendExists)
+            ));
+            assert_eq!(
+                state.pending_send("room", root).unwrap(),
+                Some(send.clone())
+            );
+
+            if confirm {
+                let completed = state
+                    .confirm_send(ConfirmedSend {
+                        server: SERVER,
+                        user_id: USER,
+                        channel_id: "room",
+                        root_id: root,
+                        pending_id: &send.pending_id,
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert!(!completed.draft_cleared);
+            } else {
+                assert!(state.discard_send("room", root, &send.pending_id).unwrap());
+            }
+            assert!(state.pending_send("room", root).unwrap().is_none());
+            assert!(open(SERVER, USER).list_drafts().unwrap().is_empty());
+            assert!(state.prepare_draft_discard("room", root).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn indexes_a_reservation_without_draft_content_and_backfills_a_known_legacy_address() {
+        let base = tempfile::tempdir().unwrap();
+        let mut state = LocalState::open_at(base.path(), SERVER, USER).unwrap();
+        let send = pending_only();
+        let root = Some("thread");
+        // No draft write has created an index entry for this address.
+        state.record_draft_send(&send).unwrap();
+        assert_eq!(state.list_drafts().unwrap().len(), 1);
+        let path = state.path("room", root).unwrap();
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(address_path(&path)).unwrap();
+        assert!(state.list_drafts().unwrap().is_empty());
+
+        state.remember_draft_destination("room", root).unwrap();
+        assert!(state.list_drafts().unwrap()[0].has_pending_send);
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
 
     #[test]
     fn lists_only_known_current_drafts_across_reopen_and_legacy_writes() {
