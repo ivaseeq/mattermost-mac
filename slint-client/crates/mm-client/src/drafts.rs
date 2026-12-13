@@ -45,7 +45,7 @@ impl Client {
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         let name = peer.and_then(|id| profiles.names.get(id).map(String::as_str));
         Ok(DraftLocation {
-            room: channel.into_room(name, 0),
+            room: channel.into_room(name, None),
             thread_label,
         })
     }
