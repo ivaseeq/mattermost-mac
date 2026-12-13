@@ -236,10 +236,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = state.clone();
             let commands = commands.clone();
             let navigation = navigation.clone();
+            let window = ui.as_weak();
             move |id| {
-                let epoch = state.lock().unwrap().view.epoch;
-                let intent = next_navigation(&navigation);
-                let _ = commands.send(Command::OpenOriginal(epoch, intent, id, false));
+                if let Some(ui) = window.upgrade() {
+                    open_action_result(&ui, &state, &commands, &navigation, id);
+                }
             }
         },
         {
@@ -394,6 +395,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn next_navigation(navigation: &Navigation) -> u64 {
     navigation.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+fn open_action_result(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &Sender,
+    navigation: &Navigation,
+    id: String,
+) {
+    let epoch = state.lock().unwrap().view.epoch;
+    let intent = next_navigation(navigation);
+    let sent = commands
+        .send(Command::OpenOriginal(epoch, intent, id, false))
+        .is_ok();
+    // A return must not restore the result list over a route which could
+    // still replace the conversation underneath it.
+    let panel = ui.global::<PostActions>();
+    panel.set_opening_original(sent && panel.get_can_return_to_results());
 }
 
 fn wire_callbacks(
@@ -983,6 +1002,10 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    // A redacted snapshot may reach here while the jump is still in flight.
+    if !pending_navigation {
+        ui.global::<PostActions>().set_opening_original(false);
+    }
     let room_removed =
         !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
     #[cfg(target_os = "macos")]

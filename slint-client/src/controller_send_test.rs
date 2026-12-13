@@ -2962,6 +2962,105 @@ async fn team_loss_cancels_queued_files_only_for_the_missing_team_and_current_re
 }
 
 #[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered return action"]
+async fn search_return_waits_for_the_original_route_to_settle() {
+    use crate::{PostActions, PostRow, Postroom, RoomRow, Ui, open_action_result, render};
+    use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+    use slint::{ComponentHandle, ModelRc, VecModel};
+    use std::{cell::Cell, rc::Rc};
+
+    i_slint_backend_testing::init_no_event_loop();
+    for available in [false, true] {
+        let (server, client) = logout_fixture(false).await;
+        let mut controller = Controller::default();
+        controller.install_directory(tests::directory_fixture("alpha", &[ROOM, "other"]));
+        controller.client = Some(client);
+        let ui = Postroom::new().unwrap();
+        ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+        ui.on_filter_rooms(crate::filter_rooms);
+        ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+        ui.show().unwrap();
+        let state = Ui::default();
+        let (send, mut commands) = mpsc::unbounded_channel();
+        let show = |ctrl: &Controller| {
+            render(
+                &ui,
+                &state,
+                &ctrl.navigation,
+                &ctrl.visibility,
+                Arc::new(ctrl.snapshot()),
+            );
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        show(&controller);
+        let panel = ui.global::<PostActions>();
+        let returns = Rc::new(Cell::new(0));
+        let count = returns.clone();
+        panel.on_return_to_results(move || count.set(count.get() + 1));
+        // park_search has hidden the result list before dispatching OpenOriginal.
+        panel.set_can_return_to_results(true);
+        open_action_result(&ui, &state, &send, &controller.navigation, "target".into());
+        controller.command(commands.try_recv().unwrap());
+        let (mut held, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        assert!(
+            request(&mut held)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/posts/target ")
+        );
+        show(&controller); // An unrelated snapshot while GET is still pending.
+        assert_eq!(ui.get_selected_room(), ROOM);
+        let button = |label| ElementHandle::find_by_accessible_label(&ui, label).next();
+        if let Some(back) = button("Back to search results") {
+            back.invoke_accessible_default_action();
+        }
+        assert_eq!(returns.get(), 0, "an unfinished jump still owns navigation");
+        let waiting = button("Opening message…").unwrap();
+        assert_eq!(waiting.accessible_enabled(), Some(false));
+        waiting.invoke_accessible_default_action();
+        assert_eq!(returns.get(), 0);
+        if available {
+            // Supply the authorized response at the controller boundary, after
+            // proving that the real HTTP job for this ID is still in flight.
+            controller.open_job.take().unwrap().abort();
+            let post = tests::history_post("target", 5, "other");
+            let result = OpenOriginal {
+                team_id: "alpha".into(),
+                timeline: vec![post.clone()],
+                post,
+                thread: Vec::new(),
+            };
+            controller.complete(Job::Original(
+                0,
+                controller.membership_revision,
+                1,
+                Ok(Box::new((
+                    tests::directory_fixture("alpha", &[ROOM, "other"]),
+                    result,
+                ))),
+            ));
+        } else {
+            held.write_all(
+                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            finish(&mut controller).await;
+        }
+        assert_eq!(controller.intent, 1);
+        show(&controller);
+        assert_eq!(
+            ui.get_selected_room(),
+            if available { "other" } else { ROOM }
+        );
+        let ready = button("Back to search results").unwrap();
+        assert_eq!(ready.accessible_enabled(), Some(true));
+        ready.invoke_accessible_default_action();
+        assert_eq!(returns.get(), 1);
+    }
+}
+
+#[tokio::test]
 async fn clicking_a_visible_room_reselects_its_team_while_a_notification_is_loading() {
     use crate::{Postroom, RoomRow, TeamRow, Ui, render};
     use slint::{ModelRc, VecModel};

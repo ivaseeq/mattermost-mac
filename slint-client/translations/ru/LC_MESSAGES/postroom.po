@@ -925,6 +925,9 @@ msgstr "Открыть тред от {}"
 msgid "Open workspace in browser"
 msgstr "Открыть рабочее пространство в браузере"
 
+msgid "Opening message…"
+msgstr "Открываем сообщение…"
+
 msgid "Optional if generated from the display name"
 msgstr "Можно оставить пустым"
 

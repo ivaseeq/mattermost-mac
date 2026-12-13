@@ -924,9 +924,11 @@ export component Postroom inherits Window {
                         padding-bottom: 4px;
                         spacing: 6px;
                         ActionButton {
-                            text: PostActions.checking-return ? @tr("Checking access…") : @tr("Back to search results");
+                            text: PostActions.opening-original ? @tr("Opening message…")
+                                : PostActions.checking-return ? @tr("Checking access…") : @tr("Back to search results");
                             icon: @image-url("assets/pixel-back.svg");
-                            enabled: !PostActions.checking-return;
+                            horizontal-stretch: 0;
+                            enabled: !PostActions.opening-original && !PostActions.checking-return;
                             clicked => { PostActions.return-to-results(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
