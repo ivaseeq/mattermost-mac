@@ -454,10 +454,11 @@ fn wire_callbacks(
     ui.on_select_room({
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         move |id| {
-            let epoch = state.lock().unwrap().view.epoch;
+            let displayed = Arc::clone(&state.lock().unwrap().view);
             let _ = commands.send(Command::SelectRoom(
-                epoch,
+                displayed.epoch,
                 next_navigation(&navigation),
+                displayed.selection.team.clone(),
                 id.into(),
             ));
         }

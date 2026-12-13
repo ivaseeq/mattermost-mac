@@ -106,7 +106,7 @@ pub(crate) enum Command {
     Verify(u64, String),
     CancelVerification(u64),
     SelectTeam(u64, u64, String),
-    SelectRoom(u64, u64, String),
+    SelectRoom(u64, u64, String, String),
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
@@ -207,6 +207,14 @@ struct Directory {
     teams: Vec<Team>,
     selected: String,
     rooms: Vec<Room>,
+}
+
+struct SidebarTarget {
+    intent: u64,
+    team: String,
+    // Once the server rejects the selection, leave the editor empty until
+    // the user chooses another destination, even if the room reappears.
+    room: Option<String>,
 }
 
 enum Job {
@@ -354,6 +362,9 @@ struct Controller {
     membership_revision: u64,
     active_context: Option<String>,
     open_job: Option<AbortHandle>,
+    // A visible sidebar can still belong to the previous team while a
+    // notification lookup supersedes an in-flight team switch.
+    sidebar_target: Option<SidebarTarget>,
     slot: ClientSlot,
     navigation: Navigation,
     intent: u64,
@@ -416,6 +427,7 @@ impl Default for Controller {
             membership_revision: 0,
             active_context: None,
             open_job: None,
+            sidebar_target: None,
             slot: ClientSlot::default(),
             navigation: Navigation::default(),
             intent: 0,
@@ -602,8 +614,30 @@ impl Controller {
             Command::SelectTeam(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
                 self.select_team(id)
             }
-            Command::SelectRoom(epoch, intent, id) if self.accept_navigation(epoch, intent) => {
-                self.select_room(id)
+            Command::SelectRoom(epoch, intent, team, id)
+                if self.accept_navigation(epoch, intent) =>
+            {
+                if self.workspace.selection.team == team && !self.workspace.rooms.is_empty() {
+                    self.select_room(id);
+                } else if self.workspace.teams.iter().any(|entry| entry.id == team)
+                    && !self.denied.contains_key(&id)
+                {
+                    // Recheck the exact team and channel through a fresh directory.
+                    // Never install a cached row as authorization for a new view.
+                    self.sidebar_target = Some(SidebarTarget {
+                        intent,
+                        team: team.clone(),
+                        room: Some(id),
+                    });
+                    if self.workspace.selection.team == team {
+                        self.invalidate_directory();
+                        self.refresh_directory();
+                    } else {
+                        self.select_team(team);
+                    }
+                } else {
+                    self.error = "This conversation is no longer available.".into();
+                }
             }
             Command::OpenThread(epoch, intent, room, root)
                 if self.accept_navigation(epoch, intent) =>
@@ -686,6 +720,7 @@ impl Controller {
         if let Some(job) = self.open_job.take() {
             job.abort();
         }
+        self.sidebar_target = None;
         self.intent = intent;
         true
     }
@@ -713,6 +748,7 @@ impl Controller {
         self.connected = false;
         self.active_context = None;
         self.open_job = None;
+        self.sidebar_target = None;
         self.receipt_job = None;
         self.read_order = ReadOrder::default();
         self.view_generation.fetch_add(1, Ordering::AcqRel);
@@ -1406,7 +1442,27 @@ impl Controller {
         if membership_changed {
             self.membership_revision = self.membership_revision.wrapping_add(1);
         }
-        if self.workspace.install_rooms(rooms) || self.workspace.selection.room.is_none() {
+        let target = self.sidebar_target.take().filter(|target| {
+            target.intent == self.intent && navigation_is_current(&self.navigation, target.intent)
+        });
+        if let Some(mut target) = target {
+            // Do not allow a periodic refresh to implicitly open (and later
+            // mark as read) the first remaining room after a failed click.
+            self.workspace.replace_rooms(rooms);
+            if let Some(id) = target.room.take() {
+                let allowed =
+                    team == target.team && self.workspace.rooms.iter().any(|room| room.id == id);
+                self.workspace.select_room(allowed.then_some(id));
+                if !allowed {
+                    self.error = "This conversation is no longer available.".into();
+                    self.sidebar_target = Some(target);
+                }
+                self.active_context = None;
+                self.restart_view();
+            } else {
+                self.sidebar_target = Some(target);
+            }
+        } else if self.workspace.install_rooms(rooms) || self.workspace.selection.room.is_none() {
             self.active_context = None;
             self.restart_view();
         }

@@ -354,7 +354,7 @@ async fn delayed_channel_response_keeps_selected_timeline_editors_and_receipt() 
     );
     controller.workspace.select_room(None);
     controller.navigation.store(1, Ordering::Release);
-    controller.command(Command::SelectRoom(0, 1, ROOM.into()));
+    controller.command(Command::SelectRoom(0, 1, String::new(), ROOM.into()));
     timeout(WAIT, observed).await.unwrap().unwrap();
     // Keep the completed-response lane testable independently of request
     // cancellation. The real refresh keeps its original routing metadata.
@@ -370,7 +370,7 @@ async fn delayed_channel_response_keeps_selected_timeline_editors_and_receipt() 
         .edit(&old_destination, old_draft.clone());
 
     controller.navigation.store(2, Ordering::Release);
-    controller.command(Command::SelectRoom(0, 2, NEW_ROOM.into()));
+    controller.command(Command::SelectRoom(0, 2, String::new(), NEW_ROOM.into()));
     finish(&mut controller).await;
     controller.navigation.store(3, Ordering::Release);
     controller.command(Command::OpenThread(0, 3, NEW_ROOM.into(), ROOT.into()));
@@ -2859,4 +2859,149 @@ async fn team_loss_cancels_queued_files_only_for_the_missing_team_and_current_re
     // been posted, and no later callback may advance the queue.
     controller.invalidate_directory();
     drop(check);
+}
+
+#[tokio::test]
+async fn clicking_a_visible_room_reselects_its_team_while_a_notification_is_loading() {
+    use crate::{Postroom, RoomRow, TeamRow, Ui, render};
+    use slint::{ModelRc, VecModel};
+
+    i_slint_backend_testing::init_no_event_loop();
+    for available in [true, false] {
+        let (server, client) = logout_fixture(false).await;
+        let mut controller = Controller::default();
+        controller.install_directory(tests::directory_fixture("alpha", &[ROOM, "neighbor"]));
+        controller.client = Some(client);
+        let ui = Postroom::new().unwrap();
+        ui.set_teams(ModelRc::new(VecModel::<TeamRow>::default()));
+        ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+        ui.on_filter_rooms(crate::filter_rooms);
+        let state = Ui::default();
+        let (send, mut commands) = mpsc::unbounded_channel();
+        crate::wire_callbacks(
+            &ui,
+            &state,
+            &send,
+            &controller.navigation,
+            &controller.visibility,
+        );
+        let show = |ctrl: &Controller| {
+            render(
+                &ui,
+                &state,
+                &ctrl.navigation,
+                &ctrl.visibility,
+                Arc::new(ctrl.snapshot()),
+            )
+        };
+        show(&controller);
+        assert_eq!(ui.get_selected_team(), "alpha");
+
+        controller.navigation.store(1, Ordering::Release);
+        controller.command(Command::SelectTeam(0, 1, "beta".into()));
+        let beta_id = controller.directory_id;
+        controller.navigation.store(2, Ordering::Release);
+        controller.command(Command::OpenOriginal(0, 2, "target".into(), false));
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+            let (line, _) = request(&mut conn).await;
+            held.push((line, conn));
+        }
+        assert!(
+            held.iter()
+                .any(|(line, _)| line.starts_with("GET /chat/api/v4/posts/target "))
+        );
+        show(&controller);
+        assert_eq!(controller.workspace.selection.team, "beta");
+        assert_eq!(ui.get_selected_team(), "alpha");
+        ui.invoke_select_room("neighbor".into());
+        controller.command(commands.try_recv().unwrap());
+        assert_eq!(controller.intent, 3);
+        assert_eq!(controller.workspace.selection.team, "alpha");
+        assert!(controller.workspace.selection.room.is_none());
+        // Neither the canceled route nor a completed old directory may win.
+        controller.complete(Job::Original(
+            0,
+            controller.membership_revision,
+            2,
+            Err(Error::InvalidInput("late")),
+        ));
+        controller.complete(Job::Directory(
+            0,
+            beta_id,
+            Ok(tests::directory_fixture("beta", &["other"])),
+        ));
+        let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+        assert!(
+            request(&mut conn)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/users/me/teams ")
+        );
+        json_reply(conn,json!([{"id":"alpha","name":"alpha","display_name":"First"},{"id":"beta","name":"beta","display_name":"Second"}])).await;
+        for _ in 0..2 {
+            let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
+            let line = request(&mut conn).await.0;
+            if line.starts_with("GET /chat/api/v4/users/me/teams/alpha/channels/members ") {
+                json_reply(conn, json!([])).await;
+            } else {
+                assert!(
+                    line.starts_with("GET /chat/api/v4/users/me/channels "),
+                    "{line}"
+                );
+                let mut rooms = vec![
+                    json!({"id":ROOM,"team_id":"alpha","type":"O","name":"first","display_name":"First"}),
+                ];
+                if available {
+                    rooms.push(json!({"id":"neighbor","team_id":"alpha","type":"P","name":"neighbor","display_name":"Neighbor"}));
+                }
+                json_reply(conn, json!(rooms)).await;
+            }
+        }
+        loop {
+            match timeout(WAIT, controller.jobs.join_next())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Ok(job) => {
+                    controller.complete(job);
+                    break;
+                }
+                Err(e) => assert!(e.is_cancelled()),
+            }
+        }
+        show(&controller);
+        assert_eq!(ui.get_selected_team(), "alpha");
+        assert_eq!(
+            ui.get_selected_room(),
+            if available { "neighbor" } else { "" }
+        );
+        assert_eq!(
+            controller.workspace.selection.room.as_deref(),
+            available.then_some("neighbor")
+        );
+        assert!(controller.mark_read.is_none());
+        if !available {
+            // A periodic refresh must not silently open and mark a neighboring room.
+            controller.install_directory(tests::directory_fixture("alpha", &[ROOM]));
+            show(&controller);
+            assert!(ui.get_selected_room().is_empty());
+            assert!(controller.view_job.is_none());
+            assert!(controller.mark_read.is_none());
+            assert_eq!(
+                controller.error,
+                "This conversation is no longer available."
+            );
+            controller.install_directory(tests::directory_fixture("alpha", &[ROOM, "neighbor"]));
+            show(&controller);
+            assert!(ui.get_selected_room().is_empty());
+            ui.invoke_select_room(ROOM.into());
+            controller.command(commands.try_recv().unwrap());
+            show(&controller);
+            assert_eq!(ui.get_selected_room(), ROOM);
+            assert!(controller.error.is_empty());
+        }
+    }
 }

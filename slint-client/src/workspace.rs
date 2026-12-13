@@ -109,10 +109,14 @@ impl Workspace {
         self.replies.clear();
     }
 
-    pub fn install_rooms(&mut self, rooms: Vec<Room>) -> bool {
+    pub fn replace_rooms(&mut self, rooms: Vec<Room>) {
         self.known_rooms
             .extend(rooms.iter().map(|room| room.id.clone()));
         self.rooms = rooms;
+    }
+
+    pub fn install_rooms(&mut self, rooms: Vec<Room>) -> bool {
+        self.replace_rooms(rooms);
         if self
             .selection
             .room
