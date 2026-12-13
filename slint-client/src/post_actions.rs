@@ -28,6 +28,8 @@ struct SearchPages {
     team: Option<String>,
     stop: Option<&'static str>,
     paging_started: bool,
+    seen_ids: HashSet<String>,
+    visible_rooms: HashSet<String>,
 }
 
 impl SearchPages {
@@ -180,29 +182,52 @@ impl ViewState {
         saved: Option<HashSet<String>>,
         index: u32,
         revision: u64,
-    ) {
-        if revision == self.saved_revision {
-            if let Some(saved) = saved {
-                self.saved = saved;
-            }
+    ) -> bool {
+        let mut append_only = index > 0 && matches!(self.query, Some(Query::Search(_)));
+        if revision == self.saved_revision
+            && let Some(saved) = saved
+        {
+            append_only &= saved == self.saved;
+            self.saved = saved;
         }
         if index == 0 {
             self.rows.clear();
+            self.search.seen_ids.clear();
+            self.search.visible_rooms.clear();
         }
-        let mut ids: HashSet<_> = self.rows.iter().map(|post| post.id.clone()).collect();
-        self.rows.extend(
-            page.posts
-                .into_iter()
-                .filter(|post| ids.insert(post.id.clone())),
-        );
         self.next_page = index.saturating_add(1);
         self.has_more = if matches!(self.query, Some(Query::Search(_))) {
+            for post in page.posts {
+                if self.search.seen_ids.insert(post.id.clone()) {
+                    self.search.visible_rooms.insert(post.channel_id.clone());
+                    self.rows.push(post);
+                }
+            }
             self.search
                 .complete(index, page.search_order, page.has_more)
                 && index < u32::MAX
         } else {
+            let mut ids: HashSet<_> = self.rows.iter().map(|post| post.id.clone()).collect();
+            self.rows.extend(
+                page.posts
+                    .into_iter()
+                    .filter(|post| ids.insert(post.id.clone())),
+            );
             page.has_more
         };
+        append_only
+    }
+
+    fn retain_search_access(&mut self, allowed: &HashSet<String>) -> bool {
+        if self.search.visible_rooms.is_subset(allowed) {
+            return false;
+        }
+        self.search
+            .visible_rooms
+            .retain(|room| allowed.contains(room));
+        let previous = self.rows.len();
+        self.rows.retain(|post| allowed.contains(&post.channel_id));
+        previous != self.rows.len()
     }
 
     fn fail_search_page(&mut self, page: u32, access_denied: bool) -> bool {
@@ -475,14 +500,14 @@ impl Actions {
             self.clear_search();
             return;
         }
-        let (request, revision) = {
+        let (request, revision, recheck_visible) = {
             let mut state = self.state.borrow_mut();
             state.cancel_read();
             state.loading = true;
             state.query = Some(query.clone());
             state.search.team.clone_from(&search_team);
             state.search.paging_started |= search_team.is_some() && page > 0;
-            (state.request, state.saved_revision)
+            (state.request, state.saved_revision, !state.rows.is_empty())
         };
         let global = window.global::<PostActions>();
         global.set_busy(true);
@@ -492,11 +517,13 @@ impl Actions {
         let task = self.runtime.spawn(async move {
             match query {
                 Query::Search(terms) => {
-                    let (page, saved) =
-                        tokio::join!(client.search_posts(&terms, page), client.saved_post_ids(),);
-                    (page, saved.ok())
+                    let ((page, retained), saved) = tokio::join!(
+                        client.search_posts_with_access(&terms, page, recheck_visible),
+                        client.saved_post_ids(),
+                    );
+                    (page, saved.ok(), retained)
                 }
-                Query::Saved => (client.saved_posts(page).await, None),
+                Query::Saved => (client.saved_posts(page).await, None, None),
                 Query::Pinned(room) => (
                     client.pinned_posts(&room).await.map(|posts| ActionPage {
                         posts,
@@ -504,11 +531,12 @@ impl Actions {
                         search_order: Vec::new(),
                     }),
                     None,
+                    None,
                 ),
                 Query::Mentions => {
                     let (page, saved) =
                         tokio::join!(client.recent_mentions(page), client.saved_post_ids());
-                    (page, saved.ok())
+                    (page, saved.ok(), None)
                 }
             }
         });
@@ -539,28 +567,61 @@ impl Actions {
                 state.read = None;
                 state.loading = false;
             }
-            global.set_busy(false);
             global.set_searched(true);
             match result {
-                Ok((Ok(items), saved)) => {
-                    actions
-                        .state
-                        .borrow_mut()
-                        .accept(items, saved, page, revision);
-                    actions.reset_search_feedback(&window);
-                    actions.render(&window);
+                Ok((items, saved, retained)) => {
+                    let (removed, first_new) = {
+                        let mut state = actions.state.borrow_mut();
+                        let removed = retained
+                            .as_ref()
+                            .is_some_and(|rooms| state.retain_search_access(rooms));
+                        (removed, state.rows.len())
+                    };
+                    match items {
+                        Ok(items) => {
+                            let append_only = actions
+                                .state
+                                .borrow_mut()
+                                .accept(items, saved, page, revision);
+                            actions.reset_search_feedback(&window);
+                            if append_only && !removed {
+                                actions.render_search_suffix(&window, first_new);
+                            } else {
+                                actions.render(&window);
+                            }
+                        }
+                        Err(error) => {
+                            // Even if the page failed, completed access checks still retire snippets.
+                            if removed {
+                                actions.render(&window);
+                            }
+                            let access_denied = matches!(error.status(), Some(401 | 403 | 404));
+                            let retry = if removed && first_new == 0 { 0 } else { page };
+                            actions.fail_page(&window, retry, &error.to_string(), access_denied);
+                        }
+                    }
                 }
-                Ok((Err(error), _)) => {
-                    let access_denied = matches!(error.status(), Some(401 | 403 | 404));
-                    actions.fail_page(&window, page, &error.to_string(), access_denied);
+                Err(_) => {
+                    if search_team.is_some() && recheck_visible {
+                        actions
+                            .state
+                            .borrow_mut()
+                            .retain_search_access(&HashSet::new());
+                        actions.render(&window);
+                    }
+                    actions.fail_page(
+                        &window,
+                        if search_team.is_some() && recheck_visible {
+                            0
+                        } else {
+                            page
+                        },
+                        "The message request did not complete.",
+                        false,
+                    );
                 }
-                Err(_) => actions.fail_page(
-                    &window,
-                    page,
-                    "The message request did not complete.",
-                    false,
-                ),
             }
+            global.set_busy(false);
         })
         .is_err()
         {
@@ -599,7 +660,8 @@ impl Actions {
             let state = self.state.borrow();
             let current_search = match &state.query {
                 Some(Query::Search(terms)) => {
-                    state.search.team.as_deref() == Some(window.get_selected_team().as_str())
+                    !global.get_busy()
+                        && state.search.team.as_deref() == Some(window.get_selected_team().as_str())
                         && terms == global.get_query().trim()
                 }
                 _ => true,
@@ -756,6 +818,27 @@ impl Actions {
         }
     }
 
+    fn render_search_suffix(&self, window: &Postroom, first_new: usize) {
+        if self.model.row_count() != first_new {
+            self.render(window);
+            return;
+        }
+        let state = self.state.borrow();
+        let suffix: Vec<_> = state.rows[first_new..]
+            .iter()
+            .map(|post| action_row(post, state.saved.contains(&post.id)))
+            .collect();
+        let has_more = state.has_more;
+        let stop = state.search.stop.unwrap_or_default();
+        drop(state);
+        for row in suffix {
+            self.model.push(row);
+        }
+        let global = window.global::<PostActions>();
+        global.set_has_more(has_more);
+        global.set_search_page_stop(stop.into());
+    }
+
     fn render(&self, window: &Postroom) {
         let global = window.global::<PostActions>();
         let state = self.state.borrow();
@@ -763,13 +846,7 @@ impl Actions {
         let rows: Vec<_> = state
             .rows
             .iter()
-            .map(|post| ActionRow {
-                id: post.id.as_str().into(),
-                author: post.author.as_str().into(),
-                body: snippet(&post.body).into(),
-                thread_reply: !post.root_id.is_empty(),
-                saved: saved_view || state.saved.contains(&post.id),
-            })
+            .map(|post| action_row(post, saved_view || state.saved.contains(&post.id)))
             .collect();
         let has_more = state.has_more;
         let search_stop = state.search.stop.unwrap_or_default();
@@ -794,6 +871,16 @@ impl Actions {
         }
         global.set_has_more(has_more);
         global.set_search_page_stop(search_stop.into());
+    }
+}
+
+fn action_row(post: &Post, saved: bool) -> ActionRow {
+    ActionRow {
+        id: post.id.as_str().into(),
+        author: post.author.as_str().into(),
+        body: snippet(&post.body).into(),
+        thread_reply: !post.root_id.is_empty(),
+        saved,
     }
 }
 
@@ -867,6 +954,35 @@ mod tests {
         state.accept(search_fixture_page(&["one", "two"], true), None, 1, 0);
         assert_eq!(state.search.stop, Some("repeated"));
         assert!(state.next_request().is_none());
+    }
+
+    #[test]
+    fn new_access_snapshot_evicts_all_old_rows_for_revoked_rooms_and_keeps_paging() {
+        let mut view = ViewState {
+            query: Some(Query::Search("fixture".into())),
+            ..Default::default()
+        };
+        let mut first = search_fixture_page(&["a0", "c0", "a1", "d0"], true);
+        for (post, room) in first.posts.iter_mut().zip(["a", "c", "a", "d"]) {
+            post.channel_id = room.into();
+        }
+        view.accept(first, None, 0, 0);
+        let previous_request = view.request;
+        assert!(view.retain_search_access(&std::collections::HashSet::from(["c".into()])));
+        assert_eq!(search_ids(&view), ["c0"]);
+        assert_eq!(view.request, previous_request);
+
+        // Failed checks in another room must not bring A and D back on Retry.
+        assert!(view.fail_search_page(1, false));
+        assert_eq!(view.next_request().unwrap().1, 1);
+        assert_eq!(search_ids(&view), ["c0"]);
+
+        let mut second = search_fixture_page(&["c1"], true);
+        second.posts[0].channel_id = "c".into();
+        assert!(view.accept(second, None, 1, 0));
+        assert_eq!(search_ids(&view), ["c0", "c1"]);
+        assert_eq!(view.next_request().unwrap().1, 2);
+        assert!(!view.retain_search_access(&std::collections::HashSet::from(["c".into()])));
     }
 
     #[test]

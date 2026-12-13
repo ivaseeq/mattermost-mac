@@ -1,4 +1,4 @@
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 
 use reqwest::{Method, StatusCode};
@@ -92,11 +92,88 @@ struct SavedEntry {
 
 impl Client {
     pub async fn search_posts(&self, terms: &str, page: u32) -> Result<ActionPage> {
+        self.search_posts_with_access(terms, page, false).await.0
+    }
+
+    /// Fetch a page and, when older snippets are visible, return their fresh
+    /// room allowlist independently of the page's success.
+    pub async fn search_posts_with_access(
+        &self,
+        terms: &str,
+        page: u32,
+        recheck_visible: bool,
+    ) -> (Result<ActionPage>, Option<HashSet<String>>) {
         let terms = terms.trim();
         if terms.is_empty() {
-            return Err(Error::InvalidInput("Enter a message search."));
+            return (Err(Error::InvalidInput("Enter a message search.")), None);
         }
-        self.search_post_page(terms, page, false).await
+        let list =
+            self.search_post_list(terms, page, false)
+                .await
+                .and_then(|list| {
+                    if list.order.iter().any(|id| {
+                        id.is_empty() || list.posts.get(id).is_none_or(|post| &post.id != id)
+                    }) {
+                        return Err(Error::InvalidResponse);
+                    }
+                    Ok(list)
+                });
+        let directory = async {
+            if !recheck_visible {
+                return Ok(None);
+            }
+            // One complete joined-channel snapshot covers all retained pages,
+            // including rooms not represented in the next search response.
+            let rooms: Vec<RawChannel> = self.get(&["users", "me", "channels"]).await?;
+            Ok(Some(
+                rooms
+                    .into_iter()
+                    .filter(|room| room.delete_at == 0)
+                    .map(|room| room.id)
+                    .collect::<HashSet<_>>(),
+            ))
+        };
+        let (order, records, page_error) = match list {
+            Ok(list) => (list.order.clone(), Self::result_records(list), None),
+            Err(error) => (Vec::new(), Vec::new(), Some(error)),
+        };
+        let checks = self.result_room_checks(&records).await;
+        // Take the complete membership view after the point checks, so even
+        // rooms absent from this page are checked near the publish boundary.
+        let mut retained = match directory.await {
+            Ok(retained) => retained,
+            Err(error) => return (Err(error), Some(HashSet::new())),
+        };
+        let mut error = page_error;
+        let mut joined = HashSet::new();
+        for (room, access) in checks {
+            match access {
+                Ok(()) => {
+                    if retained.as_ref().is_none_or(|rooms| rooms.contains(&room)) {
+                        joined.insert(room);
+                    }
+                }
+                Err(check_error) => {
+                    if let Some(rooms) = &mut retained {
+                        rooms.remove(&room);
+                    }
+                    if check_error.is_unauthorized()
+                        || !matches!(check_error.status(), Some(403 | 404)) && error.is_none()
+                    {
+                        error = Some(check_error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = error {
+            return (Err(error), retained);
+        }
+        // A short page may have been filtered after the offset was applied.
+        let has_more = !order.is_empty() && order.len() <= PAGE_SIZE;
+        let page = self
+            .make_action_page(records, &joined, has_more, order)
+            .await;
+        (page, retained)
     }
 
     pub async fn recent_mentions(&self, page: u32) -> Result<ActionPage> {
@@ -108,10 +185,11 @@ impl Client {
         if terms.is_empty() {
             return Err(Error::InvalidResponse);
         }
-        self.search_post_page(&terms, page, true).await
+        let list = self.search_post_list(&terms, page, true).await?;
+        self.action_page(list).await
     }
 
-    async fn search_post_page(&self, terms: &str, page: u32, any: bool) -> Result<ActionPage> {
+    async fn search_post_list(&self, terms: &str, page: u32, any: bool) -> Result<PostList> {
         let response = checked(
             self.request(Method::POST, &["posts", "search"])?
                 .json(&serde_json::json!({
@@ -124,25 +202,7 @@ impl Client {
                 .send()
                 .await,
         )?;
-        let list: PostList = body(response).await?;
-        if any {
-            return self.action_page(list).await;
-        }
-        if list
-            .order
-            .iter()
-            .any(|id| id.is_empty() || list.posts.get(id).is_none_or(|post| &post.id != id))
-        {
-            return Err(Error::InvalidResponse);
-        }
-        let order = list.order.clone();
-        let mut page = self.action_page(list).await?;
-        // A short page may have been filtered after the offset was applied.
-        // An oversized response did not honor per_page, so do not extrapolate
-        // a continuation from it (the database backend returns an unpaged list).
-        page.has_more = !order.is_empty() && order.len() <= PAGE_SIZE;
-        page.search_order = order;
-        Ok(page)
+        body(response).await
     }
 
     pub async fn saved_posts(&self, page: u32) -> Result<ActionPage> {
@@ -323,42 +383,61 @@ impl Client {
         self.posts_from_list(body(response).await?, None).await
     }
 
-    async fn action_page(&self, mut list: PostList) -> Result<ActionPage> {
-        let has_more = list.order.len() >= PAGE_SIZE;
-        let records: Vec<_> = list
-            .order
+    fn result_records(mut list: PostList) -> Vec<RawPost> {
+        list.order
             .into_iter()
             .filter_map(|id| list.posts.remove(&id))
             .filter(|post| post.delete_at == 0)
-            .collect();
+            .collect()
+    }
+
+    async fn action_page(&self, list: PostList) -> Result<ActionPage> {
+        let has_more = list.order.len() >= PAGE_SIZE;
+        let records = Self::result_records(list);
+        let mut joined = HashSet::new();
+        for (room, result) in self.result_room_checks(&records).await {
+            match result {
+                Ok(()) => {
+                    joined.insert(room);
+                }
+                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.make_action_page(records, &joined, has_more, Vec::new())
+            .await
+    }
+
+    async fn make_action_page(
+        &self,
+        mut records: Vec<RawPost>,
+        joined: &HashSet<String>,
+        has_more: bool,
+        search_order: Vec<String>,
+    ) -> Result<ActionPage> {
+        records.retain(|post| joined.contains(&post.channel_id));
         self.resolve_profiles(records.iter().map(|post| post.user_id.as_str()))
             .await;
-        let joined = self.authorized_result_rooms(&records).await?;
         let profiles = self.profiles.read().map_err(|_| Error::InvalidResponse)?;
         let posts = records
             .into_iter()
-            .filter(|post| joined.contains(&post.channel_id))
             .map(|post| post.to_post(&profiles))
             .collect();
         Ok(ActionPage {
             posts,
             has_more,
-            search_order: Vec::new(),
+            search_order,
         })
     }
 
-    async fn authorized_result_rooms(&self, posts: &[RawPost]) -> Result<HashSet<String>> {
+    async fn result_room_checks(&self, posts: &[RawPost]) -> Vec<(String, Result<()>)> {
         let rooms: HashSet<_> = posts.iter().map(|post| post.channel_id.clone()).collect();
         stream::iter(rooms.into_iter().map(|room| async move {
-            match self.require_membership(&room).await {
-                Ok(()) => Ok(Some(room)),
-                Err(Error::Http(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => Ok(None),
-                Err(error) => Err(error),
-            }
+            let access = self.require_membership(&room).await;
+            (room, access)
         }))
         .buffer_unordered(8)
-        .try_filter_map(|room| async { Ok(room) })
-        .try_collect()
+        .collect()
         .await
     }
 }
@@ -403,6 +482,31 @@ mod search_tests {
         time::timeout,
     };
 
+    async fn read_request(connection: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+        let mut request = Vec::new();
+        loop {
+            let mut buffer = [0; 1024];
+            let n = connection.read(&mut buffer).await.unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&buffer[..n]);
+            let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") else {
+                continue;
+            };
+            let header = std::str::from_utf8(&request[..end]).unwrap();
+            let length = header
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+            if request.len() >= end + 4 + length {
+                return (
+                    header.lines().next().unwrap().to_owned(),
+                    request[end + 4..end + 4 + length].to_vec(),
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn search_sends_the_exact_page_and_keeps_progress_after_access_filtering() {
         timeout(Duration::from_secs(5), async {
@@ -411,23 +515,7 @@ mod search_tests {
             let fixture = tokio::spawn(async move {
                 for _ in 0..4 {
                     let (mut connection, _) = listener.accept().await.unwrap();
-                    let mut request = Vec::new();
-                    let (method, payload) = loop {
-                        let mut buffer = [0; 1024];
-                        let n = connection.read(&mut buffer).await.unwrap();
-                        assert!(n > 0);
-                        request.extend_from_slice(&buffer[..n]);
-                        let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") else {
-                            continue;
-                        };
-                        let header = std::str::from_utf8(&request[..end]).unwrap();
-                        let length = header.lines().filter_map(|line| line.split_once(':'))
-                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
-                        if request.len() >= end + 4 + length {
-                            break (header.lines().next().unwrap().to_owned(), request[end + 4..end + 4 + length].to_vec());
-                        }
-                    };
+                    let (method, payload) = read_request(&mut connection).await;
                     let (status, response) = match method.strip_suffix(" HTTP/1.1").unwrap() {
                         "GET /api/v4/users/me" =>
                             ("200 OK", json!({"id":"reader","username":"reader"})),
@@ -463,6 +551,84 @@ mod search_tests {
             assert!(page.has_more, "a short and locally filtered page can still advance");
             assert_eq!(page.search_order, ["second", "hidden", "first"]);
             assert_eq!(page.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), ["second", "first"]);
+        }).await.unwrap();
+    }
+    #[tokio::test]
+    async fn search_continuation_reports_revoked_and_absent_rooms_even_if_another_check_fails() {
+        timeout(Duration::from_secs(5), async {
+            for (denial, other_fails) in [("403 Forbidden", false), ("404 Not Found", true)] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = format!("http://{}/", listener.local_addr().unwrap());
+                let fixture = tokio::spawn(async move {
+                    let mut second = false;
+                    let mut directories = 0;
+                    for _ in 0..(9 + usize::from(other_fails)) {
+                        let (mut connection, _) = listener.accept().await.unwrap();
+                        let (method, payload) = read_request(&mut connection).await;
+                        let post = |id, channel| json!({
+                            "id":id,"channel_id":channel,"user_id":"reader","message":"fixture","create_at":10
+                        });
+                        let channel = |id| json!({"id":id,"type":"P","name":id,"display_name":id});
+                        let (status, response) = match method.strip_suffix(" HTTP/1.1").unwrap() {
+                            "GET /api/v4/users/me" => ("200 OK", json!({"id":"reader","username":"reader"})),
+                            "POST /api/v4/posts/search" => {
+                                let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                                second = sent["page"] == 1;
+                                if !second {
+                                    ("200 OK", json!({
+                                        "order":["a0","c0","d0"],
+                                        "posts":{"a0":post("a0","a"),"c0":post("c0","c"),"d0":post("d0","d")}
+                                    }))
+                                } else {
+                                    let mut order = vec!["a1","c1"];
+                                    let mut posts = json!({"a1":post("a1","a"),"c1":post("c1","c")});
+                                    if other_fails {
+                                        order.push("b1");
+                                        posts["b1"] = post("b1","b");
+                                    }
+                                    ("200 OK", json!({"order":order,"posts":posts}))
+                                }
+                            }
+                            "GET /api/v4/channels/a/members/reader" if second => (denial, json!({})),
+                            "GET /api/v4/channels/a/members/reader" => ("200 OK", json!({"channel_id":"a"})),
+                            "GET /api/v4/channels/c/members/reader" => ("200 OK", json!({"channel_id":"c"})),
+                            "GET /api/v4/channels/d/members/reader" if !second => ("200 OK", json!({"channel_id":"d"})),
+                            "GET /api/v4/channels/b/members/reader" if second && other_fails =>
+                                ("503 Service Unavailable", json!({})),
+                            "GET /api/v4/users/me/channels" if second => {
+                                directories += 1;
+                                // A remains in the directory response, but its point check
+                                // denied access. D is absent from the new page and directory.
+                                ("200 OK", json!([channel("a"),channel("b"),channel("c")]))
+                            }
+                            _ => panic!("unexpected request {method}"),
+                        };
+                        let body = response.to_string();
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
+                        );
+                        connection.write_all(response.as_bytes()).await.unwrap();
+                    }
+                    assert_eq!(directories, 1);
+                });
+                let client = Client::resume(&address, "synthetic-token").await.unwrap();
+                let first = client.search_posts("fixture", 0).await.unwrap();
+                let (second, retained) = client.search_posts_with_access("fixture", 1, true).await;
+                fixture.await.unwrap();
+                assert_eq!(first.posts.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["a0","c0","d0"]);
+                let rooms = retained.unwrap();
+                assert!(!rooms.contains("a"));
+                assert!(!rooms.contains("d"));
+                assert!(rooms.contains("c"));
+                if other_fails {
+                    assert_eq!(second.unwrap_err().status(), Some(503));
+                    assert!(!rooms.contains("b"));
+                } else {
+                    let page = second.unwrap();
+                    assert_eq!(page.posts.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["c1"]);
+                    assert!(page.has_more);
+                }
+            }
         }).await.unwrap();
     }
 }

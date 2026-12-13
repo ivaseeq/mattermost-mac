@@ -185,6 +185,7 @@ export component PostActionsPane inherits Rectangle {
                         alignment: start;
                         Button {
                             text: @tr("Open original");
+                            enabled: !root.search-mode || !PostActions.busy;
                             clicked => { PostActions.open-result(result.id); }
                         }
                         if PostActions.pinned-mode : Button {
