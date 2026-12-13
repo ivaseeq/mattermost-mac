@@ -6,7 +6,7 @@ pub(crate) use uploads::AttachmentScope;
 use uploads::Uploads;
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
-use crate::{DeliveryState, draft_io::DraftWriter};
+use crate::{DeliveryState, draft_io::DraftWriter, room_membership::removed_room_ids};
 use chrono::{DateTime, Local};
 use draft_attachments::AttachmentCheck;
 use local_state::{ConfirmedSend, LocalState, PendingSend};
@@ -1321,11 +1321,9 @@ impl Controller {
             .collect();
         self.cancel_upload_not_in_directory(&team, &rooms);
         let mut membership_changed = false;
-        for room in &self.workspace.rooms {
-            if !rooms.iter().any(|joined| joined.id == room.id) {
-                self.workspace.known_rooms.remove(&room.id);
-                membership_changed = true;
-            }
+        for id in removed_room_ids(&self.workspace.rooms, &rooms, |room| &room.id) {
+            self.workspace.known_rooms.remove(id);
+            membership_changed = true;
         }
         if membership_changed {
             self.membership_revision = self.membership_revision.wrapping_add(1);
@@ -2520,6 +2518,102 @@ mod tests {
     }
 
     use super::*;
+
+    fn directory_fixture(team: &str, ids: &[&str]) -> Directory {
+        Directory {
+            teams: ["alpha", "beta"]
+                .into_iter()
+                .map(|id| Team {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            selected: team.into(),
+            rooms: ids
+                .iter()
+                .map(|&id| Room {
+                    id: id.into(),
+                    name: id.into(),
+                    detail: String::new(),
+                    direct: false,
+                    unread: 0,
+                    mentions: 0,
+                    team_id: team.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn directory_refresh_preserves_selection_and_revises_once_for_multiple_missing_ids() {
+        let mut controller = Controller::default();
+        controller.install_directory(directory_fixture(
+            "alpha",
+            &["gone", "selected", "keep", "gone", "keep"],
+        ));
+        controller.workspace.select_room(Some("selected".into()));
+        controller.workspace.select_thread(Some("thread".into()));
+        controller.workspace.known_rooms.insert("offscreen".into());
+        let revision = controller.membership_revision;
+        let selection = controller.workspace.selection.clone();
+
+        controller.install_directory(directory_fixture(
+            "alpha",
+            &["keep", "added", "selected", "gone", "gone"],
+        ));
+        assert_eq!(controller.membership_revision, revision);
+        assert_eq!(controller.workspace.selection, selection);
+
+        // The previous visible directory still loses this ID even when it is
+        // already absent from the set of rooms known to the draft editor.
+        controller.workspace.known_rooms.remove("selected");
+        controller.read_error = "Previous read error".into();
+        controller.install_directory(directory_fixture("alpha", &["added", "keep", "keep"]));
+        assert_eq!(controller.membership_revision, revision + 1);
+        assert_eq!(
+            controller.workspace.selection.room.as_deref(),
+            Some("added")
+        );
+        assert!(controller.workspace.selection.root.is_none());
+        assert_eq!(
+            controller
+                .workspace
+                .rooms
+                .iter()
+                .map(|room| room.id.as_str())
+                .collect::<Vec<_>>(),
+            ["added", "keep", "keep"]
+        );
+        assert_eq!(
+            controller.workspace.known_rooms,
+            HashSet::from(["added".into(), "keep".into(), "offscreen".into()])
+        );
+        assert!(controller.read_error.is_empty());
+        assert_eq!(controller.status, "Online · checking for updates");
+
+        controller.workspace.known_rooms.remove("added");
+        controller.install_directory(directory_fixture("alpha", &["keep", "keep"]));
+        assert_eq!(controller.membership_revision, revision + 2);
+    }
+
+    #[test]
+    fn directory_refresh_keeps_other_team_rooms_known_after_explicit_team_change() {
+        let mut controller = Controller::default();
+        controller.install_directory(directory_fixture("alpha", &["alpha-room"]));
+        let revision = controller.membership_revision;
+        controller.select_team("beta".into());
+        controller.install_directory(directory_fixture("beta", &["beta-room"]));
+        assert_eq!(controller.workspace.selection.team, "beta");
+        assert_eq!(
+            controller.workspace.selection.room.as_deref(),
+            Some("beta-room")
+        );
+        assert_eq!(controller.membership_revision, revision);
+        assert_eq!(
+            controller.workspace.known_rooms,
+            HashSet::from(["alpha-room".into(), "beta-room".into()])
+        );
+    }
 
     #[test]
     fn restarting_verification_discards_the_pending_sign_in() {

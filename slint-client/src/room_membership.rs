@@ -1,23 +1,34 @@
 use std::collections::HashSet;
 
 pub(crate) fn has_removed_room<T>(old: &[T], new: &[T], id: impl Fn(&T) -> &str) -> bool {
+    removed_room_ids(old, new, id).next().is_some()
+}
+
+pub(crate) fn removed_room_ids<'a, T>(
+    old: &'a [T],
+    new: &'a [T],
+    id: impl Fn(&T) -> &str + 'a,
+) -> impl Iterator<Item = &'a str> + 'a {
     // A single forward scan handles unchanged order and insertions without allocating.
     let mut remaining = new.iter();
-    let mut old_ids = old.iter().map(&id);
-    while let Some(old_id) = old_ids.next() {
-        if !remaining.any(|room| id(room) == old_id) {
-            // The matched prefix is already known to exist. Check the other IDs
-            // against the full set because order and duplicate counts may differ.
-            let new_ids: HashSet<_> = new.iter().map(&id).collect();
-            return !new_ids.contains(old_id) || old_ids.any(|old_id| !new_ids.contains(old_id));
-        }
-    }
-    false
+    let unmatched = old.iter().position(|room| {
+        let old_id = id(room);
+        !remaining.any(|candidate| id(candidate) == old_id)
+    });
+    // The matched prefix already exists. Check the rest against the full set
+    // by ID, yielding each missing occurrence in the old directory's order.
+    let joined_ids = unmatched.map(|_| new.iter().map(&id).collect::<HashSet<_>>());
+    old[unmatched.unwrap_or(old.len())..]
+        .iter()
+        .filter_map(move |room| {
+            let old_id = id(room);
+            (!joined_ids.as_ref()?.contains(old_id)).then_some(old_id)
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_removed_room;
+    use super::{has_removed_room, removed_room_ids};
 
     fn original(old: &[&str], new: &[&str]) -> bool {
         old.iter()
@@ -84,6 +95,11 @@ mod tests {
         }
         for old in &sequences {
             for new in &sequences {
+                let missing = old.iter().copied().filter(|id| !new.contains(id));
+                assert!(
+                    removed_room_ids(old, new, |id| id).eq(missing),
+                    "{old:?} → {new:?}"
+                );
                 assert_eq!(
                     has_removed_room(old, new, |id| id),
                     original(old, new),
@@ -105,9 +121,14 @@ mod tests {
             let mut reordered = changed.clone();
             reordered.reverse();
             let mut revoked = reordered.clone();
-            revoked.retain(|id| *id != old[size - 1]);
+            let missing = [old[size / 4], old[size / 2], old[size - 1]];
+            revoked.retain(|id| !missing.contains(id));
             for new in [&old, &changed, &reordered, &revoked] {
                 assert_eq!(has_removed_room(&old, new, |id| id), original(&old, new));
+                assert!(
+                    removed_room_ids(&old, new, |id| id)
+                        .eq(old.iter().copied().filter(|id| !new.contains(id)))
+                );
             }
         }
     }
