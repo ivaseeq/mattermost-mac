@@ -154,8 +154,7 @@ pub(crate) struct PostLine {
     pub reactions: Vec<ReactionCount>,
 }
 
-#[derive(Debug, Default, PartialEq)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
     pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,

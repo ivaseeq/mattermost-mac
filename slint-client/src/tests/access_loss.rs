@@ -159,3 +159,55 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
         assert!(state.lock().unwrap().pending.is_empty());
     }
 }
+
+#[test]
+fn revoking_another_room_during_navigation_hides_its_name_and_preserves_the_active_draft() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.on_filter_rooms(filter_rooms);
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let visibility = Visibility::default();
+    let show =
+        |snapshot: Snapshot| render(&ui, &state, &navigation, &visibility, Arc::new(snapshot));
+    let active = RoomLine {
+        id: "joined".into(),
+        name: "Current".into(),
+        ..private_room()
+    };
+    let mut before = Snapshot {
+        epoch: 4,
+        signed_in: true,
+        channel: active.name.clone(),
+        rooms: vec![active.clone(), private_room()],
+        favorites: vec!["secret".into()],
+        posts: vec![post("visible")],
+        ..Default::default()
+    };
+    before.selection.team = "home".into();
+    before.selection.room(Some("joined".into()));
+    before.draft.text = "my draft".into();
+    show(before.clone());
+    assert_eq!(ui.get_rooms().row_count(), 2);
+    navigation.store(1, Ordering::Release);
+    let mut revoked = before.clone();
+    revoked.membership_revision += 1;
+    revoked.rooms = vec![active];
+    revoked.favorites.clear();
+    revoked.draft.text = "other view".into();
+    revoked.posts.clear();
+    show(revoked);
+    assert_eq!(ui.get_rooms().row_count(), 1);
+    assert_eq!(ui.get_rooms().row_data(0).unwrap().id, "joined");
+    assert_eq!(ui.get_selected_room(), "joined");
+    assert_eq!(ui.get_posts().row_data(0).unwrap().id, "visible");
+    assert_eq!(ui.get_draft(), "my draft");
+    before.intent = 1;
+    show(before);
+    assert_eq!(ui.get_rooms().row_count(), 1);
+    let held = state.lock().unwrap();
+    assert!(held.view.favorites.is_empty());
+    assert_eq!(held.view.rooms.len(), 1);
+}

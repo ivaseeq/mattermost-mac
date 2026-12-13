@@ -813,7 +813,22 @@ fn native_unobscured() -> bool {
 // still-authorized workspace shell. Do not expose any fallback room, draft or
 // preview until navigation resolves. The next diff must start at this same
 // empty selection, not at the hidden/revoked conversation.
-fn workspace_after_revocation(view: &Snapshot) -> Snapshot {
+fn workspace_after_revocation(visible: &Snapshot, view: &Snapshot, active_lost: bool) -> Snapshot {
+    if !active_lost {
+        // This exceptional path only runs for an actual removal while a route
+        // is pending. Keep the current, authorized editor and timeline. Do not
+        // adopt other changes from the obsolete route (including new rooms).
+        let mut retained = visible.clone();
+        let allowed: std::collections::HashSet<_> =
+            view.rooms.iter().map(|room| &room.id).collect();
+        retained.rooms.retain(|room| allowed.contains(&room.id));
+        retained.favorites.retain(|id| allowed.contains(id));
+        retained.membership_revision = view.membership_revision;
+        retained.post_access_online = view.post_access_online;
+        retained.channel_panel = Default::default();
+        retained.draft_panel = Default::default();
+        return retained;
+    }
     Snapshot {
         signed_in: view.signed_in,
         epoch: view.epoch,
@@ -864,7 +879,13 @@ fn render(
                     && !view.rooms.iter().any(|room| &room.id == selected)
             });
     let pending_navigation = !new_epoch && view.intent != navigation.load(Ordering::Acquire);
-    let redact = pending_navigation && editing_room_removed && membership_changed;
+    let redact = pending_navigation
+        && membership_changed
+        && current.view.selection.team == view.selection.team
+        && (editing_room_removed
+            || room_membership::has_removed_room(&current.view.rooms, &view.rooms, |room| {
+                &room.id
+            }));
     if pending_navigation && !redact {
         drop(current);
         // A newer navigation does not supersede an access revocation.
@@ -885,7 +906,11 @@ fn render(
         return;
     }
     let view = if redact {
-        Arc::new(workspace_after_revocation(&view))
+        Arc::new(workspace_after_revocation(
+            &current.view,
+            &view,
+            editing_room_removed,
+        ))
     } else {
         view
     };
