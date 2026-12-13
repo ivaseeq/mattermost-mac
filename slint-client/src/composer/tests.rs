@@ -567,6 +567,17 @@ fn f6_switches_visible_editors_and_respects_popup_priority() {
     assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
     i_slint_backend_testing::init_no_event_loop();
     let ui = Postroom::new().unwrap();
+    // Use the production token parser so an outstanding @ query blocks
+    // switching even before its choices have arrived.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    wire(
+        &ui,
+        runtime.handle().clone(),
+        ClientSlot::default(),
+        Ui::default(),
+    );
     ui.window().set_size(slint::PhysicalSize::new(1180, 700));
     ui.show().unwrap();
     ui.window()
