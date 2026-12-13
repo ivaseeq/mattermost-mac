@@ -3,7 +3,12 @@ use crate::workspace::Selection;
 use mm_client::{
     ChannelMemberPermissions, ChannelVisibility, Client, Error, Me, Room, RosterMember,
 };
+use std::sync::Arc;
 use tokio::task::AbortHandle;
+
+#[cfg(test)]
+#[path = "channel_directory/confirmed_leave_test.rs"]
+mod confirmed_leave_test;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Page {
@@ -377,11 +382,13 @@ impl Controller {
                     }
                 }
             }
-            Completion::Write(_, _, result) => {
+            Completion::Write(scope, _, result) => {
                 self.channels.write = false;
                 self.channels.view.saving = false;
                 match result {
-                    Ok(change) => self.install_channel_change(change, current),
+                    Ok(change) => {
+                        self.install_channel_change(change, current, &scope.selection.team)
+                    }
                     Err(error) if error.is_unauthorized() => self.expired(),
                     Err(error) => {
                         if current {
@@ -435,7 +442,7 @@ impl Controller {
         }
     }
 
-    fn install_channel_change(&mut self, change: Change, current: bool) {
+    fn install_channel_change(&mut self, change: Change, current: bool, origin_team: &str) {
         match change {
             Change::Open(room) if current => {
                 let id = room.id.clone();
@@ -451,13 +458,10 @@ impl Controller {
                 if current {
                     self.channels.close();
                 }
-                self.workspace.known_rooms.remove(&id);
-                let mut rooms = std::mem::take(&mut self.workspace.rooms);
-                rooms.retain(|room| room.id != id);
-                if self.workspace.install_rooms(rooms) {
-                    self.active_context = None;
-                    self.restart_view();
-                }
+                self.revoke_room(&id);
+                // The confirmed leave belongs to its original team even when
+                // the controller has already switched directories.
+                Arc::make_mut(&mut self.denied).insert(id, origin_team.to_owned());
             }
             Change::Members(room, notice)
                 if matches!(self.channels.view.page, Page::Members | Page::Add)
