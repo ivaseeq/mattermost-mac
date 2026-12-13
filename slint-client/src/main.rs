@@ -833,7 +833,7 @@ fn render(
         if membership_changed || editing_room_removed {
             composer::invalidate_access(ui);
             ui.invoke_close_quick_switch();
-            ui.global::<Drafts>().invoke_close();
+            drafts_panel::invalidate_access(ui);
             ui.global::<PostActions>()
                 .invoke_membership_changed(editing_room_removed, view.post_access_online);
         }

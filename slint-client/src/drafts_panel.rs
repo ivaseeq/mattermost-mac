@@ -44,8 +44,11 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
         }
     });
     callbacks.on_close({
-        let send = send.clone();
+        let (send, discarding) = (send.clone(), discarding.clone());
         move || {
+            if let Some((_, guard)) = discarding.borrow_mut().take() {
+                guard.store(false, Ordering::Release);
+            }
             if let Some(guard) = visible.borrow_mut().take() {
                 guard.store(false, Ordering::Release);
                 send(Action::Close(guard));
@@ -109,6 +112,21 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
     });
 }
 
+// A new navigation can keep the previous Snapshot installed while a request
+// resolves. Drop disclosed data synchronously, even if Close cannot be applied
+// by the controller until the navigation has settled.
+pub(crate) fn invalidate_access(ui: &Postroom) {
+    let panel = ui.global::<Drafts>();
+    panel.invoke_close();
+    panel.set_visible(false);
+    panel.set_rows(ModelRc::default());
+    panel.set_confirmation("".into());
+    panel.set_confirmation_label("".into());
+    panel.set_message("".into());
+    panel.set_busy(false);
+    panel.set_more(false);
+}
+
 pub(crate) fn render(ui: &Postroom, panel: &Panel, old: &Panel) {
     if panel == old {
         return;
@@ -142,6 +160,76 @@ mod tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use slint::platform::PointerEventButton;
     use std::time::Duration;
+
+    #[test]
+    fn access_revocation_clears_drafts_while_another_route_is_in_flight() {
+        use crate::{Navigation, Visibility, controller::Snapshot};
+        use slint::Model;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let state = Ui::default();
+        let navigation = Navigation::default();
+        let visibility = Visibility::default();
+        let (send, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        wire(&ui, &state, &send);
+        let panel = ui.global::<Drafts>();
+        panel.invoke_show();
+        let Ok(Command::DraftPanel(_, _, Action::Show(guard))) = commands.try_recv() else {
+            panic!("expected a new drafts session");
+        };
+        let mut snapshot = Snapshot {
+            signed_in: true,
+            draft_panel: Panel {
+                visible: true,
+                busy: true,
+                more: true,
+                message: "Checking access".into(),
+                confirmation: "opaque".into(),
+                confirmation_label: "Private thread".into(),
+                rows: vec![Row {
+                    id: "opaque".into(),
+                    title: "Private channel".into(),
+                    detail: "Private thread".into(),
+                    pending: false,
+                }],
+            },
+            ..Default::default()
+        };
+        snapshot.selection.room(Some("public".into()));
+        crate::render(
+            &ui,
+            &state,
+            &navigation,
+            &visibility,
+            snapshot.clone().into(),
+        );
+        assert!(panel.get_visible());
+        assert_eq!(
+            panel.get_rows().row_data(0).unwrap().detail,
+            "Private thread"
+        );
+        // Opening a notification advances the UI intent before OpenOriginal
+        // resolves. A simultaneous revocation still supersedes the disclosure.
+        navigation.store(1, Ordering::Release);
+        snapshot.membership_revision += 1;
+        snapshot.draft_panel = Panel::default();
+        crate::render(&ui, &state, &navigation, &visibility, snapshot.into());
+        assert!(!guard.load(Ordering::Acquire));
+        assert!(
+            !panel.get_visible(),
+            "private drafts stayed visible until navigation completed"
+        );
+        assert_eq!(panel.get_rows().row_count(), 0);
+        assert!(panel.get_confirmation().is_empty());
+        assert!(panel.get_confirmation_label().is_empty());
+        assert!(panel.get_message().is_empty());
+        assert!(!panel.get_busy() && !panel.get_more());
+        assert_eq!(
+            state.lock().unwrap().view.selection.room.as_deref(),
+            Some("public")
+        );
+    }
 
     #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered workspace controls"]
