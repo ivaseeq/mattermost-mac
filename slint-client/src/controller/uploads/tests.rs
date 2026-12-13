@@ -265,10 +265,23 @@ async fn exercise_cancellation(reply: bool) {
         first.batch,
     ));
     assert!(progress(&controller).is_some());
-    controller.command(Command::CancelUpload(
-        scope(&controller, reply),
-        first.batch,
-    ));
+    let mut previous_account = scope(&controller, reply);
+    previous_account.epoch = previous_account.epoch.wrapping_add(1);
+    controller.command(Command::CancelUpload(previous_account, first.batch));
+    let mut other_server = scope(&controller, reply);
+    other_server.server.push_str("other/");
+    controller.command(Command::CancelUpload(other_server, first.batch));
+    assert_eq!(progress(&controller).unwrap().batch, first.batch);
+    let stop = scope(&controller, reply);
+    // The click is already queued. A revocation for a different room cannot
+    // authorize another file in this batch to start after the user stopped it.
+    controller.workspace.known_rooms.insert("elsewhere".into());
+    controller.live_event(Some(mm_client::LiveEvent::MembershipChanged(Some(
+        "elsewhere".into(),
+    ))));
+    assert_ne!(stop.membership, controller.membership_revision);
+    assert_eq!(progress(&controller).unwrap().batch, first.batch);
+    controller.command(Command::CancelUpload(stop, first.batch));
     assert!(progress(&controller).is_none());
     assert!(matches!(controller.jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
     acknowledge.send("second.txt").await.unwrap();

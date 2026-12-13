@@ -167,7 +167,14 @@ impl Controller {
     }
 
     pub(super) fn cancel_upload(&mut self, scope: AttachmentScope, id: u64) {
-        if self.attachment_scope_current(&scope)
+        // Stopping an exact batch grants no access and starts no transfer.
+        // A different room's membership event or a navigation after the
+        // click must not cause the remaining files to be uploaded.
+        if self.current(scope.epoch)
+            && self
+                .client
+                .as_ref()
+                .is_some_and(|client| client.server() == scope.server)
             && self.uploads.batch.as_ref().is_some_and(|batch| {
                 batch.id == id && batch.key == scope.key && batch.team == scope.selection.team
             })
