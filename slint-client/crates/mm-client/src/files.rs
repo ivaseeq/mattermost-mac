@@ -176,7 +176,8 @@ impl Client {
         Ok(files)
     }
 
-    pub(crate) async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
+    /// Revalidate the authenticated account's channel membership for draft file operations.
+    pub async fn require_draft_file_membership(&self, channel: &str) -> Result<()> {
         #[derive(Deserialize)]
         struct Member {
             user_id: String,

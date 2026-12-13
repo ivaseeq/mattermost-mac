@@ -251,22 +251,24 @@ impl Controller {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let result = match &key.root {
-                Some(root) => match client.thread(root).await {
-                    Ok(posts)
-                        if posts.iter().any(|post| {
-                            post.id == *root
-                                && post.channel_id == key.room
-                                && post.root_id.is_empty()
-                        }) =>
-                    {
-                        client.upload_file(&key.room, &path).await
+            let result = async {
+                if let Some(root) = &key.root {
+                    let posts = client.thread(root).await?;
+                    if !posts.iter().any(|post| {
+                        post.id == *root && post.channel_id == key.room && post.root_id.is_empty()
+                    }) {
+                        return Err(
+                            Error::InvalidInput("This thread is no longer available.").into()
+                        );
                     }
-                    Ok(_) => Err(Error::InvalidInput("This thread is no longer available.").into()),
-                    Err(error) => Err(error.into()),
-                },
-                None => client.upload_file(&key.room, &path).await,
-            };
+                }
+                // A directory for another team cannot establish access to
+                // this batch's original room. Check each file separately.
+                // Revocation can still race the separate upload request.
+                client.require_draft_file_membership(&key.room).await?;
+                client.upload_file(&key.room, &path).await
+            }
+            .await;
             Job::Upload(epoch, id, name, result)
         }));
     }

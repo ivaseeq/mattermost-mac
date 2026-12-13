@@ -1591,6 +1591,7 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
                 .starts_with("GET /api/v4/users/me ")
         );
         json_reply(conn, json!({"id": USER, "username": "fixture"})).await;
+        get_draft_membership(&server).await;
         let (mut conn, _) = server.accept().await.unwrap();
         let (line, bytes) = request(&mut conn).await;
         assert!(line.starts_with("POST /api/v4/files?channel_id=test-room&filename=fixture.txt "));
@@ -2285,6 +2286,7 @@ async fn multiple_uploads_keep_the_original_thread_and_report_partial_errors() {
                     (ROOT): {"id": ROOT, "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 1}
                 }}),
             ).await;
+            get_draft_membership(&server).await;
             let (mut conn, _) = server.accept().await.unwrap();
             let (line, bytes) = request(&mut conn).await;
             let target = line
@@ -2417,6 +2419,143 @@ async fn multiple_uploads_keep_the_original_thread_and_report_partial_errors() {
 }
 
 #[tokio::test]
+async fn next_upload_rechecks_original_membership_after_switching_teams() {
+    const OTHER_TEAM: &str = "team-b";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let (first_body_received, first_body) = tokio::sync::oneshot::channel();
+    let (release_ack, after_revocation) = tokio::sync::oneshot::channel();
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        get_draft_membership(&server).await;
+        let (mut first, _) = server.accept().await.unwrap();
+        let (line, body) = request(&mut first).await;
+        assert_eq!(
+            line,
+            "POST /api/v4/files?channel_id=test-room&filename=first.txt HTTP/1.1"
+        );
+        assert_eq!(body, "first.txt");
+        first_body_received.send(()).unwrap();
+
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me/teams",
+            json!([{"id": OTHER_TEAM, "name": OTHER_TEAM, "display_name": "Team B"}]),
+        )
+        .await;
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            let (mut conn, _) = server.accept().await.unwrap();
+            paths.push(request(&mut conn).await.0);
+            json_reply(conn, json!([])).await;
+        }
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "GET /api/v4/users/me/channels HTTP/1.1",
+                "GET /api/v4/users/me/teams/team-b/channels/members HTTP/1.1",
+            ]
+        );
+        get_draft_fixture(
+            &server,
+            &format!("/api/v4/users/{USER}/teams/{OTHER_TEAM}/channels/categories"),
+            json!({"categories": [{
+                "user_id": USER, "team_id": OTHER_TEAM, "type": "favorites", "channel_ids": []
+            }]}),
+        )
+        .await;
+        after_revocation.await.unwrap();
+        json_reply(
+            first,
+            json!({"file_infos": [{"id": "firstfile", "name": "first.txt"}]}),
+        )
+        .await;
+
+        let (mut next, _) = server.accept().await.unwrap();
+        let (headers, body) = request_with_headers(&mut next).await;
+        assert_eq!(
+            headers.lines().next().unwrap(),
+            format!("GET /api/v4/channels/{ROOM}/members/{USER} HTTP/1.1")
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("cache-control: no-cache, no-store")
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer synthetic-token")
+        );
+        assert!(body.is_empty());
+        next.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        drop(next);
+        assert!(
+            timeout(Duration::from_millis(150), server.accept())
+                .await
+                .is_err()
+        );
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    controller.workspace.selection.team = "team-a".into();
+    controller.workspace.teams.push(Team {
+        id: OTHER_TEAM.into(),
+        name: "Team B".into(),
+    });
+    controller.live_online = true;
+    controller.live_event(Some(LiveEvent::Disconnected));
+    let paths = ["first.txt", "second.txt"]
+        .into_iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let scope = AttachmentScope::capture(&controller.snapshot(), controller.intent, false).unwrap();
+    controller.command(Command::PickAttachments(scope, paths));
+    timeout(WAIT, first_body).await.unwrap().unwrap();
+
+    controller.navigation.store(1, Ordering::Release);
+    controller.command(Command::SelectTeam(controller.epoch, 1, OTHER_TEAM.into()));
+    finish(&mut controller).await; // Team B directory contains no membership information for A.
+    finish(&mut controller).await; // Team B favorites.
+    assert_eq!(controller.workspace.selection.team, OTHER_TEAM);
+    assert!(controller.workspace.rooms.is_empty());
+    assert!(!controller.denied.contains_key(ROOM));
+    assert_eq!(controller.upload_room(), Some(ROOM));
+    release_ack.send(()).unwrap();
+
+    finish(&mut controller).await; // First upload ACK.
+    finish(&mut controller).await; // Membership denial before the second upload.
+    assert!(controller.upload_room().is_none());
+    assert_eq!(open().draft_file_ids(ROOM, None).unwrap(), ["firstfile"]);
+    let key = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
+    assert!(
+        controller
+            .uploads
+            .notice(&key)
+            .unwrap()
+            .contains("second.txt")
+    );
+    assert!(controller.snapshot().draft_files.is_empty());
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn multiple_uploads_stop_after_denial_without_requesting_the_next_file() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}/", server.local_addr().unwrap());
@@ -2427,6 +2566,7 @@ async fn multiple_uploads_stop_after_denial_without_requesting_the_next_file() {
             json!({"id": USER, "username": "fixture"}),
         )
         .await;
+        get_draft_membership(&server).await;
         let (mut conn, _) = server.accept().await.unwrap();
         let (line, _) = request(&mut conn).await;
         assert!(line.starts_with("POST /api/v4/files?"));
