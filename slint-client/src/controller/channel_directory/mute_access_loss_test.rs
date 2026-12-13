@@ -189,3 +189,264 @@ async fn channel_membership_404_hides_info_timeline_preview_and_copy_before_dire
         }).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn delayed_mute_404_retires_its_room_after_a_different_room_changes() {
+    use crate::workspace::{Destination, Draft};
+    use mm_client::LiveEvent;
+
+    i_slint_backend_testing::init_no_event_loop();
+    for (rejoined, revoked_again) in [(false, false), (true, false), (true, true)] {
+        timeout(Duration::from_secs(5), async {
+            const MEMBER: &str = "GET /api/v4/channels/private/members/viewer";
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/", listener.local_addr().unwrap());
+            let (preflight_started, held_preflight) = oneshot::channel();
+            let (release_preflight, reply_preflight) = oneshot::channel();
+            let (recheck_started, held_recheck) = oneshot::channel();
+            let (release_recheck, reply_recheck) = oneshot::channel();
+            let (finish_fixture, finished) = oneshot::channel();
+            let fixture = tokio::spawn(async move {
+                respond(
+                    accept(&listener, "GET /api/v4/users/me").await,
+                    "200 OK",
+                    json!({"id":"viewer", "username":"fixture"}),
+                )
+                .await;
+                let preflight = accept(&listener, MEMBER).await;
+                preflight_started.send(()).unwrap();
+                reply_preflight.await.unwrap();
+                respond(preflight, "404 Not Found", json!({})).await;
+                // Keep fallback history in flight. Only the exact fresh
+                // membership request can complete before the assertions.
+                let mut history = Vec::new();
+                let recheck = loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let (headers, _) =
+                        super::super::send_tests::request_with_headers(&mut stream).await;
+                    let request = headers.lines().next().unwrap();
+                    if request == format!("{MEMBER} HTTP/1.1") {
+                        break stream;
+                    }
+                    assert!(
+                        request.starts_with("GET /api/v4/channels/neighbor/posts"),
+                        "{request}"
+                    );
+                    history.push(stream);
+                };
+                recheck_started.send(()).unwrap();
+                reply_recheck.await.unwrap();
+                if rejoined {
+                    respond(
+                        recheck,
+                        "200 OK",
+                        json!({"channel_id":"private", "user_id":"viewer"}),
+                    )
+                    .await;
+                } else {
+                    respond(recheck, "404 Not Found", json!({})).await;
+                }
+                finished.await.unwrap();
+                drop(history);
+            });
+
+            let mut controller = Controller {
+                client: Some(Client::resume(&address, "fixture-token").await.unwrap()),
+                epoch: 5,
+                ..Controller::default()
+            };
+            let directory = super::super::tests::directory_fixture(
+                "alpha",
+                &["private", "removed", "neighbor"],
+            );
+            controller.workspace.teams = directory.teams;
+            controller.workspace.selection.team = directory.selected;
+            controller.workspace.install_rooms(directory.rooms);
+            for id in ["private", "neighbor"] {
+                controller.workspace.drafts.entries.insert(
+                    Destination {
+                        room: id.into(),
+                        root: None,
+                    },
+                    Draft {
+                        text: format!("Draft for {id}"),
+                        edit: 1,
+                    },
+                );
+            }
+            controller
+                .workspace
+                .posts
+                .push(super::super::tests::history_post(
+                    "private-post",
+                    1,
+                    "private",
+                ));
+            controller.channels.scope = Some(controller.channel_scope(Page::Info));
+            controller.channels.view.page = Page::Info;
+            controller.channels.view.info = Some(ChannelInfo {
+                name: "Private".into(),
+                header: "Private header".into(),
+                purpose: String::new(),
+                visibility: ChannelVisibility::Private,
+                muted: Some(false),
+            });
+            let ui = Postroom::new().unwrap();
+            let state = Ui::default();
+            rich_body::wire(&ui);
+            ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+            ui.on_filter_rooms(filter_rooms);
+            ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+            let show = |controller: &Controller| {
+                render(
+                    &ui,
+                    &state,
+                    &controller.navigation,
+                    &controller.visibility,
+                    Arc::new(controller.snapshot()),
+                )
+            };
+            show(&controller);
+            let links = ui.global::<PostLinks>();
+            let copy_revision = || ui.global::<PostActions>().get_access_revision();
+            let post = ui.get_posts().row_data(0).unwrap();
+            assert!(links.invoke_copy_message_text(
+                post.id.clone(),
+                copy_revision(),
+                post.formatted.clone()
+            ));
+
+            controller.channel_action(
+                controller.epoch,
+                controller.intent,
+                Action::SetMuted("private".into(), true),
+            );
+            held_preflight.await.unwrap();
+            controller.channel_action(
+                controller.epoch,
+                controller.intent,
+                Action::Show(Page::Closed),
+            );
+            controller.live_event(Some(LiveEvent::MembershipChanged(Some("removed".into()))));
+            assert!(!controller.denied.contains_key("private"));
+            // A queued completion from another account must be ignored even
+            // if the selected room and membership revision match.
+            let mut old = controller.channel_scope(Page::Info);
+            old.epoch -= 1;
+            controller.complete_channel(Completion::Write(old, 0, Ok(Change::Muted(None))));
+            assert!(controller.channels.write && !controller.denied.contains_key("private"));
+
+            release_preflight.send(()).unwrap();
+            super::super::send_tests::finish(&mut controller).await;
+            show(&controller);
+            assert!(!controller.channels.write);
+            assert!(
+                controller.denied.contains_key("private")
+                    && controller.denied.contains_key("removed")
+            );
+            assert_eq!(ui.get_selected_room(), "neighbor");
+            assert_eq!(ui.get_rooms().row_count(), 1);
+            assert_eq!(ui.get_posts().row_count(), 0);
+            assert!(!links.invoke_copy_message_text(post.id, copy_revision(), post.formatted));
+            assert_eq!(ui.get_draft(), "Draft for neighbor");
+            assert_eq!(
+                controller.workspace.drafts.entries[&Destination {
+                    room: "private".into(),
+                    root: None
+                }]
+                    .text,
+                "Draft for private"
+            );
+            assert!(ui.global::<ChannelDirectory>().get_page().is_empty());
+
+            held_recheck.await.unwrap();
+            let MembershipRecheck::Pending(revision) =
+                controller.channels.membership_rechecks["private"]
+            else {
+                panic!("expected a pending membership recheck");
+            };
+            controller.complete_channel(Completion::MembershipRechecked {
+                epoch: controller.epoch,
+                revision: revision.wrapping_sub(1),
+                room: "private".into(),
+                result: Ok(()),
+            });
+            assert_eq!(
+                controller.channels.membership_rechecks.get("private"),
+                Some(&MembershipRecheck::Pending(revision))
+            );
+            controller.install_directory(super::super::tests::directory_fixture(
+                "alpha",
+                &["neighbor", "private"],
+            ));
+            assert!(controller.denied.contains_key("private"));
+            assert!(
+                controller
+                    .workspace
+                    .rooms
+                    .iter()
+                    .all(|room| room.id != "private")
+            );
+            let changed_room = if revoked_again {
+                "private"
+            } else {
+                "unrelated"
+            };
+            controller.live_event(Some(LiveEvent::MembershipChanged(Some(
+                changed_room.into(),
+            ))));
+            let invalidation = controller.directory_id;
+            release_recheck.send(()).unwrap();
+            // The membership event can cancel the favorites read started by
+            // install_directory. As in the run loop, drain cancelled jobs,
+            // but require the actual HTTP recheck to complete successfully.
+            loop {
+                match controller.jobs.join_next().await.expect("membership probe") {
+                    Err(error) => assert!(error.is_cancelled(), "{error}"),
+                    Ok(job) => {
+                        let Job::Channel(Completion::MembershipRechecked {
+                            room,
+                            result,
+                            revision: received,
+                            ..
+                        }) = &job
+                        else {
+                            panic!("unexpected job ahead of the membership probe")
+                        };
+                        assert_eq!(room, "private");
+                        assert_eq!(*received, revision);
+                        if rejoined {
+                            assert!(result.is_ok());
+                        } else {
+                            assert_eq!(result.unwrap_err().status(), Some(404));
+                        }
+                        controller.complete(job);
+                        break;
+                    }
+                }
+            }
+            if rejoined && !revoked_again {
+                // The proof retires a concurrent catalog read. The next
+                // authoritative directory can list A again with fresh rows.
+                assert_ne!(controller.directory_id, invalidation);
+                assert!(controller.denied.contains_key("private"));
+                assert!(ui.get_rooms().iter().all(|room| room.id != "private"));
+                controller.install_directory(super::super::tests::directory_fixture(
+                    "alpha",
+                    &["neighbor", "private"],
+                ));
+                show(&controller);
+                assert!(!controller.denied.contains_key("private"));
+                assert!(ui.get_rooms().iter().any(|room| room.id == "private"));
+                assert_eq!(ui.get_selected_room(), "neighbor");
+            } else {
+                assert!(controller.denied.contains_key("private"));
+                assert_eq!(controller.directory_id, invalidation);
+            }
+            finish_fixture.send(()).unwrap();
+            fixture.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}

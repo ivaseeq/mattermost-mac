@@ -1463,12 +1463,22 @@ impl Controller {
             self.workspace.select_room(None);
         }
         if !self.denied.is_empty() {
+            use channel_directory::MembershipRecheck;
             Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
-                denied_team != &team
-                    || directory
+                if denied_team != &team {
+                    return true;
+                }
+                match self.channels.membership_rechecks.get(room) {
+                    Some(MembershipRecheck::Pending(_)) => true,
+                    Some(MembershipRecheck::Verified) => {
+                        self.channels.membership_rechecks.remove(room);
+                        false
+                    }
+                    None => directory
                         .rooms
                         .iter()
-                        .any(|candidate| &candidate.id == room)
+                        .any(|candidate| &candidate.id == room),
+                }
             });
         }
         let rooms: Vec<_> = directory
@@ -1757,12 +1767,14 @@ impl Controller {
     }
 
     fn allow_room(&mut self, room: &str) {
+        self.channels.membership_rechecks.remove(room);
         if self.denied.contains_key(room) {
             Arc::make_mut(&mut self.denied).remove(room);
         }
     }
 
     fn revoke_room(&mut self, room: &str) {
+        self.channels.membership_rechecks.remove(room);
         // Both the live event and a denied history fetch retire old results.
         self.membership_revision = self.membership_revision.wrapping_add(1);
         let selected = self.workspace.selection.room.as_deref() == Some(room);
@@ -2004,9 +2016,22 @@ impl Controller {
         }
         self.workspace.selection.team = directory.selected;
         self.workspace.teams = directory.teams;
-        self.workspace.install_rooms(directory.rooms);
-        self.refresh_favorites();
         let room = original.post.channel_id;
+        self.workspace.install_rooms(
+            directory
+                .rooms
+                .into_iter()
+                // Opening a post verified membership for its channel only.
+                .filter(|candidate| {
+                    candidate.id == room
+                        || !self
+                            .channels
+                            .membership_rechecks
+                            .contains_key(&candidate.id)
+                })
+                .collect(),
+        );
+        self.refresh_favorites();
         self.allow_room(&room);
         self.workspace.select_room(Some(room.clone()));
         self.history.reset(Some(room.clone()));

@@ -3,7 +3,7 @@ use crate::workspace::Selection;
 use mm_client::{
     ChannelMemberPermissions, ChannelVisibility, Client, Error, Me, Room, RosterMember,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::task::AbortHandle;
 
 #[cfg(test)]
@@ -90,9 +90,16 @@ pub(super) struct State {
     read: Option<AbortHandle>,
     write: bool,
     recheck_mute: bool,
+    pub(super) membership_rechecks: HashMap<String, MembershipRecheck>,
     revision: u64,
     query: String,
     page: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MembershipRecheck {
+    Pending(u64),
+    Verified,
 }
 
 impl State {
@@ -116,6 +123,12 @@ impl State {
 pub(super) enum Completion {
     Read(Scope, u64, usize, Result<Results>),
     Write(Scope, u64, Result<Change>),
+    MembershipRechecked {
+        epoch: u64,
+        revision: u64,
+        room: String,
+        result: Result<()>,
+    },
 }
 
 pub(super) enum Results {
@@ -397,26 +410,76 @@ impl Controller {
             Completion::Read(scope, revision, ..) | Completion::Write(scope, revision, ..) => {
                 (scope, *revision)
             }
+            Completion::MembershipRechecked {
+                epoch,
+                revision,
+                room,
+                result,
+            } => {
+                if self.current(*epoch)
+                    && self.channels.membership_rechecks.get(room)
+                        == Some(&MembershipRecheck::Pending(*revision))
+                {
+                    self.channels.membership_rechecks.remove(room);
+                    match result {
+                        Ok(()) if self.denied.contains_key(room) => {
+                            // Keep the denial visible until a fresh directory
+                            // can install rows under this proof.
+                            self.channels
+                                .membership_rechecks
+                                .insert(room.clone(), MembershipRecheck::Verified);
+                            self.invalidate_directory();
+                        }
+                        Err(error) if error.is_unauthorized() => self.expired(),
+                        _ if self.denied.contains_key(room) && self.directory_job.is_some() => {
+                            // A directory that overlapped the probe cannot
+                            // lift the denial after the probe has settled.
+                            self.invalidate_directory();
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
         };
         if !self.current(scope.epoch) {
             return;
         }
-        // A missing own member retires the room independently of the pane
-        // revision or pending navigation. An old access generation cannot
-        // overwrite the result of a later membership change.
+        // This proof names one room. The account-wide revision may have
+        // advanced because a different room changed. Hide this room first;
+        // resolve any ambiguity with a fresh read independent of the pane.
         if matches!(
             &job,
             Completion::Read(_, _, _, Ok(Results::Info(None)))
                 | Completion::Write(_, _, Ok(Change::Muted(None)))
-        ) && scope.membership == Some(self.membership_revision)
-            && let Some(room) = scope.selection.room.as_deref()
+        ) && let Some(room) = scope.selection.room.as_deref()
         {
             if matches!(&job, Completion::Write(..)) {
                 self.channels.write = false;
                 self.channels.view.saving = false;
             }
+            let recheck = scope.membership != Some(self.membership_revision);
             self.revoke_directory_room(room, &scope.selection.team);
             self.invalidate_directory();
+            if recheck && let Some(client) = self.client.clone() {
+                let room = room.to_owned();
+                let epoch = self.epoch;
+                let revision = self.membership_revision;
+                self.channels
+                    .membership_rechecks
+                    .insert(room.clone(), MembershipRecheck::Pending(revision));
+                self.jobs.spawn(async move {
+                    // This helper checks the authenticated user's exact
+                    // membership and bypasses cached HTTP responses.
+                    let result = client.require_draft_file_membership(&room).await;
+                    Job::Channel(Completion::MembershipRechecked {
+                        epoch,
+                        revision,
+                        room,
+                        result,
+                    })
+                });
+            }
             return;
         }
         let current = self.channel_completion_is_current(scope, revision);
