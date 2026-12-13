@@ -17,6 +17,7 @@ pub enum LiveEvent {
     Connected,
     Disconnected,
     RoomsChanged,
+    MembershipAdded { room: String, team: String },
     ChannelReadStateChanged,
     FavoritesChanged(Option<String>),
     MembershipChanged(Option<String>),
@@ -233,6 +234,16 @@ fn invalidations(envelope: &Value, viewer: &str) -> Vec<LiveEvent> {
             )]
         }
         Some("channel_deleted") => vec![LiveEvent::MembershipChanged(channel.map(str::to_owned))],
+        Some("user_added")
+            if nonempty(&data["user_id"]) == Some(viewer)
+                && nonempty(&broadcast["user_id"]).is_none_or(|user| user == viewer)
+                && let (Some(room), Some(team)) = (channel, nonempty(&data["team_id"])) =>
+        {
+            vec![LiveEvent::MembershipAdded {
+                room: room.to_owned(),
+                team: team.to_owned(),
+            }]
+        }
         Some("channel_viewed" | "multiple_channels_viewed" | "post_unread")
             if nonempty(&broadcast["user_id"])
                 .or_else(|| nonempty(&data["user_id"]))
@@ -288,6 +299,39 @@ mod tests {
             [LiveEvent::RoomsChanged]
         );
         assert!(invalidations(&json!({"event":"typing"}), "viewer").is_empty());
+    }
+
+    #[test]
+    fn user_added_requires_the_exact_viewer_and_channel_team() {
+        let mut event = json!({
+            "event": "user_added",
+            "data": {"user_id": "viewer", "team_id": "team"},
+            "broadcast": {"user_id": "viewer", "channel_id": "room", "team_id": ""}
+        });
+        let added = LiveEvent::MembershipAdded {
+            room: "room".into(),
+            team: "team".into(),
+        };
+        assert_eq!(invalidations(&event, "viewer"), [added.clone()]);
+        event["broadcast"]["user_id"] = json!("");
+        assert_eq!(invalidations(&event, "viewer"), [added]);
+        for field in ["user_id", "team_id"] {
+            let mut ambiguous = event.clone();
+            ambiguous["data"].as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                invalidations(&ambiguous, "viewer"),
+                [LiveEvent::RoomsChanged]
+            );
+        }
+        let mut misaddressed = event.clone();
+        misaddressed["broadcast"]["user_id"] = json!("peer");
+        assert_eq!(
+            invalidations(&misaddressed, "viewer"),
+            [LiveEvent::RoomsChanged]
+        );
+        assert_eq!(invalidations(&event, "peer"), [LiveEvent::RoomsChanged]);
+        event["broadcast"]["channel_id"] = json!("");
+        assert_eq!(invalidations(&event, "viewer"), [LiveEvent::RoomsChanged]);
     }
 
     #[test]

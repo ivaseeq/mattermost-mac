@@ -1232,6 +1232,11 @@ impl Controller {
                 self.invalidate_directory();
                 false
             }
+            Some(LiveEvent::MembershipAdded { room, team }) => {
+                self.recheck_rejoined_room(room, &team);
+                self.directory_dirty = true;
+                false
+            }
             Some(LiveEvent::RoomsChanged) => {
                 self.directory_dirty = true;
                 false

@@ -10,6 +10,9 @@ use tokio::{task::AbortHandle, time::Instant};
 #[path = "channel_directory/confirmed_leave_test.rs"]
 mod confirmed_leave_test;
 #[cfg(test)]
+#[path = "channel_directory/membership_rejoin_test.rs"]
+mod membership_rejoin_test;
+#[cfg(test)]
 #[path = "channel_directory/mute_access_loss_test.rs"]
 mod mute_access_loss_test;
 
@@ -100,6 +103,7 @@ pub(super) struct State {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MembershipRecheck {
     Pending(u64),
+    Rejoining(u64),
     Verified,
     Retry {
         after_directory: u64,
@@ -421,9 +425,13 @@ impl Controller {
                 room,
                 result,
             } => {
+                let pending = self.channels.membership_rechecks.get(room).copied();
                 if self.current(*epoch)
-                    && self.channels.membership_rechecks.get(room)
-                        == Some(&MembershipRecheck::Pending(*revision))
+                    && matches!(
+                        pending,
+                        Some(MembershipRecheck::Pending(active) | MembershipRecheck::Rejoining(active))
+                            if active == *revision
+                    )
                 {
                     self.channels.membership_rechecks.remove(room);
                     match result {
@@ -438,6 +446,7 @@ impl Controller {
                         Err(error) if error.is_unauthorized() => self.expired(),
                         Err(error)
                             if self.denied.contains_key(room)
+                                && pending == Some(MembershipRecheck::Pending(*revision))
                                 && membership_recheck_is_transient(*error) =>
                         {
                             // Leave the room hidden. Only a later successful
@@ -633,7 +642,20 @@ impl Controller {
         self.revoke_directory_room(room, team);
         self.invalidate_directory();
         if recheck {
-            self.start_membership_recheck(room.to_owned());
+            self.start_membership_recheck(room.to_owned(), false);
+        }
+    }
+
+    pub(super) fn recheck_rejoined_room(&mut self, room: String, team: &str) {
+        if self.denied.get(&room).is_some_and(|origin| origin == team)
+            && !matches!(
+                self.channels.membership_rechecks.get(&room),
+                Some(MembershipRecheck::Rejoining(_) | MembershipRecheck::Verified)
+            )
+        {
+            // A probe started before the add can still return an old denial.
+            // Replace its revision with one issued after the add.
+            self.start_membership_recheck(room, true);
         }
     }
 
@@ -654,7 +676,7 @@ impl Controller {
                 return true;
             }
             match self.channels.membership_rechecks.get(room) {
-                Some(MembershipRecheck::Pending(_)) => true,
+                Some(MembershipRecheck::Pending(_) | MembershipRecheck::Rejoining(_)) => true,
                 Some(MembershipRecheck::Verified) => {
                     self.channels.membership_rechecks.remove(room);
                     false
@@ -677,20 +699,25 @@ impl Controller {
             }
         });
         for room in retries {
-            self.start_membership_recheck(room);
+            self.start_membership_recheck(room, false);
         }
     }
 
-    fn start_membership_recheck(&mut self, room: String) {
+    fn start_membership_recheck(&mut self, room: String, rejoining: bool) {
         let Some(client) = self.client.clone() else {
             return;
         };
         let epoch = self.epoch;
         let revision = self.channels.membership_recheck_revision.wrapping_add(1);
         self.channels.membership_recheck_revision = revision;
+        let pending = if rejoining {
+            MembershipRecheck::Rejoining(revision)
+        } else {
+            MembershipRecheck::Pending(revision)
+        };
         self.channels
             .membership_rechecks
-            .insert(room.clone(), MembershipRecheck::Pending(revision));
+            .insert(room.clone(), pending);
         self.jobs.spawn(async move {
             // This helper reads the authenticated user's exact membership and
             // bypasses cached HTTP responses.
