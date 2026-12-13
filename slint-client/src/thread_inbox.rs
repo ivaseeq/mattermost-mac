@@ -56,6 +56,24 @@ enum Receipt {
     Unread,
 }
 
+impl Receipt {
+    fn notice(self, updated: &mm_client::ThreadReadState) -> &'static str {
+        match self {
+            Self::Unread if updated.unread_replies == 0 && updated.unread_mentions == 0 => {
+                "No unread replies were reported. Refresh the thread list to check its state."
+            }
+            Self::Unread => "Thread marked unread.",
+            Self::Read(_) if updated.unread_replies == 0 && updated.unread_mentions == 0 => {
+                "Thread marked read."
+            }
+            Self::Read(_) if updated.unread_replies == 0 => {
+                "Replies are read. Mattermost still reports unread mentions."
+            }
+            Self::Read(_) => "Marked earlier replies read. Newer replies remain unread.",
+        }
+    }
+}
+
 struct PendingReceipt {
     epoch: u64,
     team: String,
@@ -575,31 +593,37 @@ impl Inbox {
                     work.invalidate_live();
                     return;
                 }
-                work.preserve_receipt_focus(&root, || {
-                    match result {
-                        Ok(Ok(updated)) => {
-                            work.apply_receipt(&root, receipt, &updated);
-                            global.set_notice(match receipt {
-                                Receipt::Unread if updated.unread_replies == 0 && updated.unread_mentions == 0 =>
-                                    "No unread replies were reported. Refresh the thread list to check its state.",
-                                Receipt::Unread => "Thread marked unread.",
-                                Receipt::Read(_) if updated.unread_replies == 0 && updated.unread_mentions == 0 =>
-                                    "Thread marked read.",
-                                Receipt::Read(_) => "Marked earlier replies read. Newer replies remain unread.",
-                            }.into());
-                        }
-                        Ok(Err(error)) => {
-                            if matches!(error.status(), Some(403 | 404)) {
-                                work.remove_receipt_row(&root);
-                            }
-                            global.set_error_text(format!("Could not confirm {}. {error}", if unread { "Mark unread" } else { "Mark read" }).into());
-                        }
-                        Err(_) => global.set_error_text(if unread { "Could not confirm Mark unread." } else { "Could not confirm Mark read." }.into()),
+                work.preserve_receipt_focus(&root, || match result {
+                    Ok(Ok(updated)) => {
+                        work.apply_receipt(&root, receipt, &updated);
+                        global.set_notice(receipt.notice(&updated).into());
                     }
+                    Ok(Err(error)) => {
+                        if matches!(error.status(), Some(403 | 404)) {
+                            work.remove_receipt_row(&root);
+                        }
+                        global.set_error_text(
+                            format!(
+                                "Could not confirm {}. {error}",
+                                if unread { "Mark unread" } else { "Mark read" }
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(_) => global.set_error_text(
+                        if unread {
+                            "Could not confirm Mark unread."
+                        } else {
+                            "Could not confirm Mark read."
+                        }
+                        .into(),
+                    ),
                 });
             }
             work.schedule_live();
-        }).is_err() {
+        })
+        .is_err()
+        {
             self.cancel_receipt();
             global.set_error_text("Could not start the thread receipt request.".into());
         }
@@ -734,6 +758,30 @@ impl FollowedRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_distinguishes_a_boundary_mention_from_a_later_reply() {
+        let mut ack = mm_client::ThreadReadState {
+            last_reply_at: 100,
+            unread_replies: 0,
+            unread_mentions: 1,
+        };
+        let action = Receipt::Read(100);
+        assert_eq!(
+            action.notice(&ack),
+            "Replies are read. Mattermost still reports unread mentions."
+        );
+        assert!(InboxFilter::Mentions.includes(0, 1));
+        assert!(InboxFilter::Unread.includes(0, 1));
+        ack.unread_mentions = 0;
+        assert_eq!(action.notice(&ack), "Thread marked read.");
+        ack.last_reply_at = 101;
+        ack.unread_replies = 1;
+        assert_eq!(
+            action.notice(&ack),
+            "Marked earlier replies read. Newer replies remain unread."
+        );
+    }
 
     #[test]
     fn unread_labels_preserve_both_server_counters_and_follow_the_language() {

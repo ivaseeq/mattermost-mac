@@ -1036,6 +1036,9 @@ msgstr "Удалить {}"
 msgid "Remove {} from this channel?"
 msgstr "Удалить участника {} из канала?"
 
+msgid "Replies are read. Mattermost still reports unread mentions."
+msgstr "Ответы прочитаны. По данным Mattermost, остались непрочитанные упоминания."
+
 msgid "Reply"
 msgstr "Ответить"
 

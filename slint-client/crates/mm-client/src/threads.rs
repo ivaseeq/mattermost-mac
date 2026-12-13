@@ -4,6 +4,9 @@ use std::collections::HashMap;
 
 use super::{Client, Error, Post, RawPost, Result, body, checked};
 
+#[cfg(test)]
+mod read_test;
+
 const PAGE_SIZE: usize = 40;
 
 #[derive(Deserialize)]
@@ -141,7 +144,9 @@ impl Client {
         displayed_at: u64,
     ) -> Result<ThreadReadState> {
         let row = self.followed_thread(team, root).await?;
-        // Never use client wall clock or acknowledge a reply the row didn't show.
+        // The cutoff is inclusive for replies. Stock 12.0.1 can still count a
+        // mention exactly at that timestamp. Adding 1 ms could consume a later
+        // reply, including one that lands between this GET and our PUT.
         let Some(through) = read_through(displayed_at, row.last_reply_at, row.last_viewed_at)
         else {
             return Ok(row.into());

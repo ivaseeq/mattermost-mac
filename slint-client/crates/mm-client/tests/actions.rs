@@ -1344,7 +1344,7 @@ async fn marking_one_followed_thread_unread_syncs_without_changing_channel_recei
 
     let mut roots = Vec::new();
     let mut reply_id = String::new();
-    for (index, reply_count) in [2, 1].into_iter().enumerate() {
+    for index in 0..2 {
         let root = peer
             .send(
                 channel,
@@ -1354,25 +1354,34 @@ async fn marking_one_followed_thread_unread_syncs_without_changing_channel_recei
             )
             .await
             .unwrap();
-        for reply in 0..reply_count {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            let sent = peer
-                .send(
-                    channel,
-                    Some(&root.id),
-                    "Fixture reply",
-                    &format!("reply-{nonce}-{index}-{reply}"),
-                )
-                .await
-                .unwrap();
-            if index == 0 {
-                reply_id.clone_from(&sent.id);
-            }
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        peer.send(
+            channel,
+            Some(&root.id),
+            "Fixture reply",
+            &format!("reply-{nonce}-{index}"),
+        )
+        .await
+        .unwrap();
         actor
             .set_thread_following(&team, &root.id, true)
             .await
             .unwrap();
+        // Keep two replies in the first thread, with a mention at the exact
+        // timestamp reached by the read receipt.
+        if index == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            let mention = peer
+                .send(
+                    channel,
+                    Some(&root.id),
+                    &format!("@{} last reply", actor.me().username),
+                    &format!("mentioned-{nonce}"),
+                )
+                .await
+                .unwrap();
+            reply_id = mention.id;
+        }
         roots.push(root.id);
     }
     let target = &roots[0];
@@ -1388,13 +1397,73 @@ async fn marking_one_followed_thread_unread_syncs_without_changing_channel_recei
             .collect::<Vec<_>>()
     };
     let initial = snapshot().await;
+    assert_eq!(initial[0].1, 1, "the last reply mentions the reader");
     for (id, &(_, _, cutoff)) in roots.iter().zip(&initial) {
+        let state_path = format!("users/{}/teams/{team}/threads/{id}", actor.me().id);
+        let state =
+            || fixture_request::<Value>(&http, &base, &token, Method::GET, &state_path, None);
+        let prior = state().await["last_viewed_at"].as_u64().unwrap();
+        let expected_viewed = cutoff.max(prior);
+        if id == target {
+            assert!(prior < cutoff);
+        }
         let read = actor
             .mark_followed_thread_read_through(&team, id, cutoff)
             .await
             .unwrap();
         assert_eq!(read.unread_replies, 0);
+        let confirmed = state().await;
+        assert_eq!(confirmed["last_viewed_at"], expected_viewed);
+        // Stock 12.0.1 counts replies strictly after the receipt, but mentions
+        // at or after it. A server using an exclusive comparison can report zero.
+        let remaining = confirmed["unread_mentions"].as_u64().unwrap();
+        assert!(remaining == 0 || (id == target && remaining == 1));
+        assert_eq!(u64::from(read.unread_mentions), remaining);
+        let repeated = actor
+            .mark_followed_thread_read_through(&team, id, cutoff)
+            .await
+            .unwrap();
+        assert_eq!(repeated.unread_replies, 0);
+        assert_eq!(repeated.unread_mentions, read.unread_mentions);
+        assert_eq!(state().await["last_viewed_at"], expected_viewed);
+        let other_session = snapshot().await;
+        let expected = if id == target { 0 } else { 1 };
+        assert_eq!(
+            other_session[expected],
+            (0, read.unread_mentions, cutoff),
+            "the second session must agree with the receipt including boundary mentions"
+        );
     }
+
+    // Move the boundary with an actual later reply, never by adding time
+    // to a receipt. This also makes the Mark unread case independent of how
+    // the server counts a mention on the boundary.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let latest = peer
+        .send(
+            channel,
+            Some(target),
+            "Confirmed next reply",
+            &format!("next-{nonce}"),
+        )
+        .await
+        .unwrap();
+    let pending = snapshot().await;
+    assert_eq!(pending[0].0, 1);
+    assert_eq!(pending[0].2, latest.created_at as u64);
+    let stale = actor
+        .mark_followed_thread_read_through(&team, target, initial[0].2)
+        .await
+        .unwrap();
+    assert_eq!(stale.unread_replies, 1);
+    let confirmed = actor
+        .mark_followed_thread_read_through(&team, target, pending[0].2)
+        .await
+        .unwrap();
+    assert_eq!(
+        (confirmed.unread_replies, confirmed.unread_mentions),
+        (0, 0)
+    );
 
     actor.mark_read(channel).await.unwrap();
     let member_path = format!("channels/{channel}/members/{}", actor.me().id);
@@ -1414,9 +1483,9 @@ async fn marking_one_followed_thread_unread_syncs_without_changing_channel_recei
         .mark_followed_thread_unread(&team, target)
         .await
         .unwrap();
-    assert_eq!(marked.unread_replies, 2);
+    assert_eq!(marked.unread_replies, 3);
     let after = snapshot().await;
-    assert_eq!(after[0].0, 2);
+    assert_eq!((after[0].0, after[0].1), (3, 1));
     assert_eq!(
         after[1], before_threads[1],
         "the neighboring root stays read"
