@@ -12,6 +12,7 @@ pub(crate) enum Page {
     Browse,
     Create,
     Members,
+    Info,
     Add,
     People,
 }
@@ -35,12 +36,22 @@ pub(super) struct Scope {
     epoch: u64,
     intent: u64,
     selection: Selection,
+    membership: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChannelInfo {
+    pub name: String,
+    pub header: String,
+    pub purpose: String,
+    pub visibility: ChannelVisibility,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Panel {
     pub page: Page,
     pub title: String,
+    pub info: Option<ChannelInfo>,
     pub rooms: Vec<Room>,
     pub people: Vec<Me>,
     pub members: Vec<RosterMember>,
@@ -92,6 +103,7 @@ pub(super) enum Results {
     Members(Vec<RosterMember>, bool, Result<ChannelMemberPermissions>),
     Candidates(Vec<Me>, ChannelMemberPermissions),
     People(Vec<Me>),
+    Info(ChannelInfo),
 }
 
 pub(super) enum Change {
@@ -101,27 +113,35 @@ pub(super) enum Change {
 }
 
 impl Controller {
-    fn channel_scope(&self) -> Scope {
+    fn channel_scope(&self, page: Page) -> Scope {
         Scope {
             epoch: self.epoch,
             intent: self.intent,
             selection: self.workspace.selection.clone(),
+            membership: (page == Page::Info).then_some(self.membership_revision),
         }
     }
 
+    fn channel_panel_is_current(&self) -> bool {
+        let page = self.channels.view.page;
+        self.channels.scope.as_ref() == Some(&self.channel_scope(page))
+            && (page != Page::Info || navigation_is_current(&self.navigation, self.intent))
+    }
+
+    fn channel_completion_is_current(&self, scope: &Scope, revision: u64) -> bool {
+        self.channels.accepts(scope, revision)
+            && self.channel_panel_is_current()
+            && navigation_is_current(&self.navigation, scope.intent)
+    }
+
     pub(super) fn close_channel_panel_if_moved(&mut self) {
-        if self
-            .channels
-            .scope
-            .as_ref()
-            .is_some_and(|scope| scope != &self.channel_scope())
-        {
+        if self.channels.scope.is_some() && !self.channel_panel_is_current() {
             self.channels.close();
         }
     }
 
     pub(super) fn channel_panel(&self) -> Panel {
-        if self.channels.scope.as_ref() == Some(&self.channel_scope()) {
+        if self.channel_panel_is_current() {
             self.channels.view.clone()
         } else {
             Panel::default()
@@ -139,11 +159,11 @@ impl Controller {
         match action {
             Action::Show(Page::Add)
                 if panel.page != Page::Members
-                    || self.channels.scope.as_ref() != Some(&self.channel_scope())
+                    || !self.channel_panel_is_current()
                     || !panel.permissions.manage_members => {}
             Action::Show(page) => self.show_channel_page(page),
-            _ if self.channels.scope.as_ref() != Some(&self.channel_scope()) => {}
-            Action::Search(query) if !self.channels.write => {
+            _ if !self.channel_panel_is_current() => {}
+            Action::Search(query) if panel.page != Page::Info && !self.channels.write => {
                 self.channels.query = query.trim().to_owned();
                 self.channels.page = 0;
                 self.channels.view.rooms.clear();
@@ -176,7 +196,7 @@ impl Controller {
         if page == Page::Closed {
             return;
         }
-        let scope = self.channel_scope();
+        let scope = self.channel_scope(page);
         let team = &scope.selection.team;
         let room = scope
             .selection
@@ -196,6 +216,16 @@ impl Controller {
                 None => return,
             },
             Page::People => (String::new(), false),
+            Page::Info => match room {
+                Some(room)
+                    if !room.direct
+                        && &room.team_id == team
+                        && !self.denied.contains_key(&room.id) =>
+                {
+                    (String::new(), false)
+                }
+                _ => return,
+            },
             Page::Members | Page::Add => match room {
                 Some(room) if page == Page::Members || !room.direct => {
                     (room.name.clone(), !room.direct)
@@ -211,7 +241,7 @@ impl Controller {
             saving: self.channels.write,
             ..Panel::default()
         };
-        if matches!(page, Page::Browse | Page::Members | Page::Add) {
+        if matches!(page, Page::Browse | Page::Members | Page::Add | Page::Info) {
             self.load_channel_page(0);
         }
     }
@@ -327,9 +357,7 @@ impl Controller {
         if !self.current(scope.epoch) {
             return;
         }
-        let current = self.channels.accepts(scope, revision)
-            && *scope == self.channel_scope()
-            && navigation_is_current(&self.navigation, scope.intent);
+        let current = self.channel_completion_is_current(scope, revision);
         match job {
             Completion::Read(_, _, page, result) if current => {
                 self.channels.read = None;
@@ -403,6 +431,7 @@ impl Controller {
                 panel.people = people;
                 panel.more = false;
             }
+            Results::Info(info) => panel.info = Some(info),
         }
     }
 
@@ -431,9 +460,9 @@ impl Controller {
                 }
             }
             Change::Members(room, notice)
-                if self.channels.scope.as_ref().is_some_and(|scope| {
-                    scope.selection.room.as_deref() == Some(&room) && scope == &self.channel_scope()
-                }) && matches!(self.channels.view.page, Page::Members | Page::Add) =>
+                if matches!(self.channels.view.page, Page::Members | Page::Add)
+                    && self.workspace.selection.room.as_deref() == Some(&room)
+                    && self.channel_panel_is_current() =>
             {
                 self.channels.view.members.clear();
                 self.channels.view.people.clear();
@@ -497,6 +526,16 @@ async fn read_page(
             Results::Candidates(people, permissions)
         }
         Page::People => Results::People(client.search_people(term, None, None).await?),
+        Page::Info => {
+            let (name, header, purpose, visibility) =
+                client.channel_info(&selection.team, channel).await?;
+            Results::Info(ChannelInfo {
+                name,
+                header,
+                purpose,
+                visibility,
+            })
+        }
         _ => return Err(Error::InvalidInput("Select a directory to search.")),
     })
 }
@@ -589,6 +628,7 @@ mod tests {
         let scope = Scope {
             epoch: 1,
             intent: 2,
+            membership: None,
             selection: Selection {
                 team: "alpha".into(),
                 room: Some("room".into()),
@@ -619,7 +659,7 @@ mod tests {
             ..Selection::default()
         };
         controller.workspace.selection = original.clone();
-        controller.channels.scope = Some(controller.channel_scope());
+        controller.channels.scope = Some(controller.channel_scope(Page::Members));
         controller.channels.view.page = Page::Members;
         assert_eq!(controller.channel_panel().page, Page::Members);
 
@@ -630,6 +670,56 @@ mod tests {
         controller.intent += 1;
         controller.workspace.selection = original;
         assert_eq!(controller.channel_panel().page, Page::Closed);
+    }
+
+    #[test]
+    fn channel_info_is_hidden_and_its_result_rejected_after_access_or_context_changes() {
+        use std::sync::atomic::Ordering;
+
+        let mut controller = Controller::default();
+        controller.workspace.selection.team = "team".into();
+        controller.workspace.selection.room = Some("room".into());
+        let scope = controller.channel_scope(Page::Info);
+        let info = ChannelInfo {
+            name: "Channel".into(),
+            header: "Private header".into(),
+            purpose: "Private description".into(),
+            visibility: ChannelVisibility::Private,
+        };
+        controller.channels.scope = Some(scope.clone());
+        controller.channels.view.page = Page::Info;
+        controller.install_channel_page(0, Results::Info(info.clone()));
+        let revision = controller.channels.revision;
+        assert!(controller.channel_completion_is_current(&scope, revision));
+        assert_eq!(controller.channel_panel().info, Some(info));
+
+        let assert_hidden = |controller: &Controller| {
+            assert!(!controller.channel_completion_is_current(&scope, revision));
+            assert_eq!(controller.channel_panel(), Panel::default());
+        };
+        controller.epoch += 1;
+        assert_hidden(&controller);
+        controller.epoch -= 1;
+        controller.workspace.selection.team = "other-team".into();
+        assert_hidden(&controller);
+        controller.workspace.selection.team = "team".into();
+        controller.workspace.selection.room = Some("other-room".into());
+        assert_hidden(&controller);
+        controller.workspace.selection.room = Some("room".into());
+        controller
+            .navigation
+            .store(controller.intent + 1, Ordering::Release);
+        assert_hidden(&controller);
+        controller
+            .navigation
+            .store(controller.intent, Ordering::Release);
+        controller.membership_revision += 1;
+        assert_hidden(&controller);
+        controller.close_channel_panel_if_moved();
+        assert_eq!(controller.channels.view, Panel::default());
+        controller.channels.scope = Some(controller.channel_scope(Page::Info));
+        controller.channels.view.page = Page::Info;
+        assert!(!controller.channel_completion_is_current(&scope, revision));
     }
 
     #[test]

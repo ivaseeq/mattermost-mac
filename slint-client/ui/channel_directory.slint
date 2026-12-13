@@ -1,5 +1,5 @@
 import { Feedback } from "feedback.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { ActionButton, Field } from "controls.slint";
 import { Paper } from "theme.slint";
 
@@ -13,6 +13,14 @@ export struct DirectoryRow {
     admin: bool,
 }
 
+export struct ChannelDetails {
+    ready: bool,
+    name: string,
+    header: string,
+    purpose: string,
+    private-channel: bool,
+}
+
 export global ChannelDirectory {
     in property <string> page;
     in property <string> context-name;
@@ -23,6 +31,8 @@ export global ChannelDirectory {
     in property <bool> more;
     in property <bool> can-add;
     in property <bool> can-leave;
+    in property <bool> info-available;
+    in property <ChannelDetails> info;
     in property <[DirectoryRow]> rows;
     in property <[DirectoryRow]> peers;
 
@@ -30,6 +40,25 @@ export global ChannelDirectory {
     callback search(string);
     callback action(string, string);
     callback create(string, string, bool);
+}
+
+component DetailText inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 3px;
+    Text {
+        text: root.label;
+        color: Paper.muted;
+        font-size: 12px;
+        font-weight: 650;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.value;
+        color: Paper.ink;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
 }
 
 component DirectoryItem inherits Rectangle {
@@ -150,6 +179,7 @@ export component ChannelDirectoryPane inherits Rectangle {
                 horizontal-stretch: 1;
                 Text {
                     text: root.mode == "create" ? @tr("Create a channel")
+                        : root.mode == "info" ? @tr("Channel info")
                         : root.mode == "members" ? @tr("Members")
                         : root.mode == "add" ? @tr("Add members")
                         : root.mode == "people" ? @tr("New message") : @tr("Browse channels");
@@ -237,7 +267,77 @@ export component ChannelDirectoryPane inherits Rectangle {
             }
         }
 
-        if root.mode != "create" : VerticalLayout {
+        if root.mode == "info" && ChannelDirectory.loading : Text {
+            text: @tr("Checking channel access…");
+            color: Paper.muted;
+            font-size: 13px;
+            accessible-live-region: polite;
+        }
+        if root.mode == "info" && ChannelDirectory.info.ready : FocusScope {
+            property <length> bottom-offset: info-scroll.visible-height - info-scroll.content-height;
+            focus-on-tab-navigation: self.bottom-offset < 0px;
+            accessible-role: groupbox;
+            accessible-label: @tr("Channel details");
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            changed bottom-offset => {
+                if info-scroll.content-y < self.bottom-offset { info-scroll.content-y = self.bottom-offset; }
+            }
+            key-pressed(event) => {
+                if self.bottom-offset < 0px && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift
+                    && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                    let page = max(24px, info-scroll.visible-height - 24px);
+                    let offset = event.text == Key.PageUp ? page : -page;
+                    info-scroll.content-y = clamp(info-scroll.content-y + offset, self.bottom-offset, 0px);
+                    return accept;
+                }
+                reject
+            }
+
+            info-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, details.preferred-height);
+                details := VerticalLayout {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    padding-right: 8px;
+                    spacing: 13px;
+                    Text {
+                        text: ChannelDirectory.info.name;
+                        color: Paper.ink;
+                        font-size: 18px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    DetailText {
+                        label: @tr("Visibility");
+                        value: ChannelDirectory.info.private-channel ? @tr("Private") : @tr("Public");
+                    }
+                    DetailText {
+                        label: @tr("Header");
+                        value: ChannelDirectory.info.header == "" ? @tr("No header") : ChannelDirectory.info.header;
+                    }
+                    DetailText {
+                        label: @tr("Description");
+                        value: ChannelDirectory.info.purpose == "" ? @tr("No description") : ChannelDirectory.info.purpose;
+                    }
+                    DetailText {
+                        label: @tr("Reading");
+                        value: @tr("Message access confirmed by the server.");
+                    }
+                    DetailText {
+                        label: @tr("Posting");
+                        value: @tr("Posting permission is checked when you send a message.");
+                    }
+                }
+            }
+        }
+
+        if root.mode != "create" && root.mode != "info" : VerticalLayout {
             vertical-stretch: 1;
             spacing: 10px;
             search-field := Field {

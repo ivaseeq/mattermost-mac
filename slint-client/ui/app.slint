@@ -7,7 +7,7 @@ import { ActionButton } from "controls.slint";
 import { SignInScreen } from "login.slint";
 import { WorkspaceSidebar } from "sidebar.slint";
 import { QuickSwitch } from "quick_switch.slint";
-import { ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
+import { ChannelDetails, ChannelDirectory, ChannelDirectoryPane, DirectoryRow } from "channel_directory.slint";
 import { InlineNotice, MessageActionsButton, MessageIndicators, MessageItem, MessageList, WaitingState } from "conversation.slint";
 import { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState } from "models.slint";
 import { ThreadInbox, FollowedRow, FollowedThreadsPane } from "thread_inbox.slint";
@@ -18,7 +18,7 @@ import { FileRow, MediaPreview, ImagePreview } from "media.slint";
 import { BodyBlock, PostLinks } from "rich_body.slint";
 
 export { ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults }
-export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDirectory, DirectoryRow }
+export { RoomRow, TeamRow, PostRow, ReadingAnchor, DeliveryState, PostActions, Reactions, FileRow, MediaPreview, BodyBlock, PostLinks, ThreadInbox, FollowedRow, ChannelDetails, ChannelDirectory, DirectoryRow }
 export { Drafts, DraftRow }
 export { AppearanceSettings, Paper }
 
@@ -677,6 +677,7 @@ export component Postroom inherits Window {
                                         : (root.account-label == "" ? 94px : 122px)
                                         + (root.supports-notifications ? 41px : 0px)
                                         + (root.condensed-toolbar ? 41px : 0px)
+                                        + (ChannelDirectory.info-available ? 41px : 0px)
                                         + (root.selected-room == "" ? 0px : 41px) + 164px;
                                     x: parent.width - self.width;
                                     y: parent.height + 5px;
@@ -720,6 +721,13 @@ export component Postroom inherits Window {
                                                     enabled: root.selected-room != "";
                                                     clicked => {
                                                         ChannelDirectory.show("members");
+                                                        workspace-menu.close();
+                                                    }
+                                                }
+                                                if ChannelDirectory.info-available : ActionButton {
+                                                    text: @tr("Channel info");
+                                                    clicked => {
+                                                        ChannelDirectory.show("info");
                                                         workspace-menu.close();
                                                     }
                                                 }
@@ -1226,7 +1234,7 @@ export component Postroom inherits Window {
     private property <bool> member-panel;
     changed channel-panel-open => {
         if root.channel-panel-open {
-            root.member-panel = ChannelDirectory.page == "members";
+            root.member-panel = ChannelDirectory.page == "members" || ChannelDirectory.page == "info";
             if root.member-panel { root.sidebar-open = false; }
             channel-overlay.show();
         } else if channel-overlay.is-open {

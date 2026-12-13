@@ -924,6 +924,9 @@ fn render(
     let redact = pending_navigation
         && membership_changed
         && (editing_room_removed
+            // Channel details are bound to the last confirmed membership,
+            // even while a new route is loading and the room still exists.
+            || displayed.channel_panel.page == controller::channel_directory::Page::Info
             || (same_team
                 && room_membership::has_removed_room(&displayed.rooms, &view.rooms, |room| {
                     &room.id
@@ -1496,32 +1499,42 @@ mod tests {
 
         assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
         i_slint_backend_testing::init_no_event_loop();
-        let ui = Postroom::new().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(1180, 790));
-        ui.set_signed_in(true);
-        ui.set_supports_notifications(true);
-        ui.set_account_label("Fixture account".into());
-        ui.set_selected_room("fixture-room".into());
-        let requests = Rc::new(Cell::new(0));
-        let callback = requests.clone();
-        ui.on_sign_out(move || callback.set(callback.get() + 1));
-        ui.show().unwrap();
+        for (width, height) in [(1180, 790), (640, 500)] {
+            let ui = Postroom::new().unwrap();
+            ui.global::<ChannelDirectory>().set_info_available(true);
+            ui.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+            ui.set_signed_in(true);
+            ui.set_supports_notifications(true);
+            ui.set_account_label("Fixture account".into());
+            ui.set_selected_room("fixture-room".into());
+            let requests = Rc::new(Cell::new(0));
+            let callback = requests.clone();
+            ui.on_sign_out(move || callback.set(callback.get() + 1));
+            ui.show().unwrap();
 
-        let button = |label| {
-            ElementHandle::find_by_accessible_label(&ui, label)
-                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
-                .unwrap_or_else(|| panic!("Missing button {label}"))
-        };
-        mock_elapsed_time(Duration::from_millis(32));
-        button("Workspace menu").mock_single_click(PointerEventButton::Left);
-        mock_elapsed_time(Duration::from_millis(32));
-        button("Sign out").mock_single_click(PointerEventButton::Left);
-        mock_elapsed_time(Duration::from_millis(32));
-        assert_eq!(requests.get(), 1);
-        assert_eq!(
-            ElementHandle::find_by_accessible_label(&ui, "Sign out").count(),
-            0
-        );
+            let button = |label| {
+                ElementHandle::find_by_accessible_label(&ui, label)
+                    .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| panic!("Missing button {label}"))
+            };
+            mock_elapsed_time(Duration::from_millis(32));
+            button("Workspace menu").mock_single_click(PointerEventButton::Left);
+            mock_elapsed_time(Duration::from_millis(32));
+            let sign_out = button("Sign out");
+            let bottom = sign_out.absolute_position().y + sign_out.size().height;
+            assert!(
+                bottom <= height as f32,
+                "Sign out extends to {bottom}, window height is {height}"
+            );
+            sign_out.mock_single_click(PointerEventButton::Left);
+            mock_elapsed_time(Duration::from_millis(32));
+            assert_eq!(requests.get(), 1);
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, "Sign out").count(),
+                0
+            );
+        }
     }
 
     fn post(id: &str) -> PostLine {

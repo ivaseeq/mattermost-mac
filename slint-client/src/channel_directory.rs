@@ -22,6 +22,7 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
                 "create" => Page::Create,
                 "people" => Page::People,
                 "members" => Page::Members,
+                "info" => Page::Info,
                 "add" => Page::Add,
                 _ => Page::Closed,
             };
@@ -55,11 +56,18 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender) {
 
 pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
     let panel = &view.channel_panel;
+    let target = ui.global::<ChannelDirectory>();
+    let info_available = view.selection.room.as_ref().is_some_and(|id| {
+        !view.denied_rooms.contains_key(id)
+            && view.rooms.iter().any(|room| &room.id == id && !room.direct)
+    });
+    if target.get_info_available() != info_available {
+        target.set_info_available(info_available);
+    }
     // Browse actions depend on the latest joined-room list as well as the query.
     if panel == &old.channel_panel && (panel.page != Page::Browse || view.rooms == old.rooms) {
         return;
     }
-    let target = ui.global::<ChannelDirectory>();
     let rows: Vec<_> = match panel.page {
         Page::Browse => panel
             .rooms
@@ -147,12 +155,22 @@ pub(crate) fn render(ui: &Postroom, view: &Snapshot, old: &Snapshot) {
     target.set_can_leave(panel.can_leave);
     target.set_error(panel.error.as_str().into());
     target.set_notice(panel.notice.as_str().into());
+    target.set_info(panel.info.as_ref().map_or_else(Default::default, |info| {
+        crate::ChannelDetails {
+            ready: true,
+            name: info.name.as_str().into(),
+            header: info.header.as_str().into(),
+            purpose: info.purpose.as_str().into(),
+            private_channel: info.visibility == mm_client::ChannelVisibility::Private,
+        }
+    }));
     target.set_page(
         match panel.page {
             Page::Closed => "",
             Page::Browse => "browse",
             Page::Create => "create",
             Page::Members => "members",
+            Page::Info => "info",
             Page::Add => "add",
             Page::People => "people",
         }
@@ -583,6 +601,53 @@ mod tests {
         let colleague = target.get_rows().row_data(1).unwrap();
         assert!(colleague.can_remove && !colleague.can_change_role);
         assert!(target.get_can_add());
+    }
+
+    #[test]
+    fn channel_info_clears_text_and_action_when_access_is_revoked() {
+        use crate::controller::{
+            RoomLine,
+            channel_directory::{ChannelInfo, Panel},
+        };
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        let directory = ui.global::<ChannelDirectory>();
+        let mut view = Snapshot::default();
+        view.selection.room = Some("room".into());
+        view.rooms.push(RoomLine {
+            id: "room".into(),
+            name: "Room".into(),
+            detail: String::new(),
+            unread: 0,
+            mentions: 0,
+            direct: false,
+        });
+        view.channel_panel = Panel {
+            page: Page::Info,
+            info: Some(ChannelInfo {
+                name: "Room".into(),
+                header: "Первая строка\n  вторая".into(),
+                purpose: "Full description".into(),
+                visibility: mm_client::ChannelVisibility::Private,
+            }),
+            ..Panel::default()
+        };
+        render(&ui, &view, &Snapshot::default());
+        assert!(directory.get_info_available());
+        assert_eq!(directory.get_page(), "info");
+        assert!(directory.get_info().private_channel);
+        assert_eq!(directory.get_info().header, "Первая строка\n  вторая");
+        assert_eq!(directory.get_info().purpose, "Full description");
+
+        let mut revoked = view.clone();
+        revoked.channel_panel = Panel::default();
+        std::sync::Arc::make_mut(&mut revoked.denied_rooms).insert("room".into(), "team".into());
+        render(&ui, &revoked, &view);
+        assert!(!directory.get_info_available());
+        assert_eq!(directory.get_page(), "");
+        assert!(!directory.get_info().ready);
+        assert!(directory.get_info().header.is_empty() && directory.get_info().purpose.is_empty());
     }
 
     #[test]

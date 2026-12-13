@@ -115,6 +115,12 @@ msgstr "Имя канала в ссылке"
 msgid "Channel admin"
 msgstr "Администратор канала"
 
+msgid "Channel details"
+msgstr "О канале"
+
+msgid "Channel info"
+msgstr "Сведения о канале"
+
 msgid "Channel name"
 msgstr "Название канала"
 
@@ -141,6 +147,9 @@ msgstr "Проверьте запрос разрешения в macOS"
 
 msgid "Checking access…"
 msgstr "Проверяем доступ…"
+
+msgid "Checking channel access…"
+msgstr "Проверяем доступ к каналу…"
 
 msgid "Checking draft access…"
 msgstr "Проверяем доступ к черновикам…"
@@ -358,6 +367,9 @@ msgstr "Удаляем…"
 msgid "Delivery is unconfirmed. Check delivery looks for the earlier message without sending a new one."
 msgstr "Доставка не подтверждена. Можно проверить, появилось ли сообщение на сервере, без повторной отправки."
 
+msgid "Description"
+msgstr "Описание"
+
 msgid "Direct or group message"
 msgstr "Личное или групповое сообщение"
 
@@ -501,6 +513,9 @@ msgstr "Вставить ссылку"
 
 msgid "Guest"
 msgstr "Гость"
+
+msgid "Header"
+msgstr "Заголовок"
 
 msgid "Hide Markdown formatting"
 msgstr "Скрыть панель форматирования"
@@ -670,6 +685,9 @@ msgstr "Сообщение"
 msgid "Message Return behavior"
 msgstr "Клавиша Enter в сообщении"
 
+msgid "Message access confirmed by the server."
+msgstr "Сервер подтвердил доступ к сообщениям."
+
 msgid "Message editor"
 msgstr "Редактор сообщений"
 
@@ -736,8 +754,14 @@ msgstr "Чаты не найдены."
 msgid "No conversations with unread mentions."
 msgstr "Непрочитанных упоминаний нет."
 
+msgid "No description"
+msgstr "Без описания"
+
 msgid "No followed threads in this team."
 msgstr "В этой команде вы пока не подписаны на треды."
+
+msgid "No header"
+msgstr "Без заголовка"
 
 msgid "No matches found."
 msgstr "Ничего не найдено."
@@ -886,6 +910,12 @@ msgstr "Закреплённые"
 msgid "Play server-enabled sound"
 msgstr "Звук по настройкам сервера"
 
+msgid "Posting"
+msgstr "Отправка"
+
+msgid "Posting permission is checked when you send a message."
+msgstr "Сервер проверит права при отправке сообщения."
+
 msgid "Preparing attachments…"
 msgstr "Готовим вложения…"
 
@@ -921,6 +951,9 @@ msgstr "Цитата"
 
 msgid "React"
 msgstr "Реакция"
+
+msgid "Reading"
+msgstr "Чтение"
 
 msgid "Recent mentions"
 msgstr "Недавние упоминания"
@@ -1329,6 +1362,9 @@ msgstr "Проверяем код…"
 
 msgid "Verifying…"
 msgstr "Проверяем…"
+
+msgid "Visibility"
+msgstr "Видимость"
 
 msgid "Waiting for delivery confirmation…"
 msgstr "Ждём подтверждение доставки…"

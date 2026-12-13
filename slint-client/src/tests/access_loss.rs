@@ -329,3 +329,63 @@ fn sequential_revocations_do_not_adopt_a_superseded_teams_directory() {
         assert_eq!(ui.get_posts().row_data(0).unwrap().id, "new-post");
     }
 }
+
+#[test]
+fn channel_info_does_not_outlive_a_live_disconnect_during_navigation() {
+    use crate::controller::channel_directory::{ChannelInfo, Page, Panel};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+    ui.on_filter_rooms(filter_rooms);
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let visibility = Visibility::default();
+    let show = |snapshot| render(&ui, &state, &navigation, &visibility, Arc::new(snapshot));
+    let mut original = Snapshot {
+        epoch: 1,
+        signed_in: true,
+        post_access_online: true,
+        account: "member".into(),
+        team: "Test".into(),
+        channel: private_room().name,
+        rooms: vec![private_room()],
+        channel_panel: Panel {
+            page: Page::Info,
+            info: Some(ChannelInfo {
+                name: "Private channel".into(),
+                header: "Private header".into(),
+                purpose: "Private purpose".into(),
+                visibility: mm_client::ChannelVisibility::Private,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    original.selection.team = "team".into();
+    original.selection.room(Some("secret".into()));
+    original.draft.text = "still editing".into();
+    show(original.clone());
+    let directory = ui.global::<ChannelDirectory>();
+    assert_eq!(directory.get_page(), "info");
+    assert_eq!(directory.get_info().purpose, "Private purpose");
+    navigation.store(1, Ordering::Release);
+    let mut offline = original.clone();
+    offline.post_access_online = false;
+    offline.membership_revision += 1;
+    offline.channel_panel = Panel::default();
+    show(offline.clone());
+    assert_eq!(directory.get_page(), "");
+    assert!(directory.get_info().purpose.is_empty());
+    assert!(directory.get_info().header.is_empty());
+    assert_eq!(state.lock().unwrap().view.draft.text, "still editing");
+    // A late snapshot must not restore the metadata.
+    show(original.clone());
+    assert_eq!(directory.get_page(), "");
+    offline.intent = 1;
+    show(offline);
+    original.intent = 1;
+    original.membership_revision = 2;
+    show(original);
+    assert_eq!(directory.get_page(), "info");
+    assert_eq!(directory.get_info().purpose, "Private purpose");
+}

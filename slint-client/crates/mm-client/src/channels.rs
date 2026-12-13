@@ -1,5 +1,5 @@
 use super::{Client, Error, Me, RawChannel, Result, Room, body, checked};
-use reqwest::Method;
+use reqwest::{Method, header};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -10,6 +10,28 @@ const DIRECTORY_PAGE: usize = 60;
 pub enum ChannelVisibility {
     Public,
     Private,
+}
+
+#[derive(Deserialize)]
+struct ChannelMetadata {
+    #[serde(flatten)]
+    channel: RawChannel,
+    #[serde(default)]
+    header: String,
+}
+
+impl ChannelMetadata {
+    fn visibility(&self, team: &str, channel: &str) -> Result<ChannelVisibility> {
+        if self.channel.id != channel || self.channel.team_id != team || self.channel.delete_at != 0
+        {
+            return Err(Error::InvalidResponse);
+        }
+        match self.channel.kind.as_str() {
+            "O" => Ok(ChannelVisibility::Public),
+            "P" => Ok(ChannelVisibility::Private),
+            _ => Err(Error::InvalidResponse),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,6 +136,36 @@ struct Membership {
 }
 
 impl Client {
+    pub async fn channel_info(
+        &self,
+        team: &str,
+        channel: &str,
+    ) -> Result<(String, String, String, ChannelVisibility)> {
+        let info: ChannelMetadata = self.fresh_draft_get(&["channels", channel]).await?;
+        let visibility = info.visibility(team, channel)?;
+        // The metadata endpoint can allow discovery without content access.
+        // Check the actual content route with one result and discard the response body.
+        let response = checked(
+            self.request(Method::GET, &["channels", channel, "posts"])?
+                .query(&[("per_page", "1"), ("skipFetchThreads", "true")])
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .send()
+                .await,
+        )?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::InvalidResponse);
+        }
+        drop(response);
+        // A discoverable public channel must still belong to this account's directory.
+        self.require_draft_file_membership(channel).await?;
+        let name = if info.channel.display_name.is_empty() {
+            info.channel.name
+        } else {
+            info.channel.display_name
+        };
+        Ok((name, info.header, info.channel.purpose, visibility))
+    }
+
     pub async fn public_channels(
         &self,
         team: &str,
@@ -423,6 +475,93 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_is_bound_to_the_active_team_channel_and_visibility() {
+        let mut info: ChannelMetadata = serde_json::from_value(json!({
+            "id": "channel", "team_id": "team", "name": "test", "display_name": "Test",
+            "type": "P", "header": "Сводка\n  команды", "purpose": "Full\n  description"
+        }))
+        .unwrap();
+        assert_eq!(
+            info.visibility("team", "channel"),
+            Ok(ChannelVisibility::Private)
+        );
+        assert_eq!(info.header, "Сводка\n  команды");
+        assert_eq!(info.channel.purpose, "Full\n  description");
+        assert!(info.visibility("other-team", "channel").is_err());
+        assert!(info.visibility("team", "other-channel").is_err());
+        info.channel.kind = "O".into();
+        assert_eq!(
+            info.visibility("team", "channel"),
+            Ok(ChannelVisibility::Public)
+        );
+        for kind in ["D", "G", "unknown"] {
+            info.channel.kind = kind.into();
+            assert!(info.visibility("team", "channel").is_err());
+        }
+        info.channel.kind = "O".into();
+        info.channel.delete_at = 42;
+        assert!(info.visibility("team", "channel").is_err());
+    }
+
+    #[tokio::test]
+    async fn channel_info_requires_content_access_and_current_membership() {
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        timeout(Duration::from_secs(5), async {
+            for (content, member) in [("200 OK", "200 OK"), ("403 Forbidden", "200 OK"), ("200 OK", "404 Not Found")] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = format!("http://{}", listener.local_addr().unwrap());
+                let fixture = tokio::spawn(async move {
+                    let steps = [
+                        ("GET /api/v4/users/me", "200 OK", r#"{"id":"reader","username":"fixture"}"#),
+                        ("GET /api/v4/channels/room", "200 OK",
+                            r#"{"id":"room","team_id":"team","type":"P","name":"fixture","display_name":"Fixture","header":"Heading","purpose":"Description"}"#),
+                        ("GET /api/v4/channels/room/posts?per_page=1&skipFetchThreads=true", content, "{}"),
+                        ("GET /api/v4/channels/room/members/reader", member, r#"{"channel_id":"room","user_id":"reader"}"#),
+                    ];
+                    for (path, status, response) in steps {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        let mut stream = BufReader::new(stream);
+                        let mut line = String::new();
+                        stream.read_line(&mut line).await.unwrap();
+                        assert_eq!(line.trim_end(), format!("{path} HTTP/1.1"));
+                        loop {
+                            line.clear();
+                            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                            response.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                        if status != "200 OK" {
+                            break;
+                        }
+                    }
+                });
+                let client = Client::resume(&address, "fixture-token").await.unwrap();
+                let result = client.channel_info("team", "room").await;
+                match (content, member) {
+                    ("403 Forbidden", _) => assert_eq!(result.unwrap_err().status(), Some(403)),
+                    (_, "404 Not Found") => assert_eq!(result.unwrap_err().status(), Some(404)),
+                    _ => assert_eq!(result.unwrap(), (
+                        "Fixture".into(), "Heading".into(), "Description".into(), ChannelVisibility::Private
+                    )),
+                }
+                fixture.await.unwrap();
+            }
+        }).await.unwrap();
+    }
 
     fn channel(kind: &str, constrained: bool) -> RawChannel {
         serde_json::from_value(json!({
