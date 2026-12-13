@@ -118,14 +118,20 @@ export component Field inherits VerticalLayout {
     in property <string> hint;
     in property <bool> secret;
     in property <bool> enabled: true;
+    in property <bool> collapsed;
+    in property <length> input-height: 42px;
     in-out property <string> value <=> edit.text;
     callback accepted();
 
+    visible: !root.collapsed;
+    min-height: root.collapsed ? 0px : caption.preferred-height + root.spacing + root.input-height;
+    preferred-height: self.min-height;
+    max-height: self.preferred-height;
     spacing: 6px;
     forward-focus: edit;
     public function take-focus() { edit.focus(); }
 
-    Text {
+    caption := Text {
         text: root.label;
         font-size: 13px;
         font-weight: 650;
@@ -133,7 +139,7 @@ export component Field inherits VerticalLayout {
     }
 
     Rectangle {
-        height: 42px;
+        height: root.input-height;
         border-radius: Paper.pixel-radius;
         background: Paper.surface;
         border-width: edit.has-focus ? 2px : 1px;
@@ -156,7 +162,7 @@ export component Field inherits VerticalLayout {
             height: parent.height;
             single-line: true;
             input-type: root.secret ? password : text;
-            enabled: root.enabled;
+            enabled: root.enabled && !root.collapsed;
             color: Paper.ink;
             selection-background-color: Paper.forest-raised;
             selection-foreground-color: Paper.light;
