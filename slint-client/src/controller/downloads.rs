@@ -1,20 +1,39 @@
 use super::{Controller, Job, navigation_is_current};
+use crate::post_actions::ConfirmedChange;
 use crate::workspace::{Destination, Selection};
-use mm_client::{FileError, PreparedDownload, Room, Team};
+use mm_client::{Error, FileError, Post, PreparedDownload, Room, Team};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::task::AbortHandle;
 
 pub(super) struct Completion {
     epoch: u64,
     id: u64,
-    intent: u64,
-    selection: Selection,
-    result: Result<PreparedDownload, FileError>,
+    progress: Progress,
+}
+
+enum Progress {
+    Prepared(Result<PreparedDownload, FileError>),
+    Checked {
+        prepared: PreparedDownload,
+        revision: u64,
+        proof: Result<(), Error>,
+    },
+}
+
+#[derive(Clone)]
+struct Source {
+    room: String,
+    team: Option<String>,
+    post: String,
+    root: String,
+    file: String,
 }
 
 struct Transfer {
-    room: String,
-    team: Option<String>,
+    source: Source,
+    post_revision: u64,
+    intent: u64,
+    selection: Selection,
     job: AbortHandle,
 }
 
@@ -40,12 +59,13 @@ impl Downloads {
     }
 
     pub(super) fn revoke_room(&mut self, room: &str) {
-        self.cancel_where(|transfer| transfer.room == room);
+        self.cancel_where(|transfer| transfer.source.room == room);
     }
 
     pub(super) fn cancel_missing_teams(&mut self, teams: &[Team]) {
         self.cancel_where(|transfer| {
             transfer
+                .source
                 .team
                 .as_ref()
                 .is_some_and(|team| !teams.iter().any(|entry| &entry.id == team))
@@ -54,8 +74,44 @@ impl Downloads {
 
     pub(super) fn cancel_missing_rooms(&mut self, team: &str, rooms: &[Room]) {
         self.cancel_where(|transfer| {
-            transfer.team.as_deref().is_none_or(|origin| origin == team)
-                && !rooms.iter().any(|room| room.id == transfer.room)
+            transfer
+                .source
+                .team
+                .as_deref()
+                .is_none_or(|origin| origin == team)
+                && !rooms.iter().any(|room| room.id == transfer.source.room)
+        });
+    }
+
+    pub(super) fn post_changed(&mut self, room: Option<&str>) {
+        // The feed identifies the room but may not identify the exact post.
+        // Invalidate a positive proof without cancelling its neighbors.
+        for transfer in self.active.values_mut() {
+            if room.is_none_or(|room| room == transfer.source.room) {
+                transfer.post_revision = transfer.post_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    pub(super) fn apply_post_change(&mut self, change: &ConfirmedChange) {
+        self.cancel_where(|transfer| {
+            let source = &transfer.source;
+            source.room == change.room
+                && (change.removes(&source.post) || change.removes(&source.root))
+        });
+    }
+
+    pub(super) fn observe_posts(&mut self, room: &str, posts: &[Post]) {
+        // An absent row could just be outside the window. Only a row for the
+        // exact source can confirm a missing attachment from this response.
+        self.cancel_where(|transfer| {
+            let source = &transfer.source;
+            source.room == room
+                && posts.iter().any(|post| {
+                    post.channel_id == room
+                        && post.id == source.post
+                        && !post.files.iter().any(|file| file.id == source.file)
+                })
         });
     }
 }
@@ -68,16 +124,21 @@ impl Controller {
         {
             return;
         }
-        let visible = self
+        let mut candidates = self
             .workspace
             .posts
             .iter()
             .chain(&self.workspace.replies)
             .chain(&self.root_post)
-            .any(|post| {
+            .filter(|post| {
                 post.channel_id == key.room && post.files.iter().any(|entry| entry.id == file)
             });
-        if !visible {
+        let Some(post) = candidates.next() else {
+            return;
+        };
+        // The save command contains a file ID. Conflicting visible owners
+        // give us no way to recover the post that initiated the chooser.
+        if post.id.is_empty() || candidates.any(|candidate| candidate.id != post.id) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -93,7 +154,13 @@ impl Controller {
                 |room| (!room.direct).then(|| room.team_id.clone()),
             )
             .filter(|team| !team.is_empty());
-        let intent = self.intent;
+        let source = Source {
+            room: key.room,
+            team,
+            post: post.id.clone(),
+            root: post.root_id.clone(),
+            file: file.clone(),
+        };
         let epoch = self.epoch;
         self.downloads.sequence = self.downloads.sequence.wrapping_add(1);
         let id = self.downloads.sequence;
@@ -101,16 +168,16 @@ impl Controller {
             Job::Download(Completion {
                 epoch,
                 id,
-                intent,
-                selection,
-                result: client.prepare_download_file(&file, &path).await,
+                progress: Progress::Prepared(client.prepare_download_file(&file, &path).await),
             })
         });
         self.downloads.active.insert(
             id,
             Transfer {
-                room: key.room,
-                team,
+                source,
+                post_revision: 0,
+                intent: self.intent,
+                selection,
                 job,
             },
         );
@@ -123,26 +190,77 @@ impl Controller {
         let Some(transfer) = self.downloads.active.remove(&completion.id) else {
             return;
         };
-        if self.denied.contains_key(&transfer.room)
+        if self.denied.contains_key(&transfer.source.room)
             || transfer
+                .source
                 .team
                 .as_ref()
                 .is_some_and(|team| !self.workspace.teams.iter().any(|entry| &entry.id == team))
         {
             return;
         }
-        // The actor applies revocations and publishes the closed file in
-        // separate turns. Do not await or hand the final rename to a task.
-        match completion.result.and_then(PreparedDownload::publish) {
+        let result = match completion.progress {
+            Progress::Prepared(Err(error)) => Err(error),
+            Progress::Checked {
+                proof: Err(error), ..
+            } => Err(error.into()),
+            Progress::Prepared(Ok(prepared)) => {
+                self.check_download(completion.id, transfer, prepared);
+                return;
+            }
+            Progress::Checked {
+                prepared,
+                revision,
+                proof: Ok(()),
+            } => {
+                if revision != transfer.post_revision {
+                    self.check_download(completion.id, transfer, prepared);
+                    return;
+                }
+                // Publish synchronously in the actor so an event already
+                // applied to this scope cannot race a detached rename.
+                prepared.publish()
+            }
+        };
+        match result {
             Ok(()) => {}
             Err(error) if error.is_unauthorized() => self.expired(),
             Err(error)
-                if self.workspace.selection.matches(&completion.selection)
-                    && navigation_is_current(&self.navigation, completion.intent) =>
+                if self.workspace.selection.matches(&transfer.selection)
+                    && navigation_is_current(&self.navigation, transfer.intent) =>
             {
                 self.error = error.to_string()
             }
             Err(_) => {}
         }
+    }
+
+    fn check_download(&mut self, id: u64, mut transfer: Transfer, prepared: PreparedDownload) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        let revision = transfer.post_revision;
+        let source = transfer.source.clone();
+        transfer.job = self.jobs.spawn(async move {
+            let proof = client
+                .require_download_source(
+                    &source.room,
+                    source.team.as_deref(),
+                    &source.post,
+                    &source.file,
+                )
+                .await;
+            Job::Download(Completion {
+                epoch,
+                id,
+                progress: Progress::Checked {
+                    prepared,
+                    revision,
+                    proof,
+                },
+            })
+        });
+        self.downloads.active.insert(id, transfer);
     }
 }

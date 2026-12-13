@@ -1304,6 +1304,7 @@ impl Controller {
                 true
             }
             Some(LiveEvent::PostChanged(room)) => {
+                self.downloads.post_changed(room.as_deref());
                 self.forward_source_changed(room.as_deref());
                 self.mark_history_changed(room.as_deref());
                 self.draft_post_changed(room.as_deref());
@@ -1826,6 +1827,7 @@ impl Controller {
                 return;
             }
         };
+        self.downloads.observe_posts(room, &posts);
 
         if anchor_gone {
             self.active_context = None;
@@ -1856,6 +1858,7 @@ impl Controller {
         }
         match replies {
             Some(Ok(replies)) => {
+                self.downloads.observe_posts(room, &replies);
                 self.root_post = replies
                     .iter()
                     .find(|post| {
@@ -1932,6 +1935,7 @@ impl Controller {
     }
 
     fn apply_post_change(&mut self, change: crate::post_actions::ConfirmedChange) {
+        self.downloads.apply_post_change(&change);
         self.mark_history_changed(Some(&change.room));
         self.cancel_deleted_thread_upload(&change);
         if self.workspace.selection.room.as_deref() != Some(&change.room) {

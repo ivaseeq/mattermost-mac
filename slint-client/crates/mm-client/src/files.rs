@@ -1,6 +1,6 @@
 use super::{Client, Error, Post, RawPost, Result, address, body, checked, validate_pending};
 use reqwest::{Method, StatusCode, header};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -393,6 +393,61 @@ impl Client {
                 .await,
         )?;
         bounded_preview_bytes(response, MAX_BYTES).await
+    }
+
+    /// Confirm the original published attachment before saving buffered bytes.
+    pub async fn require_download_source(
+        &self,
+        room: &str,
+        team: Option<&str>,
+        post: &str,
+        file: &str,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        struct FileOwner {
+            id: String,
+            post_id: String,
+            channel_id: String,
+            delete_at: i64,
+        }
+        #[derive(Deserialize)]
+        struct PostLocation {
+            channel_id: String,
+            team_id: String,
+            has_joined_channel: bool,
+        }
+        let gone = Error::Http(StatusCode::NOT_FOUND);
+        let owner: FileOwner = self.download_metadata(&["files", file, "info"]).await?;
+        if owner.id != file
+            || owner.post_id != post
+            || owner.channel_id != room
+            || owner.delete_at != 0
+        {
+            return Err(gone);
+        }
+        // Mattermost can retire file rows asynchronously after deleting a
+        // post. Check that the post itself still exists without fetching
+        // its content or recording delivery through GET /posts/{post}.
+        let location: PostLocation = self.download_metadata(&["posts", post, "info"]).await?;
+        if location.channel_id != room
+            || location.team_id != team.unwrap_or_default()
+            || !location.has_joined_channel
+        {
+            return Err(gone);
+        }
+        Ok(())
+    }
+
+    async fn download_metadata<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        let response = checked(
+            self.request(Method::GET, path)?
+                .header(header::CACHE_CONTROL, "no-cache, no-store")
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )?;
+        let proof = bounded_preview_bytes(response, 128 * 1024).await?;
+        serde_json::from_slice(&proof).map_err(|_| Error::InvalidResponse)
     }
 
     /// Stream into a sibling temporary file and publish only to a free path.

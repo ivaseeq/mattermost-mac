@@ -81,6 +81,11 @@ async fn attachments_round_trip_in_channel_and_thread() {
     );
 
     let saved = directory.path().join("from-channel.txt");
+    let team = variable("MM_TEST_TEAM");
+    reader
+        .require_download_source(&channel, Some(&team), &root.id, &upload.id)
+        .await
+        .unwrap();
     reader.download_file(&upload.id, &saved).await.unwrap();
     assert_eq!(fs::read(&saved).unwrap(), bytes);
 
@@ -108,6 +113,16 @@ async fn attachments_round_trip_in_channel_and_thread() {
     );
     assert_eq!(fs::read(&saved).unwrap(), b"previous content");
     let fresh = directory.path().join("from-thread.txt");
+    author
+        .require_download_source(&channel, Some(&team), &reply.id, &reply_file.id)
+        .await
+        .unwrap();
+    assert!(
+        author
+            .require_download_source(&channel, Some(&team), &root.id, &reply_file.id)
+            .await
+            .is_err()
+    );
     author.download_file(&reply_file.id, &fresh).await.unwrap();
     assert_eq!(fs::read(&fresh).unwrap(), bytes);
 }
