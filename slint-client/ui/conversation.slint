@@ -12,29 +12,82 @@ export component InlineNotice inherits Rectangle {
     in property <bool> retry-enabled: true;
     callback retry();
 
-    min-height: max(40px, content.preferred-height + 12px);
+    // Measure at the actual text width and keep spare height in the timeline.
+    height: max(28px, details.height) + 16px;
+    vertical-stretch: 0;
     background: Paper.ember-light;
-    border-radius: 6px;
-    HorizontalLayout {
+    border-radius: Paper.pixel-radius;
+
+    Image {
+        source: @image-url("assets/pixel-warning.png");
+        image-rendering: pixelated;
+        colorize: Paper.ember;
         x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        spacing: 9px;
-        content := Text {
-            text: root.message;
-            color: Paper.ember;
-            font-size: 13px;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            accessible-live-region: polite;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        accessible-role: none;
+    }
+
+    details := FocusScope {
+        property <bool> scrollable: content.preferred-height > self.height;
+        x: 36px;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, retry-button.x - self.x - 10px);
+        height: min(96px, content.preferred-height);
+        focus-on-tab-navigation: self.scrollable;
+        accessible-role: groupbox;
+        accessible-label: "Error details";
+        key-pressed(event) => {
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                let offset = event.text == Key.UpArrow ? 16px : -16px;
+                message-scroll.content-y = clamp(message-scroll.content-y + offset,
+                    min(0px, message-scroll.visible-height - message-scroll.content-height), 0px);
+                return accept;
+            }
+            reject
         }
-        ActionButton {
-            text: "Retry";
-            enabled: root.retry-enabled;
-            height: 28px;
-            clicked => { root.retry(); }
+
+        message-scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+
+            content := Text {
+                x: 0px;
+                y: 0px;
+                // A stable gutter avoids rewrapping when the scrollbar appears.
+                width: max(0px, details.width - 16px);
+                height: self.preferred-height;
+                text: root.message;
+                color: Paper.ember;
+                font-size: 13px;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
         }
+        if self.has-focus : Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-width: 2px;
+            border-color: Paper.focus;
+            border-radius: Paper.pixel-radius;
+        }
+    }
+
+    retry-button := ActionButton {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: self.min-width;
+        height: 28px;
+        text: "Retry";
+        enabled: root.retry-enabled;
+        clicked => { root.retry(); }
     }
 }
 
@@ -54,8 +107,8 @@ export component WaitingState inherits VerticalLayout {
     Text {
         text: root.title;
         color: Paper.ink;
-        font-family: Paper.display-face;
         font-size: 23px;
+        font-weight: 650;
         horizontal-alignment: center;
         wrap: word-wrap;
         accessible-live-region: polite;
@@ -243,13 +296,17 @@ export component MessageItem inherits Rectangle {
         y: 4px;
         height: parent.height - 8px;
 
-        Rectangle {
+        Image {
+            property <int> variant: Math.mod(root.message.author.character-count, 3);
             x: 0px;
-            width: 31px;
-            height: 31px;
+            width: 32px;
+            height: 32px;
             y: 3px;
-            border-radius: 9px;
-            background: root.message.mine ? Paper.own-avatar : Paper.avatar;
+            source: @image-url("assets/pixel-stamp.png");
+            image-rendering: pixelated;
+            accessible-role: none;
+            colorize: root.message.system ? Paper.system-avatar : root.message.mine ? Paper.own-avatar
+                : self.variant == 0 ? Paper.avatar : self.variant == 1 ? Paper.avatar-blue : Paper.avatar-lilac;
             Text {
                 text: root.message.initials;
                 color: Paper.avatar-ink;

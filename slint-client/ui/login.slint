@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Field } from "controls.slint";
+import { ActionButton, Field, PostalWordmark } from "controls.slint";
 import { Paper } from "theme.slint";
 
 export component SignInScreen inherits Rectangle {
@@ -69,17 +69,8 @@ export component SignInScreen inherits Rectangle {
                 alignment: center;
                 spacing: 9px;
 
-                Image {
-                    source: @image-url("assets/postroom-mark.svg");
-                    height: 47px;
-                    image-fit: contain;
-                }
-                Text {
-                    text: "Postroom";
-                    color: Paper.light;
-                    font-family: Paper.display-face;
-                    font-size: 52px;
-                    horizontal-alignment: center;
+                PostalWordmark {
+                    height: 28px;
                 }
                 Text {
                     text: "Mattermost for desktop";
@@ -88,9 +79,11 @@ export component SignInScreen inherits Rectangle {
                     horizontal-alignment: center;
                 }
                 Image {
-                    source: @image-url("assets/letterpress.svg");
-                    height: min(254px, root.height * 0.35);
+                    source: @image-url("assets/pixel-postal-plate.png");
+                    height: 140px;
                     image-fit: contain;
+                    image-rendering: pixelated;
+                    accessible-role: none;
                 }
             }
         }
@@ -111,16 +104,16 @@ export component SignInScreen inherits Rectangle {
                     alignment: start;
                     spacing: 10px;
                     Image {
-                        source: @image-url("assets/postroom-mark.svg");
-                        width: 34px;
-                        height: 34px;
+                        source: @image-url("assets/pixel-envelope.png");
+                        width: 40px;
+                        height: 40px;
+                        image-rendering: pixelated;
+                        accessible-role: none;
                     }
-                    Text {
-                        text: "Postroom";
-                        font-family: Paper.display-face;
-                        font-size: 25px;
-                        color: Paper.ink;
-                        vertical-alignment: center;
+                    PostalWordmark {
+                        ink: Paper.ink;
+                        width: 98px;
+                        height: 40px;
                     }
                 }
 
@@ -129,8 +122,8 @@ export component SignInScreen inherits Rectangle {
                     Text {
                         text: root.mfa-required ? "Verify your sign-in" : "Connect to your workspace";
                         wrap: word-wrap;
-                        font-family: Paper.display-face;
-                        font-size: 31px;
+                        font-size: 27px;
+                        font-weight: 650;
                         color: Paper.ink;
                     }
                     Text {

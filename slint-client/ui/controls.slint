@@ -1,7 +1,18 @@
 import { Paper } from "theme.slint";
 
+export component PostalWordmark inherits Image {
+    in property <brush> ink: Paper.brand-on-forest;
+    source: @image-url("assets/pixel-wordmark.png");
+    image-rendering: pixelated;
+    image-fit: contain;
+    colorize: root.ink;
+    accessible-role: text;
+    accessible-label: "Postroom";
+}
+
 export component ActionButton inherits Rectangle {
     in property <string> text;
+    in property <image> icon;
     in property <string> a11y-label: root.text;
     in property <bool> enabled: true;
     in property <bool> emphasized;
@@ -11,14 +22,15 @@ export component ActionButton inherits Rectangle {
     in property <bool> quiet;
     in property <bool> collapsed;
     in property <length> horizontal-padding: 12px;
+    private property <length> icon-space: root.icon.width > 0 ? 20px : 0px;
     callback clicked();
     callback vertical-navigation(int) -> bool;
 
     height: 34px;
     visible: !root.collapsed;
-    min-width: root.collapsed ? 0px : caption.preferred-width + 2 * root.horizontal-padding;
+    min-width: root.collapsed ? 0px : caption.preferred-width + root.icon-space + 2 * root.horizontal-padding;
     preferred-width: root.min-width;
-    border-radius: 7px;
+    border-radius: Paper.pixel-radius;
     border-width: keys.has-focus ? 2px : 1px;
     border-color: keys.has-focus ? (root.emphasized ? Paper.primary-ink : root.on-dark ? Paper.forest-focus : Paper.focus)
         : root.emphasized || root.quiet ? transparent
@@ -55,8 +67,22 @@ export component ActionButton inherits Rectangle {
         }
     }
 
+    if root.icon-space > 0px : Image {
+        source: root.icon;
+        image-rendering: pixelated;
+        image-fit: contain;
+        colorize: caption.color;
+        width: 16px;
+        height: 16px;
+        x: caption.x - root.icon-space;
+        y: (parent.height - self.height) / 2;
+        accessible-role: none;
+    }
+
     caption := Text {
-        width: parent.width;
+        width: root.icon-space == 0px ? parent.width
+            : min(self.preferred-width, max(0px, parent.width - root.icon-space - 8px));
+        x: (parent.width - self.width + root.icon-space) / 2;
         height: parent.height;
         color: !root.enabled ? (root.on-dark ? Paper.light-muted : Paper.muted)
             : root.emphasized ? Paper.primary-ink
@@ -67,6 +93,14 @@ export component ActionButton inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         text: root.text;
+    }
+
+    if root.emphasized && root.enabled && !keys.has-focus : Rectangle {
+        x: 2px;
+        y: parent.height - 2px;
+        width: max(0px, parent.width - 4px);
+        height: 2px;
+        background: Paper.primary-edge;
     }
 
     pointer := TouchArea {
@@ -97,7 +131,7 @@ export component Field inherits VerticalLayout {
 
     Rectangle {
         height: 42px;
-        border-radius: 7px;
+        border-radius: Paper.pixel-radius;
         background: Paper.surface;
         border-width: edit.has-focus ? 2px : 1px;
         border-color: edit.has-focus ? Paper.focus : Paper.field-line;

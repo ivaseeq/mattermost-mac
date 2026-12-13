@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Paper } from "theme.slint";
-import { ActionButton } from "controls.slint";
+import { ActionButton, PostalWordmark } from "controls.slint";
 import { RoomRow, TeamRow } from "models.slint";
 import { ChannelDirectory } from "channel_directory.slint";
 
@@ -10,20 +10,22 @@ component RoomItem inherits Rectangle {
     callback clicked();
 
     height: Paper.room-row-height;
-    border-radius: 6px;
+    border-radius: Paper.pixel-radius;
     background: root.selected ? Paper.forest-selected
         : pointer.has-hover ? Paper.forest-raised : Paper.forest;
     border-color: keys.has-focus ? Paper.forest-focus : transparent;
     border-width: keys.has-focus ? 2px : 0px;
     forward-focus: keys;
 
-    if root.selected : Rectangle {
-        x: 4px;
-        width: 3px;
+    if root.selected : Image {
+        x: 3px;
+        width: 6px;
         height: 18px;
         y: (parent.height - self.height) / 2;
-        border-radius: 1px;
-        background: Paper.apricot;
+        source: @image-url("assets/pixel-selection.png");
+        image-rendering: pixelated;
+        colorize: Paper.apricot;
+        accessible-role: none;
     }
 
     keys := FocusScope {
@@ -49,20 +51,13 @@ component RoomItem inherits Rectangle {
         spacing: 9px;
         Rectangle {
             width: 16px;
-            if root.room.direct : Rectangle {
-                width: 9px;
-                height: 9px;
-                x: 3px;
-                y: (parent.height - self.height) / 2;
-                border-width: 1px;
-                border-color: Paper.light-muted;
-                border-radius: 5px;
-            }
-            if !root.room.direct : Text {
-                text: "#";
-                color: Paper.light-muted;
-                font-size: 15px;
-                vertical-alignment: center;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.room.direct ? @image-url("assets/pixel-direct.png") : @image-url("assets/pixel-room.png");
+                image-rendering: pixelated;
+                colorize: root.selected ? Paper.brand-on-forest : Paper.light-muted;
+                accessible-role: none;
             }
         }
         Text {
@@ -81,7 +76,7 @@ component RoomItem inherits Rectangle {
                 width: parent.width;
                 height: 20px;
                 y: (parent.height - self.height) / 2;
-                border-radius: 6px;
+                border-radius: Paper.pixel-radius;
                 background: Paper.apricot;
                 Text {
                     width: parent.width;
@@ -142,20 +137,19 @@ export component WorkspaceSidebar inherits Rectangle {
 
         HorizontalLayout {
             padding-left: 4px;
-            spacing: 10px;
+            spacing: 8px;
             Image {
-                source: @image-url("assets/postroom-mark.svg");
-                width: 36px;
-                height: 36px;
+                source: @image-url("assets/pixel-envelope.png");
+                image-rendering: pixelated;
+                width: 40px;
+                height: 40px;
+                accessible-role: none;
             }
-            Text {
-                text: "Postroom";
-                color: Paper.light;
-                font-family: Paper.display-face;
-                font-size: 23px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
+            PostalWordmark {
+                width: 98px;
+                height: 40px;
             }
+            Rectangle { horizontal-stretch: 1; }
             if root.narrow : ActionButton {
                 text: "Close";
                 a11y-label: "Close channels";
@@ -246,7 +240,7 @@ export component WorkspaceSidebar inherits Rectangle {
 
         Rectangle {
             height: 34px;
-            border-radius: 6px;
+            border-radius: Paper.pixel-radius;
             border-width: channel-search.has-focus ? 2px : 1px;
             border-color: channel-search.has-focus ? Paper.forest-focus : Paper.forest-field-line;
             background: Paper.forest-raised;
@@ -280,6 +274,8 @@ export component WorkspaceSidebar inherits Rectangle {
             ActionButton {
                 text: "Browse";
                 a11y-label: "Browse channels";
+                icon: @image-url("assets/pixel-browse.png");
+                horizontal-padding: 5px;
                 on-dark: true;
                 enabled: root.selected-team != "";
                 horizontal-stretch: 1;
@@ -287,6 +283,8 @@ export component WorkspaceSidebar inherits Rectangle {
             }
             ActionButton {
                 text: "New message";
+                icon: @image-url("assets/pixel-compose.png");
+                horizontal-padding: 5px;
                 on-dark: true;
                 horizontal-stretch: 1;
                 clicked => { ChannelDirectory.show("people"); }
@@ -346,12 +344,24 @@ export component WorkspaceSidebar inherits Rectangle {
                 font-weight: 650;
                 overflow: elide;
             }
-            if root.status-text != "" : Text {
-                text: root.status-text;
-                color: Paper.light-muted;
-                font-size: 12px;
-                overflow: elide;
-                accessible-live-region: polite;
+            if root.status-text != "" : HorizontalLayout {
+                spacing: 6px;
+                Image {
+                    source: @image-url("assets/pixel-status.png");
+                    width: 16px;
+                    height: 16px;
+                    image-rendering: pixelated;
+                    colorize: Paper.brand-on-forest;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.status-text;
+                    color: Paper.light-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-live-region: polite;
+                }
             }
         }
     }

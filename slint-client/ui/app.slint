@@ -326,7 +326,7 @@ export component Postroom inherits Window {
                     spacing: 0px;
 
                     Rectangle {
-                        height: 67px;
+                        height: 62px;
                         background: Paper.surface;
 
                         HorizontalLayout {
@@ -339,6 +339,8 @@ export component Postroom inherits Window {
 
                             channels-button := ActionButton {
                                 text: "Channels";
+                                icon: @image-url("assets/pixel-channels.png");
+                                horizontal-padding: 8px;
                                 visible: root.compact;
                                 width: root.compact ? self.min-width : 0px;
                                 enabled: root.compact;
@@ -346,8 +348,8 @@ export component Postroom inherits Window {
                             }
                             Text {
                                 text: root.channel-name != "" ? root.channel-name : "Conversations";
-                                font-family: Paper.display-face;
-                                font-size: root.compact ? 23px : 27px;
+                                font-size: root.compact ? 20px : 23px;
+                                font-weight: 650;
                                 color: Paper.ink;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -356,6 +358,8 @@ export component Postroom inherits Window {
                             search-button := ActionButton {
                                 text: "Search";
                                 a11y-label: "Search messages";
+                                icon: @image-url("assets/pixel-search.png");
+                                horizontal-padding: 8px;
                                 clicked => {
                                     root.action-focus = "search";
                                     ThreadInbox.close();
@@ -683,8 +687,8 @@ export component Postroom inherits Window {
                                 Text {
                                     text: "Thread";
                                     color: Paper.ink;
-                                    font-family: Paper.display-face;
-                                    font-size: 22px;
+                                    font-size: 20px;
+                                    font-weight: 650;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }

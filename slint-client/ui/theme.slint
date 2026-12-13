@@ -3,37 +3,43 @@ import { Palette } from "std-widgets.slint";
 export global Paper {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
-    out property <color> canvas: dark ? #191e1b : #faf8f2;
-    out property <color> surface: dark ? #232a25 : #fffdf8;
-    out property <color> ink: dark ? #f0eee4 : #202d27;
-    out property <color> muted: dark ? #b2beb5 : #526058;
-    out property <color> line: dark ? #414c44 : #ddd8ca;
-    out property <color> soft: dark ? #303a33 : #f0ece2;
-    out property <color> field-line: dark ? #66776b : #888c7f;
+    out property <color> canvas: dark ? #15211c : #faf5e8;
+    out property <color> surface: dark ? #1e2d25 : #fffbf1;
+    out property <color> ink: dark ? #f1f2e8 : #203029;
+    out property <color> muted: dark ? #b0c4b6 : #4f6257;
+    out property <color> line: dark ? #42564a : #d5cdba;
+    out property <color> soft: dark ? #2a3d32 : #efe7d6;
+    out property <color> field-line: dark ? #708c7c : #818778;
 
-    out property <color> forest: dark ? #12201a : #1b3229;
-    out property <color> forest-raised: dark ? #22352b : #2a463a;
-    out property <color> forest-selected: dark ? #314a3b : #365346;
-    out property <color> forest-line: dark ? #384d41 : #4a6255;
-    out property <color> forest-field-line: #6f897a;
-    out property <color> light: #fcf4e6;
-    out property <color> light-muted: #c3d0c6;
-    out property <color> apricot: #f3b486;
+    out property <color> forest: dark ? #0e241b : #143125;
+    out property <color> forest-raised: dark ? #19372a : #244636;
+    out property <color> forest-selected: dark ? #234937 : #2b5140;
+    out property <color> forest-line: dark ? #385a49 : #496b57;
+    out property <color> forest-field-line: #779783;
+    out property <color> light: #fff5e2;
+    out property <color> light-muted: #c2d8c9;
+    out property <color> apricot: #ffbc91;
     out property <color> badge-ink: #2a211b;
 
     out property <color> primary: dark ? #f0b18c : #a44226;
     out property <color> primary-hover: dark ? #f9c19e : #8d351c;
     out property <color> primary-ink: dark ? #2e1a12 : #fffaf1;
+    out property <color> primary-edge: dark ? #b87556 : #74321f;
     out property <color> ember: dark ? #ffbf9e : #963a24;
     out property <color> ember-light: dark ? #452b24 : #faeae0;
     out property <color> focus: dark ? #a3dbbf : #27634e;
     out property <color> forest-focus: #b3e5ca;
     out property <color> link: dark ? #a9dbc4 : #28634f;
 
-    out property <color> avatar: dark ? #413a32 : #ede4d8;
-    out property <color> own-avatar: dark ? #354638 : #e1e8d9;
-    out property <color> avatar-ink: dark ? #efe8dc : #314137;
+    out property <color> avatar: dark ? #563a29 : #f6dbbd;
+    out property <color> avatar-blue: dark ? #30465b : #dbe8ef;
+    out property <color> avatar-lilac: dark ? #49394f : #eadcf0;
+    out property <color> system-avatar: dark ? #38473e : #e4e8dc;
+    out property <color> own-avatar: dark ? #295844 : #d4ead7;
+    out property <color> avatar-ink: dark ? #fff5e9 : #293830;
+    out property <color> brand-on-forest: #d6f1de;
     out property <color> scrim: dark ? #050a08a6 : #152d2670;
     out property <length> room-row-height: 36px;
-    out property <string> display-face: "Georgia";
+    out property <length> pixel-radius: 2px;
+    out property <string> display-face: "";
 }
