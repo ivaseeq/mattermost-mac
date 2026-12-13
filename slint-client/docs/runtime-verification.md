@@ -2467,3 +2467,79 @@ These suites overlap earlier workspace coverage.
 These follow-ups establish the recorded component, synthetic transport and
 targeted stock outcomes. A packaged replay of the new access fences,
 notification routing and ordinary user journeys remains open.
+
+## Apple Silicon reader and filtered search preview
+
+The ARM64 development ZIP from
+`48e707cbb089c095f8fc978b15f7032d3c5f2fdc` passed the developer package
+verifier. ZIP SHA-256 was
+`c8d9ba22189bd4e0133209d083c0bd3426902f8c9bfacad8597e48b152d37929`.
+The Rust 1.99.1 dev build ran on macOS 27.0.1 (26A434). Extracted test
+copies used ad hoc signatures, distinct bundle and credential service
+identifiers, disposable profiles and session-only password sign-in. The
+driver used native keys and Accessibility against the test window.
+An ordinary synthetic member used the Russian interface, following the
+dark system theme, on private loopback Mattermost Team Edition 12.0.1
+build 39742891057. Test processes and fixture resources were removed.
+The system profile, permissions and real accounts were outside the run.
+
+| Area | Observed on the preview |
+| --- | --- |
+| Channel Info and followed threads | The Close control measured 73 × 34 pt. Five adjacent row steps for six visible threads each measured 94 pt. The first driver compared two nonadjacent target threads and stopped. The corrected driver measured all adjacent pairs on the same package. This is a geometry check at the tested settings. |
+| Search reset, Gallery and Recent | Clear removed the old query and result, restored search focus and cleared the link input. Switching back to search restored focus to the search input. Escape from Gallery returned to the exact attachment opener. Recent ordered three rows consistently with their server last-post times. |
+| Reading mode | Accessibility activation of the message menu opened the exact short post in the reader. Escape restored focus to that post's menu button. Long selection and paging were exercised in the headless component. |
+| Search filters | In team search, the selected author and local day found the expected post in another channel. The controls retained their values after reopening. Current-channel scope excluded the result and Clear reset the fields. Author and day become server operators. Channel scope filters returned pages by channel ID. |
+| Draft image preview | The ordinary member picked one PNG in the native chooser, opened the preview before sending, and returned to the attachment via Escape. The Zoom action was available. The driver did not activate it. Save was unavailable for the draft preview. Removing the chip removed its actions. Peer readback showed the original post sets unchanged. Orphan file cleanup and a reply-composer preview were outside this native scenario. |
+
+These are single-platform development-package observations. Native
+VoiceOver, IME, other roles, custom servers, release signing and other
+platforms remain open. The earlier localization and workflow previews
+above retain their original scope.
+
+### Candidate-only idle measurement
+
+Three foreground launches of this same dev package used fresh isolated
+profiles, one Mac on AC power, a small synthetic channel and a
+1180 × 822 pt window. After 10 seconds of settling, each run took 16
+process-tree samples two seconds apart over approximately 30 seconds.
+Each sample contained one process. The median of per-launch physical
+footprint medians was **117.16 MiB**, the highest sampled footprint
+**131.69 MiB**, and mean CPU **0.391% of one core** with equal run weights.
+The protocol reported that both absolute idle thresholds were met for
+this scenario. The raw-run summary and independent calculation agreed.
+No matched official-client baseline was run. These results leave
+relative performance, long-session behavior and active workloads open.
+
+### Component checks and post-package fixes
+
+The offline workspace suite on `48e707cbb` recorded **222 passed, 57
+ignored, zero failed**. The separate all-application headless run
+recorded **192 passed, zero failed or ignored** and overlaps the workspace
+run. The headless checks exercised long reading selection and paging,
+local-day and daylight-saving boundaries, permission-scoped previews,
+and upload progress and cancel controls in compact editors. Synthetic
+HTTP exercised recovery from a transient 503 during a mute-related
+membership recheck. Recovery required a fresh matching directory and
+a new authorized membership result. A stale directory and late
+denials for another scope cannot reinstate protected content.
+[Reader tests](../src/rich_body/reading.rs),
+[search filter tests](../src/post_actions/filters/tests.rs),
+[membership recovery tests](../src/controller/channel_directory/mute_access_loss_test.rs).
+
+Two targeted regressions added after the package failed on its code
+and passed together after the fixes. The
+192-test application suite preceded these regressions.
+
+- `afae68f1640f55636fb7dcc1965c5e285304432b` honors a cancellation for
+  the captured upload batch after an unrelated membership update.
+  The regression checks that acknowledged attachments remain and an
+  old cancel cannot stop the next batch.
+  [Upload cancellation test](../src/controller/uploads/tests.rs).
+- `8d8209b18659cd67b6b61c1633c6828313deb26e` preserves a reader opened
+  while a search return is still checking access. The late result no
+  longer steals focus or closes the reader.
+  [Search return test](../src/post_actions/search_return/tests.rs).
+
+The `48e707cbb` ZIP predates both fixes. The two passing targeted
+tests are source follow-up evidence. Native replay on a newly identified
+artifact and consolidated release acceptance remain open.
