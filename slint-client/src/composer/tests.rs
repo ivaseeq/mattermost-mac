@@ -422,3 +422,138 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
         assert_eq!(ui.get_reply_draft(), "keep the reply");
     }
 }
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered composer controls"]
+fn attachment_paste_respects_focus_text_selection_marked_text_and_navigation() {
+    use crate::{
+        Command, Navigation, Visibility, controller::Snapshot, media::AttachmentSelection,
+    };
+    use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+    i_slint_backend_testing::init_no_event_loop(); // Clipboard calls use test-backend memory.
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1180, 760));
+    ui.show().unwrap();
+    let state = Ui::default();
+    let navigation = Navigation::default();
+    let mut frame = Snapshot::default();
+    frame.signed_in = true;
+    frame.server = "https://fixture.example/".into();
+    frame.selection.team = "test-team".into();
+    frame.selection.room(Some("room".into()));
+    frame.selection.thread(Some("root".into()));
+    crate::render(
+        &ui,
+        &state,
+        &navigation,
+        &Visibility::default(),
+        frame.into(),
+    );
+    let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mode = Rc::new(Cell::new(0));
+    let calls = Rc::new(Cell::new(0));
+    let reads = calls.clone();
+    let clipboard = mode.clone();
+    let move_route = navigation.clone();
+    crate::media::wire_paste_with(&ui, &state, &commands, &navigation, move |_| {
+        reads.set(reads.get() + 1);
+        if clipboard.get() == 0 {
+            return Ok(None);
+        }
+        if clipboard.get() == 2 {
+            crate::next_navigation(&move_route);
+        }
+        Ok(Some(AttachmentSelection::Files {
+            paths: vec!["/isolated/Résumé.txt".into()],
+            pasted: true,
+        }))
+    });
+
+    let tick = || mock_elapsed_time(Duration::from_millis(32));
+    let key = |event| ui.window().dispatch_event(event);
+    let down = |text: &str| key(WindowEvent::KeyPressed { text: text.into() });
+    let up = |text: &str| key(WindowEvent::KeyReleased { text: text.into() });
+    let press = |text: &str| {
+        down(text);
+        up(text);
+        tick();
+    };
+    let command = |text: &str| {
+        down("\u{11}");
+        press(text);
+        up("\u{11}");
+    };
+    let click = |label| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .mock_single_click(PointerEventButton::Left);
+        tick();
+    };
+
+    tick();
+    click("Message");
+    press("copied");
+    command("a");
+    command("c");
+    press("replace this");
+    command("a");
+    command("v");
+    assert_eq!(ui.get_draft(), "copied");
+    assert_eq!(calls.get(), 1);
+    assert!(received.try_recv().is_err());
+
+    click("Reply message");
+    press("Keep the reply");
+    command("a");
+    mode.set(1);
+    down("\u{11}");
+    down("м");
+    key(WindowEvent::KeyPressRepeated { text: "м".into() });
+    up("м");
+    up("\u{11}");
+    tick();
+    assert_eq!(calls.get(), 2);
+    assert_eq!(ui.get_reply_draft(), "Keep the reply");
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        Command::PickAttachments(_, AttachmentSelection::Files { pasted: true, .. })
+    ));
+    assert!(received.try_recv().is_err());
+    press("x");
+    assert_eq!(
+        ui.get_reply_draft(),
+        "x",
+        "paste must preserve the editor's selection"
+    );
+
+    key(WindowEvent::internal(InternalKeyEvent {
+        event_type: KeyEventType::UpdateComposition,
+        preedit_text: "にほ".into(),
+        ..Default::default()
+    }));
+    command("v");
+    assert_eq!(calls.get(), 2);
+    assert_eq!(ui.get_reply_draft(), "x");
+    insert(&ui, "日本".into(), KeyEventType::CommitComposition);
+    tick();
+    assert_eq!(ui.get_reply_draft(), "x日本");
+
+    click("Attach file to reply");
+    command("v");
+    assert_eq!(calls.get(), 2);
+
+    click("Reply message");
+    mode.set(2);
+    command("v");
+    assert_eq!(calls.get(), 3);
+    assert!(
+        received.try_recv().is_err(),
+        "navigation during clipboard read must fence the payload"
+    );
+    assert_eq!(ui.get_reply_draft(), "x日本");
+}

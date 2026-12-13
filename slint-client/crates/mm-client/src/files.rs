@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 pub const MAX_POST_FILES: usize = 5;
+pub const MAX_PASTED_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -64,6 +65,7 @@ fn valid_file_id(id: &str) -> bool {
 pub enum FileError {
     Api(Error),
     Read,
+    PasteTooLarge,
     Save,
     DestinationExists,
 }
@@ -88,6 +90,9 @@ impl fmt::Display for FileError {
             }
             Self::Api(error) => error.fmt(output),
             Self::Read => output.write_str("Couldn’t read the selected file."),
+            Self::PasteTooLarge => {
+                output.write_str("Pasted attachments must be at most 20 MiB each.")
+            }
             Self::Save => {
                 output.write_str("Couldn’t save the attachment to the selected location.")
             }
@@ -211,6 +216,24 @@ impl Client {
         channel: &str,
         path: &Path,
     ) -> std::result::Result<FileInfo, FileError> {
+        self.upload_file_with_limit(channel, path, None).await
+    }
+
+    pub async fn upload_pasted_file(
+        &self,
+        channel: &str,
+        path: &Path,
+    ) -> std::result::Result<FileInfo, FileError> {
+        self.upload_file_with_limit(channel, path, Some(MAX_PASTED_ATTACHMENT_BYTES as u64))
+            .await
+    }
+
+    async fn upload_file_with_limit(
+        &self,
+        channel: &str,
+        path: &Path,
+        limit: Option<u64>,
+    ) -> std::result::Result<FileInfo, FileError> {
         address::endpoint(&self.server, &[channel])?;
         let name = path
             .file_name()
@@ -226,7 +249,42 @@ impl Client {
             return Err(FileError::Read);
         }
         let size = metadata.len();
+        if limit.is_some_and(|limit| size > limit) {
+            return Err(FileError::PasteTooLarge);
+        }
+        self.upload_body(
+            channel,
+            name,
+            size,
+            reqwest::Body::wrap_stream(ReaderStream::new(file.take(size))),
+        )
+        .await
+    }
 
+    pub async fn upload_pasted_image(
+        &self,
+        channel: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<FileInfo, FileError> {
+        address::endpoint(&self.server, &[channel])?;
+        if bytes.len() > MAX_PASTED_ATTACHMENT_BYTES {
+            return Err(FileError::PasteTooLarge);
+        }
+        if bytes.is_empty() {
+            return Err(FileError::Read);
+        }
+        self.upload_body(channel, name, bytes.len() as u64, bytes.into())
+            .await
+    }
+
+    async fn upload_body(
+        &self,
+        channel: &str,
+        name: &str,
+        size: u64,
+        payload: reqwest::Body,
+    ) -> std::result::Result<FileInfo, FileError> {
         #[derive(Deserialize)]
         struct Upload {
             file_infos: Vec<FileInfo>,
@@ -238,9 +296,7 @@ impl Client {
                 .query(&[("channel_id", channel), ("filename", name)])
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .header(header::CONTENT_LENGTH, size)
-                .body(reqwest::Body::wrap_stream(ReaderStream::new(
-                    file.take(size),
-                )))
+                .body(payload)
                 .send()
                 .await,
         )?)

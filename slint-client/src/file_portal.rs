@@ -335,7 +335,7 @@ impl Dialogs {
                     }) else {
                         return;
                     };
-                    Command::PickAttachments(scope, paths)
+                    Command::PickAttachments(scope, paths.into())
                 }
                 (Action::Save { id, .. }, Ok(DialogOutcome::Save(path))) => {
                     Command::Download(epoch, destination, id, path)

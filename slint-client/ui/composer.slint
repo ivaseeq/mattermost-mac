@@ -35,7 +35,7 @@ export global ComposerTools {
     // Translate only shortcut keys. Ordinary input and preedit keep their text.
     public pure function shortcut-key(text: string) -> string {
         let key = text.to-lowercase();
-        return key == "л" ? "k" : key == "и" ? "b" : key == "ш" ? "i" : key;
+        return key == "л" ? "k" : key == "и" ? "b" : key == "ш" ? "i" : key == "м" ? "v" : key;
     }
     pure callback token(string, int, int) -> ComposerToken;
     pure callback completion(string, ComposerToken, string, bool) -> ComposerEdit;
@@ -43,6 +43,8 @@ export global ComposerTools {
     callback replace-selection(string);
     callback search(string, string, bool) -> int;
     callback cancel(bool);
+    callback paste-attachments(bool) -> bool;
+    in property <bool> attachment-paste-enabled;
     callback return-session-changed();
     callback choose-return-mode(bool);
     in property <bool> return-mode-ready: true;
@@ -76,6 +78,7 @@ export component Composer inherits Rectangle {
     private property <int> access-revision: ComposerTools.access-revision;
     changed access-revision => { root.dismiss(); }
     private property <bool> held-confirmation;
+    private property <bool> held-attachment-paste;
     private property <ComposerToken> token: root.emoji-picker
         ? { marker: ":", start: input.anchor-position-byte-offset, end: input.cursor-position-byte-offset }
         : ComposerTools.token(root.text, input.cursor-position-byte-offset, input.anchor-position-byte-offset);
@@ -227,13 +230,18 @@ export component Composer inherits Rectangle {
                     if !self.has-focus {
                         root.emoji-picker = false;
                         root.held-confirmation = false;
+                        root.held-attachment-paste = false;
                     }
                 }
                 key-pressed(event) => {
+                    let attachment-paste = ComposerTools.attachment-paste-enabled && self.has-focus
+                        && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
+                        && !event.modifiers.meta && ComposerTools.shortcut-key(event.text) == "v";
                     if root.composing {
                         // The platform receives physical IME keys first. Any key that
                         // reaches this editor while marked text remains must not route
                         // to the composer or the window's Escape handler.
+                        if attachment-paste { return accept; }
                         if event.text == Key.Return || event.text == Key.Tab || event.text == Key.Backtab
                             || event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow
                             || event.text == Key.LeftArrow || event.text == Key.RightArrow {
@@ -243,6 +251,12 @@ export component Composer inherits Rectangle {
                             return accept;
                         }
                         return reject;
+                    }
+                    if attachment-paste {
+                        if !event.repeat {
+                            root.held-attachment-paste = ComposerTools.paste-attachments(root.reply);
+                        }
+                        return root.held-attachment-paste ? accept : reject;
                     }
                     if root.held-confirmation && event.repeat && (event.text == Key.Return || event.text == Key.Tab) {
                         return accept;
@@ -297,6 +311,9 @@ export component Composer inherits Rectangle {
                     reject
                 }
                 key-released(event) => {
+                    if ComposerTools.shortcut-key(event.text) == "v" {
+                        root.held-attachment-paste = false;
+                    }
                     if event.text == Key.Return || event.text == Key.Tab {
                         root.held-confirmation = false;
                     }

@@ -325,6 +325,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     #[cfg(not(target_os = "linux"))]
     wire_files(&ui, &state, &commands, &visibility, &navigation);
+    #[cfg(target_os = "macos")]
+    media::wire_paste(&ui, &state, &commands, &navigation);
     let (notification_events, notification_receiver) = mpsc::channel(32);
     let alerts = notifications::wire(
         &ui,
@@ -650,7 +652,7 @@ fn wire_files(
             }
             match selected {
                 Ok(Some(paths)) => {
-                    let _ = commands.send(Command::PickAttachments(scope, paths));
+                    let _ = commands.send(Command::PickAttachments(scope, paths.into()));
                 }
                 Ok(None) => {}
                 Err(error) => {

@@ -114,7 +114,7 @@ pub(crate) enum Command {
     SetFavorite(u64, String, String, bool),
     Channel(u64, u64, channel_directory::Action),
     PostChanged(u64, crate::post_actions::ConfirmedChange),
-    PickAttachments(AttachmentScope, Vec<PathBuf>),
+    PickAttachments(AttachmentScope, crate::media::AttachmentSelection),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
     Discard(u64, Destination, String),
@@ -625,7 +625,7 @@ impl Controller {
             Command::MarkUnread(epoch, room, post) if self.current(epoch) => {
                 self.request_unread(room, post);
             }
-            Command::PickAttachments(scope, paths) => self.queue_attachments(scope, paths),
+            Command::PickAttachments(scope, selection) => self.queue_attachments(scope, selection),
             Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
                 self.remove_attachment(&key, &id);
             }

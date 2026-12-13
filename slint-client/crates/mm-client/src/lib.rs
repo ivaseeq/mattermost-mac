@@ -20,7 +20,7 @@ pub use channels::{
 };
 pub use composer::CompletionName;
 pub use drafts::DraftLocation;
-pub use files::{FileError, FileInfo, MAX_POST_FILES};
+pub use files::{FileError, FileInfo, MAX_PASTED_ATTACHMENT_BYTES, MAX_POST_FILES};
 pub use live::LiveEvent;
 pub use notifications::{
     MAX_NOTIFICATIONS, NOTIFICATION_LIFETIME, NotificationEvent, NotificationInbox,

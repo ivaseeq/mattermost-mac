@@ -1672,7 +1672,7 @@ async fn uploaded_attachment_survives_reopening_draft_storage() {
     let file = temp.path().join("fixture.txt");
     std::fs::write(&file, "fixture bytes").unwrap();
     let scope = AttachmentScope::capture(&before.snapshot(), before.intent, false).unwrap();
-    before.command(Command::PickAttachments(scope, vec![file]));
+    before.command(Command::PickAttachments(scope, vec![file].into()));
     finish(&mut before).await;
     assert_eq!(before.snapshot().draft_files[0].id, "fixturefile");
     assert!(open().pending_sends().unwrap().is_empty());
@@ -2335,18 +2335,24 @@ async fn multiple_uploads_keep_the_original_thread_and_report_partial_errors() {
     let old_dialog = capture(&controller);
     controller.workspace.selection.thread(Some("other".into()));
     controller.workspace.selection.thread(Some(ROOT.into()));
-    controller.command(Command::PickAttachments(old_dialog, paths.clone()));
+    controller.command(Command::PickAttachments(old_dialog, paths.clone().into()));
     assert!(controller.jobs.is_empty());
 
     let old_membership = capture(&controller);
     controller.membership_revision += 1;
-    controller.command(Command::PickAttachments(old_membership, paths.clone()));
+    controller.command(Command::PickAttachments(
+        old_membership,
+        paths.clone().into(),
+    ));
     assert!(controller.jobs.is_empty());
 
-    let over_limit = (0..=MAX_POST_FILES)
+    let over_limit: Vec<_> = (0..=MAX_POST_FILES)
         .map(|index| temp.path().join(index.to_string()))
         .collect();
-    controller.command(Command::PickAttachments(capture(&controller), over_limit));
+    controller.command(Command::PickAttachments(
+        capture(&controller),
+        over_limit.into(),
+    ));
     assert!(controller.jobs.is_empty());
     assert!(
         controller
@@ -2357,7 +2363,10 @@ async fn multiple_uploads_keep_the_original_thread_and_report_partial_errors() {
 
     let mut selected = paths.clone();
     selected.insert(1, paths[0].clone());
-    controller.command(Command::PickAttachments(capture(&controller), selected));
+    controller.command(Command::PickAttachments(
+        capture(&controller),
+        selected.into(),
+    ));
     assert!(controller.snapshot().reply_uploading);
     finish(&mut controller).await;
     let between = controller.snapshot();
@@ -2514,7 +2523,7 @@ async fn next_upload_rechecks_original_membership_after_switching_teams() {
     });
     controller.live_online = true;
     controller.live_event(Some(LiveEvent::Disconnected));
-    let paths = ["first.txt", "second.txt"]
+    let paths: Vec<_> = ["first.txt", "second.txt"]
         .into_iter()
         .map(|name| {
             let path = temp.path().join(name);
@@ -2523,7 +2532,7 @@ async fn next_upload_rechecks_original_membership_after_switching_teams() {
         })
         .collect();
     let scope = AttachmentScope::capture(&controller.snapshot(), controller.intent, false).unwrap();
-    controller.command(Command::PickAttachments(scope, paths));
+    controller.command(Command::PickAttachments(scope, paths.into()));
     timeout(WAIT, first_body).await.unwrap().unwrap();
 
     controller.navigation.store(1, Ordering::Release);
@@ -2583,7 +2592,7 @@ async fn multiple_uploads_stop_after_denial_without_requesting_the_next_file() {
     let temp = tempfile::tempdir().unwrap();
     let open = || LocalState::open_at(temp.path(), &addr, USER).unwrap();
     let mut controller = sending_controller(&addr, open).await;
-    let paths = ["blocked.txt", "not-sent.txt"]
+    let paths: Vec<_> = ["blocked.txt", "not-sent.txt"]
         .into_iter()
         .map(|name| {
             let path = temp.path().join(name);
@@ -2592,12 +2601,93 @@ async fn multiple_uploads_stop_after_denial_without_requesting_the_next_file() {
         })
         .collect();
     let scope = AttachmentScope::capture(&controller.snapshot(), controller.intent, false).unwrap();
-    controller.command(Command::PickAttachments(scope, paths));
+    controller.command(Command::PickAttachments(scope, paths.into()));
     finish(&mut controller).await;
     let snapshot = controller.snapshot();
     assert!(!snapshot.draft_uploading);
     assert!(snapshot.error.contains("blocked.txt"));
     assert!(snapshot.error.contains("Skipped 1 remaining attachment."));
     assert!(open().draft_file_ids(ROOM, None).unwrap().is_empty());
+    timeout(WAIT, fixture).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn pasted_image_uploads_to_the_original_reply_and_oversized_files_stay_local() {
+    use crate::media::AttachmentSelection;
+    const ROOT: &str = "paste-root";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}/", server.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        get_draft_fixture(
+            &server,
+            "/api/v4/users/me",
+            json!({"id": USER, "username": "fixture"}),
+        )
+        .await;
+        for _ in 0..2 {
+            get_draft_fixture(&server, "/api/v4/posts/paste-root/thread", json!({"order": [ROOT], "posts": {
+                (ROOT): {"id": ROOT, "channel_id": ROOM, "user_id": USER, "message": "", "create_at": 1}
+            }})).await;
+            get_draft_membership(&server).await;
+        }
+        let (mut conn, _) = server.accept().await.unwrap();
+        let (line, bytes) = request(&mut conn).await;
+        let target = line
+            .strip_prefix("POST ")
+            .unwrap()
+            .strip_suffix(" HTTP/1.1")
+            .unwrap();
+        let url = url::Url::parse(&format!("http://fixture{target}")).unwrap();
+        assert_eq!(url.path(), "/api/v4/files");
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["channel_id"], ROOM);
+        assert_eq!(query["filename"], "Pasted image.png");
+        assert_eq!(bytes, "synthetic encoded payload");
+        json_reply(
+            conn,
+            json!({"file_infos": [{"id": "clipboardfile", "name": "Pasted image.png"}]}),
+        )
+        .await;
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(directory.path(), &addr, USER).unwrap();
+    let mut controller = sending_controller(&addr, open).await;
+    controller.workspace.selection.thread(Some(ROOT.into()));
+    let scope = |controller: &Controller| {
+        AttachmentScope::capture(&controller.snapshot(), controller.intent, true).unwrap()
+    };
+    let oversized = directory.path().join("oversized.txt");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(mm_client::MAX_PASTED_ATTACHMENT_BYTES as u64 + 1)
+        .unwrap();
+    controller.command(Command::PickAttachments(
+        scope(&controller),
+        AttachmentSelection::Files {
+            paths: vec![oversized],
+            pasted: true,
+        },
+    ));
+    finish(&mut controller).await;
+    assert!(controller.snapshot().error.contains("20 MiB"));
+    assert!(open().draft_file_ids(ROOM, Some(ROOT)).unwrap().is_empty());
+
+    controller.command(Command::PickAttachments(
+        scope(&controller),
+        AttachmentSelection::Image {
+            name: "Pasted image.png",
+            bytes: b"synthetic encoded payload".to_vec(),
+        },
+    ));
+    assert!(controller.snapshot().reply_uploading);
+    finish(&mut controller).await;
+    let view = controller.snapshot();
+    assert_eq!(view.reply_files[0].name, "Pasted image.png");
+    assert!(view.draft_files.is_empty());
+    assert!(!view.reply_uploading);
+    assert_eq!(
+        open().draft_file_ids(ROOM, Some(ROOT)).unwrap(),
+        ["clipboardfile"]
+    );
     timeout(WAIT, fixture).await.unwrap().unwrap();
 }

@@ -1,6 +1,7 @@
 mod selection;
 
 use super::*;
+use crate::media::AttachmentSelection;
 use std::collections::VecDeque;
 
 const RECENT_NOTICES: usize = 8;
@@ -44,9 +45,38 @@ struct Batch {
     id: u64,
     team: String,
     key: Destination,
-    remaining: VecDeque<PathBuf>,
+    remaining: VecDeque<UploadItem>,
     job: Option<AbortHandle>,
     problems: Vec<String>,
+}
+
+enum UploadItem {
+    File { path: PathBuf, pasted: bool },
+    Image { name: &'static str, bytes: Vec<u8> },
+}
+
+impl UploadItem {
+    fn name(&self) -> String {
+        match self {
+            Self::File { path, .. } => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            Self::Image { name, .. } => (*name).into(),
+        }
+    }
+
+    async fn upload(self, client: &Client, room: &str) -> std::result::Result<FileInfo, FileError> {
+        match self {
+            Self::File {
+                path,
+                pasted: false,
+            } => client.upload_file(room, &path).await,
+            Self::File { path, pasted: true } => client.upload_pasted_file(room, &path).await,
+            Self::Image { name, bytes } => client.upload_pasted_image(room, name, bytes).await,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,7 +130,11 @@ impl Uploads {
 }
 
 impl Controller {
-    pub(super) fn queue_attachments(&mut self, scope: AttachmentScope, paths: Vec<PathBuf>) {
+    pub(super) fn queue_attachments(
+        &mut self,
+        scope: AttachmentScope,
+        selection: AttachmentSelection,
+    ) {
         if !self.current(scope.epoch)
             || !self
                 .client
@@ -135,7 +169,24 @@ impl Controller {
             return;
         }
         let slots = MAX_POST_FILES.saturating_sub(self.attachment_ids(&key).len());
-        let Ok((remaining, duplicates)) = selection::prepare(paths, slots) else {
+        let items = match selection {
+            AttachmentSelection::Files { paths, pasted } => {
+                selection::prepare(paths, slots).map(|(paths, duplicates)| {
+                    (
+                        paths
+                            .into_iter()
+                            .map(|path| UploadItem::File { path, pasted })
+                            .collect(),
+                        duplicates,
+                    )
+                })
+            }
+            AttachmentSelection::Image { name, bytes } if slots > 0 => {
+                Ok((VecDeque::from([UploadItem::Image { name, bytes }]), 0))
+            }
+            AttachmentSelection::Image { .. } => Err(()),
+        };
+        let Ok((remaining, duplicates)) = items else {
             self.uploads.set_notice(key, format!(
                 "A message can contain at most {MAX_POST_FILES} attachments. Choose at most {slots} more."
             ));
@@ -235,7 +286,7 @@ impl Controller {
         let Some(batch) = self.uploads.batch.as_mut() else {
             return;
         };
-        let Some(path) = batch.remaining.pop_front() else {
+        let Some(item) = batch.remaining.pop_front() else {
             self.uploads.stop(None);
             return;
         };
@@ -246,11 +297,7 @@ impl Controller {
         };
         let (epoch, id, key) = (self.epoch, batch.id, batch.key.clone());
         batch.job = Some(self.jobs.spawn(async move {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            let name = item.name();
             let result = async {
                 if let Some(root) = &key.root {
                     let posts = client.thread(root).await?;
@@ -266,7 +313,7 @@ impl Controller {
                 // this batch's original room. Check each file separately.
                 // Revocation can still race the separate upload request.
                 client.require_draft_file_membership(&key.room).await?;
-                client.upload_file(&key.room, &path).await
+                item.upload(&client, &key.room).await
             }
             .await;
             Job::Upload(epoch, id, name, result)

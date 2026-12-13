@@ -1,3 +1,6 @@
+mod paste;
+pub(crate) use paste::AttachmentSelection;
+
 use crate::{FileRow, MediaPreview, Postroom, Ui, controller::ClientSlot};
 use mm_client::FileInfo;
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -7,6 +10,82 @@ use std::{
 };
 #[cfg(not(target_os = "linux"))]
 use std::{fmt, path::PathBuf};
+
+#[cfg(target_os = "macos")]
+pub(crate) fn wire_paste(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &crate::Sender,
+    navigation: &crate::Navigation,
+) {
+    wire_paste_with(ui, state, commands, navigation, paste::read_native);
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn wire_paste_with(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &crate::Sender,
+    navigation: &crate::Navigation,
+    read: impl Fn(Option<usize>) -> Result<Option<AttachmentSelection>, &'static str> + 'static,
+) {
+    use crate::{Command, ComposerTools, controller::AttachmentScope};
+    use std::sync::atomic::Ordering;
+
+    let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+    let weak = ui.as_weak();
+    let tools = ui.global::<ComposerTools>();
+    tools.set_attachment_paste_enabled(true);
+    tools.on_paste_attachments(move |reply| {
+        let (scope, available) = {
+            let state = state.lock().unwrap();
+            let view = &state.view;
+            let Some(scope) =
+                AttachmentScope::capture(view, navigation.load(Ordering::Acquire), reply)
+            else {
+                return false;
+            };
+            let (files, uploading, delivery) = if reply {
+                (
+                    &view.reply_files,
+                    view.reply_uploading,
+                    &view.thread_delivery,
+                )
+            } else {
+                (
+                    &view.draft_files,
+                    view.draft_uploading,
+                    &view.channel_delivery,
+                )
+            };
+            (
+                scope,
+                (!uploading && !delivery.busy)
+                    .then(|| mm_client::MAX_POST_FILES.saturating_sub(files.len())),
+            )
+        };
+        let result = read(available);
+        if !scope.matches(
+            &state.lock().unwrap().view,
+            navigation.load(Ordering::Acquire),
+        ) {
+            return true;
+        }
+        match result {
+            Ok(Some(selection)) => {
+                let _ = commands.send(Command::PickAttachments(scope, selection));
+                true
+            }
+            Ok(None) => false,
+            Err(message) => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_file_chooser_feedback(message.into());
+                }
+                true
+            }
+        }
+    });
+}
 
 pub(crate) fn rows(files: &[FileInfo]) -> ModelRc<FileRow> {
     ModelRc::new(VecModel::from(
