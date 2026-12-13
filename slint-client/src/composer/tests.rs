@@ -557,3 +557,165 @@ fn attachment_paste_respects_focus_text_selection_marked_text_and_navigation() {
     );
     assert_eq!(ui.get_reply_draft(), "x日本");
 }
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered composer controls"]
+fn f6_switches_visible_editors_and_respects_popup_priority() {
+    use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+    use slint::platform::{Key, PointerEventButton};
+
+    assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.set_signed_in(true);
+    ui.set_selected_team("team".into());
+    ui.set_selected_room("room".into());
+    ui.set_thread_root("parent".into());
+    let weak = ui.as_weak();
+    ui.on_close_thread(move || weak.unwrap().set_thread_root("".into()));
+    ui.on_send_post(|_| panic!("F6 must not send a post"));
+    ui.on_send_reply(|_| panic!("F6 must not send a reply"));
+    ui.set_quick_switch_captures_shortcut(true);
+    ui.on_quick_switch_shortcut_allowed(|| true);
+    ui.on_quick_switch_current(|_| true);
+    let quick_query = Rc::new(RefCell::new(SharedString::default()));
+    let observed = quick_query.clone();
+    ui.on_filter_quick_rooms(move |rooms, query| {
+        *observed.borrow_mut() = query;
+        rooms
+    });
+    ui.global::<ComposerTools>().on_search(|_, _, _| 17);
+
+    let tick = || {
+        mock_elapsed_time(Duration::from_millis(32));
+        mock_elapsed_time(Duration::from_millis(32));
+    };
+    let down = |text: &str| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.into() })
+    };
+    let up = |text: &str| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: text.into() })
+    };
+    let press = |text: &str| {
+        down(text);
+        up(text);
+        tick();
+    };
+    let modified = |modifier: &str, text: &str| {
+        down(modifier);
+        press(text);
+        up(modifier);
+    };
+    let click = |label| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .mock_single_click(PointerEventButton::Left);
+        tick();
+    };
+    let f6: SharedString = Key::F6.into();
+    let shift: SharedString = Key::Shift.into();
+    let command: SharedString = Key::Control.into();
+    let escape: SharedString = Key::Escape.into();
+
+    tick();
+    click("Message");
+    press("channel");
+    modified(&command, "a");
+    down(&f6);
+    tick();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressRepeated { text: f6.clone() });
+    up(&f6);
+    tick();
+    press("reply");
+    modified(&command, "a");
+    modified(&shift, &f6);
+    assert_eq!(ui.get_draft(), "channel");
+    assert_eq!(ui.get_reply_draft(), "reply");
+    press("channel edit");
+    assert_eq!(ui.get_draft(), "channel edit");
+    press(&f6);
+    press("reply edit");
+    assert_eq!(ui.get_reply_draft(), "reply edit");
+    assert_eq!(ui.get_selected_room(), "room");
+    assert_eq!(ui.get_thread_root(), "parent");
+
+    // A pending query and its shown choices both keep focus in the reply.
+    press(" @ri");
+    press(&f6);
+    show_results(
+        &ui,
+        true,
+        17,
+        vec![ComposerChoice {
+            label: "@river".into(),
+            value: "@river".into(),
+            ..Default::default()
+        }],
+    );
+    tick();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "@river")
+            .next()
+            .is_some()
+    );
+    press(&f6);
+    press(&escape);
+    assert_eq!(ui.get_thread_root(), "parent");
+    assert_eq!(ui.get_reply_draft(), "reply edit @ri");
+
+    ui.window()
+        .dispatch_event(WindowEvent::internal(InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: "にほ".into(),
+            ..Default::default()
+        }));
+    press(&f6);
+    insert(&ui, "日本".into(), KeyEventType::CommitComposition);
+    tick();
+    assert_eq!(ui.get_reply_draft(), "reply edit @ri日本");
+
+    modified(&command, "k");
+    press(&f6);
+    press("search text");
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Find a conversation")
+            .next()
+            .is_some()
+    );
+    assert_eq!(ui.get_draft(), "channel edit");
+    assert_eq!(ui.get_reply_draft(), "reply edit @ri日本");
+    assert_eq!(quick_query.borrow().as_str(), "search text");
+    press(&escape);
+    assert_eq!(ui.get_thread_root(), "parent");
+
+    ui.window().set_size(slint::PhysicalSize::new(680, 640));
+    tick();
+    click("Reply message");
+    modified(&command, "a");
+    modified(&shift, &f6);
+    press("compact reply");
+    assert_eq!(ui.get_draft(), "channel edit");
+    assert_eq!(ui.get_reply_draft(), "compact reply");
+    press(&escape);
+    assert_eq!(ui.get_thread_root(), "");
+
+    ui.window().set_size(slint::PhysicalSize::new(1180, 700));
+    tick();
+    click("Message");
+    modified(&command, "a");
+    press(&f6);
+    press("channel without thread");
+    assert_eq!(ui.get_draft(), "channel without thread");
+    assert_eq!(ui.get_reply_draft(), "compact reply");
+    assert_eq!(ui.get_selected_team(), "team");
+    assert_eq!(ui.get_selected_room(), "room");
+    assert_eq!(ui.get_thread_root(), "");
+}

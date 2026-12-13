@@ -178,6 +178,23 @@ export component Postroom inherits Window {
     private property <bool> condensed-toolbar: root.width < 1040px;
     private property <bool> sidebar-open;
     private property <bool> docked-thread: root.width >= 1110px;
+    private property <bool> can-switch-editor: root.signed-in && !root.busy && root.docked-thread
+        && root.selected-room != "" && root.thread-root != ""
+        && ChannelDirectory.page == "" && !PostActions.visible && root.active-inbox-overlay == ""
+        && !quick-switch-overlay.is-open && !root.appearance-open && MediaPreview.file == ""
+        && !workspace-menu.is-open && !inbox-menu.is-open;
+    private property <{ serial: int, destination: string, thread: string }> editor-focus-request;
+
+    function switch-editor(from-reply: bool) {
+        if root.can-switch-editor {
+            let channel = root.selected-team + "/" + root.selected-room;
+            root.editor-focus-request = {
+                serial: root.editor-focus-request.serial + 1,
+                destination: from-reply ? channel : channel + "/" + root.thread-root,
+                thread: root.thread-root,
+            };
+        }
+    }
     private property <PostRow> opened-post;
     private property <PostRow> parent-post: root.thread-parent.id == root.thread-root ? root.thread-parent
         : root.opened-post.id == root.thread-root ? root.opened-post : { };
@@ -826,6 +843,10 @@ export component Postroom inherits Window {
                             if root.selected-room != "" : Composer {
                                 text <=> root.draft;
                                 destination: root.selected-team + "/" + root.selected-room;
+                                can-switch-editor: root.can-switch-editor;
+                                paired-thread: root.thread-root;
+                                focus-request: root.editor-focus-request;
+                                switch-editor => { root.switch-editor(false); }
                                 delivery: root.channel-delivery;
                                 check-delivery(id) => { root.check-delivery(false, id); }
                                 files: root.draft-files;
@@ -938,6 +959,10 @@ export component Postroom inherits Window {
                             if root.thread-root != "" : Composer {
                                 text <=> root.reply-draft;
                                 destination: root.selected-team + "/" + root.selected-room + "/" + root.thread-root;
+                                can-switch-editor: root.can-switch-editor;
+                                paired-thread: root.thread-root;
+                                focus-request: root.editor-focus-request;
+                                switch-editor => { root.switch-editor(true); }
                                 delivery: root.thread-delivery;
                                 check-delivery(id) => { root.check-delivery(true, id); }
                                 files: root.reply-files;

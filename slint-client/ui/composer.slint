@@ -63,6 +63,17 @@ export component Composer inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <bool> enabled: true;
     in property <bool> reply;
+    in property <bool> can-switch-editor;
+    in property <string> paired-thread;
+    in property <{ serial: int, destination: string, thread: string }> focus-request;
+    callback switch-editor();
+    changed focus-request => {
+        // Recheck the pair when Slint delivers the change after the key event.
+        if root.can-switch-editor && root.focus-request.thread == root.paired-thread
+            && root.focus-request.destination == root.destination && !return-menu.is-open {
+            root.focus-selection();
+        }
+    }
     in property <bool> uploading;
     in property <[FileRow]> files;
     callback submit(string);
@@ -97,6 +108,8 @@ export component Composer inherits Rectangle {
         && root.request != 0 && root.request == root.results.request && root.results.choices.length > 0;
     private property <bool> suggestions-pending: root.lookup-key != "" && root.lookup-key != root.dismissed-key
         && (root.lookup-key != root.requested-key || (root.request != 0 && root.request != root.results.request));
+    private property <bool> switch-ready: root.can-switch-editor && input.has-focus && !root.composing
+        && !root.suggestions-open && !root.suggestions-pending && !return-menu.is-open;
 
     changed lookup-key => {
         root.selected = 0;
@@ -218,6 +231,9 @@ export component Composer inherits Rectangle {
                 font-size: 15px;
                 enabled: root.enabled;
                 accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
+                accessible-description: !root.can-switch-editor ? "" : root.reply
+                    ? @tr("F6 or Shift+F6 moves focus to the channel editor")
+                    : @tr("F6 or Shift+F6 moves focus to the thread editor");
                 selection-background-color: Paper.forest-raised;
                 selection-foreground-color: Paper.light;
                 edited => {
@@ -251,6 +267,14 @@ export component Composer inherits Rectangle {
                             return accept;
                         }
                         return reject;
+                    }
+                    if event.text == Key.F6 && root.switch-ready && !event.modifiers.control
+                        && !event.modifiers.alt && !event.modifiers.meta {
+                        if !event.repeat {
+                            root.remember-selection();
+                            root.switch-editor();
+                        }
+                        return accept;
                     }
                     if attachment-paste {
                         if !event.repeat {
@@ -533,7 +557,20 @@ export component Composer inherits Rectangle {
                     }
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                horizontal-stretch: 1;
+                if root.switch-ready : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: @tr("F6 ↔");
+                    color: Paper.muted;
+                    accessible-role: none;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
             ActionButton {
                 text: root.delivery.busy ? @tr("Waiting…")
                     : root.delivery.attempt != "" ? @tr("Check delivery") : root.reply ? @tr("Send reply") : @tr("Send");
