@@ -1946,6 +1946,15 @@ impl Controller {
         {
             return;
         }
+        // An acknowledgement clears the text but keeps its edit number. A
+        // queued submit from the previous frame must neither resurrect that
+        // text nor submit a newer edit on the user's behalf.
+        if let Some(current) = self.workspace.drafts.entries.get(&key)
+            && (draft.edit < current.edit
+                || (draft.edit == current.edit && draft.text != current.text))
+        {
+            return;
+        }
         self.edit(&key, draft);
         if self.workspace.drafts.attempts.contains_key(&key) {
             self.recover(key);
