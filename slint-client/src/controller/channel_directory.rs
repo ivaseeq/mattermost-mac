@@ -1,10 +1,10 @@
-use super::{Controller, Job, Result, navigation_is_current};
+use super::{Controller, DIRECTORY_REFRESH, Job, Result, navigation_is_current};
 use crate::workspace::Selection;
 use mm_client::{
     ChannelMemberPermissions, ChannelVisibility, Client, Error, Me, Room, RosterMember,
 };
 use std::{collections::HashMap, sync::Arc};
-use tokio::task::AbortHandle;
+use tokio::{task::AbortHandle, time::Instant};
 
 #[cfg(test)]
 #[path = "channel_directory/confirmed_leave_test.rs"]
@@ -91,6 +91,7 @@ pub(super) struct State {
     write: bool,
     recheck_mute: bool,
     pub(super) membership_rechecks: HashMap<String, MembershipRecheck>,
+    membership_recheck_revision: u64,
     revision: u64,
     query: String,
     page: usize,
@@ -100,6 +101,10 @@ pub(super) struct State {
 pub(super) enum MembershipRecheck {
     Pending(u64),
     Verified,
+    Retry {
+        after_directory: u64,
+        not_before: Instant,
+    },
 }
 
 impl State {
@@ -431,6 +436,20 @@ impl Controller {
                             self.invalidate_directory();
                         }
                         Err(error) if error.is_unauthorized() => self.expired(),
+                        Err(error)
+                            if self.denied.contains_key(room)
+                                && membership_recheck_is_transient(*error) =>
+                        {
+                            // Leave the room hidden. Only a later successful
+                            // directory cycle can schedule another exact probe.
+                            self.channels.membership_rechecks.insert(
+                                room.clone(),
+                                MembershipRecheck::Retry {
+                                    after_directory: self.directory_id,
+                                    not_before: Instant::now() + DIRECTORY_REFRESH,
+                                },
+                            );
+                        }
                         _ if self.denied.contains_key(room) && self.directory_job.is_some() => {
                             // A directory that overlapped the probe cannot
                             // lift the denial after the probe has settled.
@@ -461,24 +480,8 @@ impl Controller {
             let recheck = scope.membership != Some(self.membership_revision);
             self.revoke_directory_room(room, &scope.selection.team);
             self.invalidate_directory();
-            if recheck && let Some(client) = self.client.clone() {
-                let room = room.to_owned();
-                let epoch = self.epoch;
-                let revision = self.membership_revision;
-                self.channels
-                    .membership_rechecks
-                    .insert(room.clone(), MembershipRecheck::Pending(revision));
-                self.jobs.spawn(async move {
-                    // This helper checks the authenticated user's exact
-                    // membership and bypasses cached HTTP responses.
-                    let result = client.require_draft_file_membership(&room).await;
-                    Job::Channel(Completion::MembershipRechecked {
-                        epoch,
-                        revision,
-                        room,
-                        result,
-                    })
-                });
+            if recheck {
+                self.start_membership_recheck(room.to_owned());
             }
             return;
         }
@@ -635,6 +638,71 @@ impl Controller {
         // The controller may already have moved on to a different directory.
         Arc::make_mut(&mut self.denied).insert(room.to_owned(), origin_team.to_owned());
     }
+
+    pub(super) fn apply_directory_membership(&mut self, team: &str, rooms: &[Room]) {
+        if self.denied.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut retries = Vec::new();
+        Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
+            if denied_team != team {
+                return true;
+            }
+            match self.channels.membership_rechecks.get(room) {
+                Some(MembershipRecheck::Pending(_)) => true,
+                Some(MembershipRecheck::Verified) => {
+                    self.channels.membership_rechecks.remove(room);
+                    false
+                }
+                Some(MembershipRecheck::Retry {
+                    after_directory,
+                    not_before,
+                }) => {
+                    if self.directory_id != *after_directory
+                        && now >= *not_before
+                        && rooms
+                            .iter()
+                            .any(|candidate| &candidate.id == room && candidate.team_id == team)
+                    {
+                        retries.push(room.clone());
+                    }
+                    true
+                }
+                None => rooms.iter().any(|candidate| &candidate.id == room),
+            }
+        });
+        for room in retries {
+            self.start_membership_recheck(room);
+        }
+    }
+
+    fn start_membership_recheck(&mut self, room: String) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        let revision = self.channels.membership_recheck_revision.wrapping_add(1);
+        self.channels.membership_recheck_revision = revision;
+        self.channels
+            .membership_rechecks
+            .insert(room.clone(), MembershipRecheck::Pending(revision));
+        self.jobs.spawn(async move {
+            // This helper reads the authenticated user's exact membership and
+            // bypasses cached HTTP responses.
+            let result = client.require_draft_file_membership(&room).await;
+            Job::Channel(Completion::MembershipRechecked {
+                epoch,
+                revision,
+                room,
+                result,
+            })
+        });
+    }
+}
+
+fn membership_recheck_is_transient(error: Error) -> bool {
+    error == Error::Transport || matches!(error.status(), Some(408 | 429 | 500..=599))
 }
 
 async fn read_page(
@@ -779,6 +847,18 @@ fn append_unique<T>(rows: &mut Vec<T>, next: Vec<T>, id: impl Fn(&T) -> &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn membership_retry_is_limited_to_transient_failures() {
+        assert!(membership_recheck_is_transient(Error::Transport));
+        assert!(!membership_recheck_is_transient(Error::InvalidResponse));
+        for code in [401_u16, 403, 404, 408, 429, 500, 503] {
+            assert_eq!(
+                membership_recheck_is_transient(Error::Http(code.try_into().unwrap())),
+                matches!(code, 408 | 429 | 500 | 503)
+            );
+        }
+    }
 
     #[test]
     fn a_prior_read_is_rejected_after_a_new_search_or_reopening_a_panel() {

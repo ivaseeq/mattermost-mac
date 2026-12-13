@@ -563,3 +563,209 @@ async fn delayed_mute_404_retires_its_room_after_a_different_room_changes() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn transient_membership_failure_retries_only_after_a_fresh_matching_directory() {
+    use mm_client::LiveEvent;
+    use tokio::time::Instant;
+
+    timeout(Duration::from_secs(5), async {
+        const MEMBER: &str = "GET /api/v4/channels/private/members/viewer";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let (observed, mut requests) = tokio::sync::mpsc::channel(3);
+        let fixture = tokio::spawn(async move {
+            respond(
+                accept(&listener, "GET /api/v4/users/me").await,
+                "200 OK",
+                json!({"id":"viewer", "username":"fixture"}),
+            )
+            .await;
+            for status in [
+                "503 Service Unavailable",
+                "503 Service Unavailable",
+                "200 OK",
+                "403 Forbidden",
+                "404 Not Found",
+            ] {
+                let stream = accept(&listener, MEMBER).await;
+                let (release, respond_now) = oneshot::channel();
+                observed.send(release).await.unwrap();
+                respond_now.await.unwrap();
+                respond(
+                    stream,
+                    status,
+                    json!({"channel_id":"private", "user_id":"viewer"}),
+                )
+                .await;
+            }
+        });
+        let mut controller = Controller {
+            client: Some(Client::resume(&address, "fixture-token").await.unwrap()),
+            epoch: 5,
+            // Keep an unrelated Favorites operation in flight throughout.
+            favorite_pending: true,
+            ..Controller::default()
+        };
+        let room_list = super::super::tests::directory_fixture("alpha", &["private", "neighbor"]);
+        controller.workspace.teams = room_list.teams;
+        controller.workspace.selection.team = room_list.selected;
+        controller.workspace.replace_rooms(room_list.rooms);
+        controller.workspace.select_room(Some("neighbor".into()));
+        let mut mute_scope = controller.channel_scope(Page::Info);
+        mute_scope.selection.room = Some("private".into());
+        controller.live_event(Some(LiveEvent::MembershipChanged(Some(
+            "different-room".into(),
+        ))));
+        controller.complete_channel(Completion::Write(mute_scope, 0, Ok(Change::Muted(None))));
+        let install = |controller: &mut Controller, team, rooms: &[&str]| {
+            controller.complete(Job::Directory(
+                controller.epoch,
+                controller.directory_id,
+                Ok(super::super::tests::directory_fixture(team, rooms)),
+            ));
+        };
+        let complete_probe = async |controller: &mut Controller, status: Option<u16>| {
+            let job = controller.jobs.join_next().await.unwrap().unwrap();
+            let Job::Channel(Completion::MembershipRechecked { room, result, .. }) = &job else {
+                panic!("expected the exact HTTP membership probe")
+            };
+            assert_eq!(room, "private");
+            assert_eq!(
+                result.as_ref().err().and_then(|error| error.status()),
+                status
+            );
+            controller.complete(job);
+        };
+        let expire_cooldown = |controller: &mut Controller| {
+            let Some(MembershipRecheck::Retry { not_before, .. }) =
+                controller.channels.membership_rechecks.get_mut("private")
+            else {
+                panic!("temporary failure must leave an eligible retry")
+            };
+            *not_before = Instant::now();
+        };
+
+        for _ in 0..2 {
+            requests.recv().await.unwrap().send(()).unwrap();
+            complete_probe(&mut controller, Some(503)).await;
+            let failed_directory = controller.directory_id;
+            assert!(controller.denied.contains_key("private"));
+            assert!(controller.jobs.is_empty());
+            expire_cooldown(&mut controller);
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert_eq!(controller.directory_id, failed_directory);
+            assert!(
+                controller.jobs.is_empty(),
+                "directory already in flight at failure"
+            );
+            let Some(MembershipRecheck::Retry { not_before, .. }) =
+                controller.channels.membership_rechecks.get_mut("private")
+            else {
+                panic!("overlapping directory must preserve retry state")
+            };
+            *not_before = Instant::now() + super::super::DIRECTORY_REFRESH;
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert!(controller.jobs.is_empty(), "retry delay must still apply");
+            expire_cooldown(&mut controller);
+            controller.directory_id += 1;
+            let wrong_team = super::super::tests::directory_fixture("beta", &["private"]);
+            controller.apply_directory_membership("beta", &wrong_team.rooms);
+            assert!(controller.jobs.is_empty(), "another team's directory");
+            install(&mut controller, "alpha", &["neighbor"]);
+            assert!(
+                controller.jobs.is_empty(),
+                "directory omits the denied room"
+            );
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert!(controller.denied.contains_key("private"));
+            assert!(
+                controller
+                    .workspace
+                    .rooms
+                    .iter()
+                    .all(|room| room.id != "private")
+            );
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert_eq!(
+                controller.jobs.len(),
+                1,
+                "overlapping refreshes share one probe"
+            );
+        }
+        let MembershipRecheck::Pending(revision) =
+            controller.channels.membership_rechecks["private"]
+        else {
+            panic!("expected the healthy retry in flight");
+        };
+        controller.complete_channel(Completion::MembershipRechecked {
+            epoch: controller.epoch - 1,
+            revision,
+            room: "private".into(),
+            result: Ok(()),
+        });
+        assert_eq!(
+            controller.channels.membership_rechecks.get("private"),
+            Some(&MembershipRecheck::Pending(revision)),
+        );
+        requests.recv().await.unwrap().send(()).unwrap();
+        complete_probe(&mut controller, None).await;
+        assert!(controller.denied.contains_key("private"));
+        install(&mut controller, "alpha", &["private", "neighbor"]);
+        assert!(!controller.denied.contains_key("private"));
+        assert!(
+            controller
+                .workspace
+                .rooms
+                .iter()
+                .any(|room| room.id == "private")
+        );
+        assert_eq!(
+            controller.workspace.selection.room.as_deref(),
+            Some("neighbor")
+        );
+        assert!(
+            controller.jobs.is_empty(),
+            "healthy catalogs make no membership probes"
+        );
+
+        for status in [403, 404] {
+            let mut old = controller.channel_scope(Page::Info);
+            old.selection.room = Some("private".into());
+            controller.live_event(Some(LiveEvent::MembershipChanged(Some(
+                "different-room".into(),
+            ))));
+            controller.complete_channel(Completion::Write(old, 0, Ok(Change::Muted(None))));
+            requests.recv().await.unwrap().send(()).unwrap();
+            complete_probe(&mut controller, Some(status)).await;
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert!(controller.denied.contains_key("private"));
+            assert!(
+                controller.jobs.is_empty(),
+                "confirmed denial is not retried"
+            );
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["neighbor"]);
+            controller.directory_id += 1;
+            install(&mut controller, "alpha", &["private", "neighbor"]);
+            assert!(
+                controller
+                    .workspace
+                    .rooms
+                    .iter()
+                    .any(|room| room.id == "private")
+            );
+            assert!(
+                controller.jobs.is_empty(),
+                "fresh absence then reappearance follows normal discovery"
+            );
+        }
+        fixture.await.unwrap();
+    })
+    .await
+    .unwrap();
+}

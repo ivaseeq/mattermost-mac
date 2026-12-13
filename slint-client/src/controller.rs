@@ -1467,25 +1467,7 @@ impl Controller {
             self.workspace.selection.team = team.clone();
             self.workspace.select_room(None);
         }
-        if !self.denied.is_empty() {
-            use channel_directory::MembershipRecheck;
-            Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
-                if denied_team != &team {
-                    return true;
-                }
-                match self.channels.membership_rechecks.get(room) {
-                    Some(MembershipRecheck::Pending(_)) => true,
-                    Some(MembershipRecheck::Verified) => {
-                        self.channels.membership_rechecks.remove(room);
-                        false
-                    }
-                    None => directory
-                        .rooms
-                        .iter()
-                        .any(|candidate| &candidate.id == room),
-                }
-            });
-        }
+        self.apply_directory_membership(&team, &directory.rooms);
         let rooms: Vec<_> = directory
             .rooms
             .into_iter()
