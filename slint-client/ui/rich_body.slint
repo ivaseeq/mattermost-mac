@@ -1,25 +1,64 @@
 import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
 
 export global PostLinks {
     callback open(string);
+    callback copy-code(string) -> bool;
 }
 
 export struct BodyBlock {
     text: styled-text,
     source: string,
     code: bool,
+    copy-source: string,
+    language: string,
 }
 
 export component RichBody inherits VerticalLayout {
     in property <[BodyBlock]> blocks;
     spacing: Paper.compact-timeline ? 4px : 6px;
 
-    for block in root.blocks : Rectangle {
-        border-radius: 5px;
+    for block in root.blocks : block-view := Rectangle {
+        private property <string> copy-notice;
+        private property <string> copy-payload: block.copy-source;
+        changed copy-payload => { self.copy-notice = ""; }
+        border-radius: Paper.pixel-radius;
         background: block.code ? Paper.soft : transparent;
 
         VerticalLayout {
             padding: block.code ? (Paper.compact-timeline ? 5px : 8px) : 0px;
+            spacing: block.code ? (Paper.compact-timeline ? 2px : 4px) : 0px;
+            if block.code : HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: block-view.copy-notice == "" ? block.language : block-view.copy-notice;
+                    color: Paper.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+                ActionButton {
+                    text: @tr("Copy code");
+                    enabled: block-view.copy-payload != "";
+                    height: Paper.compact-timeline ? 24px : 27px;
+                    horizontal-padding: 6px;
+                    clicked => {
+                        block-view.copy-notice = PostLinks.copy-code(block-view.copy-payload)
+                            ? @tr("Code copied") : @tr("Could not copy code");
+                        copy-timer.restart();
+                    }
+                }
+                copy-timer := Timer {
+                    interval: 3s;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        block-view.copy-notice = "";
+                    }
+                }
+            }
             StyledText {
                 text: block.text;
                 default-font-size: Paper.message-font-size - (block.code ? 1px : 0px);
