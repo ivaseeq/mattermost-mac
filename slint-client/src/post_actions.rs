@@ -775,7 +775,7 @@ mod tests {
         use crate::{ActionRow, PostActions, Postroom, Ui, render};
         use i_slint_backend_testing::init_no_event_loop;
         use slint::{ComponentHandle, Model};
-        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, atomic::Ordering};
 
         init_no_event_loop();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -819,7 +819,15 @@ mod tests {
             before.selection.room(Some("private".into()));
             *state.lock().unwrap() = Default::default();
             navigation.store(0, Ordering::Release);
-            render(&ui, &state, &navigation, &visibility, before.clone());
+            let published = Arc::new(before.clone());
+            render(
+                &ui,
+                &state,
+                &navigation,
+                &visibility,
+                Arc::clone(&published),
+            );
+            assert!(Arc::ptr_eq(&state.lock().unwrap().view, &published));
             let read = runtime.spawn(std::future::pending::<()>());
             let request = {
                 let mut state = actions.state.borrow_mut();
@@ -843,7 +851,10 @@ mod tests {
                 before.membership_revision += 1; // Live event arrived ahead of the directory.
                 navigation.store(1, Ordering::Release); // A newer navigation is in flight.
             }
-            render(&ui, &state, &navigation, &visibility, before);
+            let changed = Arc::new(before);
+            render(&ui, &state, &navigation, &visibility, Arc::clone(&changed));
+            let expected = if index == 0 { &changed } else { &published };
+            assert!(Arc::ptr_eq(&state.lock().unwrap().view, expected));
 
             assert_eq!(global.get_rows().row_count(), 0);
             assert!(global.get_edit_text().is_empty());

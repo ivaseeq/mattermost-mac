@@ -106,7 +106,7 @@ struct Addons {
 
 #[derive(Default)]
 struct UiState {
-    view: Snapshot,
+    view: Arc<Snapshot>,
     #[cfg(target_os = "linux")]
     file_dialog: file_portal::DialogGate,
     edit: u64,
@@ -807,7 +807,7 @@ fn render(
     state: &Ui,
     navigation: &Navigation,
     visibility: &Visibility,
-    view: Snapshot,
+    view: Arc<Snapshot>,
 ) {
     let mut current = state.lock().unwrap();
     let new_epoch = current.view.epoch != view.epoch;
@@ -846,7 +846,7 @@ fn render(
     }
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
-    let old = std::mem::replace(&mut current.view, view.clone());
+    let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
     drafts_panel::render(ui, &view.draft_panel, &old.draft_panel);
     let room_removed =
@@ -1338,7 +1338,7 @@ mod tests {
             };
             snap.selection.room(Some(room.into()));
             navigation.store(intent, std::sync::atomic::Ordering::Release);
-            render(&ui, &state, &navigation, &visibility, snap);
+            render(&ui, &state, &navigation, &visibility, snap.into());
             for _ in 0..12 {
                 mock_elapsed_time(Duration::from_millis(35));
                 let _ = ui.get_channel_reading_offset();
@@ -1394,11 +1394,17 @@ mod tests {
 
     #[test]
     fn reading_anchor_follows_post_identity_after_prepend_and_isolates_thread_and_room() {
-        let mut state = UiState::default();
-        state.view.selection.room(Some("room".into()));
-        state.view.selection.thread(Some("root".into()));
-        state.view.posts = vec![post("root")];
-        state.view.replies = vec![post("reply")];
+        let mut view = Snapshot {
+            posts: vec![post("root")],
+            replies: vec![post("reply")],
+            ..Snapshot::default()
+        };
+        view.selection.room(Some("room".into()));
+        view.selection.thread(Some("root".into()));
+        let mut state = UiState {
+            view: view.into(),
+            ..UiState::default()
+        };
         state.remember_anchor(
             "room".into(),
             ReadingAnchor {
@@ -1416,13 +1422,17 @@ mod tests {
             },
         );
 
-        state.view.posts.insert(0, post("older"));
+        Arc::make_mut(&mut state.view)
+            .posts
+            .insert(0, post("older"));
         let root = state.recall_anchor("room");
         assert_eq!((root.row, root.relative_y), (1, 12.0));
         let reply = state.recall_anchor("thread:root");
         assert_eq!((reply.row, reply.relative_y), (0, 6.0));
 
-        state.view.posts.retain(|post| post.id != "root");
+        Arc::make_mut(&mut state.view)
+            .posts
+            .retain(|post| post.id != "root");
         assert_eq!(state.recall_anchor("room").row, -1);
         state.remember_anchor("thread:root".into(), ReadingAnchor::default());
         assert!(state.recall_anchor("thread:root").post_id.is_empty());

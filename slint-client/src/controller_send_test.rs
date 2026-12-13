@@ -984,7 +984,7 @@ async fn rendered_send_removal_and_queued_resubmit_use_each_editors_original_fil
         &state,
         &controller.navigation,
         &visibility,
-        controller.snapshot(),
+        controller.snapshot().into(),
     );
     mock_elapsed_time(Duration::from_millis(32));
     let click = |label: &str| {

@@ -154,7 +154,8 @@ pub(crate) struct PostLine {
     pub reactions: Vec<ReactionCount>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Snapshot {
     pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,
@@ -454,7 +455,7 @@ impl Default for Controller {
 
 pub(crate) async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
-    mut publish: impl FnMut(Snapshot) + Send,
+    mut publish: impl FnMut(Arc<Snapshot>) + Send,
     slot: ClientSlot,
     navigation: Navigation,
     visibility: Visibility,
@@ -512,8 +513,9 @@ pub(crate) async fn run(
             controller.reconcile_draft_panel();
             controller.restore_visible_attachments();
             let view = controller.snapshot();
-            if last.as_ref() != Some(&view) {
-                publish(view.clone());
+            if last.as_deref() != Some(&view) {
+                let view = Arc::new(view);
+                publish(Arc::clone(&view));
                 last = Some(view);
             }
         }

@@ -353,7 +353,7 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
             mentions: 0,
         })
         .collect();
-    crate::render(&ui, &state, &navigation, &visibility, frame.clone());
+    crate::render(&ui, &state, &navigation, &visibility, frame.clone().into());
     let tools = ui.global::<ComposerTools>();
     let cancelled = Rc::new(RefCell::new([false, false]));
     let observed = cancelled.clone();
@@ -404,7 +404,7 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
         if stale_navigation {
             crate::next_navigation(&navigation);
         }
-        crate::render(&ui, &state, &navigation, &visibility, frame.clone());
+        crate::render(&ui, &state, &navigation, &visibility, frame.clone().into());
         assert_eq!(tools.get_channel().choices.row_count(), 0);
         assert_eq!(tools.get_reply().choices.row_count(), 0);
         assert_eq!(*cancelled.borrow(), [true, true]);

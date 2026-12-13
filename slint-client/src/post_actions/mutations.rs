@@ -538,7 +538,13 @@ mod tests {
             ..Snapshot::default()
         };
         view.selection.room(Some("source-room".into()));
-        render(&window, &ui_state, &navigation, &visibility, view.clone());
+        render(
+            &window,
+            &ui_state,
+            &navigation,
+            &visibility,
+            view.clone().into(),
+        );
 
         let draft = "My unfinished edit";
         actions.state.borrow_mut().editor = Some(MutationTarget {
@@ -574,7 +580,13 @@ mod tests {
 
         view.post_access_online = false;
         view.membership_revision += 1;
-        render(&window, &ui_state, &navigation, &visibility, view.clone());
+        render(
+            &window,
+            &ui_state,
+            &navigation,
+            &visibility,
+            view.clone().into(),
+        );
         assert!(global.get_edit_suspended());
         assert!(global.get_edit_text().is_empty());
         assert_eq!(global.get_rows().row_count(), 0);
@@ -585,7 +597,13 @@ mod tests {
         let old_check = actions.state.borrow().editor_revision;
         view.post_access_online = true;
         view.membership_revision += 1;
-        render(&window, &ui_state, &navigation, &visibility, view.clone());
+        render(
+            &window,
+            &ui_state,
+            &navigation,
+            &visibility,
+            view.clone().into(),
+        );
         actions.complete_edit_check(1, old_check, Ok(()));
         assert!(global.get_edit_text().is_empty());
 
