@@ -760,6 +760,9 @@ export component Postroom inherits Window {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             visible: root.thread-root == "" || root.docked-thread;
+                            // A collapsed pane still participates in Slint layout.
+                            // Its zero-width labels must not stretch the visible pane.
+                            min-height: 0px;
                             min-width: 0px;
                             max-width: self.visible ? 10000px : 0px;
                             padding-top: 13px;
@@ -842,6 +845,7 @@ export component Postroom inherits Window {
 
                         VerticalLayout {
                             visible: root.thread-root != "";
+                            min-height: 0px;
                             min-width: root.thread-root == "" ? 0px : root.docked-thread ? 330px : 0px;
                             max-width: root.thread-root == "" ? 0px : root.docked-thread ? 356px : 10000px;
                             horizontal-stretch: root.docked-thread ? 0 : 1;

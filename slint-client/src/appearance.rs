@@ -255,3 +255,6 @@ mod tests {
         ui.hide().unwrap();
     }
 }
+
+#[cfg(test)]
+mod layout_test;
