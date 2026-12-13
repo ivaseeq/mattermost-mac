@@ -212,6 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
 
     let state = Ui::default();
+    wire_sidebar_activity(&ui, &state);
     let slot = ClientSlot::default();
     let visibility = Visibility::default();
     let navigation = Navigation::default();
@@ -1035,6 +1036,8 @@ fn render(
     if new_epoch {
         ui.set_unread_only(false);
         ui.set_mentions_only(false);
+        ui.set_activity_only(false);
+        ui.set_activity_rooms(ModelRc::default());
         ui.set_room_query("".into());
         ADDONS.with(|addons| {
             if let Some(addons) = addons.borrow().as_ref() {
@@ -1211,6 +1214,14 @@ fn update_rows<I: PartialEq, T: Clone + 'static>(
 }
 
 fn update_sidebar_rooms(ui: &Postroom, old: &Snapshot, view: &Snapshot) {
+    if ui.get_activity_only()
+        && (old.rooms != view.rooms
+            || old.favorites != view.favorites
+            || old.selection.room != view.selection.room
+            || old.denied_rooms != view.denied_rooms)
+    {
+        update_activity_rooms(ui, view, chrono::Utc::now().timestamp_millis());
+    }
     let counters = if old.favorites == view.favorites {
         sidebar_counter_change(&old.rooms, &view.rooms)
     } else {
@@ -1247,15 +1258,19 @@ fn sidebar_counter_change<'a>(
         if before == after {
             continue;
         }
-        if counters.is_some()
-            || before.id != after.id
+        if before.id != after.id
             || before.name != after.name
             || before.detail != after.detail
             || before.direct != after.direct
         {
             return Err(());
         }
-        counters = Some(after);
+        if before.unread != after.unread || before.mentions != after.mentions {
+            if counters.is_some() {
+                return Err(());
+            }
+            counters = Some(after);
+        }
     }
     // A counter change must identify one row even when the directory has
     // duplicate IDs. Let the positional projection handle ambiguous changes.
@@ -1312,17 +1327,71 @@ fn sidebar_rows(view: &Snapshot) -> Vec<RoomRow> {
     rooms.sort_by_key(|room| ranks.get(room.id.as_str()).copied().unwrap_or(usize::MAX));
     rooms
         .into_iter()
-        .map(|room| RoomRow {
-            id: room.id.as_str().into(),
-            name: room.name.as_str().into(),
-            detail: room.detail.as_str().into(),
-            unread: room.unread,
-            mentions: room.mentions,
-            direct: room.direct,
-            favorite: ranks.contains_key(room.id.as_str()),
-            selected: view.selection.room.as_ref() == Some(&room.id),
-        })
+        .map(|room| sidebar_row(room, ranks.contains_key(room.id.as_str()), view))
         .collect()
+}
+
+fn sidebar_row(room: &controller::RoomLine, favorite: bool, view: &Snapshot) -> RoomRow {
+    RoomRow {
+        id: room.id.as_str().into(),
+        name: room.name.as_str().into(),
+        detail: room.detail.as_str().into(),
+        unread: room.unread,
+        mentions: room.mentions,
+        direct: room.direct,
+        favorite,
+        selected: view.selection.room.as_ref() == Some(&room.id),
+    }
+}
+
+fn wire_sidebar_activity(ui: &Postroom, state: &Ui) {
+    let weak = ui.as_weak();
+    let state = state.clone();
+    ui.on_refresh_activity(move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_activity_only() {
+                let view = Arc::clone(&state.lock().unwrap().view);
+                update_activity_rooms(&ui, &view, chrono::Utc::now().timestamp_millis());
+            } else {
+                ui.set_activity_rooms(ModelRc::default());
+            }
+        }
+    });
+}
+
+fn update_activity_rooms(ui: &Postroom, view: &Snapshot, now: i64) {
+    use sidebar_filter::{ActivityRoom, activity_order};
+
+    let favorites: std::collections::HashSet<_> =
+        view.favorites.iter().map(String::as_str).collect();
+    let candidates: Vec<_> = view
+        .rooms
+        .iter()
+        .filter(|room| !view.denied_rooms.contains_key(&room.id))
+        .collect();
+    let ordered = activity_order(
+        candidates.iter().map(|room| ActivityRoom {
+            id: &room.id,
+            last_post_at: room.last_post_at,
+            favorite: favorites.contains(room.id.as_str()),
+            selected: view.selection.room.as_ref() == Some(&room.id),
+        }),
+        now,
+    );
+    let rows: Vec<_> = ordered
+        .into_iter()
+        .map(|index| {
+            let room = candidates[index];
+            sidebar_row(room, favorites.contains(room.id.as_str()), view)
+        })
+        .collect();
+    let model = ui.get_activity_rooms();
+    if model.as_any().is::<VecModel<RoomRow>>() {
+        let old: Vec<_> = model.iter().collect();
+        update_rows(model, &old, &rows, Clone::clone);
+    } else {
+        ui.set_activity_rooms(ModelRc::new(VecModel::from(rows)));
+    }
 }
 
 fn filter_rooms(
@@ -1423,6 +1492,7 @@ mod tests {
                     detail: String::new(),
                     unread: 2,
                     mentions: 1,
+                    last_post_at: 0,
                     direct: false,
                 })
                 .collect(),
@@ -1447,6 +1517,21 @@ mod tests {
             );
             assert_eq!(model.iter().collect::<Vec<_>>(), sidebar_rows(&view));
         }
+
+        let mut view = old.clone();
+        view.rooms[0].last_post_at = 100;
+        view.rooms[1].last_post_at = 200;
+        assert!(matches!(
+            sidebar_counter_change(&old.rooms, &view.rooms),
+            Ok(None)
+        ));
+        view.rooms[1].unread = 0;
+        assert_eq!(
+            sidebar_counter_change(&old.rooms, &view.rooms)
+                .unwrap()
+                .map(|row| row.id.as_str()),
+            Some("b")
+        );
 
         let mut view = old.clone();
         view.rooms[0].unread = 0;

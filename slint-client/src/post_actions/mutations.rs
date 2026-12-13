@@ -533,6 +533,7 @@ mod tests {
                 detail: String::new(),
                 unread: 0,
                 mentions: 0,
+                last_post_at: 0,
                 direct: false,
             }],
             ..Snapshot::default()

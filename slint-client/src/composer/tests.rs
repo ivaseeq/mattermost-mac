@@ -348,6 +348,7 @@ fn revoking_another_room_clears_both_completion_models_and_pending_requests() {
             id: id.into(),
             name: id.into(),
             detail: String::new(),
+            last_post_at: 0,
             direct: false,
             unread: 0,
             mentions: 0,

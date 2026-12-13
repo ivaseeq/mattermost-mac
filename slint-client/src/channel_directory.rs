@@ -205,6 +205,30 @@ mod tests {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
     }
 
+    fn tab_to(ui: &Postroom, label: &str) {
+        // Bound the walk to the sidebar. A new filter should not silently
+        // redirect the shortcut to a different control.
+        for _ in 0..10 {
+            press(ui, "\t");
+            let focus = i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade();
+            if focus
+                .and_then(|item| {
+                    item.accessible_string_property(
+                        i_slint_core::accessibility::AccessibleStringProperty::Label,
+                    )
+                })
+                .as_deref()
+                == Some(label)
+            {
+                return;
+            }
+        }
+        panic!("Tab did not reach {label} within the sidebar");
+    }
+
     #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
     fn sidebar_unread_filter_keeps_the_read_room_until_leaving() {
@@ -308,6 +332,7 @@ mod tests {
                 detail: "Shared channel".into(),
                 unread,
                 mentions,
+                last_post_at: 0,
                 direct: false,
             })
             .collect(),
@@ -343,7 +368,7 @@ mod tests {
         assert!(!ui.get_unread_only());
         assert_eq!(rows("Office news").len(), 1);
 
-        press(&ui, "\t");
+        tab_to(&ui, "Channel search");
         press(&ui, "BUILD");
         assert_eq!(ui.get_room_query(), "BUILD");
         assert!(rows("Office news").is_empty());
@@ -392,6 +417,128 @@ mod tests {
 
     #[test]
     #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
+    fn sidebar_activity_filter_works_with_keyboard_in_short_windows() {
+        use crate::{AppearanceSettings, Navigation, RoomRow, Visibility, controller::RoomLine};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::PointerEventButton;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        for (width, theme) in [(640, "dark"), (1180, "light")] {
+            let ui = Postroom::new().unwrap();
+            let state = Ui::default();
+            let navigation = Navigation::default();
+            let visibility = Visibility::default();
+            crate::wire_sidebar_activity(&ui, &state);
+            ui.on_filter_rooms(crate::filter_rooms);
+            ui.set_rooms(ModelRc::new(VecModel::<RoomRow>::default()));
+            ui.global::<AppearanceSettings>().set_theme(theme.into());
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut view = Snapshot {
+                epoch: 1,
+                signed_in: true,
+                favorites: vec!["favorite".into(), "favorite".into()],
+                rooms: [
+                    ("old", "Build archive", 0),
+                    ("selected", "Build current", 0),
+                    ("latest", "Office", now - 30_000),
+                    ("favorite", "Build favorite", now - 60_000),
+                ]
+                .into_iter()
+                .map(|(id, name, last_post_at)| RoomLine {
+                    id: id.into(),
+                    name: name.into(),
+                    detail: String::new(),
+                    unread: 0,
+                    mentions: 0,
+                    direct: false,
+                    last_post_at,
+                })
+                .collect(),
+                ..Snapshot::default()
+            };
+            view.selection.room = Some("selected".into());
+            let show = |view| {
+                crate::render(
+                    &ui,
+                    &state,
+                    &navigation,
+                    &visibility,
+                    std::sync::Arc::new(view),
+                )
+            };
+            ui.window().set_size(slint::PhysicalSize::new(width, 500));
+            show(view.clone());
+            ui.show().unwrap();
+            ui.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+            mock_elapsed_time(Duration::from_millis(32));
+
+            let button = |label| {
+                ElementHandle::find_by_accessible_label(&ui, label)
+                    .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| panic!("missing {label} at {width}px"))
+            };
+            let click = |label| {
+                button(label).mock_single_click(PointerEventButton::Left);
+                mock_elapsed_time(Duration::from_millis(32));
+            };
+            let count_rows = |name| {
+                ElementHandle::find_by_accessible_label(&ui, name)
+                    .filter(|item| item.accessible_role() == Some(AccessibleRole::ListItem))
+                    .count()
+            };
+            if width == 640 {
+                click("Channels");
+            }
+            click("Mentions");
+            press(&ui, "\t");
+            press(&ui, "\n");
+            assert!(ui.get_activity_only() && !ui.get_mentions_only() && !ui.get_unread_only());
+            assert_eq!(button("Recent activity").accessible_checked(), Some(true));
+            assert!(button("Recent activity").size().width >= 44.0);
+            assert_eq!(
+                ui.get_activity_rooms()
+                    .iter()
+                    .map(|row| row.id.to_string())
+                    .collect::<Vec<_>>(),
+                ["favorite", "latest", "selected"]
+            );
+            assert_eq!(count_rows("Build favorite"), 1);
+            assert_eq!(count_rows("Build current"), 1);
+
+            press(&ui, "\t");
+            press(&ui, "BUILD");
+            assert_eq!(ui.get_room_query(), "BUILD");
+            assert_eq!(count_rows("Office"), 0);
+            assert_eq!(count_rows("Build archive"), 0);
+            assert_eq!(count_rows("Build current"), 1);
+
+            view.rooms.retain(|room| room.id != "favorite");
+            view.membership_revision += 1;
+            std::sync::Arc::make_mut(&mut view.denied_rooms)
+                .insert("favorite".into(), "team".into());
+            show(view.clone());
+            mock_elapsed_time(Duration::from_millis(32));
+            assert_eq!(count_rows("Build favorite"), 0);
+
+            click("All conversations");
+            assert_eq!(button("All conversations").accessible_checked(), Some(true));
+            assert!(!ui.get_activity_only());
+            assert_eq!(count_rows("Build archive"), 1);
+            click("Recent activity");
+            show(Snapshot {
+                epoch: 2,
+                ..Snapshot::default()
+            });
+            assert!(!ui.get_activity_only());
+            assert_eq!(ui.get_activity_rooms().row_count(), 0);
+            ui.hide().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered sidebar controls"]
     fn sidebar_favorites_accept_keyboard_and_pointer_without_replacing_the_draft() {
         use crate::RoomRow;
         use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
@@ -428,9 +575,7 @@ mod tests {
 
         element("All conversations", AccessibleRole::Button)
             .mock_single_click(PointerEventButton::Left);
-        for _ in 0..6 {
-            press(&ui, "\t");
-        }
+        tab_to(&ui, "Add to Favorites");
         press(&ui, " ");
         assert_eq!(&*requests.borrow(), &[("room".into(), true)]);
         assert!(!ui.get_selected_favorite());
@@ -477,6 +622,7 @@ mod tests {
                     detail: String::new(),
                     unread: 1,
                     mentions: 0,
+                    last_post_at: 0,
                     direct: false,
                 })
                 .collect(),
@@ -621,6 +767,7 @@ mod tests {
             detail: String::new(),
             unread: 0,
             mentions: 0,
+            last_post_at: 0,
             direct: false,
         });
         view.channel_panel = Panel {

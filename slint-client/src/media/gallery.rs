@@ -511,6 +511,7 @@ mod tests {
                 detail: String::new(),
                 unread: 0,
                 mentions: 0,
+                last_post_at: 0,
                 direct: false,
             }],
             posts: vec![post("post", vec![file("first", "image/png")])],

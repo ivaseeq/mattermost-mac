@@ -135,6 +135,7 @@ pub(crate) struct RoomLine {
     pub detail: String,
     pub unread: i32,
     pub mentions: i32,
+    pub last_post_at: i64,
     pub direct: bool,
 }
 
@@ -2579,6 +2580,7 @@ impl Controller {
                     detail: room.detail.clone(),
                     unread: room.unread.min(i32::MAX as u32) as i32,
                     mentions: room.mentions.min(i32::MAX as u32) as i32,
+                    last_post_at: room.last_post_at,
                     direct: room.direct,
                 })
                 .collect(),
@@ -2724,6 +2726,7 @@ mod tests {
                     id: id.into(),
                     name: id.into(),
                     detail: String::new(),
+                    last_post_at: 0,
                     direct: false,
                     unread: 0,
                     mentions: 0,

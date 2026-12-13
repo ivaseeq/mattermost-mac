@@ -775,6 +775,9 @@ msgstr "Следующее изображение"
 msgid "No available drafts."
 msgstr "Нет доступных черновиков."
 
+msgid "No conversations active in the past seven days."
+msgstr "За последние семь дней в чатах не было активности."
+
 msgid "No conversations available."
 msgstr "Нет доступных чатов."
 
@@ -990,6 +993,12 @@ msgstr "Реакция"
 
 msgid "Reading"
 msgstr "Чтение"
+
+msgid "Recent"
+msgstr "Недавние"
+
+msgid "Recent activity"
+msgstr "Недавняя активность"
 
 msgid "Recent mentions"
 msgstr "Недавние упоминания"

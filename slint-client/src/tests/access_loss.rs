@@ -9,6 +9,7 @@ fn private_room() -> RoomLine {
         detail: String::new(),
         unread: 1,
         mentions: 0,
+        last_post_at: 0,
         direct: false,
     }
 }

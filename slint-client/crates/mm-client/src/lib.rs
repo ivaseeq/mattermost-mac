@@ -140,6 +140,7 @@ pub struct Room {
     pub direct: bool,
     pub unread: u32,
     pub mentions: u32,
+    pub last_post_at: i64,
     pub team_id: String,
 }
 
@@ -681,6 +682,8 @@ struct RawChannel {
     #[serde(default)]
     purpose: String,
     #[serde(default)]
+    last_post_at: i64,
+    #[serde(default)]
     delete_at: i64,
     #[serde(default)]
     group_constrained: Option<bool>,
@@ -721,6 +724,7 @@ impl RawChannel {
             direct,
             unread,
             mentions,
+            last_post_at: self.last_post_at,
             team_id: self.team_id,
         }
     }
@@ -835,6 +839,23 @@ mod channel_counter_tests {
         assert_eq!(member.counts(&channel), (u32::MAX, u32::MAX));
         let room = channel.into_room(None, None);
         assert_eq!((room.unread, room.mentions), (0, 0));
+        assert_eq!(room.last_post_at, 0);
+    }
+
+    #[test]
+    fn room_activity_comes_from_last_post_for_channels_and_direct_conversations() {
+        for kind in ["O", "P", "D", "G"] {
+            let channel: RawChannel = serde_json::from_value(json!({
+                "id": "conversation", "type": kind, "name": "room", "display_name": "",
+                "last_post_at": 1_800_000_000_123_i64, "last_root_post_at": 1_800_000_000_000_i64,
+                "create_at": 1_700_000_000_000_i64, "update_at": 1_800_000_100_000_i64
+            }))
+            .unwrap();
+            assert_eq!(
+                channel.into_room(None, None).last_post_at,
+                1_800_000_000_123
+            );
+        }
     }
 }
 

@@ -135,16 +135,29 @@ export component Postroom inherits Window {
     in property <PostRow> thread-parent;
     in property <[TeamRow]> teams;
     in property <[RoomRow]> rooms;
+    in property <[RoomRow]> activity-rooms;
     in property <bool> can-favorite;
     in property <bool> selected-favorite;
     in property <bool> favorite-pending;
     callback set-favorite(string, bool);
     in-out property <bool> unread-only;
     in-out property <bool> mentions-only;
+    in-out property <bool> activity-only;
     in-out property <string> room-query;
     pure callback filter-rooms([RoomRow], bool, bool, string) -> [RoomRow];
-    private property <[RoomRow]> sidebar-rooms: !root.unread-only && !root.mentions-only && root.room-query == "" ? root.rooms
-        : root.filter-rooms(root.rooms, root.unread-only, root.mentions-only, root.room-query.to-lowercase());
+    callback refresh-activity();
+    changed activity-only => { root.refresh-activity(); }
+    Timer {
+        interval: 60s;
+        running: root.signed-in && root.activity-only;
+        triggered => { root.refresh-activity(); }
+    }
+    private property <[RoomRow]> sidebar-source: root.activity-only ? root.activity-rooms : root.rooms;
+    private property <bool> filter-unread: !root.activity-only && root.unread-only;
+    private property <bool> filter-mentions: !root.activity-only && root.mentions-only;
+    private property <[RoomRow]> sidebar-rooms: !root.filter-unread && !root.filter-mentions && root.room-query == ""
+        ? root.sidebar-source
+        : root.filter-rooms(root.sidebar-source, root.filter-unread, root.filter-mentions, root.room-query.to-lowercase());
     in property <[PostRow]> posts;
     in property <[PostRow]> replies;
     in-out property <string> draft;
@@ -488,6 +501,7 @@ export component Postroom inherits Window {
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
                     mentions-only <=> root.mentions-only;
+                    activity-only <=> root.activity-only;
                     filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;
@@ -1175,6 +1189,7 @@ export component Postroom inherits Window {
                     has-rooms: root.rooms.length > 0;
                     unread-only <=> root.unread-only;
                     mentions-only <=> root.mentions-only;
+                    activity-only <=> root.activity-only;
                     filter <=> root.room-query;
                     teams: root.teams;
                     busy: root.busy;

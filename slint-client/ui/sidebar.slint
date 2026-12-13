@@ -118,6 +118,7 @@ export component WorkspaceSidebar inherits Rectangle {
     in-out property <string> filter;
     in-out property <bool> unread-only;
     in-out property <bool> mentions-only;
+    in-out property <bool> activity-only;
     callback select-room(string);
     callback select-team(string);
     callback dismiss();
@@ -210,34 +211,47 @@ export component WorkspaceSidebar inherits Rectangle {
         Rectangle { height: 1px; background: Paper.forest-line; }
 
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 4px;
             ActionButton {
                 text: @tr("All");
                 a11y-label: @tr("All conversations");
                 on-dark: true;
                 checkable: true;
-                selected: !root.unread-only && !root.mentions-only;
+                selected: !root.unread-only && !root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
                 horizontal-stretch: 1;
-                clicked => { root.unread-only = false; root.mentions-only = false; }
+                clicked => { root.unread-only = false; root.mentions-only = false; root.activity-only = false; }
             }
             ActionButton {
                 text: @tr("Unread");
                 a11y-label: @tr("Unread conversations");
                 on-dark: true;
                 checkable: true;
-                selected: root.unread-only && !root.mentions-only;
+                selected: root.unread-only && !root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
                 horizontal-stretch: 1;
-                clicked => { root.mentions-only = false; root.unread-only = true; }
+                clicked => { root.mentions-only = false; root.unread-only = true; root.activity-only = false; }
             }
             ActionButton {
                 text: "@";
+                min-width: 32px;
                 a11y-label: @tr("Mentions");
                 on-dark: true;
                 checkable: true;
-                selected: root.mentions-only;
-                min-width: 44px;
+                selected: root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
                 horizontal-stretch: 1;
-                clicked => { root.unread-only = false; root.mentions-only = true; }
+                clicked => { root.unread-only = false; root.mentions-only = true; root.activity-only = false; }
+            }
+            ActionButton {
+                text: @tr("Recent");
+                a11y-label: @tr("Recent activity");
+                on-dark: true;
+                checkable: true;
+                selected: root.activity-only;
+                horizontal-padding: 4px;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; root.mentions-only = false; root.activity-only = true; }
             }
         }
 
@@ -312,6 +326,7 @@ export component WorkspaceSidebar inherits Rectangle {
         if root.rooms.length == 0 : Text {
             text: root.has-rooms
                 ? (root.filter != "" ? @tr("No matching conversations.")
+                    : root.activity-only ? @tr("No conversations active in the past seven days.")
                     : root.mentions-only ? @tr("No conversations with unread mentions.") : @tr("No unread conversations."))
                 : (root.busy ? @tr("Loading conversations…") : @tr("No conversations available."));
             color: Paper.light-muted;
