@@ -11,6 +11,7 @@ mod media;
 mod navigation_history;
 mod notifications;
 mod post_actions;
+mod posting_access;
 mod presence;
 mod quick_switch;
 mod reactions;
@@ -226,6 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wire_sidebar_activity(&ui, &state);
     let slot = ClientSlot::default();
     let visibility = Visibility::default();
+    let posting_visibility = controller::posting_access::Visibility::default();
     let navigation = Navigation::default();
     let (commands, receiver) = mpsc::unbounded_channel();
     media::wire_preview(
@@ -346,6 +348,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     quick_switch::wire(&ui);
     wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+    posting_access::wire(&ui, &state, &commands, &posting_visibility);
     navigation_history::wire(&ui, &state, &commands, &navigation);
     drafts_panel::wire(&ui, &state, &commands);
     channel_directory::wire(&ui, &state, &commands);
@@ -377,6 +380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &ui,
         &state,
         &visibility,
+        &posting_visibility,
         #[cfg(target_os = "macos")]
         media::FileDrop::new(&ui, &state, &commands, &navigation),
         #[cfg(target_os = "macos")]
@@ -402,6 +406,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slot,
         navigation,
         visibility,
+        posting_visibility,
         notification_events,
     ));
     let _ = commands.send(Command::Resume);
@@ -830,12 +835,17 @@ fn track_visibility(
     ui: &Postroom,
     state: &Ui,
     visibility: &Visibility,
+    posting_visibility: &controller::posting_access::Visibility,
     #[cfg(target_os = "macos")] file_drop: media::FileDrop,
     #[cfg(target_os = "macos")] window_state: Rc<window_state::WindowState>,
 ) -> Timer {
     let occluded = Rc::new(Cell::new(false));
     ui.window().on_winit_window_event({
-        let (occluded, visibility) = (occluded.clone(), visibility.clone());
+        let (occluded, visibility, posting_visibility) = (
+            occluded.clone(),
+            visibility.clone(),
+            posting_visibility.clone(),
+        );
         move |_window, event| {
             #[cfg(target_os = "macos")]
             window_state.observe(_window, event);
@@ -848,29 +858,53 @@ fn track_visibility(
             // the next timer tick. The next sample must start a new dwell.
             if matches!(event, WindowEvent::Focused(_) | WindowEvent::Occluded(_)) {
                 *visibility.lock().unwrap() = None;
+                posting_visibility.clear();
             }
             EventResult::Propagate
         }
     });
     let timer = Timer::default();
     let weak = ui.as_weak();
-    let (state, visibility) = (state.clone(), visibility.clone());
+    let (state, visibility, posting_visibility) = (
+        state.clone(),
+        visibility.clone(),
+        posting_visibility.clone(),
+    );
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
         let mut visible = visibility.lock().unwrap();
         let state = state.lock().unwrap();
         #[cfg(target_os = "linux")]
         if state.file_dialog.is_open() {
+            posting_visibility.clear();
             *visible = None;
             return;
         }
-        let eligible = weak.upgrade().is_some_and(|ui| {
+        let ui = weak.upgrade().filter(|ui| {
             !occluded.get()
                 && ui.window().is_visible()
                 && !ui.window().is_minimized()
                 && ui.window().with_winit_window(|window| window.has_focus()) == Some(true)
-                && channel_surface_visible(&ui)
-                && native_unobscured()
         });
+        let (channel, reply, receipt) = ui.as_ref().map_or((false, false, false), |ui| {
+            (
+                ui.get_channel_posting_visible(),
+                ui.get_reply_posting_visible(),
+                channel_surface_visible(ui),
+            )
+        });
+        let unobscured = (channel || reply || receipt) && native_unobscured();
+        let now = Instant::now();
+        if unobscured && (channel || reply) {
+            posting_visibility.sample(
+                controller::posting_access::Address::from_view(&state.view),
+                channel,
+                reply,
+                now,
+            );
+        } else {
+            posting_visibility.clear();
+        }
+        let eligible = receipt && unobscured;
         if !eligible || !state.view.signed_in || state.view.selection.room.is_none() {
             *visible = None;
             return;
@@ -879,7 +913,6 @@ fn track_visibility(
             *visible = None;
             return;
         };
-        let now = Instant::now();
         let selection = &state.view.selection;
         match visible.as_mut() {
             Some(sample)
@@ -959,6 +992,7 @@ fn workspace_after_revocation(
     safe.membership_revision = view.membership_revision;
     safe.denied_rooms = Arc::clone(&view.denied_rooms);
     safe.post_access_online = view.post_access_online;
+    safe.posting = Default::default();
     safe.channel_panel = Default::default();
     safe.draft_panel = Default::default();
     safe.teams = view.teams.clone();
@@ -1210,6 +1244,7 @@ fn render(
     ui.set_channel_name(view.channel.as_str().into());
     ui.set_status_text(view.status.as_str().into());
     ui.set_error_text(view.error.as_str().into());
+    posting_access::render(ui, &view, &old);
     ui.set_selected_team(view.selection.team.as_str().into());
     ui.set_selected_room(view.selection.room.as_deref().unwrap_or_default().into());
     ui.set_can_favorite(view.can_favorite);

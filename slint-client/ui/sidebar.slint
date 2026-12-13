@@ -18,7 +18,7 @@ component RoomItem inherits Rectangle {
     background: root.selected ? Paper.forest-selected
         : pointer.has-hover ? Paper.forest-raised : Paper.forest;
     border-color: keys.has-focus ? Paper.forest-focus : transparent;
-    border-width: keys.has-focus ? 2px : 0px;
+    border-width: keys.has-focus ? Paper.focus-width : 0px;
     forward-focus: keys;
 
     if root.selected : Image {
@@ -74,13 +74,18 @@ component RoomItem inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
         }
-        if root.show-favorite : Image {
+        if root.show-favorite : Rectangle {
             width: 13px;
-            height: 13px;
-            source: @image-url("assets/pixel-star-on.png");
-            image-rendering: pixelated;
-            colorize: Paper.apricot;
-            accessible-role: none;
+            Image {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: 13px;
+                height: 13px;
+                source: @image-url("assets/pixel-star-on.png");
+                image-rendering: pixelated;
+                colorize: Paper.apricot;
+                accessible-role: none;
+            }
         }
         if root.badge-count > 0 : Rectangle {
             width: (root.badge-count > 9 ? 32px : 23px) + (root.room.mentions > 0 ? 10px : 0px);

@@ -138,10 +138,12 @@ fn grouped<'a>(
     favorite_ids.extend(rows[favorites_group].channel_ids.iter().map(String::as_str));
     let mut groups: Vec<Vec<_>> = rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let mut seen = HashSet::new();
             row.channel_ids
                 .iter()
+                .filter(|id| placement.get(id.as_str()) == Some(&index))
                 .filter_map(|id| {
                     let room = allowed.get(id.as_str())?;
                     seen.insert(room.id.as_str()).then_some(*room)
@@ -164,7 +166,7 @@ fn grouped<'a>(
     }
 
     let mut lines = Vec::with_capacity(rooms.len() + rows.len());
-    for (index, (category, members)) in rows.iter().zip(groups).enumerate() {
+    for (category, members) in rows.iter().zip(groups) {
         let (unread, mentions) = members
             .iter()
             .fold((0i32, 0i32), |(unread, mentions), room| {
@@ -179,15 +181,10 @@ fn grouped<'a>(
             mentions,
         });
         if !shown_collapsed(category) {
-            lines.extend(
-                members
-                    .into_iter()
-                    .filter(|room| placement.get(room.id.as_str()) == Some(&index))
-                    .map(|room| Line::Room {
-                        room,
-                        favorite: favorite_ids.contains(room.id.as_str()),
-                    }),
-            );
+            lines.extend(members.into_iter().map(|room| Line::Room {
+                room,
+                favorite: favorite_ids.contains(room.id.as_str()),
+            }));
         }
     }
     lines

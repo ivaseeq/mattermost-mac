@@ -234,6 +234,18 @@ export component Postroom inherits Window {
     out property <bool> drop-channel-visible: root.drop-editors-unobstructed
         && (root.thread-root == "" || root.docked-thread);
     out property <bool> drop-reply-visible: root.drop-editors-unobstructed && root.thread-root != "";
+    in property <string> channel-posting-restriction;
+    in property <string> reply-posting-restriction;
+    callback refresh-posting();
+    private property <bool> posting-editors-visible: root.drop-editors-unobstructed
+        && !root.reading-open && !workspace-menu.is-open && !inbox-menu.is-open;
+    out property <bool> channel-posting-visible: root.posting-editors-visible
+        && (root.thread-root == "" || root.docked-thread);
+    out property <bool> reply-posting-visible: root.posting-editors-visible
+        && root.thread-root != "" && root.parent-post.id == root.thread-root;
+    callback posting-surface-changed();
+    changed channel-posting-visible => { root.posting-surface-changed(); }
+    changed reply-posting-visible => { root.posting-surface-changed(); }
     private property <bool> can-switch-editor: root.signed-in && !root.busy && !root.forward-open && root.docked-thread
         && root.selected-room != "" && root.thread-root != ""
         && !root.channel-panel-open && !PostActions.visible && root.active-inbox-overlay == ""
@@ -1187,6 +1199,8 @@ export component Postroom inherits Window {
                                 paired-thread: root.thread-root;
                                 focus-request: root.editor-focus-request;
                                 switch-editor => { root.switch-editor(false); }
+                                posting-restriction: root.channel-posting-restriction;
+                                refresh-posting => { root.refresh-posting(); }
                                 delivery: root.channel-delivery;
                                 check-delivery(id) => { root.check-delivery(false, id); }
                                 files: root.draft-files;
@@ -1329,6 +1343,8 @@ export component Postroom inherits Window {
                                 paired-thread: root.thread-root;
                                 focus-request: root.editor-focus-request;
                                 switch-editor => { root.switch-editor(true); }
+                                posting-restriction: root.reply-posting-restriction;
+                                refresh-posting => { root.refresh-posting(); }
                                 delivery: root.thread-delivery;
                                 check-delivery(id) => { root.check-delivery(true, id); }
                                 files: root.reply-files;

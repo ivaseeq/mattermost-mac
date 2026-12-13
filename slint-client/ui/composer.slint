@@ -67,6 +67,9 @@ export global ComposerTools {
 
 export component Composer inherits Rectangle {
     in property <DeliveryState> delivery;
+    in property <string> posting-restriction;
+    callback refresh-posting();
+    private property <bool> posting-blocked: root.posting-restriction != "";
     in property <string> recipient;
     private property <string> address: root.reply
         ? (root.recipient == "" ? @tr("Thread") : @tr("Thread by {}", root.recipient))
@@ -239,7 +242,7 @@ export component Composer inherits Rectangle {
         root.dismiss();
         if root.delivery.attempt != "" {
             root.check-delivery(root.delivery.attempt);
-        } else if !root.uploading && (root.text != "" || root.files.length > 0) {
+        } else if !root.posting-blocked && !root.uploading && (root.text != "" || root.files.length > 0) {
             root.submit(root.text);
         }
     }
@@ -250,6 +253,34 @@ export component Composer inherits Rectangle {
         padding-left: 11px;
         padding-right: 9px;
         spacing: 5px;
+        if root.posting-blocked : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.posting-restriction == "archived" ? @tr("This channel is archived.")
+                    : root.posting-restriction == "thread" || root.posting-restriction == "burn-on-read"
+                        ? @tr("This thread does not accept replies.")
+                    : @tr("This channel is read-only.");
+                color: Paper.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                accessible-live-region: polite;
+            }
+            ActionButton {
+                text: @tr("Recheck");
+                a11y-label: @tr("Recheck posting access");
+                enabled: root.enabled;
+                quiet: true;
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                height: 30px;
+                clicked => {
+                    root.focus-selection();
+                    root.refresh-posting();
+                }
+            }
+        }
         editor := ScrollView {
             vertical-stretch: 1;
             min-height: 36px;
@@ -339,7 +370,8 @@ export component Composer inherits Rectangle {
                             }
                             return accept;
                         }
-                        if explicit-send || ComposerTools.send-on-return {
+                        if explicit-send || (ComposerTools.send-on-return
+                            && (!root.posting-blocked || root.delivery.attempt != "")) {
                             if !event.repeat {
                                 root.held-confirmation = true;
                                 if !root.suggestions-pending { root.send(); }
@@ -679,7 +711,8 @@ export component Composer inherits Rectangle {
                 height: 30px;
                 horizontal-stretch: 0;
                 enabled: root.enabled && !root.delivery.busy && !root.composing
-                    && (root.delivery.attempt != "" || (!root.uploading && (root.text != "" || root.files.length > 0)));
+                    && (root.delivery.attempt != "" || (!root.posting-blocked && !root.uploading
+                        && (root.text != "" || root.files.length > 0)));
                 clicked => { root.send(); }
             }
         }

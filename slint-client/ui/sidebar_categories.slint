@@ -80,7 +80,7 @@ export component CategoryHeading inherits Rectangle {
         accessible-enabled: root.enabled;
         accessible-action-default => { root.toggle(); }
         Rectangle {
-            border-width: keys.has-focus ? 2px : 0px;
+            border-width: keys.has-focus ? Paper.focus-width : 0px;
             border-color: Paper.forest-focus;
             border-radius: Paper.pixel-radius;
             background: pointer.has-hover && root.enabled ? Paper.forest-raised : Paper.forest;
@@ -101,13 +101,24 @@ export component CategoryHeading inherits Rectangle {
 
     HorizontalLayout {
         padding-left: 5px;
-        padding-right: 5px;
-        spacing: 6px;
-        if root.entry.can-collapse : Text {
-            text: root.entry.collapsed ? "▸" : "▾";
-            color: Paper.light-muted;
-            font-size: 12px;
-            vertical-alignment: center;
+        padding-right: 10px;
+        spacing: 5px;
+        Rectangle {
+            width: 8px;
+            if root.entry.can-collapse : Rectangle {
+                width: 8px;
+                height: 2px;
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                background: Paper.brand-on-forest;
+            }
+            if root.entry.can-collapse && root.entry.collapsed : Rectangle {
+                width: 2px;
+                height: 8px;
+                x: 3px;
+                y: (parent.height - self.height) / 2;
+                background: Paper.brand-on-forest;
+            }
         }
         Text {
             text: root.caption;
@@ -121,14 +132,16 @@ export component CategoryHeading inherits Rectangle {
         }
         if root.entry.unread > 0 : Text {
             text: root.entry.unread > 99 ? "99+" : "\{root.entry.unread}";
-            color: Paper.light;
+            color: Paper.light-muted;
             font-size: 11px;
+            font-weight: 650;
             vertical-alignment: center;
         }
         if root.entry.mentions > 0 : Text {
             text: root.entry.mentions > 99 ? "@99+" : "@\{root.entry.mentions}";
             color: Paper.apricot;
             font-size: 11px;
+            font-weight: 650;
             vertical-alignment: center;
         }
     }
@@ -189,18 +202,22 @@ export component SidebarCategoryPane inherits Rectangle {
                     text: @tr("Channel categories");
                     color: Paper.ink;
                     font-family: Paper.display-face;
-                    font-size: 23px;
+                    font-size: 21px;
+                    font-weight: 650;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
                 ActionButton {
                     text: @tr("Refresh");
+                    quiet: true;
+                    horizontal-stretch: 0;
                     enabled: !root.waiting;
                     clicked => { SidebarCategoryPanel.action("refresh", "", "", ""); }
                 }
                 close-button := ActionButton {
                     text: @tr("Close");
                     a11y-label: @tr("Close channel categories");
+                    horizontal-stretch: 0;
                     clicked => { root.close(); }
                 }
             }
@@ -222,47 +239,60 @@ export component SidebarCategoryPane inherits Rectangle {
             }
 
             if root.form == "" : VerticalLayout {
+                alignment: start;
                 spacing: 8px;
                 min-height: 0px;
                 vertical-stretch: 1;
                 choices := ListView {
                     vertical-stretch: 1;
+                    min-height: 0px;
+                    preferred-height: SidebarCategoryPanel.choices.length * 34px;
+                    max-height: self.preferred-height;
                     horizontal-scrollbar-policy: always-off;
                     for item in SidebarCategoryPanel.choices : ActionButton {
                         width: choices.visible-width;
+                        min-width: 0px;
                         text: SidebarCategoryPanel.caption(item.kind, item.text);
                         selected: item.id == root.selected-id;
                         checkable: true;
+                        menu-item: true;
                         clicked => { root.selected-id = item.id; }
                     }
                 }
+                Rectangle { height: 1px; background: Paper.line; }
                 HorizontalLayout {
+                    alignment: start;
                     spacing: 6px;
                     ActionButton {
                         text: @tr("Create");
                         a11y-label: @tr("Create category");
+                        emphasized: true;
                         enabled: SidebarCategoryPanel.ready;
                         clicked => { root.begin("create", ""); }
                     }
                     ActionButton {
                         text: @tr("Rename");
                         a11y-label: @tr("Rename category");
+                        quiet: true;
                         enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.personal;
                         clicked => { root.begin("rename", root.selected.text); }
                     }
                     ActionButton {
                         text: @tr("Delete");
                         a11y-label: @tr("Delete category");
+                        quiet: true;
                         enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.personal;
                         clicked => { root.begin("delete", ""); }
                     }
                 }
                 HorizontalLayout {
+                    alignment: start;
                     spacing: 6px;
                     ActionButton {
                         text: @tr("Move up");
                         a11y-label: @tr("Move category up");
                         horizontal-padding: 8px;
+                        quiet: true;
                         enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.can-raise;
                         clicked => { SidebarCategoryPanel.action("up", root.selected-id, "", SidebarCategoryPanel.stamp); }
                     }
@@ -270,6 +300,7 @@ export component SidebarCategoryPane inherits Rectangle {
                         text: @tr("Move down");
                         a11y-label: @tr("Move category down");
                         horizontal-padding: 8px;
+                        quiet: true;
                         enabled: SidebarCategoryPanel.ready && root.selected-current && root.selected.can-lower;
                         clicked => { SidebarCategoryPanel.action("down", root.selected-id, "", SidebarCategoryPanel.stamp); }
                     }

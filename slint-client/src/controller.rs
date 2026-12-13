@@ -11,6 +11,7 @@ pub(crate) mod forward;
 mod media_access_test;
 #[path = "navigation_history/controller.rs"]
 mod navigation_history;
+pub(crate) mod posting_access;
 pub(crate) mod sidebar_categories;
 mod uploads;
 use uploads::Uploads;
@@ -144,6 +145,7 @@ pub(crate) enum Command {
     Edit(u64, Destination, Draft),
     Send(u64, Destination, Draft, Vec<String>),
     Refresh(u64),
+    RefreshPosting(posting_access::Address),
     LoadOlder(u64),
     SignOut(u64),
     Shutdown,
@@ -203,6 +205,7 @@ pub(crate) struct PostLine {
 pub(crate) struct Snapshot {
     pub sidebar_categories: sidebar_categories::Panel,
     pub forward: forward::Panel,
+    pub posting: posting_access::Restrictions,
     pub draft_panel: drafts_panel::Panel,
     pub epoch: u64,
     pub intent: u64,
@@ -301,6 +304,10 @@ enum Job {
     },
     Older(u64, u64, u64, Selection, String, usize, Result<Vec<Post>>),
     Read(u64, Result<()>),
+    PostingAccess(
+        posting_access::Check,
+        Option<mm_client::ChannelPostingAccess>,
+    ),
     Unread(u64, String, Result<()>),
     Original(OriginalRequest, Result<Box<(Directory, OpenOriginal)>>),
     History(navigation_history::Completion),
@@ -438,6 +445,8 @@ struct Controller {
     slot: ClientSlot,
     navigation: Navigation,
     intent: u64,
+    posting_visibility: posting_access::Visibility,
+    posting_access: posting_access::State,
     visibility: Visibility,
     attachments: HashMap<Destination, Vec<FileInfo>>,
     restored_files: HashMap<Destination, Option<draft_attachments::CheckedAttachments>>,
@@ -510,6 +519,8 @@ impl Default for Controller {
             navigation: Navigation::default(),
             intent: 0,
             visibility: Visibility::default(),
+            posting_visibility: posting_access::Visibility::default(),
+            posting_access: posting_access::State::default(),
             attachments: HashMap::new(),
             restored_files: HashMap::new(),
             attachment_checks: HashSet::new(),
@@ -557,6 +568,7 @@ pub(crate) async fn run(
     slot: ClientSlot,
     navigation: Navigation,
     visibility: Visibility,
+    posting_visibility: posting_access::Visibility,
     notification_events: mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>,
 ) {
     let (io_errors, mut failed_saves) = mpsc::unbounded_channel();
@@ -565,6 +577,7 @@ pub(crate) async fn run(
         slot,
         navigation,
         visibility,
+        posting_visibility,
         notification_events: Some(notification_events),
         ..Controller::default()
     };
@@ -808,7 +821,9 @@ impl Controller {
                 self.send(key, draft, file_ids)
             }
             Command::LoadOlder(epoch) if self.current(epoch) => self.load_older(),
+            Command::RefreshPosting(address) => self.refresh_posting_access(address),
             Command::Refresh(epoch) if self.current(epoch) => {
+                self.posting_access.invalidate();
                 self.error.clear();
                 self.restored_files
                     .values_mut()
@@ -836,6 +851,7 @@ impl Controller {
         }
         self.history_read = None;
         self.sidebar_target = None;
+        self.posting_access.invalidate();
         self.intent = intent;
         true
     }
@@ -849,6 +865,7 @@ impl Controller {
 
     fn reset(&mut self) {
         self.forward.close();
+        self.posting_access.invalidate();
         self.close_draft_panel();
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
@@ -961,6 +978,7 @@ impl Controller {
     fn complete(&mut self, job: Job) {
         match job {
             Job::Forward(completion) => self.complete_forward(completion),
+            Job::PostingAccess(check, access) => self.complete_posting_access(check, access),
             Job::History(completion) => self.complete_history(completion),
             Job::SidebarCategories(completion) => self.complete_sidebar_categories(completion),
             Job::DraftPanel(completion) => self.complete_draft_panel(completion),
@@ -1238,6 +1256,7 @@ impl Controller {
         match event {
             Some(LiveEvent::Connected) => {
                 self.downloads.cancel_all();
+                self.posting_access.invalidate();
                 self.membership_revision = self.membership_revision.wrapping_add(1);
                 self.post_revision = self.post_revision.wrapping_add(1);
                 self.thread_revision = self.thread_revision.wrapping_add(1);
@@ -1262,6 +1281,7 @@ impl Controller {
                 // Leave REST polling alone until the live connection changes again.
                 if std::mem::take(&mut self.live_online) {
                     self.downloads.cancel_all();
+                    self.posting_access.invalidate();
                     self.membership_revision = self.membership_revision.wrapping_add(1);
                     self.backfill_view();
                 }
@@ -1269,6 +1289,7 @@ impl Controller {
             }
             Some(LiveEvent::MembershipChanged(revoked_room)) => {
                 self.sidebar_categories.invalidate();
+                self.posting_access.invalidate();
                 self.invalidate_directory();
                 self.cancel_favorites_read();
                 if let Some(room) = revoked_room {
@@ -1326,9 +1347,11 @@ impl Controller {
                 self.directory_dirty = true;
                 self.mark_history_tail_changed(id);
                 if self.workspace.selection.room.as_ref() == Some(id) {
+                    self.posting_access.invalidate();
                     self.view_dirty = true;
                     self.receipt_needs_refresh = true;
                     *self.visibility.lock().unwrap() = None;
+                    return true;
                 }
                 forward_changed
             }
@@ -1370,6 +1393,7 @@ impl Controller {
             return;
         }
         let now = Instant::now();
+        self.maybe_check_posting(now);
         self.observe_read_room();
         self.maybe_mark_unread();
         self.maybe_mark_read(now);
@@ -2335,6 +2359,9 @@ impl Controller {
             self.recover(key);
             return;
         }
+        if self.posting_restriction(&key).is_some() {
+            return;
+        }
         let Some(draft) = self.workspace.drafts.entries.get(&key).cloned() else {
             return;
         };
@@ -2349,6 +2376,9 @@ impl Controller {
     }
 
     fn dispatch_send(&mut self, key: Destination, draft: Draft, file_ids: Vec<String>) {
+        if self.posting_restriction(&key).is_some() {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -2688,6 +2718,7 @@ impl Controller {
         Snapshot {
             sidebar_categories: self.sidebar_categories_panel(),
             forward: self.forward_panel(),
+            posting: self.posting_restrictions(),
             draft_panel: self.draft_panel(),
             recent_emoji: self.recent_emoji.clone(),
             epoch: self.epoch,

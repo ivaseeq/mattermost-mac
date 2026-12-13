@@ -91,6 +91,9 @@ msgstr "Прикрепить в канале"
 msgid "Attach to thread reply"
 msgstr "Прикрепить к ответу в треде"
 
+msgid "Attachments in one page of channel history. Load older posts to see more."
+msgstr "Здесь вложения с одной страницы истории. Загрузите предыдущие сообщения, чтобы увидеть больше."
+
 msgid "Attachments or delivery are busy. Try again when they finish."
 msgstr "Дождитесь завершения загрузки файлов или отправки сообщения."
 
@@ -124,6 +127,9 @@ msgstr "Назад к оформлению"
 msgid "Back to availability"
 msgstr "Вернуться к выбору статуса"
 
+msgid "Back to file search"
+msgstr "К поиску файлов"
+
 msgid "Back to members"
 msgstr "К участникам"
 
@@ -147,6 +153,9 @@ msgstr "Обзор"
 
 msgid "Browse channels"
 msgstr "Обзор каналов"
+
+msgid "Browse files in this channel"
+msgstr "Смотреть файлы этого канала"
 
 msgid "Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser."
 msgstr "При едином входе сессия остаётся в браузере. Если он обязателен, откройте Mattermost в браузере."
@@ -205,6 +214,9 @@ msgstr "Сведения о канале больше недоступны."
 msgid "Channel details saved."
 msgstr "Сведения о канале сохранены."
 
+msgid "Channel files"
+msgstr "Файлы канала"
+
 msgid "Channel header"
 msgstr "Заголовок канала"
 
@@ -252,6 +264,9 @@ msgstr "Проверьте запрос разрешения в macOS"
 
 msgid "Checking access…"
 msgstr "Проверяем доступ…"
+
+msgid "Checking attachments…"
+msgstr "Проверяем вложения…"
 
 msgid "Checking availability…"
 msgstr "Проверяем статус…"
@@ -880,6 +895,9 @@ msgstr "Язык"
 msgid "Large"
 msgstr "Крупный"
 
+msgid "Latest posts"
+msgstr "Последние сообщения"
+
 msgid "Leave channel"
 msgstr "Выйти из канала"
 
@@ -909,6 +927,12 @@ msgstr "Загрузить ещё результаты"
 
 msgid "Load older posts"
 msgstr "Загрузить предыдущие сообщения"
+
+msgid "Load older posts for channel files"
+msgstr "Показать вложения из более ранних сообщений"
+
+msgid "Load the latest posts to view attachments."
+msgstr "Загрузите последние сообщения, чтобы увидеть вложения."
 
 msgid "Loading conversations…"
 msgstr "Загружаем чаты…"
@@ -1123,6 +1147,9 @@ msgstr "Далее"
 msgid "Next image"
 msgstr "Следующее изображение"
 
+msgid "No available attachments in these messages."
+msgstr "В этих сообщениях нет доступных вложений."
+
 msgid "No available drafts."
 msgstr "Нет доступных черновиков."
 
@@ -1183,6 +1210,9 @@ msgstr "В тредах по подписке нет упоминаний."
 msgid "No messages yet"
 msgstr "Здесь пока нет сообщений"
 
+msgid "No older posts in this history view."
+msgstr "Более ранних сообщений в этой истории нет."
+
 msgid "No other joined public channels in this team."
 msgstr "В этой команде вы не состоите в других открытых каналах."
 
@@ -1230,6 +1260,9 @@ msgstr "Отключены для этой сессии"
 
 msgid "Offline"
 msgstr "Не в сети"
+
+msgid "Older posts"
+msgstr "Ранние сообщения"
 
 msgid "On for this sign-in"
 msgstr "Включены для этой сессии"
@@ -1429,6 +1462,12 @@ msgstr "Недавние упоминания"
 msgid "Recently used"
 msgstr "Недавние"
 
+msgid "Recheck"
+msgstr "Проверить"
+
+msgid "Recheck posting access"
+msgstr "Проверить право отправлять сообщения"
+
 msgid "Reconnecting…"
 msgstr "Восстанавливаем связь…"
 
@@ -1521,6 +1560,9 @@ msgstr "Повторить"
 
 msgid "Retry access check"
 msgstr "Проверить доступ ещё раз"
+
+msgid "Retry channel files page"
+msgstr "Повторить загрузку файлов канала"
 
 msgid "Retry follow"
 msgstr "Подписаться снова"
@@ -1783,6 +1825,9 @@ msgstr "Сообщение могло быть доставлено. Подтв�
 msgid "The search results are no longer available."
 msgstr "Результаты поиска больше недоступны."
 
+msgid "The selected attachment is no longer available."
+msgstr "Выбранное вложение больше недоступно."
+
 msgid "The server did not return a valid Mattermost response."
 msgstr "Сервер вернул ответ в неизвестном формате."
 
@@ -1810,6 +1855,15 @@ msgstr "Тема"
 msgid "This category contains the current channel."
 msgstr "Текущий канал уже в этой категории."
 
+msgid "This channel"
+msgstr "В этом канале"
+
+msgid "This channel is archived."
+msgstr "Канал в архиве."
+
+msgid "This channel is read-only."
+msgstr "Канал доступен только для чтения."
+
 msgid "This conversation changed. Try again."
 msgstr "Содержимое разговора изменилось. Повторите переход."
 
@@ -1836,6 +1890,9 @@ msgstr "В этом часовом поясе полночь в выбранны
 
 msgid "This message is no longer available to this account."
 msgstr "Это сообщение больше недоступно для вашей учётной записи."
+
+msgid "This thread does not accept replies."
+msgstr "Ответы в этом треде закрыты."
 
 msgid "This thread is no longer available."
 msgstr "Тред больше недоступен."

@@ -5,7 +5,9 @@ use reqwest::{Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 
 use super::{Client, Error, Post, PostList, RawChannel, RawPost, Result, body, checked};
+mod channel_files;
 mod file_search;
+pub use channel_files::{ChannelFilesBefore, ChannelFilesPage};
 pub use file_search::{FileSearchHit, FileSearchPage, FileSearchTarget};
 
 const PAGE_SIZE: usize = 40;

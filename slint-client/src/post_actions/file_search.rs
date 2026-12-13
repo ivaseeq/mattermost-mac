@@ -63,8 +63,11 @@ impl Actions {
             || global.get_saved_mode()
             || global.get_mentions_mode()
             || global.get_pinned_mode()
-            || global.get_file_mode() == files
         {
+            return;
+        }
+        self.leave_channel_files(&window);
+        if global.get_file_mode() == files {
             return;
         }
         let query = global.get_query();

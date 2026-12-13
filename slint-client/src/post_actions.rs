@@ -9,6 +9,7 @@ use tokio::{runtime::Handle, sync::mpsc, task::AbortHandle};
 
 use crate::{ActionRow, PostActions, Postroom};
 
+mod channel_files;
 mod file_search;
 mod filters;
 mod mutations;
@@ -71,6 +72,7 @@ struct ViewState {
     saved_revision: u64,
     rows: Vec<Post>,
     file_rows: Vec<FileSearchHit>,
+    channel_files: Option<channel_files::ChannelFiles>,
     file_candidates: HashSet<String>,
     message_draft: SharedString,
     file_draft: SharedString,
@@ -143,6 +145,10 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_select_file_tab(move |files| handler.switch_file_tab(files));
     let handler = actions.clone();
+    global.on_toggle_channel_files(move || handler.toggle_channel_files());
+    let handler = actions.clone();
+    global.on_load_channel_files(move |older| handler.show_channel_file_page(older));
+    let handler = actions.clone();
     global.on_clear_search_field(move || {
         if let Some(window) = handler.window.upgrade() {
             let global = window.global::<PostActions>();
@@ -177,6 +183,9 @@ pub fn wire_actions(
     });
     let handler = actions.clone();
     global.on_search_team_changed(move || {
+        if handler.state.borrow().channel_files.is_some() {
+            handler.close();
+        }
         if let Some(window) = handler.window.upgrade() {
             window
                 .global::<PostActions>()
@@ -220,6 +229,17 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_context_changed(move |room_changed| {
         handler.close_editor();
+        if room_changed {
+            if let Some(window) = handler.window.upgrade() {
+                window
+                    .global::<PostActions>()
+                    .set_channel_files_available(!window.get_selected_room().is_empty());
+            }
+            if handler.state.borrow().channel_files.is_some() {
+                handler.close();
+                return;
+            }
+        }
         if room_changed
             && handler
                 .window
@@ -378,6 +398,7 @@ impl Actions {
         let discard = {
             let state = self.state.borrow();
             state.search_return.is_some()
+                || state.channel_files.is_some()
                 || state.filters.active()
                 || matches!(state.query, Some(Query::Files(_)))
         };
@@ -438,6 +459,7 @@ impl Actions {
             state.clear_results();
             state.query = None;
             state.file_draft = "".into();
+            state.channel_files = None;
             (discarded, std::mem::take(&mut state.message_draft))
         };
         self.model.set_vec(Vec::new());
@@ -452,6 +474,8 @@ impl Actions {
             } else if global.get_file_mode() {
                 global.set_query(message_draft);
             }
+            global.set_channel_files_mode(false);
+            global.set_channel_file_unavailable(false);
             global.set_file_mode(false);
             global.set_file_unavailable(false);
             global.set_file_input_error(false);
@@ -511,6 +535,7 @@ impl Actions {
         global.set_link_mode(false);
         global.set_mentions_mode(matches!(query, Some(Query::Mentions)));
         global.set_filters_available(!window.get_selected_team().is_empty());
+        global.set_channel_files_available(!window.get_selected_room().is_empty());
         global.set_visible(true);
         if let Some(query) = query {
             self.fetch(query, 0);
@@ -573,6 +598,9 @@ impl Actions {
             return;
         }
         if self.state.borrow().filter_draft.is_some() {
+            return;
+        }
+        if global.get_channel_files_mode() {
             return;
         }
         if global.get_file_mode() {
@@ -859,6 +887,10 @@ impl Actions {
             return;
         };
         let global = window.global::<PostActions>();
+        if global.get_channel_files_mode() {
+            self.open_channel_file(&id);
+            return;
+        }
         if global.get_file_mode() {
             self.open_file(&id);
             return;
@@ -889,6 +921,11 @@ impl Actions {
     }
 
     pub fn invalidate_live(self: &Rc<Self>) {
+        if let Some(window) = self.window.upgrade()
+            && self.invalidate_channel_files(&window)
+        {
+            return;
+        }
         if self.state.borrow().search_return.is_some() {
             if self.state.borrow().loading {
                 self.invalidate_pending_return();

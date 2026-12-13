@@ -16,7 +16,10 @@ mod presence;
 mod reactions;
 mod threads;
 
-pub use actions::{ActionPage, FileSearchHit, FileSearchPage, FileSearchTarget, OpenOriginal};
+pub use actions::{
+    ActionPage, ChannelFilesBefore, ChannelFilesPage, FileSearchHit, FileSearchPage,
+    FileSearchTarget, OpenOriginal,
+};
 pub use channels::{
     ChannelEdit, ChannelMemberPermissions, ChannelPage, ChannelPostingAccess, ChannelText,
     ChannelVisibility, CheckedChannelEdit, PostingAccess, PostingRestriction, PostingUnknown,

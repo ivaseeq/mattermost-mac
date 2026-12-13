@@ -76,6 +76,26 @@ fn server_order_keeps_shared_rooms_reachable_and_totals_collapsed_categories() {
 }
 
 #[test]
+fn overlapping_favorite_counts_only_where_the_channel_is_listed() {
+    let rows = vec![
+        category("custom", "Projects", &["shared"], false),
+        category("favorites", "fav", &["shared"], false),
+        category("channels", "channels", &[], false),
+        category("direct_messages", "dm", &[], false),
+    ];
+    let rooms = vec![room("shared", false)];
+    let lines = grouped(&rows, &rooms, &[], &HashMap::new());
+    assert!(
+        matches!(&lines[0], Line::Heading { category, unread: 0, mentions: 0 } if category.id == "Projects")
+    );
+    assert!(
+        matches!(&lines[1], Line::Heading { category, unread: 5, mentions: 2 } if category.id == "fav")
+    );
+    assert!(matches!(&lines[2], Line::Room { room, favorite: true } if room.id == "shared"));
+    assert_eq!(lines.len(), rows.len() + 1);
+}
+
+#[test]
 fn standard_only_categories_leave_the_original_list_in_place() {
     let rows = vec![
         category("favorites", "fav", &[], false),
