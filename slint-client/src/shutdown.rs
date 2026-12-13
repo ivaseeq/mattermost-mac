@@ -1,12 +1,10 @@
 //! A single drain for normal event-loop return and native application quit.
 use super::{Command, Postroom, Sender, Ui};
+use crate::draft_io::ExitMode;
 use slint::{CloseRequestResponse, ComponentHandle};
 use std::{
     cell::Cell,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, OnceLock},
 };
 use tokio::task::JoinError;
 
@@ -15,7 +13,7 @@ mod macos;
 
 #[derive(Clone, Default)]
 pub(super) struct ExitCheck {
-    approved: Arc<AtomicBool>,
+    approved: Arc<OnceLock<ExitMode>>,
 }
 
 impl ExitCheck {
@@ -54,7 +52,7 @@ impl ExitCheck {
                         return;
                     }
                     if saved {
-                        approval.quit();
+                        approval.quit(ExitMode::Save);
                     } else {
                         window.invoke_warn_before_quit();
                     }
@@ -62,22 +60,21 @@ impl ExitCheck {
             });
         });
         let approval = guard.clone();
-        ui.on_abandon_unsaved_edits(move || approval.quit());
+        ui.on_abandon_unsaved_edits(move || approval.quit(ExitMode::DiscardUnwritten));
         guard
     }
 
-    fn quit(&self) {
-        self.approved.store(true, Ordering::Release);
-        if slint::quit_event_loop().is_err() {
-            self.approved.store(false, Ordering::Release);
+    fn quit(&self, mode: ExitMode) {
+        if slint::quit_event_loop().is_ok() {
+            let _ = self.approved.set(mode);
         }
     }
 
     // A system quit can bypass Window::on_close_requested. At this point
     // the native loop may never resume, so wait for the worker directly.
-    pub fn before_stop(&self, ui: &Postroom, commands: &Sender) {
-        if self.approved.load(Ordering::Acquire) {
-            return;
+    pub fn before_stop(&self, ui: &Postroom, commands: &Sender) -> ExitMode {
+        if let Some(mode) = self.approved.get() {
+            return *mode;
         }
         loop {
             let (response, result) = tokio::sync::oneshot::channel();
@@ -88,13 +85,19 @@ impl ExitCheck {
                 break;
             }
             #[cfg(target_os = "macos")]
-            if macos::retry(ui) {
-                continue;
+            {
+                if macos::retry(ui) {
+                    continue;
+                }
+                return ExitMode::DiscardUnwritten;
             }
             #[cfg(not(target_os = "macos"))]
-            eprintln!("{}", ui.get_exit_failure());
-            break;
+            {
+                eprintln!("{}", ui.get_exit_failure());
+                break;
+            }
         }
+        ExitMode::Save
     }
 }
 

@@ -149,7 +149,7 @@ pub(crate) enum Command {
     LoadOlder(u64),
     SignOut(u64),
     CheckDrafts(tokio::sync::oneshot::Sender<bool>),
-    Shutdown,
+    Shutdown(crate::draft_io::ExitMode),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -420,7 +420,7 @@ struct Controller {
     store: Option<LocalState>,
     recent_emoji: Vec<String>,
     writer: Option<DraftWriter>,
-    unwritten_edits: HashSet<Destination>,
+    unwritten_edits: HashMap<Destination, String>,
     storage_failed: bool,
     retired: Option<LocalState>,
     clear_saved_session: bool,
@@ -496,7 +496,7 @@ impl Default for Controller {
             store: None,
             recent_emoji: Vec::new(),
             writer: None,
-            unwritten_edits: HashSet::new(),
+            unwritten_edits: HashMap::new(),
             storage_failed: false,
             retired: None,
             clear_saved_session: false,
@@ -590,8 +590,17 @@ pub(crate) async fn run(
     loop {
         let changed = tokio::select! {
             command = commands.recv() => match command {
-                None | Some(Command::Shutdown) => {
+                stop @ (None | Some(Command::Shutdown(_))) => {
                     controller.stop_jobs_for_exit().await;
+                    let mode = match stop {
+                        Some(Command::Shutdown(mode)) => mode,
+                        _ => crate::draft_io::ExitMode::Save,
+                    };
+                    if let Some(writer) = controller.writer.take()
+                        && !writer.finish(mode)
+                    {
+                        eprintln!("A draft write failed during shutdown.");
+                    }
                     // A quick quit after explicit sign-out must not cancel its bounded request.
                     if let Some(job) = controller.logout.take() {
                         let _ = job.await;
@@ -2277,15 +2286,27 @@ impl Controller {
                 .entries
                 .get(key)
                 .is_some_and(|old| draft.edit > old.edit)
-                && self.workspace.drafts.edit(key, draft)
             {
-                self.persist_draft(key);
+                self.edit_local_draft(key, draft);
             }
             return;
         }
         self.ensure_draft(key);
         if !self.workspace.drafts.entries.contains_key(key) {
             return;
+        }
+        self.edit_local_draft(key, draft);
+    }
+
+    fn edit_local_draft(&mut self, key: &Destination, draft: Draft) {
+        if self.writer.is_none()
+            && let Some(old) = self.workspace.drafts.entries.get(key)
+            && draft.edit >= old.edit
+            && draft.text != old.text
+        {
+            self.unwritten_edits
+                .entry(key.clone())
+                .or_insert_with(|| old.text.clone());
         }
         if self.workspace.drafts.edit(key, draft) {
             self.persist_draft(key);
@@ -2306,7 +2327,7 @@ impl Controller {
             if draft.text.is_empty() && self.store.is_none() {
                 self.unwritten_edits.remove(key);
             } else {
-                self.unwritten_edits.insert(key.clone());
+                self.unwritten_edits.entry(key.clone()).or_default();
             }
             self.storage_error =
                 "Couldn’t save this draft to disk. The text is still in the editor.".into();
@@ -2316,9 +2337,32 @@ impl Controller {
 
     // This command follows all editor changes on the same queue. A failed
     // fence retains the batch so the user can fix the disk and try again.
-    fn drafts_ready_for_exit(&self) -> bool {
-        let flushed = self.writer.as_ref().is_none_or(DraftWriter::fence);
-        flushed && self.unwritten_edits.is_empty()
+    fn drafts_ready_for_exit(&mut self) -> bool {
+        if let Some(writer) = &self.writer {
+            return writer.fence() && self.unwritten_edits.is_empty();
+        }
+        if self.unwritten_edits.is_empty() {
+            return true;
+        }
+        // Startup can fail before a writer exists. Only an authenticated
+        // session may reopen storage. Retain any existing generation fence.
+        if self.store.is_none()
+            && let Some(client) = &self.client
+        {
+            self.store = open_account(client.server(), &client.me().id).ok();
+        }
+        let Some(store) = self.store.as_mut() else {
+            return false;
+        };
+        self.unwritten_edits.retain(|key, original| {
+            let Some(current) = self.workspace.drafts.entries.get(key) else {
+                return true;
+            };
+            !store
+                .recover_draft(&key.room, key.root.as_deref(), original, &current.text)
+                .unwrap_or(false)
+        });
+        self.unwritten_edits.is_empty()
     }
 
     fn fence_drafts(&mut self) -> bool {

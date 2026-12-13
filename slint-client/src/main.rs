@@ -446,10 +446,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = commands.send(Command::Resume);
     let handle = runtime.handle().clone();
     shutdown.install(move |ui| {
-        exit_check.before_stop(ui, &commands);
+        let mode = exit_check.before_stop(ui, &commands);
         ui.global::<Availability>().invoke_close();
         appearance::close_writer(ui);
-        let _ = commands.send(Command::Shutdown);
+        let _ = commands.send(Command::Shutdown(mode));
         #[cfg(target_os = "macos")]
         window_state.save(&handle);
         alerts.shutdown();

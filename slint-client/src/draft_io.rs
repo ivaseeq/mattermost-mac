@@ -9,6 +9,12 @@ use std::{
 
 const WRITE_DELAY: Duration = Duration::from_millis(160);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitMode {
+    Save,
+    DiscardUnwritten,
+}
+
 enum Work {
     Edit(Destination, String),
     Emoji(Vec<&'static str>),
@@ -17,7 +23,7 @@ enum Work {
     Pause(Receiver<()>),
     Flush,
     Fence(Sender<bool>),
-    Stop(Sender<bool>),
+    Stop(ExitMode, Sender<bool>),
 }
 
 pub(crate) struct DraftWriter {
@@ -67,17 +73,25 @@ impl DraftWriter {
         let (complete, result) = mpsc::channel();
         self.work.send(Work::Fence(complete)).is_ok() && result.recv().unwrap_or(false)
     }
+
+    pub fn finish(mut self, mode: ExitMode) -> bool {
+        self.stop(mode)
+    }
+
+    fn stop(&mut self, mode: ExitMode) -> bool {
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let (complete, result) = mpsc::channel();
+        let done =
+            self.work.send(Work::Stop(mode, complete)).is_ok() && result.recv().unwrap_or(false);
+        thread.join().is_ok() && done
+    }
 }
 
 impl Drop for DraftWriter {
     fn drop(&mut self) {
-        let (complete, result) = mpsc::channel();
-        if self.work.send(Work::Stop(complete)).is_ok() {
-            let _ = result.recv();
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let _ = self.stop(ExitMode::Save);
     }
 }
 
@@ -150,8 +164,8 @@ fn write_drafts(store: &mut LocalState, incoming: Receiver<Work>, report: impl F
                 let _ = ready.send(batch.flush(store));
                 deadline = None;
             }
-            Ok(Work::Stop(ready)) => {
-                let _ = ready.send(batch.flush(store));
+            Ok(Work::Stop(mode, ready)) => {
+                let _ = ready.send(mode == ExitMode::DiscardUnwritten || batch.flush(store));
                 return;
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -165,6 +179,40 @@ fn write_drafts(store: &mut LocalState, incoming: Receiver<Work>, report: impl F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_without_saving_does_not_retry_a_failed_batch_after_storage_recovers() {
+        for mode in [ExitMode::DiscardUnwritten, ExitMode::Save] {
+            let base = tempfile::tempdir().unwrap();
+            let path = base.path().join("current");
+            let held = base.path().join("held");
+            let mut store = LocalState::open_at(&path, "https://example.invalid", "me").unwrap();
+            store.set_draft("room", None, "already saved").unwrap();
+            let writer = DraftWriter::start(store, || {}).unwrap();
+            std::fs::rename(&path, &held).unwrap();
+            std::fs::write(&path, b"not available").unwrap();
+            assert!(writer.edit(
+                Destination {
+                    room: "room".into(),
+                    root: None
+                },
+                "last edit".into()
+            ));
+            assert!(!writer.fence());
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&held, &path).unwrap();
+            assert!(writer.finish(mode));
+            let store = LocalState::open_at(&path, "https://example.invalid", "me").unwrap();
+            assert_eq!(
+                store.draft("room", None),
+                if mode == ExitMode::Save {
+                    "last edit"
+                } else {
+                    "already saved"
+                }
+            );
+        }
+    }
 
     #[test]
     fn batches_keep_first_and_final_edit_even_if_it_returns_to_sent_text() {

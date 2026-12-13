@@ -5,7 +5,7 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::AnyObject, sel,
 };
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSMenuItem};
+use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSApplication, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
 define_class!(
@@ -85,5 +85,5 @@ pub(super) fn retry(ui: &Postroom) -> bool {
     alert.setInformativeText(&NSString::from_str(&ui.get_exit_resolution()));
     let _ = alert.addButtonWithTitle(&NSString::from_str(&ui.get_exit_retry()));
     let _ = alert.addButtonWithTitle(&NSString::from_str(&ui.get_exit_anyway()));
-    alert.runModal() == NSAlertFirstButtonReturn
+    alert.runModal() != NSAlertSecondButtonReturn
 }

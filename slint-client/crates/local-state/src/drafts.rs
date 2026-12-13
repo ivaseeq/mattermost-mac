@@ -206,11 +206,36 @@ impl LocalState {
     /// Replace only the editable draft. An attempted send keeps its original
     /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
+        self.update_draft(room, root, None, text).map(|_| ())
+    }
+
+    /// Recover edits made without a working writer. Compare under the same
+    /// account lock as the write so a previously unseen draft stays intact.
+    pub fn recover_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        original: &str,
+        text: &str,
+    ) -> Result<bool> {
+        self.update_draft(room, root, Some(original), text)
+    }
+
+    fn update_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        expected: Option<&str>,
+        text: &str,
+    ) -> Result<bool> {
         let path = self.path(room, root)?;
         let _lock = self.lock_active()?;
         let mut state = self.read_destination(&path)?;
         if state.draft == text {
-            return Ok(());
+            return Ok(true);
+        }
+        if expected.is_some_and(|value| state.draft != value) {
+            return Ok(false);
         }
         if let Some(attempt) = &mut state.pending {
             attempt.preserve_draft = true;
@@ -220,7 +245,7 @@ impl LocalState {
         if !text.trim().is_empty() {
             self.index_draft_after_write(room, root, &path);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Erase the selected account's drafts and unconfirmed sends on explicit
@@ -502,6 +527,37 @@ mod tests {
         let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
         assert!(editor.set_send_on_return(true).is_err());
         assert!(!fresh.send_on_return().unwrap());
+    }
+
+    #[test]
+    fn recovery_does_not_replace_an_unseen_draft_or_cross_an_erasure() {
+        let base = tempfile::tempdir().unwrap();
+        let open = || LocalState::open_at(base.path(), "https://example.invalid", "user").unwrap();
+        let mut session = open();
+        let mut peer = open();
+        peer.set_draft("room", None, "prior").unwrap();
+        assert!(
+            !session
+                .recover_draft("room", None, "", "replacement")
+                .unwrap()
+        );
+        assert_eq!(peer.draft("room", None), "prior");
+        assert!(
+            session
+                .recover_draft("room", Some("reply"), "", "new")
+                .unwrap()
+        );
+        assert!(
+            session
+                .recover_draft("room", None, "prior", "edited")
+                .unwrap()
+        );
+        assert_eq!(peer.draft("room", Some("reply")), "new");
+        assert_eq!(peer.draft("room", None), "edited");
+        peer.erase_account().unwrap();
+        let next = open();
+        assert!(session.recover_draft("room", None, "", "stale").is_err());
+        assert!(next.draft("room", None).is_empty());
     }
 
     #[test]

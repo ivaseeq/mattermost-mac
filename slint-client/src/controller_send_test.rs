@@ -2039,6 +2039,63 @@ async fn logout_fixture(password: bool) -> (TcpListener, Client) {
     (server, client.unwrap())
 }
 
+#[tokio::test]
+async fn quit_can_recover_an_unwritten_draft_when_startup_storage_returns() {
+    for unseen in ["", "an older draft on disk"] {
+        let (_server, client) = logout_fixture(false).await;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("unavailable");
+        std::fs::write(&path, b"unavailable").unwrap();
+        credentials::PROFILE
+            .scope(path.clone(), async {
+                let url = client.server().to_owned();
+                assert!(open_account(&url, USER).is_err());
+                let mut controller = Controller {
+                    client: Some(client),
+                    ..Controller::default()
+                };
+                let key = Destination {
+                    room: ROOM.into(),
+                    root: None,
+                };
+                controller.workspace.known_rooms.insert(key.room.clone());
+                for (edit, text) in [(1, "first"), (2, "last change")] {
+                    controller.edit(
+                        &key,
+                        Draft {
+                            text: text.into(),
+                            edit,
+                        },
+                    );
+                }
+                assert!(!controller.drafts_ready_for_exit());
+                std::fs::remove_file(&path).unwrap();
+                if !unseen.is_empty() {
+                    open_account(&url, USER)
+                        .unwrap()
+                        .set_draft(ROOM, None, unseen)
+                        .unwrap();
+                }
+                assert_eq!(controller.drafts_ready_for_exit(), unseen.is_empty());
+                assert_eq!(
+                    controller.workspace.drafts.entries[&key].text,
+                    "last change"
+                );
+                let reopened = LocalState::open_at(&path, &url, USER).unwrap();
+                assert_eq!(
+                    reopened.try_draft(ROOM, None).unwrap(),
+                    if unseen.is_empty() {
+                        "last change"
+                    } else {
+                        unseen
+                    }
+                );
+                assert_eq!(controller.drafts_ready_for_exit(), unseen.is_empty());
+            })
+            .await;
+    }
+}
+
 fn logout_locally(client: Client) -> Controller {
     let temp = tempfile::tempdir().unwrap();
     let url = client.server().to_owned();
