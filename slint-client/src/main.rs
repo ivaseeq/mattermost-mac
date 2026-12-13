@@ -10,6 +10,7 @@ mod post_actions;
 mod quick_switch;
 mod reactions;
 mod rich_body;
+mod room_membership;
 mod sidebar_filter;
 mod thread_inbox;
 #[cfg(test)]
@@ -827,11 +828,8 @@ fn render(
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, view.clone());
     drop(current);
-    let room_removed = !new_epoch
-        && old
-            .rooms
-            .iter()
-            .any(|room| !view.rooms.iter().any(|candidate| candidate.id == room.id));
+    let room_removed =
+        !new_epoch && room_membership::has_removed_room(&old.rooms, &view.rooms, |room| &room.id);
     if new_epoch
         || membership_changed
         || room_removed
