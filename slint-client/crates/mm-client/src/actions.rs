@@ -60,6 +60,8 @@ impl MentionProfile {
 pub struct ActionPage {
     pub posts: Vec<Post>,
     pub has_more: bool,
+    /// Server order before client-side access filtering, used only for message search.
+    pub search_order: Vec<String>,
 }
 
 /// A freshly authorized navigation snapshot for a result that may be outside
@@ -122,7 +124,25 @@ impl Client {
                 .send()
                 .await,
         )?;
-        self.action_page(body(response).await?).await
+        let list: PostList = body(response).await?;
+        if any {
+            return self.action_page(list).await;
+        }
+        if list
+            .order
+            .iter()
+            .any(|id| id.is_empty() || list.posts.get(id).is_none_or(|post| &post.id != id))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let order = list.order.clone();
+        let mut page = self.action_page(list).await?;
+        // A short page may have been filtered after the offset was applied.
+        // An oversized response did not honor per_page, so do not extrapolate
+        // a continuation from it (the database backend returns an unpaged list).
+        page.has_more = !order.is_empty() && order.len() <= PAGE_SIZE;
+        page.search_order = order;
+        Ok(page)
     }
 
     pub async fn saved_posts(&self, page: u32) -> Result<ActionPage> {
@@ -320,7 +340,11 @@ impl Client {
             .filter(|post| joined.contains(&post.channel_id))
             .map(|post| post.to_post(&profiles))
             .collect();
-        Ok(ActionPage { posts, has_more })
+        Ok(ActionPage {
+            posts,
+            has_more,
+            search_order: Vec::new(),
+        })
     }
 
     async fn authorized_result_rooms(&self, posts: &[RawPost]) -> Result<HashSet<String>> {
@@ -365,5 +389,80 @@ mod mention_tests {
         }))
         .unwrap();
         assert_eq!(profile.search_terms(), r#""@a-b.c""#);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::timeout,
+    };
+
+    #[tokio::test]
+    async fn search_sends_the_exact_page_and_keeps_progress_after_access_filtering() {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/", listener.local_addr().unwrap());
+            let fixture = tokio::spawn(async move {
+                for _ in 0..4 {
+                    let (mut connection, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    let (method, payload) = loop {
+                        let mut buffer = [0; 1024];
+                        let n = connection.read(&mut buffer).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&buffer[..n]);
+                        let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let header = std::str::from_utf8(&request[..end]).unwrap();
+                        let length = header.lines().filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                        if request.len() >= end + 4 + length {
+                            break (header.lines().next().unwrap().to_owned(), request[end + 4..end + 4 + length].to_vec());
+                        }
+                    };
+                    let (status, response) = match method.strip_suffix(" HTTP/1.1").unwrap() {
+                        "GET /api/v4/users/me" =>
+                            ("200 OK", json!({"id":"reader","username":"reader"})),
+                        "POST /api/v4/posts/search" => {
+                            let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                            assert_eq!(sent["terms"], "from:reader exact");
+                            assert_eq!(sent["page"], 2);
+                            assert_eq!(sent["per_page"], PAGE_SIZE);
+                            let post = |id, channel| json!({
+                                "id":id, "channel_id":channel,"user_id":"reader","message":"fixture","create_at":10
+                            });
+                            ("200 OK", json!({
+                                "order":["second","hidden","first"],
+                                "posts":{"first":post("first","joined"),"second":post("second","joined"),"hidden":post("hidden","revoked")}
+                            }))
+                        }
+                        "GET /api/v4/channels/joined/members/reader" =>
+                            ("200 OK", json!({"channel_id":"joined"})),
+                        "GET /api/v4/channels/revoked/members/reader" =>
+                            ("403 Forbidden", json!({})),
+                        _ => panic!("unexpected request {method}"),
+                    };
+                    let body = response.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
+                    );
+                    connection.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let client = Client::resume(&address, "synthetic-token").await.unwrap();
+            let page = client.search_posts("from:reader exact", 2).await.unwrap();
+            fixture.await.unwrap();
+            assert!(page.has_more, "a short and locally filtered page can still advance");
+            assert_eq!(page.search_order, ["second", "hidden", "first"]);
+            assert_eq!(page.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), ["second", "first"]);
+        }).await.unwrap();
     }
 }

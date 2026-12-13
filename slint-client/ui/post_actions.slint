@@ -30,6 +30,9 @@ export global PostActions {
     in-out property <bool> saving;
     in-out property <bool> has-more;
     in-out property <bool> searched;
+    in-out property <string> search-page-error;
+    in-out property <bool> retry-search;
+    in-out property <string> search-page-stop;
     in-out property <string> query;
     in-out property <string> error-text;
     in-out property <string> notice;
@@ -49,6 +52,8 @@ export global PostActions {
     callback close();
     callback membership-changed(bool, bool);
     callback submit-search(string);
+    callback search-edited(string);
+    callback search-team-changed();
     callback toggle-link-mode();
     callback load-more();
     callback open-result(string);
@@ -61,6 +66,8 @@ export component PostActionsPane inherits Rectangle {
     background: Paper.canvas;
     min-width: 300px;
     preferred-width: 420px;
+    private property <bool> search-mode: !PostActions.saved-mode && !PostActions.mentions-mode
+        && !PostActions.pinned-mode && !PostActions.link-mode;
 
     VerticalBox {
         padding: 14px;
@@ -96,6 +103,7 @@ export component PostActionsPane inherits Rectangle {
                 accessible-label: PostActions.link-mode ? @tr("Open message link") : @tr("Search messages");
                 horizontal-stretch: 1;
                 accepted(text) => { PostActions.submit-search(text); }
+                edited(text) => { PostActions.search-edited(text); }
             }
             Timer {
                 interval: 1ms;
@@ -129,12 +137,17 @@ export component PostActionsPane inherits Rectangle {
             wrap: word-wrap;
             color: Paper.muted;
         }
-        if PostActions.busy : Text {
+        if PostActions.busy && !root.search-mode : Text {
             text: PostActions.pinned-mode ? @tr("Loading pinned messages…") : PostActions.saved-mode ? @tr("Loading saved messages…") : PostActions.mentions-mode ? @tr("Looking up mentions…") : @tr("Searching…");
             color: Paper.muted;
         }
-        if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0 && PostActions.error-text == "" : Text {
-            text: PostActions.pinned-mode ? @tr("No pinned messages in this conversation.") : PostActions.saved-mode ? @tr("No saved messages.") : PostActions.mentions-mode ? @tr("No matching mentions.") : @tr("No matching messages.");
+        if !PostActions.busy && PostActions.searched && PostActions.rows.length == 0
+            && PostActions.error-text == "" && !PostActions.retry-search && PostActions.search-page-stop == "" : Text {
+            text: root.search-mode && PostActions.has-more ? @tr("No visible matches on the loaded pages.")
+                : PostActions.pinned-mode ? @tr("No pinned messages in this conversation.")
+                : PostActions.saved-mode ? @tr("No saved messages.")
+                : PostActions.mentions-mode ? @tr("No matching mentions.")
+                : @tr("No matching messages.");
             color: Paper.muted;
         }
         ListView {
@@ -194,7 +207,35 @@ export component PostActionsPane inherits Rectangle {
             enabled: !PostActions.busy;
             clicked => { PostActions.reload(); }
         }
-        if PostActions.has-more : Button {
+        // Keep the search viewport the same size while a page loads or fails.
+        if root.search-mode && (PostActions.busy || PostActions.searched || PostActions.retry-search) : HorizontalBox {
+            height: 64px;
+            padding: 0px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                accessible-live-region: polite;
+                color: PostActions.search-page-error != "" ? Paper.ember : Paper.muted;
+                text: PostActions.search-page-error != "" ? Feedback.api(PostActions.search-page-error)
+                    : PostActions.search-page-stop == "repeated" ? @tr("The server returned the same page. Search again to refresh results.")
+                    : PostActions.search-page-stop == "unpaged" ? @tr("The server returned an unpaged result list.")
+                    : PostActions.search-page-stop == "empty" ? @tr("The server returned no additional results.")
+                    : PostActions.busy ? @tr("Searching…")
+                    : "";
+            }
+            if PostActions.has-more || PostActions.retry-search : Button {
+                text: PostActions.retry-search ? @tr("Retry") : @tr("Load more");
+                accessible-label: PostActions.retry-search ? @tr("Retry search page") : @tr("Load more search results");
+                enabled: !PostActions.saving;
+                clicked => {
+                    if !PostActions.busy { PostActions.load-more(); }
+                }
+            }
+        }
+        if !root.search-mode && PostActions.has-more : Button {
             text: @tr("Load more");
             enabled: !PostActions.busy && !PostActions.saving;
             clicked => { PostActions.load-more(); }

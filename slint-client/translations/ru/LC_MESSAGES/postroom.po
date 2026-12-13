@@ -565,6 +565,9 @@ msgstr "Список"
 msgid "Load more"
 msgstr "Показать ещё"
 
+msgid "Load more search results"
+msgstr "Загрузить ещё результаты"
+
 msgid "Load older posts"
 msgstr "Загрузить предыдущие сообщения"
 
@@ -781,6 +784,9 @@ msgstr "В этой команде нет непрочитанных тредо�
 msgid "No unread replies were reported. Refresh the thread list to check its state."
 msgstr "Сервер не показал непрочитанных ответов. Обновите список тредов."
 
+msgid "No visible matches on the loaded pages."
+msgstr "На загруженных страницах нет доступных сообщений."
+
 msgid "Notifications"
 msgstr "Уведомления"
 
@@ -988,6 +994,9 @@ msgstr "Подписаться снова"
 msgid "Retry older posts"
 msgstr "Загрузить ещё раз"
 
+msgid "Retry search page"
+msgstr "Повторить загрузку страницы"
+
 msgid "Return"
 msgstr "Return"
 
@@ -1179,6 +1188,15 @@ msgstr "Сервер вернул ответ в неизвестном форм�
 
 msgid "The server redirected an API request. Use the final Mattermost server address."
 msgstr "Сервер перенаправил запрос. Укажите конечный адрес Mattermost."
+
+msgid "The server returned an unpaged result list."
+msgstr "Сервер вернул результаты одним списком."
+
+msgid "The server returned no additional results."
+msgstr "Сервер не вернул других результатов."
+
+msgid "The server returned the same page. Search again to refresh results."
+msgstr "Сервер повторил страницу. Запустите поиск заново, чтобы обновить список."
 
 msgid "Theme"
 msgstr "Тема"

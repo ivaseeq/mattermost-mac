@@ -119,6 +119,7 @@ export component Postroom inherits Window {
     in property <string> selected-room;
     in property <string> thread-root;
     changed selected-team => {
+        PostActions.search-team-changed();
         root.file-chooser-feedback = "";
         ThreadInbox.close();
         ThreadInbox.context(root.selected-team, root.thread-root);
