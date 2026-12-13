@@ -21,7 +21,7 @@ F02.anchor	Return to the last reading position	Recover the same post and offset 
 F02.read-only	Read archived or read-only history	Display readable history and gate the composer by role and channel state.	reference	open	open	open	open	open
 F02.late-selection	Switch while a previous load is pending	Old channel or account responses cannot replace the selected timeline, draft or receipt.	reference	partial:late-selection-account-http	partial:directory-focus	open	partial:read-focus-x11	open
 F02.reading-mode	Open an accessible reading mode	Read long posts without losing the original channel and keyboard focus.	reference,legacy	open	open	open	open	open
-F03.send	Send a channel post	The peer receives exactly one post under the selected channel ID.	reference	present:send	present:send	observed:server	observed:mac	open
+F03.send	Send a channel post	The peer receives exactly one post under the selected channel ID.	reference	present:queued-submit	present:send	observed:queued-submit	observed:mac	open
 F03.reply	Send a thread reply	Use the selected root ID; a live peer reply appears in the native thread.	reference	present:send	present:send	observed:server	observed:mac	open
 F03.collapsed	Read a collapsed-thread timeline	Keep replies in threads and compare root rows and counts under forced CRT.	reference	present:send	present:send	observed:server	open	open
 F03.draft-channel	Restore a channel draft	Navigate and restart with the same unsent text and no server-side send.	reference	present:send	present:send	open	partial:mac	open
@@ -34,7 +34,7 @@ F03.draft-conflict	Resolve concurrent draft edits	Preserve the unsent local edit
 F03.draft-delete	Remove a confirmed synced draft	A confirmed send removes only that version and does not resurrect it on Web.	reference	open	open	open	open	open
 F03.delivery-state	Inspect sending and delivery errors	Differentiate pending, failed and uncertain delivery while keeping the original destination.	reference	present:send	present:send	partial:mac-retry-before-send	partial:mac-retry-before-send	open
 F03.outbox	Recover an uncertain send after restart	Cut the response after commit, replay by readback, keep newer edits and avoid duplicate send.	reference,swift	present:outbox-recovery	present:send	partial:ready	observed:outbox-relaunch-macos	open
-F03.retry	Recover from an outage before delivery	Retry or explicitly discard safely after checking original delivery; never lose the unsent edit.	reference	partial:send	partial:mac-retry-before-send	observed:mac-retry-before-send	observed:mac-retry-before-send	open
+F03.retry	Recover from an outage before delivery	Retry or explicitly discard safely after checking original delivery; never lose the unsent edit.	reference	partial:queued-submit	partial:mac-retry-before-send	observed:mac-retry-before-send	observed:mac-retry-before-send	open
 F03.enter	Configure Return and line breaks	Apply the setting to both editors and check composition and multiline selection.	reference	open	open	open	open	open
 F03.switch-editor	Switch focus between channel and thread editors	Keep text and thread identity when moving focus in either direction.	reference,legacy	open	open	na:local keyboard behavior	open	open
 F04.live	Receive live posts and replies	Two accounts observe new posts and replies through the live subscription.	reference	present:sync	present:live-tail-headless	observed:server	observed:live-tail-mac	open

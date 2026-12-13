@@ -2038,3 +2038,73 @@ reused the same saved record. Thread restoration, denial after revocation
 and a custom server remain outside this native result. All test copies,
 profiles, relay processes, fixture containers, network and volume were
 removed. Both original ZIPs still matched their checksums.
+
+### Queued submissions and explicit reply retry
+
+On 13 December 2026, two synthetic tests exercised the Rust controller,
+loopback HTTP client and temporary per-account storage on Apple Silicon
+macOS 27.0.1. The controller polls both UI commands and completed jobs.
+An acknowledgement can be processed before a second submit from the
+same editor frame.
+
+- On `2590b3203bb2222bce2d3c2e853251d1539a572b`, the HTTP fixture
+  received two create-post requests for one editor revision. The first
+  acknowledgement cleared the body and retained the edit number. The
+  queued submit restored the old body and reserved another attempt.
+- On `d45effd1170dde1f7d980bbdaf253b255decfffb`, a submit with a
+  conflicting body at the same revision or an older edit number
+  produces no new job. The newer unsent draft remains intact on disk.
+  Typing the identical text at a fresh revision still sends successfully.
+  A separate scratch control with only the equal-revision guard failed
+  the newer-edit check.
+- In the reply test, the first interrupted POST yielded no stored reply.
+  An empty history check kept the attempt. Discard preserved the text
+  in the original thread. An explicit retry used a new attempt ID.
+  A delayed discard targeting the previous ID left the second attempt
+  intact. History then acknowledged the second attempt. Only the reply
+  draft cleared. The independent channel draft survived in memory and
+  on disk.
+
+The [two regressions](../src/controller_send_test.rs) each passed five
+additional runs. The offline Rust 1.99.1 controller harness passed all
+34 included tests, including the 18 in the controller send module.
+The harness used the production controller and transport with the
+same 287 package identities and checksums as the workspace lock subset.
+It supplied the data shape of the generated delivery state, extracted
+the unchanged post mutation types and excluded the Slint-only UI test.
+No real account, native credential store or GUI was involved. This
+establishes the command ordering failure and its fix. Reproduction by
+physical double-click and a package containing this fix remain open.
+The native results above used the earlier preview.
+
+Run the two regressions from the complete Slint workspace with
+
+```sh
+cargo test --locked --bin postroom -- queued_submit_cannot_resend dropped_reply_can_be_discarded
+```
+
+#### Stock server readback for queued submissions
+
+A separate driver connected the same controller harness to a disposable
+loopback Mattermost Team 12.0.1 build 39742891057 on macOS 27.0.1.
+It submitted a unique body from an ordinary synthetic member in a
+public channel, completed the successful response, then replayed the
+same submit command with the same editor revision. A separate peer
+read the channel after each step.
+
+| Command sequence | Before, 2590b32 | After, d45effd |
+| --- | --- | --- |
+| First submit and acknowledgement | 1 post | 1 post |
+| Queued submit of that revision | 2 distinct post IDs | 1 original post ID |
+| Older submit after a newer unsent edit | Outside this control | 1 original post ID, newer text retained locally |
+| Intentional repeat with a fresh revision | Outside this control | 2 distinct post IDs |
+
+Independent REST readback verified the author, destination, exact body,
+post counts and distinct pending IDs. The newer unsent edit was absent
+on the server. The preflight driver initially opened its store using the
+raw origin without the normalized trailing slash. This prevented local
+acknowledgement of a separate setup post. Both measured runs used the
+same canonical server address as the production login path and fresh
+markers. The fixture, database volume, relay-free local connections and
+scratch target were removed. No packaged window or physical input was
+used for this comparison.
