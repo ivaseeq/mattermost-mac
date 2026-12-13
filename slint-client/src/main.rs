@@ -208,6 +208,29 @@ impl UiState {
 type Ui = Arc<Mutex<UiState>>;
 type Sender = mpsc::UnboundedSender<Command>;
 
+fn action_client(
+    window: &Postroom,
+    slot: ClientSlot,
+    commands: Sender,
+) -> impl Fn() -> Option<(mm_client::Client, u64)> + 'static {
+    let window = window.as_weak();
+    move || {
+        let (client, epoch) = slot.lock().unwrap().clone()?;
+        let team = window.upgrade()?.get_selected_team().to_string();
+        let commands = commands.clone();
+        // Send the evidence from the membership GET itself. Waiting for the
+        // search, another room, or the originating popup can lose the denial.
+        let client = client.on_missing_membership(move |room| {
+            let _ = commands.send(Command::MissingMembership {
+                epoch,
+                team: team.clone(),
+                room: room.into(),
+            });
+        });
+        Some((client, epoch))
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -252,7 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let actions = post_actions::wire_actions(
         &ui,
         runtime.handle().clone(),
-        current_client.clone(),
+        action_client(&ui, slot.clone(), commands.clone()),
         {
             let state = state.clone();
             let commands = commands.clone();
@@ -1021,6 +1044,36 @@ fn workspace_after_revocation(
     safe
 }
 
+// Only a single, attributable membership loss can preserve the remaining
+// file hits. A reconnect, another loss or a changed route retires the search.
+fn exact_file_denial<'a>(old: &Snapshot, view: &'a Snapshot) -> Option<&'a str> {
+    if view.epoch != old.epoch
+        || !view.signed_in
+        || !old.signed_in
+        || !old.post_access_online
+        || !view.post_access_online
+        || view.selection.team != old.selection.team
+        || view.intent != old.intent
+        || view.post_revision != old.post_revision
+        || view.membership_revision != old.membership_revision.wrapping_add(1)
+    {
+        return None;
+    }
+    let mut added = view
+        .denied_rooms
+        .iter()
+        .filter(|(id, _)| !old.denied_rooms.contains_key(*id));
+    let (room, team) = added.next()?;
+    if added.next().is_some() || team != &view.selection.team {
+        return None;
+    }
+    let kept: std::collections::HashSet<_> = view.rooms.iter().map(|row| &row.id).collect();
+    old.rooms
+        .iter()
+        .all(|row| row.id == *room || kept.contains(&row.id))
+        .then_some(room.as_str())
+}
+
 fn render(
     ui: &Postroom,
     state: &Ui,
@@ -1099,8 +1152,11 @@ fn render(
                     addons.threads.retire_list();
                 }
             });
-            ui.global::<PostActions>()
-                .invoke_membership_changed(editing_room_removed, view.post_access_online);
+            ui.global::<PostActions>().invoke_membership_changed(
+                editing_room_removed,
+                view.post_access_online,
+                "".into(),
+            );
         }
         return;
     }
@@ -1185,8 +1241,16 @@ fn render(
         ui.invoke_close_quick_switch();
     }
     if membership_changed || room_removed {
-        ui.global::<PostActions>()
-            .invoke_membership_changed(editing_room_removed, view.post_access_online);
+        let exact = if !pending_navigation && ui.global::<PostActions>().get_file_mode() {
+            exact_file_denial(&old, &view)
+        } else {
+            None
+        };
+        ui.global::<PostActions>().invoke_membership_changed(
+            editing_room_removed,
+            view.post_access_online,
+            exact.unwrap_or_default().into(),
+        );
     }
     let preview = ui.global::<MediaPreview>();
     if !preview.get_file().is_empty() {

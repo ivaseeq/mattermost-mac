@@ -1,4 +1,4 @@
-//! Exercise the real gallery callbacks without accessing a system clipboard,
+//! Exercise file search and gallery callbacks without accessing a system clipboard,
 //! saved account, native window or external network.
 use super::*;
 use super::{
@@ -72,10 +72,59 @@ fn two_frames() -> Vec<u8> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Case {
+    FileReturnBefore,
+    FileReturnAfter,
+    OtherSession,
     MissingPost,
     MissingAtOpen,
     MissingAtPlay,
     ChangedWhilePlaying,
+}
+
+async fn deny_one_file_room(server: &TcpListener) -> TcpStream {
+    let (mut batch, _) = server.accept().await.unwrap();
+    let (headers, _) = request_with_headers(&mut batch).await;
+    assert!(headers.starts_with("POST /api/v4/posts/ids "));
+    reply(batch, "200 OK", &serde_json::to_vec(&json!([
+        {"id":"original","channel_id":"private","file_ids":["mapA"],"user_id":"sender","message":"first","create_at":1},
+        {"id":"other","channel_id":"neighbor","file_ids":["mapB"],"user_id":"sender","message":"second","create_at":1}
+    ])).unwrap()).await;
+    for _ in 0..2 {
+        let (mut stream, _) = server.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut stream).await;
+        let (id, post, channel) = match headers.lines().next().unwrap() {
+            "GET /api/v4/files/mapA/info HTTP/1.1" => ("mapA", "original", "private"),
+            "GET /api/v4/files/mapB/info HTTP/1.1" => ("mapB", "other", "neighbor"),
+            line => panic!("unexpected request: {line}"),
+        };
+        reply(
+            stream,
+            "200 OK",
+            &serde_json::to_vec(&json!({
+                "id":id, "post_id":post, "channel_id":channel, "delete_at":0,
+                "name":"map.gif","create_at":1
+            }))
+            .unwrap(),
+        )
+        .await;
+    }
+    answer(server,"users/me/channels", json!([
+        {"id":"private","team_id":"alpha","type":"P","name":"private","display_name":"Private"},
+        {"id":"neighbor","team_id":"alpha","type":"P","name":"neighbor","display_name":"Neighbor"}
+    ])).await;
+    let mut neighbor = None;
+    for _ in 0..2 {
+        let (mut stream, _) = server.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut stream).await;
+        match headers.lines().next().unwrap() {
+            "GET /api/v4/channels/private/members/viewer HTTP/1.1" => {
+                reply(stream, "404 Not Found", b"{}").await;
+            }
+            "GET /api/v4/channels/neighbor/members/viewer HTTP/1.1" => neighbor = Some(stream),
+            line => panic!("unexpected request: {line}"),
+        }
+    }
+    neighbor.unwrap()
 }
 
 async fn scenario(case: Case) {
@@ -124,7 +173,7 @@ async fn scenario(case: Case) {
         state.clone(),
         ctrl.slot.clone(),
         ctrl.navigation.clone(),
-        tx,
+        tx.clone(),
         |future| {
             tokio::task::spawn_local(future);
         },
@@ -151,6 +200,66 @@ async fn scenario(case: Case) {
         )
     };
     assert!(copy());
+    if matches!(
+        case,
+        Case::FileReturnBefore | Case::FileReturnAfter | Case::OtherSession
+    ) {
+        let actions = crate::post_actions::wire_actions(
+            &ui,
+            tokio::runtime::Handle::current(),
+            crate::action_client(&ui, ctrl.slot.clone(), tx),
+            |_| panic!("return must not select a channel"),
+            |_, _| {},
+            |_, _| {},
+        );
+        let back = actions.parked_file_return(&ui);
+        let panel = ui.global::<PostActions>();
+        let neighbor = deny_one_file_room(&server).await;
+        let denial = timeout(Duration::from_secs(2), commands.recv())
+            .await
+            .expect("Back must report a missing membership before the other room answers")
+            .unwrap();
+        let mut pending = Some(denial);
+        if case == Case::OtherSession {
+            ctrl.epoch += 1;
+            *ctrl.slot.lock().unwrap() = Some((ctrl.client.clone().unwrap(), ctrl.epoch));
+        }
+        if case != Case::FileReturnAfter {
+            ctrl.command(pending.take().unwrap());
+            render(&ctrl);
+            if case == Case::FileReturnBefore {
+                assert!(!copy());
+                assert_eq!(ui.get_posts().row_count(), 0);
+            }
+        }
+        reply(
+            neighbor,
+            "200 OK",
+            br#"{"channel_id":"neighbor","user_id":"viewer"}"#,
+        )
+        .await;
+        back.await;
+        if let Some(denial) = pending {
+            ctrl.command(denial);
+            render(&ctrl);
+        }
+        mock_elapsed_time(Duration::from_millis(32));
+        if case == Case::OtherSession {
+            assert!(!ctrl.denied.contains_key("private"));
+            assert_eq!(panel.get_rows().row_count(), 0);
+        } else {
+            assert!(!copy());
+            assert!(ctrl.denied.contains_key("private"));
+            assert!(ui.get_rooms().iter().all(|room| room.id != "private"));
+            assert!(ui.get_rooms().iter().any(|room| room.id == "neighbor"));
+            assert!(panel.get_visible());
+            assert_eq!(panel.get_rows().row_count(), 1);
+            assert_eq!(panel.get_rows().row_data(0).unwrap().id, "mapB");
+            assert_eq!(panel.get_return_focus_id(), "mapB");
+        }
+        ui.hide().unwrap();
+        return;
+    }
     let post_path = "posts/original";
     let member_path = "channels/private/members/viewer";
     let attachment =
@@ -237,6 +346,21 @@ async fn run(case: Case) {
     timeout(Duration::from_secs(6), tasks.run_until(scenario(case)))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn file_return_revokes_before_an_unrelated_verification_finishes() {
+    run(Case::FileReturnBefore).await;
+}
+
+#[tokio::test]
+async fn file_return_keeps_the_authorized_hit_when_the_denial_renders_last() {
+    run(Case::FileReturnAfter).await;
+}
+
+#[tokio::test]
+async fn file_return_cannot_revoke_another_session() {
+    run(Case::OtherSession).await;
 }
 
 #[tokio::test]

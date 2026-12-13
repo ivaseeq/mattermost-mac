@@ -167,7 +167,7 @@ async fn channel_files_uses_exact_row_and_discards_late_results_after_room_or_se
     let revoked = actions.begin_channel_file_page(false).unwrap();
     next_membership(&mut membership).await.send(()).unwrap();
     let last = next_membership(&mut membership).await;
-    panel.invoke_membership_changed(true, false);
+    panel.invoke_membership_changed(true, false, "".into());
     let _ = last.send(());
     revoked.await;
     assert!(!panel.get_channel_files_mode());

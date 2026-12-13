@@ -197,7 +197,7 @@ async fn file_search_tabs_keyboard_and_back_keep_exact_file_and_fence_late_accou
         .await
         .unwrap()
         .unwrap();
-    panel.invoke_membership_changed(true, true);
+    panel.invoke_membership_changed(true, true, "".into());
     let _ = membership.send(());
     late_back.await;
     assert_eq!(panel.get_rows().row_count(), 0);

@@ -491,7 +491,7 @@ mod tests {
 
         global.invoke_edit_message(row(true));
         assert!(global.get_mutation_mode().is_empty());
-        global.invoke_membership_changed(true, true);
+        global.invoke_membership_changed(true, true, "".into());
         frame();
         assert!(global.get_edit_text().is_empty());
         assert!(global.get_mutation_mode().is_empty());

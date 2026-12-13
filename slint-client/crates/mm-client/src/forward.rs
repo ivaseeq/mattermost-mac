@@ -72,7 +72,7 @@ impl From<&Post> for ForwardPost {
 #[derive(Debug)]
 pub enum ForwardError {
     Access(Error),
-    RoomAccess { room: String, error: Error },
+    Membership { room: String, error: Error },
     Changed,
 }
 
@@ -88,13 +88,7 @@ impl Client {
         team: &str,
         id: &str,
     ) -> std::result::Result<ForwardTarget, ForwardError> {
-        let channel: Channel =
-            self.fresh_get(&["channels", id])
-                .await
-                .map_err(|error| ForwardError::RoomAccess {
-                    room: id.to_owned(),
-                    error,
-                })?;
+        let channel: Channel = self.fresh_get(&["channels", id]).await?;
         if channel.id != id || !channel.public_in(team) {
             return Err(ForwardError::Changed);
         }
@@ -104,7 +98,7 @@ impl Client {
     async fn forward_membership(&self, room: &str) -> std::result::Result<(), ForwardError> {
         self.require_membership(room)
             .await
-            .map_err(|error| ForwardError::RoomAccess {
+            .map_err(|error| ForwardError::Membership {
                 room: room.to_owned(),
                 error,
             })

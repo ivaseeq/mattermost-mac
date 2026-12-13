@@ -786,7 +786,7 @@ impl Controller {
                     && !team.is_empty()
                     && !self.denied.contains_key(&room) =>
             {
-                // A gallery request can outlive its popup and overlap a rejoin.
+                // A gallery or search request can outlive its popup and overlap a rejoin.
                 // Hide the channel first and require a new proof before release.
                 self.reject_room_membership(&room, &team, None);
             }

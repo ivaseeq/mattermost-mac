@@ -11,6 +11,43 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+impl Actions {
+    // Start with an already loaded, hidden file search so the controller harness
+    // can drive the actual return request and the Slint render in either order.
+    pub(crate) fn parked_file_return(
+        self: &Rc<Self>,
+        window: &Postroom,
+    ) -> impl Future<Output = ()> + use<> {
+        let panel = window.global::<PostActions>();
+        panel.invoke_show_search();
+        panel.invoke_select_file_tab(true);
+        panel.set_query("map".into());
+        {
+            let mut state = self.state.borrow_mut();
+            state.query = Some(Query::Files("map".into()));
+            state.search.team = Some(window.get_selected_team().into());
+            state.file_rows = [
+                ("private", "original", "mapA"),
+                ("neighbor", "other", "mapB"),
+            ]
+            .into_iter()
+            .map(|(room, post, file)| FileSearchHit {
+                target: mm_client::FileSearchTarget {
+                    channel_id: room.into(),
+                    post_id: post.into(),
+                    file_id: file.into(),
+                },
+                name: "map.gif".into(),
+                thread_reply: false,
+                created_at: 1,
+            })
+            .collect();
+        }
+        self.park_search(window, "mapA");
+        self.begin_return().unwrap()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered search controls"]
 async fn return_to_search_restores_second_page_scroll_and_focus_and_fences_revocation() {
@@ -151,7 +188,7 @@ async fn return_to_search_restores_second_page_scroll_and_focus_and_fences_revoc
     let superseded = actions.begin_return().unwrap();
     return_original_posts(&mut requests, 0..20).await;
     let reply = next_membership(&mut requests).await;
-    panel.invoke_membership_changed(true, true);
+    panel.invoke_membership_changed(true, true, "".into());
     reply.send(true).unwrap();
     superseded.await;
     assert!(!panel.get_visible());

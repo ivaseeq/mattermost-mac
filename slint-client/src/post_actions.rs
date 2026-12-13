@@ -74,6 +74,8 @@ struct ViewState {
     file_rows: Vec<FileSearchHit>,
     channel_files: Option<channel_files::ChannelFiles>,
     file_candidates: HashSet<String>,
+    // Never reinstate a denied room from a slower page, Back or Open check.
+    denied_file_rooms: HashSet<String>,
     message_draft: SharedString,
     file_draft: SharedString,
     saved: HashSet<String>,
@@ -164,8 +166,8 @@ pub fn wire_actions(
     let handler = actions.clone();
     global.on_return_to_results(move || handler.return_to_results());
     let handler = actions.clone();
-    global.on_membership_changed(move |room_removed, online| {
-        handler.invalidate_membership(room_removed, online);
+    global.on_membership_changed(move |room_removed, online, denied| {
+        handler.invalidate_membership(room_removed, online, denied.as_str());
     });
     let handler = actions.clone();
     global.on_submit_search(move |terms| handler.search(terms.trim()));
@@ -270,6 +272,7 @@ impl ViewState {
         self.rows.clear();
         self.file_rows.clear();
         self.file_candidates.clear();
+        self.denied_file_rooms.clear();
         self.has_more = false;
         self.next_page = 0;
         self.search = SearchPages::default();
@@ -387,13 +390,16 @@ impl Actions {
 
     /// Discard authorization-sensitive snippets before the directory refresh
     /// completes. A delayed response from the previous membership cannot commit.
-    fn invalidate_membership(self: &Rc<Self>, room_removed: bool, online: bool) {
+    fn invalidate_membership(self: &Rc<Self>, room_removed: bool, online: bool, denied: &str) {
         self.cancel_filters();
         self.close_menus();
         if room_removed {
             self.close_editor();
         } else if self.suspend_edit() && online {
             self.recheck_edit();
+        }
+        if !denied.is_empty() && self.retire_file_room(denied) {
+            return;
         }
         let discard = {
             let state = self.state.borrow();
@@ -1358,7 +1364,7 @@ mod tests {
         actions.render(&ui);
         frame();
         assert!(found("2 вложения"));
-        actions.invalidate_membership(true, true);
+        actions.invalidate_membership(true, true, "");
         assert_eq!(model.row_count(), 0);
         assert!(!found("#maps"));
         ui.hide().unwrap();

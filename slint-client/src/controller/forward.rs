@@ -1,4 +1,4 @@
-use super::*;
+use super::{channel_directory::MembershipAddStamp, *};
 use mm_client::{ForwardError, ForwardPost, ForwardTarget};
 use std::sync::atomic::AtomicU8;
 
@@ -135,6 +135,22 @@ impl State {
 pub(super) enum Completion {
     Targets(u64, std::result::Result<Vec<ForwardTarget>, ForwardError>),
     Link(u64, String, std::result::Result<String, ForwardError>),
+    MembershipMissing(MissingMembership),
+}
+
+#[derive(Clone)]
+pub(super) struct MissingMembership {
+    epoch: u64,
+    revision: u64,
+    team: String,
+    room: String,
+    add_stamp: MembershipAddStamp,
+}
+
+impl Completion {
+    fn observed(self, mut missing: mpsc::Receiver<MissingMembership>) -> Job {
+        Job::Forward(missing.try_recv().map_or(self, Self::MembershipMissing))
+    }
 }
 
 impl Controller {
@@ -248,6 +264,32 @@ impl Controller {
         }
     }
 
+    fn observe_forward_membership(
+        &mut self,
+        client: Client,
+        team: &str,
+        rooms: &[&str],
+    ) -> (Client, mpsc::Receiver<MissingMembership>) {
+        let checks: Vec<_> = rooms
+            .iter()
+            .map(|&room| MissingMembership {
+                epoch: self.epoch,
+                revision: self.membership_revision,
+                team: team.to_owned(),
+                room: room.to_owned(),
+                add_stamp: self.membership_add_stamp(team, room),
+            })
+            .collect();
+        // Each Forward job stops at its first failed membership check.
+        let (sender, receiver) = mpsc::channel(1);
+        let client = client.on_missing_membership(move |room| {
+            if let Some(check) = checks.iter().find(|check| check.room == room) {
+                let _ = sender.try_send(check.clone());
+            }
+        });
+        (client, receiver)
+    }
+
     fn open_forward(&mut self, id: u64, origin: Origin, gate: Arc<Gate>) {
         let Some(client) = self
             .client
@@ -268,11 +310,10 @@ impl Controller {
         let room = post.channel_id.clone();
         let job = if self.forward_room(&team, &room) {
             self.forward.panel.busy = true;
+            let (client, missing) = self.observe_forward_membership(client, &team, &[&room]);
             Some(self.jobs.spawn(async move {
-                Job::Forward(Completion::Targets(
-                    id,
-                    client.forward_targets(&team, &room).await,
-                ))
+                Completion::Targets(id, client.forward_targets(&team, &room).await)
+                    .observed(missing)
             }))
         } else {
             self.forward.panel.issue = Some(Issue::Access);
@@ -311,9 +352,11 @@ impl Controller {
         };
         let post = flow.post.clone();
         let selected = room.clone();
+        let (client, missing) =
+            self.observe_forward_membership(client, &team, &[&post.channel_id, &target.id]);
         let job = self.jobs.spawn(async move {
             let result = client.prepare_forward_link(&team, &post, &target).await;
-            Job::Forward(Completion::Link(id, room, result))
+            Completion::Link(id, room, result).observed(missing)
         });
         let flow = self.forward.flow.as_mut().unwrap();
         flow.target = Some(selected);
@@ -325,6 +368,19 @@ impl Controller {
     pub(super) fn complete_forward(&mut self, completion: Completion) {
         let id = match &completion {
             Completion::Targets(id, _) | Completion::Link(id, _, _) => *id,
+            Completion::MembershipMissing(proof) => {
+                // The HTTP evidence belongs to the session, even if the
+                // picker closed or a different navigation is in flight.
+                if self.current(proof.epoch) && !self.denied.contains_key(&proof.room) {
+                    self.reject_room_membership_with_stamp(
+                        &proof.room,
+                        &proof.team,
+                        Some(proof.revision),
+                        Some(&proof.add_stamp),
+                    );
+                }
+                return;
+            }
         };
         let Some(flow) = self
             .forward
@@ -376,14 +432,15 @@ impl Controller {
                 self.forward.panel.issue = Some(match error {
                     ForwardError::Changed => Issue::Changed,
                     ForwardError::Access(_) => Issue::Access,
-                    ForwardError::RoomAccess { room, error } => {
-                        if matches!(error.status(), Some(403 | 404)) {
+                    ForwardError::Membership { room, error } => {
+                        if error.status() == Some(403) {
                             self.revoke_room(&room);
                         }
                         Issue::Access
                     }
                 });
             }
+            Completion::MembershipMissing(_) => unreachable!("handled before checking the picker"),
         }
     }
 

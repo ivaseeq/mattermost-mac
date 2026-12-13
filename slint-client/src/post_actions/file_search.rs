@@ -11,6 +11,7 @@ impl ViewState {
         let mut verified: HashMap<_, _> = result
             .hits
             .into_iter()
+            .filter(|hit| !self.denied_file_rooms.contains(&hit.target.channel_id))
             .map(|hit| (hit.target.file_id.clone(), hit))
             .collect();
         self.file_rows.retain_mut(|hit| {
@@ -49,6 +50,25 @@ impl ViewState {
 }
 
 impl Actions {
+    pub(super) fn retire_file_room(&self, room: &str) -> bool {
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            if state.channel_files.is_some()
+                || !matches!(state.query, Some(Query::Files(_)))
+                || state.search.team.as_deref() != Some(window.get_selected_team().as_str())
+            {
+                return false;
+            }
+            state.denied_file_rooms.insert(room.to_owned());
+            state.file_rows.retain(|row| row.target.channel_id != room);
+        }
+        self.render(&window);
+        true
+    }
+
     pub(super) fn switch_file_tab(&self, files: bool) {
         if self.session().is_none() {
             return;
@@ -283,7 +303,9 @@ impl Actions {
                 state.read = None;
             }
             global.set_checking_return(false);
-            if matches!(outcome, Ok(Ok(ref hits)) if hits.first().is_some_and(|hit| hit.target.post_id == post_id))
+            if matches!(outcome, Ok(Ok(ref hits)) if hits.first().is_some_and(|hit|
+                hit.target.post_id == post_id &&
+                !actions.state.borrow().denied_file_rooms.contains(&hit.target.channel_id)))
             {
                 (actions.open_result)(post_id);
             } else {

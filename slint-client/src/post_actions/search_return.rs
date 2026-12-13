@@ -197,9 +197,10 @@ impl Actions {
         self.present_return(window, scroll, focus);
     }
 
-    fn restore_files(&self, window: &Postroom, rows: Vec<FileSearchHit>) {
+    fn restore_files(&self, window: &Postroom, mut rows: Vec<FileSearchHit>) {
         let (scroll, focus) = {
             let mut state = self.state.borrow_mut();
+            rows.retain(|hit| !state.denied_file_rooms.contains(&hit.target.channel_id));
             state.read = None;
             state.loading = false;
             let Some(history) = state.search_return.take() else {

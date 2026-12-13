@@ -16,6 +16,9 @@ enum Fault {
     Private,
     WrongTeam,
     SourceDenied,
+    SourceMissing,
+    ChannelMetadataMissing,
+    PostMissing,
     TargetDenied,
     WrongMemberUser,
     MissingMemberChannel,
@@ -90,6 +93,12 @@ async fn fixture() -> Fixture {
                 let mut status = "200 OK";
                 let response = match (method, path) {
                     ("GET", "/users/me") => json!({"id": USER, "username": USER}),
+                    ("GET", "/channels/source")
+                        if matches!(fault, Fault::ChannelMetadataMissing) =>
+                    {
+                        status = "404 Not Found";
+                        json!({})
+                    }
                     ("GET", "/channels/source") => channel(
                         SOURCE,
                         "alpha",
@@ -125,14 +134,17 @@ async fn fixture() -> Fixture {
                     ("GET", "/teams/alpha/members/viewer") => {
                         json!({"team_id": "alpha", "user_id": USER, "delete_at": 0})
                     }
-                    ("GET", "/channels/source/members/viewer") => {
-                        if matches!(fault, Fault::SourceDenied) {
+                    ("GET", "/channels/source/members/viewer") => match fault {
+                        Fault::SourceDenied => {
                             status = "403 Forbidden";
                             json!({})
-                        } else {
-                            json!({"channel_id": SOURCE, "user_id": USER})
                         }
-                    }
+                        Fault::SourceMissing => {
+                            status = "404 Not Found";
+                            json!({})
+                        }
+                        _ => json!({"channel_id": SOURCE, "user_id": USER}),
+                    },
                     ("GET", "/channels/target/members/viewer") => match fault {
                         Fault::TargetDenied => {
                             status = "404 Not Found";
@@ -142,13 +154,23 @@ async fn fixture() -> Fixture {
                         Fault::MissingMemberChannel => json!({"user_id": USER}),
                         _ => json!({"channel_id": TARGET, "user_id": USER}),
                     },
+                    ("GET", path)
+                        if path == format!("/posts/{REPLY}")
+                            && matches!(fault, Fault::PostMissing) =>
+                    {
+                        status = "404 Not Found";
+                        json!({})
+                    }
                     ("GET", path) if path == format!("/posts/{REPLY}") => json!({
                         "id": if matches!(fault, Fault::WrongPost) { ROOT } else { REPLY },
                         "channel_id": SOURCE, "root_id": ROOT, "user_id": USER, "create_at": 1,
                         "edit_at": if matches!(fault, Fault::EditedPost) { 2 } else { 0 },
                         "delete_at": 0, "message": cached_reply().body
                     }),
-                    ("GET", path) if path.starts_with("/channels/target/posts?") => {
+                    ("GET", path)
+                        if path.starts_with("/channels/target/posts?")
+                            || path.starts_with("/channels/same-label/posts?") =>
+                    {
                         json!({"posts": {}, "order": []})
                     }
                     ("POST", "/posts") => {
@@ -325,7 +347,10 @@ async fn forward_fresh_checks_fail_closed_and_never_read_unconfirmed_sources() {
         Fault::Private,
         Fault::WrongTeam,
         Fault::SourceDenied,
+        Fault::SourceMissing,
         Fault::TargetDenied,
+        Fault::ChannelMetadataMissing,
+        Fault::PostMissing,
         Fault::WrongMemberUser,
         Fault::MissingMemberChannel,
         Fault::TeamDenied,
@@ -345,7 +370,18 @@ async fn forward_fresh_checks_fail_closed_and_never_read_unconfirmed_sources() {
             Some(TARGET),
             "{fault:?}"
         );
-        if matches!(fault, Fault::SourceDenied) {
+        assert_eq!(
+            ctrl.denied.contains_key(SOURCE),
+            matches!(fault, Fault::SourceDenied | Fault::SourceMissing),
+            "{fault:?}",
+        );
+        assert_eq!(
+            ctrl.denied.contains_key(TARGET),
+            matches!(fault, Fault::TargetDenied),
+            "{fault:?}",
+        );
+        assert!(!ctrl.denied.contains_key("same-label"));
+        if matches!(fault, Fault::SourceDenied | Fault::SourceMissing) {
             // Revocation selects the next authorized row. It has the same
             // display label as the intended target but must stay untouched.
             assert!(ctrl.denied.contains_key(SOURCE));
@@ -378,7 +414,10 @@ async fn forward_fresh_checks_fail_closed_and_never_read_unconfirmed_sources() {
             .any(|path| path == &format!("/posts/{REPLY}"));
         assert_eq!(
             post_read,
-            matches!(fault, Fault::WrongPost | Fault::EditedPost),
+            matches!(
+                fault,
+                Fault::WrongPost | Fault::EditedPost | Fault::PostMissing
+            ),
             "{fault:?}"
         );
     }
@@ -484,4 +523,150 @@ async fn forward_late_success_cannot_survive_cancel_navigation_edit_revocation_o
         }));
         assert!(fixture.sent.try_recv().is_err());
     }
+}
+
+async fn hold_completed_membership_loss(ctrl: &mut Controller, room: &str) -> Job {
+    let job = timeout(Duration::from_secs(3), ctrl.jobs.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        &job,
+        Job::Forward(Completion::MembershipMissing(proof)) if proof.room == room
+    ));
+    job
+}
+
+#[tokio::test]
+async fn forward_completed_membership_loss_survives_cancel_and_new_intent_but_not_new_epoch() {
+    for (stage, superseded_by) in [
+        ("targets", "cancel"),
+        ("link", "cancel"),
+        ("link", "navigation"),
+        ("link", "epoch"),
+    ] {
+        let mut fixture = fixture().await;
+        let base = tempfile::tempdir().unwrap();
+        let mut ctrl = controller(&fixture, base.path()).await;
+        if stage == "targets" {
+            *fixture.fault.lock().unwrap() = Fault::SourceMissing;
+            begin(&mut ctrl);
+        } else {
+            begin(&mut ctrl);
+            finish(&mut ctrl).await;
+            *fixture.fault.lock().unwrap() = Fault::SourceMissing;
+            confirm(&mut ctrl, TARGET);
+        }
+        let held = hold_completed_membership_loss(&mut ctrl, SOURCE).await;
+
+        let neighbor = Destination {
+            room: "same-label".into(),
+            root: None,
+        };
+        let neighbor_draft = Draft {
+            text: "Existing draft in the neighbor".into(),
+            edit: 7,
+        };
+        ctrl.workspace
+            .drafts
+            .edit(&neighbor, neighbor_draft.clone());
+        match superseded_by {
+            "cancel" => ctrl.command(Command::Forward(Action::Cancel(1))),
+            "navigation" => {
+                ctrl.navigation.store(1, Ordering::Release);
+                ctrl.command(Command::SelectRoom(
+                    ctrl.epoch,
+                    1,
+                    "alpha".into(),
+                    neighbor.room.clone(),
+                ));
+                assert_eq!(
+                    ctrl.workspace.selection.room.as_deref(),
+                    Some(neighbor.room.as_str())
+                );
+            }
+            "epoch" => ctrl.epoch += 1,
+            _ => unreachable!(),
+        }
+        let intent = ctrl.intent;
+        let navigation = ctrl.navigation.load(Ordering::Acquire);
+        ctrl.recheck_rejoined_room(TARGET.into(), "alpha");
+        ctrl.complete(held);
+        ctrl.reconcile_forward();
+
+        let same_epoch = superseded_by != "epoch";
+        assert_eq!(
+            ctrl.denied.contains_key(SOURCE),
+            same_epoch,
+            "{stage} / {superseded_by}"
+        );
+        assert_eq!(ctrl.workspace.known_rooms.contains(SOURCE), !same_epoch);
+        assert!(
+            !ctrl.channels.membership_rechecks.contains_key(SOURCE),
+            "an add for the target cannot invalidate the source membership stamp",
+        );
+        assert_eq!(
+            ctrl.workspace.selection.room.as_deref(),
+            Some(if same_epoch {
+                neighbor.room.as_str()
+            } else {
+                SOURCE
+            }),
+        );
+        assert_eq!(ctrl.intent, intent);
+        assert_eq!(ctrl.navigation.load(Ordering::Acquire), navigation);
+        assert!(!ctrl.denied.contains_key(TARGET));
+        assert!(!ctrl.denied.contains_key(&neighbor.room));
+        assert_eq!(ctrl.workspace.drafts.entries[&neighbor], neighbor_draft);
+        assert!(ctrl.forward_panel().prepared.is_none());
+        assert!(!ctrl.workspace.drafts.entries.contains_key(&Destination {
+            room: TARGET.into(),
+            root: None,
+        }));
+        assert!(fixture.sent.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn forward_late_membership_loss_overlapping_rejoin_uses_the_exact_add_stamp() {
+    use crate::controller::channel_directory::MembershipRecheck;
+
+    let mut fixture = fixture().await;
+    let base = tempfile::tempdir().unwrap();
+    let mut ctrl = controller(&fixture, base.path()).await;
+    begin(&mut ctrl);
+    finish(&mut ctrl).await;
+    *fixture.fault.lock().unwrap() = Fault::TargetDenied;
+    confirm(&mut ctrl, TARGET);
+    let held = hold_completed_membership_loss(&mut ctrl, TARGET).await;
+    let old_membership_revision = ctrl.membership_revision;
+
+    // The exact add is processed after the HTTP result, before its completion.
+    // Advancing the global membership revision is not required for the stamp
+    // to recognize the add.
+    *fixture.fault.lock().unwrap() = Fault::None;
+    ctrl.recheck_rejoined_room(TARGET.into(), "alpha");
+    assert_eq!(ctrl.membership_revision, old_membership_revision);
+    ctrl.command(Command::Forward(Action::Cancel(1)));
+    ctrl.complete(held);
+
+    assert!(ctrl.denied.contains_key(TARGET));
+    assert!(!ctrl.denied.contains_key(SOURCE));
+    assert!(!ctrl.denied.contains_key("same-label"));
+    assert_eq!(ctrl.workspace.selection.room.as_deref(), Some(SOURCE));
+    assert!(matches!(
+        ctrl.channels.membership_rechecks.get(TARGET),
+        Some(MembershipRecheck::Rejoining { retried: false, .. })
+    ));
+    finish(&mut ctrl).await;
+    assert!(
+        ctrl.denied.contains_key(TARGET),
+        "a new directory must still publish the grant"
+    );
+    assert_eq!(
+        ctrl.channels.membership_rechecks.get(TARGET),
+        Some(&MembershipRecheck::Verified)
+    );
+    assert!(fixture.sent.try_recv().is_err());
 }
