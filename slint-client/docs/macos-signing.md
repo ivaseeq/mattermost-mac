@@ -16,10 +16,19 @@ slint-client/scripts/verify-macos "$PREVIEW_ZIP"
 slint-client/scripts/verify-macos --compare "$OLD_PREVIEW_ZIP" "$PREVIEW_ZIP"
 ```
 
-For an older preview that predates the emoji license file, put
-`--legacy-baseline` before the archive or before `--compare`. Only the first
-archive uses that layout. Distribution verification always requires the
-current layout.
+For an ad hoc preview built before the combined dependency notices, verify
+the old archive separately. The preview may omit `emojis.txt` or contain the
+original pinned copy. The candidate always needs the current license files
+and [combined notices](../licenses/README.md).
+
+```sh
+slint-client/scripts/verify-macos --legacy-baseline "$OLD_PREVIEW_ZIP"
+slint-client/scripts/verify-macos "$PREVIEW_ZIP"
+```
+
+This pair checks each archive independently. Use the
+[isolated installation test](../e2e/README.md#mise-install-update-and-rollback)
+to exercise selection and rollback between these versions.
 
 ## Developer ID Application
 
@@ -41,6 +50,18 @@ Signing failure stops the command. The [verifier](../scripts/verify-macos)
 checks the bundle identifier, signature integrity, Apple trust anchor,
 Developer ID issuer and Application leaf extensions, expected team, runtime
 flag and timestamp. This gate checks signing only.
+
+For a previous Developer ID build with the historical `emojis.txt` and no
+`THIRD-PARTY-NOTICES.txt`, use the following comparison.
+
+```sh
+slint-client/scripts/verify-macos --developer-id "$TEAM_ID" --legacy-baseline --compare "$PREVIOUS_ZIP" "$CANDIDATE_ZIP"
+```
+
+Only the first archive uses the historical layout. Its emoji notice must
+match the pinned digest. Both apps must satisfy the same team and signing
+checks, and the candidate must contain the current notices. An older signed
+package without the emoji notice is outside this profile.
 
 ## Compatibility in both directions
 

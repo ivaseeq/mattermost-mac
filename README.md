@@ -4,7 +4,9 @@ Postroom is a Rust desktop client for Mattermost with an original Slint interfac
 
 Postroom pairs original 8-bit artwork with system fonts for messages. On macOS, press ⌘K to find a conversation. When both editors are visible, F6 moves between the channel and its thread without losing either draft. Each editor keeps its destination in view as you type.
 
-Choose English or Russian, light or dark colors, message size and spacing in Appearance. You can also follow the system language and theme.
+Choose English or Russian, light or dark colors, message size and spacing in Appearance. Increase contrast and reduce motion independently, or follow the system settings on macOS.
+
+The [Postroom guide](slint-client/docs/using-postroom.md) walks through finding attachments, returning to a search result, sharing a message link, checking delivery and organizing channel categories.
 
 ![Postroom channel with its thread open alongside the conversation](slint-client/docs/images/workspace.png)
 
@@ -40,4 +42,4 @@ The 0.1 series contains the Swift/AppKit client. Its [installation, keyboard sho
 
 ## License
 
-Postroom source is available under the [MIT license](LICENSE). The [Slint license distributed with Postroom](slint-client/licenses/LicenseRef-Slint-Royalty-free-2.0.md) covers the UI toolkit.
+Postroom source is available under the [MIT license](LICENSE). The [Slint license distributed with Postroom](slint-client/licenses/LicenseRef-Slint-Royalty-free-2.0.md) covers the UI toolkit. See [third-party notices](slint-client/licenses/README.md) for package contents, source checks and the remaining distribution review.

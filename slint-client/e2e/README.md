@@ -230,9 +230,12 @@ Silicon archives with distinct versions and their shipped checksum files:
 slint-client/scripts/install-smoke-macos "$BASELINE_ZIP" "$CANDIDATE_ZIP" "$scratch/selection"
 ```
 
-For a baseline built before the bundled emoji data, pass `--legacy-baseline`
-before the archive paths. That selects the original exact bundle inventory
-only for the baseline. The candidate must contain all current license files.
+For an ad hoc baseline built before the combined third-party notices, pass
+`--legacy-baseline` before the archive paths. Only the baseline may omit the
+emoji notice or contain the pinned historical copy. The candidate must
+contain all current license files, including `THIRD-PARTY-NOTICES.txt`.
+Use the [separate signed comparison](../docs/macos-signing.md#developer-id-application)
+for Developer ID builds.
 Set `POSTROOM_MISE_BIN` to an absolute path to a disposable mise executable
 when testing outside the normal tool installation.
 
