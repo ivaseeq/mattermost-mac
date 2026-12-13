@@ -39,6 +39,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$app/Contents/MacOS/postroom"
 cp "$client_dir/../LICENSE" "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
     "$client_dir/licenses/emojis.txt" "$app/Contents/Resources/"
+python3 "$client_dir/scripts/third-party-notices.py" --target aarch64-apple-darwin \
+    --output "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 iconset="$staging/Postroom.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do

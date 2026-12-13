@@ -53,6 +53,7 @@ $ExpectedFiles = @{
     'Postroom/LICENSE' = (Join-Path $ClientDir '../LICENSE')
     "Postroom/$SlintLicense" = (Join-Path $ClientDir "licenses/$SlintLicense")
     "Postroom/emojis.txt" = (Join-Path $ClientDir "licenses/emojis.txt")
+    'Postroom/THIRD-PARTY-NOTICES.txt' = $null
 }
 $Zip = [IO.Compression.ZipFile]::OpenRead($Path)
 try {
@@ -65,6 +66,17 @@ try {
     foreach ($Name in $ExpectedFiles.Keys) {
         $Match = @($Zip.Entries | Where-Object FullName -CEQ $Name)
         if ($Match.Count -ne 1) { throw "Missing or duplicate archive entry: $Name" }
+        if ($Name -ceq 'Postroom/THIRD-PARTY-NOTICES.txt') {
+            $Notices = [IO.Path]::GetTempFileName()
+            try {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($Match[0], $Notices, $true)
+                & python (Join-Path $PSScriptRoot 'third-party-notices.py') --target x86_64-pc-windows-msvc --check $Notices
+                if ($LASTEXITCODE -ne 0) { throw 'Packaged third-party notices did not verify.' }
+            } finally {
+                Remove-Item -LiteralPath $Notices -Force
+            }
+            continue
+        }
         $SourceHash = (Get-FileHash -LiteralPath $ExpectedFiles[$Name] -Algorithm SHA256).Hash
         $EntryStream = $Match[0].Open()
         try {

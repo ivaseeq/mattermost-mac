@@ -60,8 +60,10 @@ files = {str(root / name) for name in (
     "Resources/Postroom.icns",
     "_CodeSignature/CodeResources",
 )}
+emoji = str(root / "Resources/emojis.txt")
 if sys.argv[2] == "current":
-    files.add(str(root / "Resources/emojis.txt"))
+    files.update((emoji, str(root / "Resources/THIRD-PARTY-NOTICES.txt")))
+allowed_files = files | {emoji}
 directories = {str(parent) + "/" for name in files
                for parent in PurePosixPath(name).parents if parent.name}
 try:
@@ -70,7 +72,7 @@ try:
         for entry in package.infolist():
             name = entry.filename
             is_allowed = (name in directories and stat.S_ISDIR(entry.external_attr >> 16)
-                          or name in files and stat.S_ISREG(entry.external_attr >> 16))
+                          or name in allowed_files and stat.S_ISREG(entry.external_attr >> 16))
             if (not is_allowed or name in seen or name != entry.orig_filename
                     or entry.flag_bits & 1):
                 raise ValueError("unexpected archive entry")
@@ -98,6 +100,11 @@ cmp -s "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
     "$app/Contents/Resources/LicenseRef-Slint-Royalty-free-2.0.md"
 if [[ "$profile" == current ]]; then
     cmp -s "$client_dir/licenses/emojis.txt" "$app/Contents/Resources/emojis.txt"
+    python3 "$client_dir/scripts/third-party-notices.py" --target aarch64-apple-darwin \
+        --check "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+elif [[ -f "$app/Contents/Resources/emojis.txt" ]]; then
+    historical_emojis=b8a8c2e4eb4f6ff82995f4c3bbbf6bb30071fac46fe3bb38d03560c117c0122e
+    [[ $(shasum -a 256 "$app/Contents/Resources/emojis.txt" | awk '{ print $1 }') == "$historical_emojis" ]]
 fi
 binary="$app/Contents/MacOS/postroom"
 test -x "$binary"

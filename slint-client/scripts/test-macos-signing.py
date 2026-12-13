@@ -1,8 +1,11 @@
 """Apple Silicon CLI contract tests. All signing and identity results are synthetic."""
 import hashlib
+import io
+import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -18,7 +21,15 @@ ZIP = "Postroom-0.3.0-test-macos-arm64.zip"
 TOOLS = r"""#!/bin/bash
 set -eu
 case ${0##*/} in
-    cargo) echo 'path+file:///fixture#postroom@0.3.0-test' ;;
+    cargo)
+        [[ "$SCENARIO" != cacheless ]] || exit 17
+        case "$1" in
+            pkgid) echo 'path+file:///fixture#postroom@0.3.0-test' ;;
+            tree)
+                echo "postroom v0.3.0-test ($FIXTURE_CLIENT) | MIT"
+                echo 'fixture-notice v1.0.0 | MIT' ;;
+            *) exit 19 ;;
+        esac ;;
     lipo) echo arm64 ;;
     xcrun) echo '    minos 11.0' ;;
     otool|sips) exit 0 ;;
@@ -79,7 +90,7 @@ class SigningCLI(unittest.TestCase):
         client = base / "slint-client"
         cls.scripts = client / "scripts"
         cls.scripts.mkdir(parents=True)
-        for script in ("package-macos", "verify-macos"):
+        for script in ("package-macos", "verify-macos", "third-party-notices.py"):
             shutil.copy2(CLIENT / "scripts" / script, cls.scripts)
         for name in ("../LICENSE", "packaging/macos/Info.plist", "licenses/emojis.txt",
                      "licenses/LicenseRef-Slint-Royalty-free-2.0.md"):
@@ -90,7 +101,9 @@ class SigningCLI(unittest.TestCase):
             tool.write_text(TOOLS)
             tool.chmod(0o700)
         cls.env = dict(PATH=f"{base}:/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR=str(base),
-                       HOME=str(base), CERT=CERT, ISSUER=TEAM, SCENARIO="normal")
+                       HOME=str(base), CARGO_HOME=str(base / "cargo-home"),
+                       FIXTURE_CLIENT=str(client), CERT=CERT, ISSUER=TEAM, SCENARIO="normal")
+        cls.seed_notices(client)
         cls.binary = base / "postroom"
         cls.binary.write_text("synthetic")
         cls.binary.chmod(0o700)
@@ -99,6 +112,38 @@ class SigningCLI(unittest.TestCase):
         for args in ([], [*DEVELOPER, CERT]):
             subprocess.run([cls.scripts / "package-macos", *args, cls.binary],
                            env=cls.env, check=True, stdout=subprocess.DEVNULL)
+
+    @classmethod
+    def seed_notices(cls, client):
+        cache = Path(cls.env["CARGO_HOME"]) / "registry/cache/fixture"
+        cache.mkdir(parents=True)
+        archive = cache / "fixture-notice-1.0.0.crate"
+        with tarfile.open(archive, "w:gz") as fixture:
+            for name, data in (
+                ("Cargo.toml", b'[package]\nname = "fixture-notice"\nversion = "1.0.0"\nlicense = "MIT"\n'),
+                ("LICENSE", b"Synthetic original notice.\n"),
+            ):
+                entry = tarfile.TarInfo(f"fixture-notice-1.0.0/{name}")
+                entry.size = len(data)
+                fixture.addfile(entry, io.BytesIO(data))
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (client / "Cargo.lock").write_text(
+            '[[package]]\nname = "fixture-notice"\nversion = "1.0.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{checksum}"\n', encoding="ascii",
+        )
+        upstream = client / "licenses/upstream"
+        upstream.mkdir()
+        (upstream / "manifest.json").write_text("{}\n", encoding="ascii")
+        target = "aarch64-apple-darwin"
+        expected = Path(cls.env["TMPDIR"]) / "fixture-notices.txt"
+        subprocess.run(["python3", cls.scripts / "third-party-notices.py", "--target", target,
+                        "--output", expected], env=cls.env, check=True)
+        pin = hashlib.sha256(expected.read_bytes()).hexdigest()
+        cls.notice_pins = client / "licenses/notices-sha256.json"
+        cls.notice_pins.write_text(
+            json.dumps({target: pin}), encoding="ascii",
+        )
 
     def cli(self, *args, scenario="normal", success=False, command="verify-macos"):
         result = subprocess.run([self.scripts / command, *args],
@@ -109,18 +154,45 @@ class SigningCLI(unittest.TestCase):
         return result.stdout
 
     def test_default_and_legacy_preview(self):
-        self.cli(self.dev, success=True)
+        self.cli(self.dev, scenario="cacheless", success=True)
         legacy = self.dev.parent / "legacy" / ZIP
         legacy.parent.mkdir()
         with zipfile.ZipFile(self.dev) as src, zipfile.ZipFile(legacy, "w") as dst:
             for entry in src.infolist():
-                if not entry.filename.endswith("/emojis.txt"):
+                if not entry.filename.endswith(("/emojis.txt", "/THIRD-PARTY-NOTICES.txt")):
                     dst.writestr(entry, src.read(entry))
         digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
         legacy.with_suffix(".zip.sha256").write_text(f"{digest}  {ZIP}\n")
         self.cli("--legacy-baseline", legacy, success=True)
         self.cli(legacy)
         self.cli(self.release)
+
+    def test_tampered_notices_with_valid_archive_checksum(self):
+        archive = self.dev.parent / "tampered" / ZIP
+        archive.parent.mkdir()
+        with zipfile.ZipFile(self.dev) as src, zipfile.ZipFile(archive, "w") as dst:
+            for entry in src.infolist():
+                data = src.read(entry)
+                if entry.filename.endswith("/THIRD-PARTY-NOTICES.txt"):
+                    data += b"tampered"
+                dst.writestr(entry, data)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        archive.with_suffix(".zip.sha256").write_text(f"{digest}  {ZIP}\n")
+        self.assertIn("packaged notices SHA-256 differs",
+                      self.cli(archive, scenario="cacheless"))
+
+    def test_packaging_rejects_a_stale_notice_pin(self):
+        original = self.dev.read_bytes()
+        pins = self.notice_pins.read_bytes()
+        try:
+            self.notice_pins.write_text(
+                json.dumps({"aarch64-apple-darwin": "0" * 64}), encoding="ascii",
+            )
+            self.assertIn("packaged notices SHA-256 differs",
+                          self.cli(self.binary, command="package-macos"))
+            self.assertEqual(self.dev.read_bytes(), original)
+        finally:
+            self.notice_pins.write_bytes(pins)
 
     def test_explicit_distribution(self):
         self.assertIn("separate gate", self.cli(*DEVELOPER, self.release, success=True))

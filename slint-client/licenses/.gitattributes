@@ -1,0 +1,3 @@
+# Preserve original notice bytes when Git checks out the files on Windows.
+emojis.txt -text
+upstream/texts/*.txt -text

@@ -22,6 +22,9 @@ try {
     $SlintLicense = 'LicenseRef-Slint-Royalty-free-2.0.md'
     Copy-Item -LiteralPath (Join-Path $ClientDir "licenses/$SlintLicense") -Destination $Payload
     Copy-Item -LiteralPath (Join-Path $ClientDir "licenses/emojis.txt") -Destination $Payload
+    $Notices = Join-Path $Payload 'THIRD-PARTY-NOTICES.txt'
+    & python (Join-Path $PSScriptRoot 'third-party-notices.py') --target x86_64-pc-windows-msvc --output $Notices
+    if ($LASTEXITCODE -ne 0) { throw 'Could not collect pinned third-party notices.' }
 
     $Asset = "Postroom-$Version-windows-x64.zip"
     $Archive = Join-Path $Staging $Asset

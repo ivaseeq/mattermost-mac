@@ -25,6 +25,8 @@ install -m 755 "$binary" "$staging/Postroom/postroom"
 slint_license=LicenseRef-Slint-Royalty-free-2.0.md
 cp "$client_dir/../LICENSE" "$client_dir/licenses/$slint_license" \
     "$client_dir/licenses/emojis.txt" "$staging/Postroom/"
+python3 "$client_dir/scripts/third-party-notices.py" --target x86_64-unknown-linux-gnu \
+    --output "$staging/Postroom/THIRD-PARTY-NOTICES.txt"
 
 cd "$staging"
 tar -czf "$archive" Postroom
@@ -36,6 +38,9 @@ cmp Postroom/postroom check/Postroom/postroom
 cmp Postroom/LICENSE check/Postroom/LICENSE
 cmp "Postroom/$slint_license" "check/Postroom/$slint_license"
 cmp Postroom/emojis.txt check/Postroom/emojis.txt
+cmp Postroom/THIRD-PARTY-NOTICES.txt check/Postroom/THIRD-PARTY-NOTICES.txt
+python3 "$client_dir/scripts/third-party-notices.py" --target x86_64-unknown-linux-gnu \
+    --check check/Postroom/THIRD-PARTY-NOTICES.txt
 linked_libraries=$(ldd check/Postroom/postroom)
 if grep -Fq 'not found' <<< "$linked_libraries"; then
     printf 'Unresolved dynamic dependencies:\n%s\n' "$linked_libraries" >&2
