@@ -305,7 +305,7 @@ msgid "Choose emoji"
 msgstr "Выбрать эмодзи"
 
 msgid "Choose expiry"
-msgstr "Выберите срок действия"
+msgstr "Выберите срок"
 
 msgid "Clear"
 msgstr "Очистить"
@@ -749,7 +749,7 @@ msgid "Expires (UTC): {}"
 msgstr "До {} (UTC)"
 
 msgid "Expiry: {}"
-msgstr "Срок действия — {}"
+msgstr "Срок — {}"
 
 msgid "F6 or Shift+F6 moves focus to the channel editor"
 msgstr "F6 или Shift+F6 переводит фокус в редактор канала"
@@ -890,7 +890,7 @@ msgid "Jun {}, {}"
 msgstr "{} июн., {}"
 
 msgid "Keep expiry"
-msgstr "Оставить срок"
+msgstr "Без изменений"
 
 msgid "Keyboard shortcuts"
 msgstr "Сочетания клавиш"
@@ -1217,7 +1217,7 @@ msgid "No messages yet"
 msgstr "Здесь пока нет сообщений"
 
 msgid "No older posts in this history view."
-msgstr "Более ранних сообщений в этой истории нет."
+msgstr "В этой истории нет более ранних сообщений."
 
 msgid "No other joined public channels in this team."
 msgstr "В этой команде вы не состоите в других открытых каналах."

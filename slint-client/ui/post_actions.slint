@@ -480,15 +480,18 @@ export component PostActionsPane inherits Rectangle {
             clicked => { PostActions.reload(); }
         }
         // Keep the search viewport the same size while a page loads or fails.
-        if PostActions.channel-files-mode : HorizontalBox {
-            height: 57px;
+        if PostActions.channel-files-mode : VerticalLayout {
+            height: 74px;
             padding: 0px;
-            spacing: 8px;
+            spacing: 4px;
             Text {
-                horizontal-stretch: 1;
+                height: 36px;
+                font-size: 13px;
                 vertical-alignment: center;
                 wrap: word-wrap;
                 overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
                 accessible-live-region: polite;
                 color: PostActions.search-page-error != "" || PostActions.channel-file-unavailable
                     ? Paper.ember : Paper.muted;
@@ -499,18 +502,14 @@ export component PostActionsPane inherits Rectangle {
                     : !PostActions.searched ? @tr("Load the latest posts to view attachments.")
                     : "";
             }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
                 ActionButton {
                     text: @tr("Latest posts");
                     enabled: !PostActions.busy;
                     clicked => { PostActions.load-channel-files(false); }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
                 ActionButton {
                     text: PostActions.retry-search ? @tr("Retry") : @tr("Older posts");
                     a11y-label: PostActions.retry-search ? @tr("Retry channel files page") : @tr("Load older posts for channel files");
