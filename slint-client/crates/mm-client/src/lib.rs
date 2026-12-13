@@ -182,6 +182,8 @@ struct Profiles {
     names: HashMap<String, String>,
 }
 
+type MembershipObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -193,6 +195,7 @@ pub struct Client {
     profiles: Arc<RwLock<Profiles>>,
     presence_changes: tokio::sync::watch::Sender<u64>,
     custom_status_changes: tokio::sync::watch::Sender<u64>,
+    missing_membership: Option<MembershipObserver>,
 }
 
 impl Client {
@@ -356,6 +359,7 @@ impl Client {
             profiles,
             presence_changes: tokio::sync::watch::channel(0).0,
             custom_status_changes: tokio::sync::watch::channel(0).0,
+            missing_membership: None,
         })
     }
 

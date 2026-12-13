@@ -243,6 +243,7 @@ async fn channel_membership_404_hides_info_timeline_preview_and_copy_before_dire
             media::wire_preview(
                 &ui, tokio::runtime::Handle::current(), state.clone(),
                 controller.slot.clone(), controller.navigation.clone(),
+                tokio::sync::mpsc::unbounded_channel().0,
             );
             let show = |controller: &Controller| render(
                 &ui, &state, &controller.navigation, &controller.visibility,

@@ -36,6 +36,7 @@ fn revoked_active_room_disappears_before_a_pending_navigation_finishes() {
             state.clone(),
             ClientSlot::default(),
             navigation.clone(),
+            tokio::sync::mpsc::unbounded_channel().0,
         );
         let show =
             |snapshot: Snapshot| render(&ui, &state, &navigation, &visibility, Arc::new(snapshot));

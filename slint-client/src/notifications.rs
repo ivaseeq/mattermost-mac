@@ -661,6 +661,7 @@ mod tests {
             state.clone(),
             slot.clone(),
             navigation.clone(),
+            tokio::sync::mpsc::unbounded_channel().0,
         );
         ui.set_signed_in(true);
         ui.set_selected_room("room".into());

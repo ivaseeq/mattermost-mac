@@ -3,7 +3,7 @@ mod gallery;
 mod gif;
 mod paste;
 #[cfg(test)]
-pub(crate) use gallery::owning_post;
+pub(crate) use gallery::{owning_post, wire_preview_with_dispatch};
 pub(crate) use gallery::{sync_preview, wire_preview};
 pub(crate) use paste::AttachmentSelection;
 #[cfg(any(target_os = "macos", test))]

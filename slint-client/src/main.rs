@@ -227,14 +227,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slot = ClientSlot::default();
     let visibility = Visibility::default();
     let navigation = Navigation::default();
+    let (commands, receiver) = mpsc::unbounded_channel();
     media::wire_preview(
         &ui,
         runtime.handle().clone(),
         state.clone(),
         slot.clone(),
         navigation.clone(),
+        commands.clone(),
     );
-    let (commands, receiver) = mpsc::unbounded_channel();
     let current_client = {
         let slot = slot.clone();
         move || slot.lock().unwrap().clone()
@@ -1159,6 +1160,8 @@ fn render(
             || !view.signed_in
             || membership_changed
             || room_removed
+            || (!preview.get_post().is_empty()
+                && old.visible_post_revision != view.visible_post_revision)
             || old.selection != view.selection
             || old.intent != view.intent
         {

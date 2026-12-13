@@ -6,6 +6,9 @@ mod downloads_test;
 mod draft_attachments;
 pub(crate) mod drafts_panel;
 pub(crate) mod forward;
+#[cfg(test)]
+#[path = "controller/media_access_test.rs"]
+mod media_access_test;
 #[path = "navigation_history/controller.rs"]
 mod navigation_history;
 pub(crate) mod sidebar_categories;
@@ -127,6 +130,11 @@ pub(crate) enum Command {
     PostChanged(u64, crate::post_actions::ConfirmedChange),
     ReactionEmojiUsed(u64, String, &'static str),
     PickAttachments(AttachmentScope, crate::media::AttachmentSelection),
+    MissingMembership {
+        epoch: u64,
+        team: String,
+        room: String,
+    },
     CancelUpload(AttachmentScope, u64),
     RemoveAttachment(u64, Destination, String),
     Download(u64, Destination, String, PathBuf),
@@ -202,6 +210,7 @@ pub(crate) struct Snapshot {
     pub history_finished: bool,
     pub thread_revision: u64,
     pub post_revision: u64,
+    pub visible_post_revision: u64,
     pub membership_revision: u64,
     // A navigation may already have switched the controller to a different
     // team while the old team is still visible. Carry explicit room denials
@@ -417,6 +426,7 @@ struct Controller {
     connected: bool,
     thread_revision: u64,
     post_revision: u64,
+    visible_post_revision: u64,
     membership_revision: u64,
     active_context: Option<String>,
     history_result: Option<(u64, Option<crate::navigation_history::Address>)>,
@@ -489,6 +499,7 @@ impl Default for Controller {
             connected: false,
             thread_revision: 0,
             post_revision: 0,
+            visible_post_revision: 0,
             membership_revision: 0,
             active_context: None,
             history_result: None,
@@ -756,6 +767,16 @@ impl Controller {
                 self.request_unread(room, post);
             }
             Command::PickAttachments(scope, selection) => self.queue_attachments(scope, selection),
+            Command::MissingMembership { epoch, team, room }
+                if self.current(epoch)
+                    && !room.is_empty()
+                    && !team.is_empty()
+                    && !self.denied.contains_key(&room) =>
+            {
+                // A gallery request can outlive its popup and overlap a rejoin.
+                // Hide the channel first and require a new proof before release.
+                self.reject_room_membership(&room, &team, None);
+            }
             Command::CancelUpload(scope, id) => self.cancel_upload(scope, id),
             Command::RemoveAttachment(epoch, key, id) if self.current(epoch) => {
                 self.remove_attachment(&key, &id);
@@ -1266,6 +1287,9 @@ impl Controller {
                 self.mark_history_changed(room.as_deref());
                 self.draft_post_changed(room.as_deref());
                 self.post_revision = self.post_revision.wrapping_add(1);
+                if room.is_none() || room == self.workspace.selection.room {
+                    self.visible_post_revision = self.post_revision;
+                }
                 if room.is_some() && room == self.workspace.selection.room {
                     self.invalidate_mutated_view();
                 }
@@ -2676,6 +2700,7 @@ impl Controller {
             channel_panel: self.channel_panel(),
             thread_revision: self.thread_revision,
             post_revision: self.post_revision,
+            visible_post_revision: self.visible_post_revision,
             membership_revision: self.membership_revision,
             denied_rooms: Arc::clone(&self.denied),
             post_access_online: self.live_online,

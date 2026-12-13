@@ -211,9 +211,22 @@ impl Client {
         Ok(member)
     }
 
+    /// Observe a missing self-membership on this client clone. Only the exact
+    /// channel-member proof can signal a denial. Missing posts and files cannot.
+    pub fn on_missing_membership(mut self, report: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.missing_membership = Some(std::sync::Arc::new(report));
+        self
+    }
+
     /// Require a fresh, exact membership for this session before exposing channel data.
     pub async fn require_membership(&self, channel: &str) -> Result<()> {
-        self.own_membership(channel).await.map(|_| ())
+        let result = self.own_membership(channel).await.map(|_| ());
+        if matches!(&result, Err(error) if error.status() == Some(404))
+            && let Some(report) = &self.missing_membership
+        {
+            report(channel);
+        }
+        result
     }
 
     async fn channel_notify_membership(&self, channel: &str) -> Result<Option<Membership>> {

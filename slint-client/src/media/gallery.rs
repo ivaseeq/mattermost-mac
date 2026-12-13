@@ -172,8 +172,12 @@ impl State {
     }
 }
 
+type LocalTask = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
+
 struct Preview {
     ui: slint::Weak<Postroom>,
+    commands: crate::Sender,
+    dispatch: fn(LocalTask),
     runtime: tokio::runtime::Handle,
     view: Ui,
     slot: ClientSlot,
@@ -189,9 +193,26 @@ pub(crate) fn wire_preview(
     view: Ui,
     slot: ClientSlot,
     navigation: Navigation,
+    commands: crate::Sender,
+) {
+    wire_preview_with_dispatch(ui, runtime, view, slot, navigation, commands, |task| {
+        let _ = slint::spawn_local(task);
+    });
+}
+
+pub(crate) fn wire_preview_with_dispatch(
+    ui: &Postroom,
+    runtime: tokio::runtime::Handle,
+    view: Ui,
+    slot: ClientSlot,
+    navigation: Navigation,
+    commands: crate::Sender,
+    dispatch: fn(LocalTask),
 ) {
     let preview = Rc::new(Preview {
         ui: ui.as_weak(),
+        commands,
+        dispatch,
         runtime,
         view,
         slot,
@@ -241,6 +262,21 @@ pub(crate) fn sync_preview(ui: &Postroom, view: &Snapshot) {
 }
 
 impl Preview {
+    fn observe_access(&self, client: Client, gallery: &Gallery) -> Client {
+        let sender = self.commands.clone();
+        let epoch = gallery.epoch;
+        let selection = gallery.selection.clone();
+        client.on_missing_membership(move |room| {
+            if selection.room.as_deref() == Some(room) {
+                let _ = sender.send(crate::controller::Command::MissingMembership {
+                    epoch,
+                    team: selection.team.clone(),
+                    room: room.to_owned(),
+                });
+            }
+        })
+    }
+
     fn client(&self, view: &Snapshot) -> Option<Client> {
         let (client, epoch) = self.slot.lock().unwrap().clone()?;
         (view.signed_in
@@ -456,6 +492,7 @@ impl Preview {
         let navigation = self.navigation.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         state.cancelled = Some(cancelled.clone());
+        let client = self.observe_access(client, &gallery);
         let (tx, rx) = tokio::sync::oneshot::channel();
         state.pending = Some(self.runtime.spawn(async move {
             let result = match gallery.origin {
@@ -487,11 +524,11 @@ impl Preview {
             let _ = tx.send(result);
         }));
         let work = self.clone();
-        let _ = slint::spawn_local(async move {
+        (self.dispatch)(Box::pin(async move {
             if let Ok(result) = rx.await {
                 work.complete(ticket, id, result);
             }
-        });
+        }));
     }
 
     fn complete(&self, ticket: u64, id: SharedString, result: Load) {
@@ -591,6 +628,10 @@ impl Preview {
             return;
         }
         let ticket = state.request.ticket;
+        let Some(gallery) = state.gallery.as_ref() else {
+            return;
+        };
+        let client = self.observe_access(client, gallery);
         let file = id.to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         state.pending = Some(self.runtime.spawn(async move {
@@ -602,11 +643,11 @@ impl Preview {
             );
         }));
         let work = self.clone();
-        let _ = slint::spawn_local(async move {
+        (self.dispatch)(Box::pin(async move {
             if let Ok(allowed) = rx.await {
                 work.playback_verified(ticket, id, allowed);
             }
-        });
+        }));
     }
 
     fn playback_verified(self: &Rc<Self>, ticket: u64, id: SharedString, allowed: bool) {
@@ -776,6 +817,8 @@ mod tests {
         let ui = Postroom::new().unwrap();
         let work = Preview {
             ui: ui.as_weak(),
+            commands: tokio::sync::mpsc::unbounded_channel().0,
+            dispatch: |_| unreachable!("the late completion cannot launch another job"),
             runtime: runtime.handle().clone(),
             view: Ui::default(),
             slot: ClientSlot::default(),
