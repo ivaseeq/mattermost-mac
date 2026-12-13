@@ -13,7 +13,7 @@ pub struct LocalState {
     pub(crate) directory: PathBuf,
     drafts_root: PathBuf,
     account: String,
-    generation: String,
+    pub(crate) generation: String,
 }
 
 impl LocalState {
@@ -138,7 +138,11 @@ impl LocalState {
             attempt.preserve_draft = true;
             self.write_destination(&path, &state)?;
         }
-        self.write_draft_file_ids(&path, ids)
+        self.write_draft_file_ids(&path, ids)?;
+        if !ids.is_empty() || !state.draft.trim().is_empty() {
+            self.index_draft_after_write(room, root, &path);
+        }
+        Ok(())
     }
 
     pub(crate) fn read_draft_file_ids(&self, draft: &Path) -> Result<Vec<String>> {
@@ -192,7 +196,11 @@ impl LocalState {
             attempt.preserve_draft = true;
         }
         state.draft = text.to_owned();
-        self.write_destination(&path, &state)
+        self.write_destination(&path, &state)?;
+        if !text.trim().is_empty() {
+            self.index_draft_after_write(room, root, &path);
+        }
+        Ok(())
     }
 
     /// Erase the selected account's drafts and unconfirmed sends on explicit
@@ -337,7 +345,7 @@ fn open_generation(directory: &Path) -> Result<String> {
     Ok(generation)
 }
 
-fn persist_file(pending: NamedTempFile, path: &Path) -> Result<()> {
+pub(crate) fn persist_file(pending: NamedTempFile, path: &Path) -> Result<()> {
     pending.as_file().sync_all()?;
     pending.persist(path).map_err(|err| err.error)?;
     Ok(())
@@ -355,7 +363,7 @@ fn remove_directory(path: &Path) -> Result<()> {
     }
 }
 
-fn sync_directory(_directory: &Path) -> Result<()> {
+pub(crate) fn sync_directory(_directory: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(_directory)?.sync_all()?;
     Ok(())
@@ -365,7 +373,7 @@ fn sync_directory(_directory: &Path) -> Result<()> {
 const OUTBOX_HEADER: &[u8] = b"\xffPostroom-outbox-v1\n";
 
 // A separate private record preserves text and outbox readability on rollback.
-fn attachment_path(draft: &Path) -> Result<PathBuf> {
+pub(crate) fn attachment_path(draft: &Path) -> Result<PathBuf> {
     let key = draft
         .file_name()
         .and_then(|name| name.to_str())
@@ -389,7 +397,10 @@ pub(crate) struct DestinationState {
     pub(crate) pending: Option<RecordedSend>,
 }
 
-fn storage_key<'a>(domain: &str, components: impl IntoIterator<Item = &'a str>) -> String {
+pub(crate) fn storage_key<'a>(
+    domain: &str,
+    components: impl IntoIterator<Item = &'a str>,
+) -> String {
     let mut hash = Sha256::new();
     hash.update(domain.as_bytes());
     hash.update([0]);
