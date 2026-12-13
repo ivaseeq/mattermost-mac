@@ -93,16 +93,17 @@ export component PostActionsPane inherits Rectangle {
                 font-size: 18px;
                 vertical-alignment: center;
             }
-            close-button := Button {
+            close-button := ActionButton {
                 text: @tr("Close");
-                accessible-label: @tr("Close message panel");
+                a11y-label: @tr("Close message panel");
+                horizontal-stretch: 0;
                 clicked => { PostActions.close(); }
             }
         }
         Timer {
             interval: 1ms;
             running: PostActions.saved-mode || PostActions.mentions-mode || PostActions.pinned-mode;
-            triggered => { self.running = false; close-button.focus(); }
+            triggered => { self.running = false; close-button.take-focus(); }
         }
         if !PostActions.pinned-mode && !PostActions.saved-mode && !PostActions.mentions-mode : HorizontalBox {
             padding: 0px;
@@ -123,14 +124,18 @@ export component PostActionsPane inherits Rectangle {
                     if PostActions.return-focus-id == "" { input.focus(); }
                 }
             }
-            Button {
+            ActionButton {
                 text: PostActions.link-mode ? @tr("Open") : @tr("Search");
+                horizontal-stretch: 0;
                 enabled: PostActions.query != "";
                 clicked => { PostActions.submit-search(PostActions.query); }
             }
-            Button {
+            ActionButton {
                 text: PostActions.link-mode ? @tr("Search instead") : @tr("Open link…");
-                accessible-label: PostActions.link-mode ? @tr("Back to message search") : @tr("Open a message link");
+                a11y-label: PostActions.link-mode ? @tr("Back to message search") : @tr("Open a message link");
+                quiet: true;
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
                 clicked => { PostActions.toggle-link-mode(); input.focus(); }
             }
         }
@@ -172,7 +177,7 @@ export component PostActionsPane inherits Rectangle {
                 let id = PostActions.return-focus-id;
                 if id == "" { return; }
                 if index < 0 || index >= PostActions.rows.length || PostActions.rows[index].id != id {
-                    close-button.focus();
+                    close-button.take-focus();
                     return;
                 }
                 rows.content-y = clamp(-PostActions.return-scroll * 1px,
@@ -194,7 +199,7 @@ export component PostActionsPane inherits Rectangle {
                     && PostActions.return-focus-id == result.id;
                 function fulfill-focus() {
                     if self.requested {
-                        open-original.focus();
+                        open-original.take-focus();
                         root.pending-focus = "";
                     }
                 }
@@ -228,9 +233,9 @@ export component PostActionsPane inherits Rectangle {
                         padding: 0px;
                         spacing: 6px;
                         alignment: start;
-                        open-original := Button {
+                        open-original := ActionButton {
                             text: @tr("Open original");
-                            accessible-label: root.search-mode ? @tr("Open original by {}", result.author) : self.text;
+                            a11y-label: root.search-mode ? @tr("Open original by {}", result.author) : self.text;
                             enabled: !root.search-mode || !PostActions.busy;
                             clicked => {
                                 PostActions.search-scroll = -rows.content-y / 1px;
@@ -243,8 +248,9 @@ export component PostActionsPane inherits Rectangle {
                             enabled: !PostActions.mutating;
                             clicked => { PostActions.pin-message(result.id, false); }
                         }
-                        if !PostActions.pinned-mode : Button {
+                        if !PostActions.pinned-mode : ActionButton {
                             text: result.saved ? @tr("Remove saved message") : @tr("Save message");
+                            quiet: root.search-mode;
                             enabled: !PostActions.saving;
                             clicked => { PostActions.set-saved(result.id, !result.saved); }
                         }
@@ -276,12 +282,16 @@ export component PostActionsPane inherits Rectangle {
                     : PostActions.busy ? @tr("Searching…")
                     : "";
             }
-            if PostActions.has-more || PostActions.retry-search : Button {
-                text: PostActions.retry-search ? @tr("Retry") : @tr("Load more");
-                accessible-label: PostActions.retry-search ? @tr("Retry search page") : @tr("Load more search results");
-                enabled: !PostActions.saving;
-                clicked => {
-                    if !PostActions.busy { PostActions.load-more(); }
+            if PostActions.has-more || PostActions.retry-search : VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ActionButton {
+                    text: PostActions.retry-search ? @tr("Retry") : @tr("Load more");
+                    a11y-label: PostActions.retry-search ? @tr("Retry search page") : @tr("Load more search results");
+                    enabled: !PostActions.saving;
+                    clicked => {
+                        if !PostActions.busy { PostActions.load-more(); }
+                    }
                 }
             }
         }

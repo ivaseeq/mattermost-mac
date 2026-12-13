@@ -885,6 +885,121 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered channel controls"]
+    fn channel_info_fits_short_content_and_scrolls_long_details_at_minimum_size() {
+        use crate::{AppearanceSettings, ChannelDetails};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+        use slint::platform::Key;
+
+        assert_eq!(option_env!("SLINT_EMIT_DEBUG_INFO"), Some("1"));
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
+        ui.set_signed_in(true);
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let directory = ui.global::<ChannelDirectory>();
+        let tick = || mock_elapsed_time(Duration::from_millis(32));
+        let item = |label, role| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.accessible_role() == Some(role))
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let focus_label = || {
+            i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .expect("channel panel should hold focus")
+                .accessible_string_property(
+                    i_slint_core::accessibility::AccessibleStringProperty::Label,
+                )
+                .unwrap_or_default()
+        };
+        let page = |key: Key| {
+            let key: slint::SharedString = key.into();
+            press(&ui, key.as_str());
+        };
+        for (lang, theme, close, status, action, group) in [
+            (
+                "en",
+                "light",
+                "Close channel panel",
+                "Channel muted",
+                "Unmute channel",
+                "Channel details",
+            ),
+            (
+                "ru",
+                "dark",
+                "Закрыть панель канала",
+                "Канал приглушён",
+                "Вернуть обычный режим",
+                "О канале",
+            ),
+        ] {
+            slint::select_bundled_translation(lang).unwrap();
+            ui.global::<AppearanceSettings>().set_theme(theme.into());
+            let details = ChannelDetails {
+                ready: true,
+                name: "Fixture channel".into(),
+                header: "Short header".into(),
+                purpose: "Short purpose".into(),
+                room_id: "fixture".into(),
+                mute_known: true,
+                muted: true,
+                ..ChannelDetails::default()
+            };
+            directory.set_info(details.clone());
+            directory.set_page("info".into());
+            tick();
+            assert_eq!(focus_label(), close);
+            let close_button = item(close, AccessibleRole::Button);
+            let close_pos = close_button.absolute_position();
+            let name = item("Fixture channel", AccessibleRole::Text);
+            let name_y = name.absolute_position().y;
+            let top_gap = name_y - close_pos.y - close_button.size().height;
+            assert!((0.0..=24.0).contains(&top_gap), "{lang} top gap {top_gap}");
+            let mute = item(action, AccessibleRole::Button);
+            let mute_pos = mute.absolute_position();
+            let status = item(status, AccessibleRole::Text);
+            let gap = mute_pos.x - (status.absolute_position().x + status.size().width);
+            assert!((0.0..=16.0).contains(&gap), "{lang} mute gap {gap}");
+            assert!(
+                mute_pos.x + mute.size().width + 16.0 < close_pos.x + close_button.size().width
+            );
+            assert!(mute_pos.y + mute.size().height - close_pos.y < 390.0);
+
+            directory.set_info(ChannelDetails {
+                header: "Длинный заголовок канала. ".repeat(25).into(),
+                purpose: "Многострочное описание канала.\n".repeat(30).into(),
+                ..details
+            });
+            tick();
+            let long_name = item("Fixture channel", AccessibleRole::Text);
+            let top = long_name.absolute_position().y;
+            let mute = item(action, AccessibleRole::Button);
+            let pos = mute.absolute_position();
+            let size = mute.size();
+            assert!(pos.x >= 0.0 && pos.x + size.width < 640.0);
+            assert!(pos.y >= 0.0 && pos.y + size.height < 500.0 && size.height >= 32.0);
+            press(&ui, "\t");
+            assert_eq!(focus_label(), group);
+            page(Key::PageDown);
+            assert!(long_name.absolute_position().y < top);
+            page(Key::PageUp);
+            assert!((long_name.absolute_position().y - top).abs() < 1.0);
+            press(&ui, "\t");
+            assert_eq!(focus_label(), action);
+            directory.set_page("".into());
+            tick();
+        }
+        slint::select_bundled_translation("en").unwrap();
+        ui.hide().unwrap();
+    }
+
+    #[test]
     fn keyboard_search_and_escape_work_in_compact_and_wide_windows() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = Postroom::new().unwrap();

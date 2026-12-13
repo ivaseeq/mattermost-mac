@@ -135,6 +135,7 @@ component DirectoryItem inherits Rectangle {
 
 export component ChannelDirectoryPane inherits Rectangle {
     private property <string> mode: ChannelDirectory.page;
+    out property <length> info-content-height: panel-layout.preferred-height;
     private property <string> query;
     private property <string> submitted;
     private property <string> display-name;
@@ -172,7 +173,7 @@ export component ChannelDirectoryPane inherits Rectangle {
         }
     }
 
-    VerticalLayout {
+    panel-layout := VerticalLayout {
         padding: 20px;
         spacing: 12px;
 
@@ -283,6 +284,8 @@ export component ChannelDirectoryPane inherits Rectangle {
             accessible-label: @tr("Channel details");
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            min-height: 0px;
+            preferred-height: details.preferred-height + 4px;
             changed bottom-offset => {
                 if info-scroll.content-y < self.bottom-offset { info-scroll.content-y = self.bottom-offset; }
             }
@@ -305,12 +308,16 @@ export component ChannelDirectoryPane inherits Rectangle {
                 content-width: self.visible-width;
                 content-height: max(self.visible-height, details.preferred-height);
                 details := VerticalLayout {
-                    width: parent.width;
+                    x: 0px;
+                    y: 0px;
+                    // Keep wrapping independent of whether the scrollbar is showing.
+                    width: max(0px, info-scroll.width - 24px);
                     height: self.preferred-height;
-                    padding-right: 8px;
                     spacing: 13px;
                     Text {
                         text: ChannelDirectory.info.name;
+                        accessible-role: text;
+                        accessible-label: self.text;
                         color: Paper.ink;
                         font-size: 18px;
                         font-weight: 700;
@@ -341,9 +348,10 @@ export component ChannelDirectoryPane inherits Rectangle {
         }
 
         if root.mode == "info" && ChannelDirectory.info.ready : HorizontalLayout {
+            alignment: start;
+            cross-axis-alignment: center;
             spacing: 12px;
             Text {
-                horizontal-stretch: 1;
                 text: ChannelDirectory.saving ? @tr("Checking channel mute…")
                     : !ChannelDirectory.info.mute-known ? @tr("Channel mute status unavailable")
                     : ChannelDirectory.info.muted ? @tr("Channel muted") : @tr("Channel mute is off");
@@ -351,6 +359,8 @@ export component ChannelDirectoryPane inherits Rectangle {
                 font-size: 13px;
                 vertical-alignment: center;
                 wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
                 accessible-live-region: polite;
             }
             if ChannelDirectory.info.mute-known : ActionButton {

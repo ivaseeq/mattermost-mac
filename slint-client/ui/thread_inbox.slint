@@ -30,8 +30,9 @@ export global ThreadInbox {
     callback set-filter(string);
     public pure function unread-label(replies: int, mentions: int) -> string {
         if mentions > 0 {
-            return @tr("{n} unread" | "{n} unread" % replies) + " · "
-                + @tr("{n} mention" | "{n} mentions" % mentions);
+            let mention-count = @tr("{n} mention" | "{n} mentions" % mentions);
+            return replies > 0 ? @tr("{n} unread" | "{n} unread" % replies) + " · " + mention-count
+                : mention-count;
         }
         replies > 0 ? @tr("{n} unread reply" | "{n} unread replies" % replies) : ""
     }
@@ -207,11 +208,15 @@ export component FollowedThreadsPane inherits Rectangle {
                     }
                     init => { self.fulfill-focus(); }
                     changed requested => { self.fulfill-focus(); }
-                    height: 111px;
+                    // A fixed height keeps keyboard jumps stable across virtualized rows.
+                    height: 94px;
                     background: Paper.surface;
                     VerticalBox {
-                        padding: 8px;
-                        spacing: 4px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 5px;
+                        padding-bottom: 4px;
+                        spacing: 2px;
                         HorizontalBox {
                             padding: 0px;
                             spacing: 8px;
@@ -222,7 +227,7 @@ export component FollowedThreadsPane inherits Rectangle {
                                 horizontal-stretch: 1;
                                 overflow: elide;
                             }
-                            Text {
+                            if entry.unread : Text {
                                 text: ThreadInbox.unread-label(result.unread-replies, result.unread-mentions);
                                 color: Paper.ember;
                                 font-weight: 700;
@@ -233,6 +238,7 @@ export component FollowedThreadsPane inherits Rectangle {
                         Text {
                             text: entry.snippet;
                             color: Paper.ink;
+                            min-height: 0px;
                             vertical-stretch: 1;
                             wrap: word-wrap;
                             overflow: elide;
@@ -243,6 +249,7 @@ export component FollowedThreadsPane inherits Rectangle {
                             spacing: 8px;
                             open-thread := ActionButton {
                                 text: @tr("Open thread");
+                                height: 28px;
                                 quiet: true;
                                 vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
                                 a11y-label: @tr("Open followed thread: {} · {}", result.room, entry.snippet);
@@ -251,6 +258,7 @@ export component FollowedThreadsPane inherits Rectangle {
                             if entry.unread || result.has-replies : ActionButton {
                                 text: ThreadInbox.marking == result.id ? @tr("Marking…") :
                                     !entry.unread ? @tr("Mark unread") : @tr("Mark read");
+                                height: 28px;
                                 quiet: true;
                                 vertical-navigation(direction) => { root.move-unread(index, direction); return true; }
                                 a11y-label: !entry.unread
@@ -265,6 +273,13 @@ export component FollowedThreadsPane inherits Rectangle {
                                 }
                             }
                         }
+                    }
+                    if index + 1 < ThreadInbox.rows.length : Rectangle {
+                        x: 8px;
+                        y: parent.height - self.height;
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: Paper.line;
                     }
                 }
             }

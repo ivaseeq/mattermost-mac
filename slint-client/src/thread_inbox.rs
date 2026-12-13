@@ -795,6 +795,8 @@ mod tests {
         assert_eq!(label(0, 0), "");
         assert_eq!(label(1, 0), "1 unread reply");
         assert_eq!(label(5, 0), "5 unread replies");
+        assert_eq!(label(0, 1), "1 mention");
+        assert_eq!(label(0, 2), "2 mentions");
         assert_eq!(label(4, 1), "4 unread · 1 mention");
         assert_eq!(label(8, 2), "8 unread · 2 mentions");
         slint::select_bundled_translation("ru").unwrap();
@@ -810,7 +812,14 @@ mod tests {
         }
         assert_eq!(label(1, 1), "1 новый · 1 упоминание");
         assert_eq!(label(4, 2), "4 новых · 2 упоминания");
-        assert_eq!(label(0, 11), "0 новых · 11 упоминаний");
+        for (n, expected) in [
+            (1, "1 упоминание"),
+            (2, "2 упоминания"),
+            (11, "11 упоминаний"),
+            (21, "21 упоминание"),
+        ] {
+            assert_eq!(label(0, n), expected);
+        }
         let mention_only = FollowedRow {
             unread_mentions: 1,
             ..Default::default()
@@ -962,8 +971,23 @@ mod keyboard_tests {
     #[test]
     fn triage_scrolls_to_an_unread_target_and_never_marks_on_open() {
         i_slint_backend_testing::init_no_event_loop();
+        for (width, height, theme) in [
+            (1180, 620, "light"),
+            (640, 500, "light"),
+            (640, 500, "dark"),
+        ] {
+            exercise_triage(width, height, theme);
+        }
+    }
+
+    fn exercise_triage(width: u32, height: u32, theme: &str) {
+        const MULTILINE: &str =
+            "Item 20 has a longer preview\nA second line remains in the preview";
         let ui = Postroom::new().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(1180, 620));
+        ui.global::<crate::AppearanceSettings>()
+            .set_theme(theme.into());
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
         ui.show().unwrap();
         ui.set_signed_in(true);
         ui.set_selected_room("room".into());
@@ -973,10 +997,14 @@ mod keyboard_tests {
                     id: format!("row-{i}").into(),
                     room: "Triage".into(),
                     author: "Test".into(),
-                    body: format!("Item {i}").into(),
+                    body: if i == 20 {
+                        MULTILINE.into()
+                    } else {
+                        format!("Item {i}").into()
+                    },
                     has_replies: true,
-                    unread_replies: i32::from(matches!(i, 2 | 20)),
-                    unread_mentions: 0,
+                    unread_replies: i32::from(i == 20),
+                    unread_mentions: i32::from(i == 2),
                 })
                 .collect::<Vec<_>>(),
         ));
@@ -1040,8 +1068,13 @@ mod keyboard_tests {
         assert!(marked.borrow().is_empty());
 
         press(&ui, "\u{f701}"); // Down from row 0 goes to row 2.
+        assert_eq!(focused(), "Open followed thread: Triage · Item 2");
         press(&ui, "\u{f701}"); // Skip the read rows to off-screen row 20.
         press(&ui, "\u{f701}"); // Boundary does not wrap.
+        assert_eq!(
+            focused(),
+            format!("Open followed thread: Triage · {MULTILINE}")
+        );
         assert!(opened.borrow().is_empty());
         assert!(marked.borrow().is_empty());
         press(&ui, "\n");

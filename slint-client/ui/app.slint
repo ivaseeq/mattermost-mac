@@ -1305,7 +1305,8 @@ export component Postroom inherits Window {
                         }
                         channel-pane := ChannelDirectoryPane {
                             width: min(520px, parent.width - 28px);
-                            height: min(620px, parent.height - 28px);
+                            height: min(ChannelDirectory.page == "info" ? self.info-content-height : 620px,
+                                min(620px, parent.height - 28px));
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                         }
