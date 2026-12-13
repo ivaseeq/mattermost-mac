@@ -68,6 +68,13 @@ fn read_only_composer_preserves_draft_attachment_chips_and_delivery_at_minimum_s
     tick();
 
     assert_eq!(item("Send").accessible_enabled(), Some(false));
+    let draft_hint = "Draft only. Sending is unavailable.";
+    assert!(
+        item("Message")
+            .accessible_description()
+            .unwrap()
+            .contains(draft_hint)
+    );
     assert_eq!(
         item("Remove attachment notes.txt").accessible_enabled(),
         Some(true)
@@ -95,6 +102,12 @@ fn read_only_composer_preserves_draft_attachment_chips_and_delivery_at_minimum_s
     assert_eq!(sends.get(), 0);
     ui.set_channel_delivery(DeliveryState::default());
     ui.set_channel_posting_restriction("".into());
+    assert!(
+        !item("Message")
+            .accessible_description()
+            .unwrap()
+            .contains(draft_hint)
+    );
     explicit();
     assert_eq!(sends.get(), 1);
     ui.set_thread_root("root".into());
@@ -105,6 +118,12 @@ fn read_only_composer_preserves_draft_attachment_chips_and_delivery_at_minimum_s
     ui.on_send_reply(move |_| observed.set(observed.get() + 1));
     tick();
     assert_eq!(item("Send reply").accessible_enabled(), Some(false));
+    assert!(
+        item("Reply message")
+            .accessible_description()
+            .unwrap()
+            .contains(draft_hint)
+    );
     item("Reply message").mock_single_click(PointerEventButton::Left);
     explicit();
     assert_eq!(ui.get_reply_draft(), "Reply kept");

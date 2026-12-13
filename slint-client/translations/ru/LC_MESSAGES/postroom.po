@@ -304,6 +304,9 @@ msgstr "Выберите другой открытый канал этой ко�
 msgid "Choose emoji"
 msgstr "Выбрать эмодзи"
 
+msgid "Choose expiry"
+msgstr "Выберите срок действия"
+
 msgid "Clear"
 msgstr "Очистить"
 
@@ -648,6 +651,9 @@ msgstr "Готово"
 
 msgid "Draft discarded."
 msgstr "Черновик удалён."
+
+msgid "Draft only. Sending is unavailable."
+msgstr "Черновик. Отправка недоступна."
 
 msgid "Draft storage is unavailable. Your drafts have been kept."
 msgstr "Хранилище недоступно. Ваши черновики сохранены."

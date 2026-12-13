@@ -113,7 +113,10 @@ fn external_custom_status_change_keeps_draft_but_blocks_stale_save_and_clear() {
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for workspace custom status controls"]
 fn compact_custom_status_keeps_keyboard_focus_inside_the_status_panel() {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
-    use slint::{PhysicalSize, platform::WindowEvent};
+    use slint::{
+        PhysicalSize, SharedString,
+        platform::{Key, WindowEvent},
+    };
     use std::{cell::Cell, time::Duration};
 
     i_slint_backend_testing::init_no_event_loop();
@@ -143,6 +146,8 @@ fn compact_custom_status_keeps_keyboard_focus_inside_the_status_panel() {
             global.set_custom_available(true);
             global.set_custom_editable(true);
             global.set_custom_loaded(true);
+            global.set_custom_has_expiry(true);
+            global.set_custom_duration("one_hour".into());
         });
         let weak = ui.as_weak();
         global.on_back_from_custom(move || {
@@ -192,6 +197,71 @@ fn compact_custom_status_keeps_keyboard_focus_inside_the_status_panel() {
         press("я");
         assert_eq!(global.get_custom_text(), "я");
         assert_eq!(saved.get(), 0);
+        // The form's Tab order still reaches expiry after the emoji choices.
+        for _ in 0..5 {
+            press("\t");
+        }
+        assert_eq!(focused(), "Change expiry. Current choice: 1 hour");
+        press("\n");
+        assert_eq!(focused(), "1 hour");
+        assert_eq!(button("1 hour").accessible_checked(), Some(true));
+        for label in [
+            "Until cleared",
+            "30 minutes",
+            "1 hour",
+            "4 hours",
+            "Keep expiry",
+            "Cancel",
+        ] {
+            let option = button(label);
+            let position = option.absolute_position();
+            let size = option.size();
+            assert!(position.x >= 0. && position.x + size.width <= 640.);
+            assert!(position.y >= 0. && position.y + size.height <= 500.);
+        }
+        let down = SharedString::from(Key::DownArrow);
+        press(down.as_str());
+        assert_eq!(focused(), "4 hours");
+        assert_eq!(button("4 hours").accessible_checked(), Some(false));
+        assert_eq!(global.get_custom_duration(), "one_hour");
+        // A held Escape cancels only the picker and leaves the form open.
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        frame();
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Escape.into(),
+        });
+        frame();
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+        assert!(global.get_custom_mode());
+        assert_eq!(focused(), "Change expiry. Current choice: 1 hour");
+        assert_eq!(global.get_custom_duration(), "one_hour");
+
+        press("\n");
+        assert_eq!(focused(), "1 hour");
+        press(down.as_str());
+        press("\n");
+        assert_eq!(global.get_custom_duration(), "four_hours");
+        assert_eq!(focused(), "Change expiry. Current choice: 4 hours");
+        assert_eq!(global.get_custom_text(), "я");
+        assert_eq!(saved.get(), 0);
+
+        global.set_custom_expired(true);
+        press("\n");
+        assert_eq!(focused(), "4 hours");
+        assert_eq!(button("4 hours").accessible_checked(), Some(true));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Keep expiry")
+                .next()
+                .is_none()
+        );
+        press(down.as_str());
+        assert_eq!(focused(), "Until cleared");
+        press("\u{1b}");
+        assert_eq!(global.get_custom_duration(), "four_hours");
         for _ in 0..10 {
             press("\t");
             if focused() == "Save custom status" {

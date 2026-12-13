@@ -293,9 +293,11 @@ export component Composer inherits Rectangle {
                 y: 0px;
                 width: parent.width;
                 height: 20px;
-                text: root.reply ? @tr("Reply to this thread…") : @tr("Write a message…");
+                text: root.posting-blocked ? @tr("Draft only. Sending is unavailable.")
+                    : root.reply ? @tr("Reply to this thread…") : @tr("Write a message…");
                 color: Paper.muted;
                 font-size: 15px;
+                overflow: elide;
             }
             input := TextInput {
                 width: editor.visible-width;
@@ -306,7 +308,9 @@ export component Composer inherits Rectangle {
                 font-size: 15px;
                 enabled: root.enabled;
                 accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
-                accessible-description: root.address + (!root.can-switch-editor ? "" : " · " + (root.reply
+                accessible-description: root.address
+                    + (root.posting-blocked ? " · " + @tr("Draft only. Sending is unavailable.") : "")
+                    + (!root.can-switch-editor ? "" : " · " + (root.reply
                     ? @tr("F6 or Shift+F6 moves focus to the channel editor")
                     : @tr("F6 or Shift+F6 moves focus to the thread editor")));
                 selection-background-color: Paper.forest-raised;
