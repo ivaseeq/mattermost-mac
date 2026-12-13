@@ -259,6 +259,9 @@ msgstr "Проверить доступ"
 msgid "Check delivery"
 msgstr "Проверить доставку"
 
+msgid "Check the available disk space and try again. Quitting now may lose your latest edits."
+msgstr "Проверьте свободное место на диске и повторите попытку. Если выйти сейчас, последние правки могут потеряться."
+
 msgid "Check the macOS permission prompt"
 msgstr "Проверьте запрос разрешения в macOS"
 
@@ -889,6 +892,9 @@ msgstr "{} июл., {}"
 msgid "Jun {}, {}"
 msgstr "{} июн., {}"
 
+msgid "Keep editing"
+msgstr "Продолжить редактирование"
+
 msgid "Keep expiry"
 msgstr "Без изменений"
 
@@ -1441,6 +1447,9 @@ msgstr "Открытый"
 msgid "Quick switch conversation"
 msgstr "Быстрый переход к чату"
 
+msgid "Quit without saving"
+msgstr "Выйти без сохранения"
+
 msgid "Quote"
 msgstr "Цитата"
 
@@ -1735,6 +1744,9 @@ msgstr "Мелкий"
 msgid "Some attachments from posts with the same timestamp may be skipped. Choose Older posts to continue."
 msgstr "Часть вложений из сообщений с одинаковым временем может быть пропущена. Для продолжения выберите «Ранние сообщения»."
 
+msgid "Some draft changes could not be saved."
+msgstr "Не удалось сохранить изменения в черновиках."
+
 msgid "Some drafts couldn’t be checked. Refresh to try again."
 msgstr "Не все черновики удалось проверить. Обновите список."
 
@@ -1947,6 +1959,9 @@ msgstr "Добавить или убрать реакцию «Палец вве�
 
 msgid "Toggle {} reaction"
 msgstr "Добавить или убрать реакцию «{}»"
+
+msgid "Try again"
+msgstr "Повторить попытку"
 
 msgid "Type :name to find more emoji"
 msgstr "Введите :имя для поиска эмодзи"

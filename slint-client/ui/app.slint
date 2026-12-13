@@ -1,4 +1,5 @@
 import { Feedback } from "feedback.slint";
+import { ExitWarning } from "exit_warning.slint";
 import { NotificationSettings } from "notification_settings.slint";
 import { Availability, AvailabilityPane } from "presence.slint";
 import { Composer, ComposerTools, ComposerChoice, ComposerToken, ComposerEdit, ComposerResults, UploadProgress } from "composer.slint";
@@ -94,6 +95,39 @@ export component Postroom inherits Window {
     min-height: 500px;
     preferred-width: 1180px;
     preferred-height: 790px;
+
+    // All normal close paths use the same ordered draft check.
+    callback request-quit();
+    callback abandon-unsaved-edits();
+    in-out property <bool> checking-drafts;
+    out property <bool> exit-warning-open: quit-dialog.is-open;
+    out property <string> exit-failure: @tr("Some draft changes could not be saved.");
+    out property <string> exit-resolution: @tr("Check the available disk space and try again. Quitting now may lose your latest edits.");
+    out property <string> exit-anyway: @tr("Quit without saving");
+    out property <string> exit-retry: @tr("Try again");
+    public function warn-before-quit() {
+        if !quit-dialog.is-open { quit-dialog.show(); }
+    }
+
+    quit-dialog := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: warning;
+        warning := ExitWarning {
+            width: parent.width;
+            height: parent.height;
+            title: root.exit-failure;
+            hint: root.exit-resolution;
+            retry: root.exit-retry;
+            discard: root.exit-anyway;
+            stay => { quit-dialog.close(); }
+            check => { quit-dialog.close(); root.request-quit(); }
+            exit => { quit-dialog.close(); root.abandon-unsaved-edits(); }
+        }
+    }
 
     in property <bool> signed-in;
     in property <bool> busy;
@@ -350,13 +384,13 @@ export component Postroom inherits Window {
     }
 
     out property <bool> appearance-open: appearance-overlay.is-open;
-    out property <bool> channel-readable: root.signed-in && !root.reading-open && !root.forward-open && !root.channel-panel-open
+    out property <bool> channel-readable: root.signed-in && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
-    out property <bool> notification-thread-readable: root.signed-in && !root.reading-open && !root.forward-open && root.thread-root != ""
+    out property <bool> notification-thread-readable: root.signed-in && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
         && !root.channel-panel-open && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
@@ -365,6 +399,7 @@ export component Postroom inherits Window {
     out property <float> thread-reading-offset: thread-list.reading-offset;
 
     changed signed-in => {
+        if root.exit-warning-open { quit-dialog.close(); }
         root.appearance-requested = false;
         if root.appearance-open { appearance-overlay.close(); }
         root.file-chooser-feedback = "";

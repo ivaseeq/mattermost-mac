@@ -1,0 +1,80 @@
+import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
+
+export component ExitWarning inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <string> retry;
+    in property <string> discard;
+    callback stay();
+    callback check();
+    callback exit();
+    background: Paper.scrim;
+    forward-focus: stay-button;
+    init => { stay-button.take-focus(); }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !event.repeat { root.stay(); }
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let back = event.modifiers.shift || event.text == Key.Backtab;
+                if (stay-button.has-focus && back) || (retry-button.has-focus && !back) {
+                    discard-button.take-focus();
+                } else if (stay-button.has-focus && !back) || (discard-button.has-focus && back) {
+                    retry-button.take-focus();
+                } else {
+                    stay-button.take-focus();
+                }
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(420px, parent.width - 32px);
+            height: content.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Paper.surface;
+            border-width: 1px;
+            border-color: Paper.line;
+            border-radius: Paper.pixel-radius;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+            content := VerticalLayout {
+                padding: 16px;
+                spacing: 9px;
+                Text {
+                    text: root.title;
+                    color: Paper.ink;
+                    font-size: 17px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.hint;
+                    color: Paper.ink;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                stay-button := ActionButton {
+                    text: @tr("Keep editing");
+                    emphasized: true;
+                    clicked => { root.stay(); }
+                }
+                retry-button := ActionButton {
+                    text: root.retry;
+                    clicked => { root.check(); }
+                }
+                discard-button := ActionButton {
+                    text: root.discard;
+                    clicked => { root.exit(); }
+                }
+            }
+        }
+    }
+}

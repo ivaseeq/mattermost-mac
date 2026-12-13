@@ -35,6 +35,7 @@ export component AuthorStamp inherits Image {
 }
 
 export component ActionButton inherits Rectangle {
+    out property <bool> has-focus: keys.has-focus;
     in property <string> text;
     in property <image> icon;
     in property <bool> icon-only;

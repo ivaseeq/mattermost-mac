@@ -148,6 +148,7 @@ pub(crate) enum Command {
     RefreshPosting(posting_access::Address),
     LoadOlder(u64),
     SignOut(u64),
+    CheckDrafts(tokio::sync::oneshot::Sender<bool>),
     Shutdown,
 }
 
@@ -419,6 +420,7 @@ struct Controller {
     store: Option<LocalState>,
     recent_emoji: Vec<String>,
     writer: Option<DraftWriter>,
+    unwritten_edits: HashSet<Destination>,
     storage_failed: bool,
     retired: Option<LocalState>,
     clear_saved_session: bool,
@@ -494,6 +496,7 @@ impl Default for Controller {
             store: None,
             recent_emoji: Vec::new(),
             writer: None,
+            unwritten_edits: HashSet::new(),
             storage_failed: false,
             retired: None,
             clear_saved_session: false,
@@ -639,6 +642,9 @@ pub(crate) async fn run(
 impl Controller {
     fn command(&mut self, command: Command) {
         match command {
+            Command::CheckDrafts(response) => {
+                let _ = response.send(self.drafts_ready_for_exit());
+            }
             Command::Forward(action) => self.forward_action(action),
             Command::DraftPanel(epoch, intent, action) => {
                 self.draft_panel_action(epoch, intent, action)
@@ -886,6 +892,7 @@ impl Controller {
         self.store = None;
         self.recent_emoji.clear();
         self.writer = None;
+        self.unwritten_edits.clear();
         self.storage_failed = false;
         self.auth_busy = false;
         self.mfa_attempt = None;
@@ -2289,13 +2296,29 @@ impl Controller {
         let Some(draft) = self.workspace.drafts.entries.get(key) else {
             return;
         };
-        if let Some(writer) = &self.writer
-            && !writer.edit(key.clone(), draft.text.clone())
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.edit(key.clone(), draft.text.clone()))
         {
+            self.unwritten_edits.remove(key);
+        } else {
+            if draft.text.is_empty() && self.store.is_none() {
+                self.unwritten_edits.remove(key);
+            } else {
+                self.unwritten_edits.insert(key.clone());
+            }
             self.storage_error =
                 "Couldn’t save this draft to disk. The text is still in the editor.".into();
             self.storage_failed = true;
         }
+    }
+
+    // This command follows all editor changes on the same queue. A failed
+    // fence retains the batch so the user can fix the disk and try again.
+    fn drafts_ready_for_exit(&self) -> bool {
+        let flushed = self.writer.as_ref().is_none_or(DraftWriter::fence);
+        flushed && self.unwritten_edits.is_empty()
     }
 
     fn fence_drafts(&mut self) -> bool {
@@ -2873,6 +2896,55 @@ fn status(error: Error) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quit_checks_queued_drafts_before_stop_and_can_retry_the_same_text() {
+        use super::*;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("data");
+        let moved = base.path().join("offline");
+        let open = || LocalState::open_at(&path, "https://preview.invalid", "editor").unwrap();
+        let mut controller = Controller {
+            writer: Some(DraftWriter::start(open(), || {}).unwrap()),
+            ..Controller::default()
+        };
+        let key = Destination {
+            room: "room".into(),
+            root: Some("thread".into()),
+        };
+        let check = |controller: &mut Controller| {
+            let (response, result) = tokio::sync::oneshot::channel();
+            controller.command(Command::CheckDrafts(response));
+            result.blocking_recv().unwrap()
+        };
+        assert!(check(&mut controller));
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"volume unavailable").unwrap();
+        let draft = Draft {
+            text: "Последнее изменение".into(),
+            edit: 1,
+        };
+        controller.workspace.drafts.edit(&key, draft.clone());
+        controller.persist_draft(&key);
+        assert!(!check(&mut controller));
+        assert_eq!(controller.workspace.drafts.entries[&key], draft);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        assert!(check(&mut controller));
+        assert_eq!(open().draft("room", Some("thread")), draft.text);
+        controller.writer = None;
+        controller
+            .workspace
+            .drafts
+            .entries
+            .get_mut(&key)
+            .unwrap()
+            .text = "edited again".into();
+        controller.persist_draft(&key);
+        assert!(!check(&mut controller));
+        controller.reset();
+        assert!(check(&mut controller));
+    }
+
     #[test]
     fn explicit_unread_waits_for_a_late_read_and_resumes_only_after_leaving() {
         let mut order = super::ReadOrder::default();

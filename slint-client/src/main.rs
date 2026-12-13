@@ -402,6 +402,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         notification_receiver,
     );
     let shutdown = Rc::new(shutdown::Shutdown::default());
+    let exit_check = shutdown::ExitCheck::wire(
+        &ui,
+        state.clone(),
+        commands.clone(),
+        runtime.handle().clone(),
+    );
     let reader = track_visibility(
         &ui,
         &state,
@@ -440,6 +446,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = commands.send(Command::Resume);
     let handle = runtime.handle().clone();
     shutdown.install(move |ui| {
+        exit_check.before_stop(ui, &commands);
         ui.global::<Availability>().invoke_close();
         appearance::close_writer(ui);
         let _ = commands.send(Command::Shutdown);
@@ -889,6 +896,8 @@ fn track_visibility(
             posting_visibility.clone(),
         );
         move |_window, event| {
+            #[cfg(target_os = "macos")]
+            shutdown.connect_quit_menu(&window);
             // AppKit can terminate the process without returning from ui.run().
             // winit closes native windows synchronously during termination.
             #[cfg(target_os = "macos")]
