@@ -525,8 +525,8 @@ and source licenses:
 
 ```powershell
 ./slint-client/scripts/verify-windows.ps1 `
-    -Archive slint-client/dist/Postroom-0.3.0-alpha.1-windows-x64.zip `
-    -Binary slint-client/target/release/postroom.exe -Version 0.3.0-alpha.1
+    -Archive slint-client/dist/Postroom-0.3.0-alpha.2-windows-x64.zip `
+    -Binary slint-client/target/release/postroom.exe -Version 0.3.0-alpha.2
 ```
 
 This is a file-format and provenance check for the known build output, not
