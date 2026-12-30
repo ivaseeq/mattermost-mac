@@ -3,12 +3,17 @@ import ApplicationServices
 import CoreGraphics
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 import SystemConfiguration
 
 struct E2EFailure: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let exitCode: Int32
+    init(_ message: String, exitCode: Int32 = 1) {
+        self.message = message
+        self.exitCode = exitCode
+    }
     var errorDescription: String? { message }
 }
 
@@ -433,7 +438,12 @@ struct Peer {
     let token: String
     private let session = URLSession(configuration: .ephemeral, delegate: RejectRedirect(), delegateQueue: nil)
 
-    struct Post: Decodable { let id: String; let message: String }
+    struct Post: Decodable {
+        let id: String
+        let message: String
+        let channel_id: String?
+        let root_id: String?
+    }
     struct Page: Decodable { let posts: [String: Post] }
     struct Unread: Decodable { let msg_count: Int }
     struct ThreadUnread: Decodable { let unread_replies: Int }
@@ -446,6 +456,16 @@ struct Peer {
     func threadPosts(root: String) async throws -> [Post] {
         let data = try await request("posts/\(root)/thread")
         return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
+    }
+
+    func verifiedUserID(username: String) async throws -> String {
+        struct User: Decodable { let id: String; let username: String }
+        let user = try JSONDecoder().decode(User.self, from: await request("users/me"))
+        guard user.username == username,
+              user.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
+            throw E2EFailure("The fixture token did not identify the expected synthetic user.")
+        }
+        return user.id
     }
 
     func joinedChannelIDs() async throws -> Set<String> {
@@ -571,7 +591,7 @@ struct MacOSE2E {
         do { try await run() }
         catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-            exit(1)
+            exit((error as? E2EFailure)?.exitCode ?? 1)
         }
     }
 
@@ -612,7 +632,8 @@ struct MacOSE2E {
                       $0.key.hasPrefix("MM_TEST_") && $0.key.hasSuffix("_ONLY") && $0.value == "1"
                   }),
                   environment["MM_TEST_INSTALL_PHASE"] == nil,
-                  environment["MM_TEST_NOTIFICATION_PERMISSION"] == nil else {
+                  environment["MM_TEST_NOTIFICATION_PERMISSION"] == nil,
+                  environment["MM_TEST_KEEP_WINDOW"] != "1" else {
                 throw E2EFailure("Choose one draft-exit mode: quit-channel, quit-thread, close-channel or close-thread.")
             }
             draftExit = selected
@@ -702,8 +723,12 @@ struct MacOSE2E {
                 throw E2EFailure("Test package is not compiled for the isolated synthetic credential namespace.")
             }
         }
-        if draftExit != nil { try requireDraftExitSession(bundleID: bundleID) }
-        try requireNoSavedPostroomSession(service: isolatedProfile ? installService : nil)
+        if draftExit != nil {
+            try requireDraftExitSession(bundleID: bundleID)
+            try requireFreshDraftExitProfile()
+        } else {
+            try requireNoSavedPostroomSession(service: isolatedProfile ? installService : nil)
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.addsToRecentItems = false
@@ -725,7 +750,10 @@ struct MacOSE2E {
         } else {
             postBaseline = nil
         }
-        if draftExit != nil { try requireDraftExitSession(bundleID: bundleID) }
+        if draftExit != nil {
+            try requireDraftExitSession(bundleID: bundleID)
+            try requireFreshDraftExitProfile()
+        }
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         defer {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
@@ -811,7 +839,7 @@ struct MacOSE2E {
                 draftExit, app: app, configuration: configuration, running: running,
                 scenario: scenario, peer: peer, author: author,
                 controlChannel: try required("MM_TEST_CHANNEL"), searchNames: searchNames,
-                editorNames: draftExit.isThread ? replyNames : composerNames, serverNames: serverNames,
+                serverNames: serverNames, expectedAuthor: try required("MM_TEST_USER_A"),
                 delayControl: draftExitDelayControl, postCounter: postCounter, postBaseline: postBaseline
             )
             return
@@ -1471,12 +1499,120 @@ struct MacOSE2E {
         }
     }
 
+    private struct DraftExitBinding: Decodable, Equatable {
+        let account: String
+        let generation: String
+    }
+
+    private struct DraftExitIndex: Decodable {
+        let migrated: Bool
+        let profiles: [DraftExitBinding]
+        let active: DraftExitBinding?
+        let retired: [DraftExitBinding]
+        let session_only: [DraftExitBinding]
+    }
+
+    private static func draftExitStorageKey(_ domain: String, _ components: [String]) -> String {
+        var hash = SHA256()
+        hash.update(data: Data(domain.utf8) + Data([0]))
+        for component in components {
+            let bytes = Data(component.utf8)
+            var length = UInt64(bytes.count).bigEndian
+            withUnsafeBytes(of: &length) { hash.update(bufferPointer: $0) }
+            hash.update(data: bytes)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func draftExitPath(_ components: [String], directory: Bool) throws -> URL? {
+        var url = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let path = ["Library", "Application Support", "io.github.ivaseeq.Postroom"] + components
+        for (index, component) in path.enumerated() {
+            url.appendPathComponent(component)
+            var metadata = stat()
+            guard lstat(url.path, &metadata) == 0 else {
+                if errno == ENOENT { return nil }
+                throw E2EFailure("Could not verify the draft-exit profile path.")
+            }
+            let expectDirectory = directory || index < path.count - 1
+            guard metadata.st_mode & S_IFMT == (expectDirectory ? S_IFDIR : S_IFREG),
+                  metadata.st_uid == getuid() else {
+                throw E2EFailure("The draft-exit profile contains an unexpected path or owner.")
+            }
+        }
+        return url
+    }
+
+    private static func draftExitPathExists(_ components: [String]) throws -> Bool {
+        try draftExitPath(components, directory: false) != nil
+    }
+
+    private static func readDraftExitFile(_ components: [String]) throws -> Data? {
+        guard let path = try draftExitPath(components, directory: false) else { return nil }
+        let fd = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw E2EFailure("Could not open the exact fixture record.")
+        }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+              metadata.st_uid == getuid(), metadata.st_nlink == 1, metadata.st_size <= 65_536 else {
+            throw E2EFailure("The exact fixture record has an unexpected type, owner, or size.")
+        }
+        let data = try file.read(upToCount: 65_537) ?? Data()
+        guard data.count <= 65_536 else {
+            throw E2EFailure("The exact fixture record exceeds the read limit.")
+        }
+        return data
+    }
+
+    private static func requireFreshDraftExitProfile() throws {
+        for directory in ["sessions-v2", "drafts-v1"] {
+            guard try draftExitPath([directory], directory: true) == nil else {
+                throw E2EFailure("Draft-exit cases require a fresh profile with no V2 catalog or draft directory.")
+            }
+        }
+        try requireNoDraftExitCredentials()
+    }
+
+    private static func requireNoDraftExitCredentials() throws {
+        let authentication = LAContext()
+        authentication.interactionNotAllowed = true
+        for version in ["v1", "v2"] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "io.github.ivaseeq.postroom.session." + version,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecUseAuthenticationContext as String: authentication,
+            ]
+            guard SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound else {
+                throw E2EFailure("A Postroom credential is present or its absence could not be verified.")
+            }
+        }
+    }
+
+    private static func requireExactDraftExitBinding(account: String) throws -> DraftExitBinding {
+        guard let data = try readDraftExitFile(["sessions-v2", "index.json"]),
+              let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let index = try? JSONDecoder().decode(DraftExitIndex.self, from: data),
+              let active = index.active, active.account == account,
+              active.generation.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              index.migrated, index.profiles == [active], index.retired.isEmpty, index.session_only.isEmpty,
+              (fields["removed"] as? [Any])?.isEmpty == true,
+              ["selection_clear", "staged", "legacy_cleanup"].allSatisfy({ fields[$0] is NSNull }) else {
+            throw E2EFailure("The V2 catalog does not contain only the exact synthetic session.")
+        }
+        return active
+    }
+
     @MainActor
     private static func verifyDraftExit(
         _ mode: DraftExit, app: URL, configuration: NSWorkspace.OpenConfiguration,
         running: NSRunningApplication, scenario: Scenario, peer: Peer, author: Peer,
         controlChannel: String,
-        searchNames: [String], editorNames: [String], serverNames: [String], delayControl: Bool,
+        searchNames: [String], serverNames: [String], expectedAuthor: String, delayControl: Bool,
         postCounter: DraftPostCounter, postBaseline: DraftPostCounter.Snapshot
     ) async throws {
         guard let executable = Bundle(url: app)?.executableURL?.resolvingSymlinksInPath(),
@@ -1484,6 +1620,19 @@ struct MacOSE2E {
             throw E2EFailure("The first process did not launch the candidate executable.")
         }
         let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
+        guard let port = postCounter.base.port, (1024...65535).contains(port) else {
+            throw E2EFailure("Invalid draft-exit relay port.")
+        }
+        let installation = "http://127.0.0.1:\(port)/"
+        let user = try await author.verifiedUserID(username: expectedAuthor)
+        let account = draftExitStorageKey("session-account-v2", [installation, user])
+        let binding = try requireExactDraftExitBinding(account: account)
+        let accountPath = ["drafts-v1", draftExitStorageKey("account", [installation, user])]
+        let generation = try readDraftExitFile(accountPath + [".generation"])
+        guard generation == Data(binding.generation.utf8) else {
+            throw E2EFailure("The draft directory is not bound to the fixture session generation.")
+        }
+
         func channelHistory() async throws -> [String: Set<String>] {
             let channels = try await author.joinedChannelIDs()
             guard controlChannel != scenario.channelID, controlChannel != scenario.alternateID,
@@ -1504,9 +1653,13 @@ struct MacOSE2E {
         let beforeControl = try await channelHistory()
         try await peer.send(in: controlChannel, text: "Synthetic draft-exit readback control")
         let baseline = try await channelHistory()
+        let roots = try await peer.posts(in: scenario.channelID).filter {
+            $0.channel_id == scenario.channelID && $0.root_id == "" && $0.message == scenario.sent
+                && $0.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil
+        }
         guard let oldControl = beforeControl[controlChannel], let newControl = baseline[controlChannel],
               newControl.isSuperset(of: oldControl), newControl.count == oldControl.count + 1,
-              let root = try await peer.posts(in: scenario.channelID).min(by: { $0.id < $1.id }) else {
+              roots.count == 1, let root = roots.first else {
             throw E2EFailure("The independent readback did not detect the third-channel control post.")
         }
         let thread = mode.isThread ? try await peer.threadPosts(root: root.id) : []
@@ -1526,13 +1679,27 @@ struct MacOSE2E {
             if mode.isThread {
                 try ui.click(await ui.threadAction(for: root.message, id: root.id))
             }
-            return try await ui.input(editorNames)
+            let identifier = mode.isThread ? "reply-draft-editor" : "channel-draft-editor"
+            return try await ui.wait("the exact draft editor") {
+                $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == identifier
+            }
+        }
+
+        let address = mode.isThread ? [scenario.channelID, root.id] : [scenario.channelID]
+        let draftPath = accountPath + [draftExitStorageKey("draft", address)]
+        func draftBytes() throws -> Data? {
+            guard try requireExactDraftExitBinding(account: account) == binding,
+                  try readDraftExitFile(accountPath + [".generation"]) == generation else {
+                throw E2EFailure("The fixture draft owner changed during the scenario.")
+            }
+            return try readDraftExitFile(draftPath)
         }
 
         let ui = PostroomWindow(pid: running.processIdentifier)
         let input = try await editor(in: ui)
-        guard (input.attribute(kAXValueAttribute) as String?) == "" else {
-            throw E2EFailure("The fresh fixture editor already contained a draft.")
+        guard (input.attribute(kAXValueAttribute) as String?) == "",
+              try !draftExitPathExists(draftPath) else {
+            throw E2EFailure("The fixture editor or its exact draft path was already occupied.")
         }
         let initial = scenario.draft + "\n" + UUID().uuidString
         let expected = initial + "\nfinal edit"
@@ -1548,16 +1715,8 @@ struct MacOSE2E {
         }
         try await ui.fill(input, initial)
         let initialBytes = Data(initial.utf8)
-        let drafts = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("Library/Application Support/io.github.ivaseeq.Postroom/drafts-v1")
-        let draftFile: URL = try await until("the baseline draft on disk", seconds: 10) {
-            let files = FileManager.default.enumerator(at: drafts, includingPropertiesForKeys: [.isRegularFileKey])
-            while let file = files?.nextObject() as? URL {
-                if file.lastPathComponent.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-                   (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                   (try? Data(contentsOf: file)) == initialBytes { return file }
-            }
-            return nil
+        _ = try await until("the baseline at the exact draft address", seconds: 10) {
+            try draftBytes() == initialBytes ? true : nil
         }
         let originalWindowWasListed = closeTarget.map { target in
             let windows: [AXUIElement]? = ui.application.attribute(kAXWindowsAttribute)
@@ -1571,10 +1730,10 @@ struct MacOSE2E {
         }
         if delayControl {
             _ = try await until("the final draft on disk before the delayed Quit control", seconds: 10) {
-                (try? Data(contentsOf: draftFile)) == finalBytes ? true : nil
+                try draftBytes() == finalBytes ? true : nil
             }
         }
-        let baselineBeforeExit = (try? Data(contentsOf: draftFile)) == initialBytes
+        let baselineBeforeExit = try draftBytes() == initialBytes
         if !delayControl && (!baselineBeforeExit || milliseconds(since: editStarted) >= 80) {
             throw E2EFailure("Quick exit unverified: could not dispatch while only the baseline was on disk within 80 ms.")
         }
@@ -1597,6 +1756,18 @@ struct MacOSE2E {
                 ? windows?.contains { CFEqual($0, closeTarget.window) } : nil
             let windowState = listed.map { $0 ? "present" : "absent" } ?? "unknown"
             let processState = running.isTerminated ? "exited after timeout" : "still running"
+            if listed == false && !running.isTerminated {
+                let evidence: [String: Any] = [
+                    "scenario": mode.rawValue,
+                    "outcome": "close_window_gone_process_alive",
+                    "windowPresent": false,
+                    "processTerminated": false,
+                    "relaunchAttempted": false,
+                ]
+                let json = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])
+                print(String(decoding: json, as: UTF8.self))
+                throw E2EFailure("Close removed the fixture window while its process remained alive.", exitCode: 3)
+            }
             throw E2EFailure(
                 "\(mode.rawValue) unverified at exit timeout. Original PID \(running.processIdentifier) \(processState). "
                     + "Original window in the AX window list: \(windowState). No relaunch was attempted."
@@ -1611,7 +1782,7 @@ struct MacOSE2E {
         if !delayControl && !quickExitConfirmed {
             throw E2EFailure("Quick exit unverified: the process was not observed to exit within the pre-write timing budget.")
         }
-        guard (try? Data(contentsOf: draftFile)) == finalBytes else {
+        guard try draftBytes() == finalBytes else {
             throw E2EFailure("Draft recovery unverified: the last edit did not match the file after exit and before relaunch.")
         }
         try await verifyHistory()
@@ -1625,13 +1796,22 @@ struct MacOSE2E {
               SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe)) == digest else {
             throw E2EFailure("Draft recovery requires a new process of the same candidate executable.")
         }
+        guard try requireExactDraftExitBinding(account: account) == binding else {
+            throw E2EFailure("The relaunched process did not keep the fixture session.")
+        }
         let restored = PostroomWindow(pid: relaunched.processIdentifier)
         let restoredEditor = try await editor(in: restored)
         _ = try await until("the exact draft in the reopened editor", seconds: 12) {
             (restoredEditor.attribute(kAXValueAttribute) as String?) == expected ? true : nil
         }
+        guard try draftBytes() == finalBytes else {
+            throw E2EFailure("The exact draft record did not survive the new process.")
+        }
         try await verifyHistory()
-        try await signOut(ui: restored, running: relaunched, serverNames: serverNames)
+        try await signOut(ui: restored, running: relaunched, serverNames: serverNames, draftExit: true)
+        guard try draftExitPath(accountPath, directory: true) == nil else {
+            throw E2EFailure("The synthetic draft directory remained after sign-out.")
+        }
         try await postCounter.verify(postBaseline)
         let evidence: [String: Any] = [
             "scenario": mode.rawValue,
@@ -1656,7 +1836,7 @@ struct MacOSE2E {
     }
 
     @MainActor
-    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String], credentialService: String? = nil) async throws {
+    static func signOut(ui: PostroomWindow, running: NSRunningApplication, serverNames: [String], credentialService: String? = nil, draftExit: Bool = false) async throws {
         // Sampling can let another window take focus. Restore only this disposable
         // instance before querying its accessibility window and opening its menu.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != running.processIdentifier {
@@ -1670,7 +1850,11 @@ struct MacOSE2E {
         }
         try ui.click(await ui.action(["Sign out", "Log out"]))
         _ = try await ui.input(serverNames)
-        try requireNoSavedPostroomSession(service: credentialService)
+        if draftExit {
+            try requireNoDraftExitCredentials()
+        } else {
+            try requireNoSavedPostroomSession(service: credentialService)
+        }
     }
 
     private static func profileContainsDraft(_ profile: URL, draft: String) -> Bool {
