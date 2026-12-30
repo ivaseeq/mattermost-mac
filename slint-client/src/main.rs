@@ -137,6 +137,7 @@ struct UiState {
     file_dialog: file_portal::DialogGate,
     edit: u64,
     pending: HashMap<Destination, Draft>,
+    forwarded_edits: HashMap<Destination, u64>,
     draft_display: controller::draft_handoff::DraftDisplay,
     positions: HashMap<String, f32>,
     anchors: HashMap<String, StoredAnchor>,
@@ -208,6 +209,24 @@ impl UiState {
         Some((self.view.epoch, key, draft))
     }
 
+    fn forward_pending_edits(
+        &mut self,
+        dispatch: &account_dispatch::Handle,
+        activation: &account_runtime::Activation,
+    ) -> bool {
+        let epoch = self.view.epoch;
+        self.pending.iter().all(|(destination, draft)| {
+            queue_managed_edit(
+                dispatch,
+                activation,
+                &mut self.forwarded_edits,
+                epoch,
+                destination,
+                draft,
+            )
+        })
+    }
+
     fn draft_text(&mut self, view: &Snapshot, reply: bool) -> String {
         let Some(key) = view.selection.destination(reply) else {
             return String::new();
@@ -222,8 +241,34 @@ impl UiState {
                 return pending.text.clone();
             }
             self.pending.remove(&key);
+            self.forwarded_edits.remove(&key);
         }
         saved.text.clone()
+    }
+}
+
+fn queue_managed_edit(
+    dispatch: &account_dispatch::Handle,
+    activation: &account_runtime::Activation,
+    forwarded: &mut HashMap<Destination, u64>,
+    epoch: u64,
+    destination: &Destination,
+    draft: &Draft,
+) -> bool {
+    if forwarded
+        .get(destination)
+        .is_some_and(|revision| *revision >= draft.edit)
+    {
+        return true;
+    }
+    if dispatch.foreground(
+        activation,
+        Command::Edit(epoch, destination.clone(), draft.clone()),
+    ) {
+        forwarded.insert(destination.clone(), draft.edit);
+        true
+    } else {
+        false
     }
 }
 
@@ -1134,6 +1179,7 @@ impl ManagedWorkspace {
         let (commands, mut receive) = mpsc::unbounded_channel();
         let router = dispatch.clone();
         let activation = foreground.activation.clone();
+        let edit_state = state.clone();
         runtime.spawn(async move {
             while let Some(command) = receive.recv().await {
                 match command {
@@ -1144,6 +1190,22 @@ impl ManagedWorkspace {
                     }
                     Command::CheckDrafts(reply) => {
                         let _ = reply.send(router.check_drafts().await);
+                    }
+                    Command::Edit(epoch, destination, draft) => {
+                        let mut state = edit_state.lock().unwrap();
+                        if !adding_account.load(Ordering::Acquire)
+                            && state.view.epoch == epoch
+                            && state.pending.contains_key(&destination)
+                        {
+                            queue_managed_edit(
+                                &router,
+                                &activation,
+                                &mut state.forwarded_edits,
+                                epoch,
+                                &destination,
+                                &draft,
+                            );
+                        }
                     }
                     _ => {
                         if !adding_account.load(Ordering::Acquire) {
@@ -1991,6 +2053,17 @@ fn wire_managed_add(
                 return;
             }
 
+            // The form blocks the workspace command relay during authentication.
+            // Hand off already accepted edits while A still owns this visit.
+            if !active
+                .state
+                .lock()
+                .unwrap()
+                .forward_pending_edits(&dispatch, &offer.source)
+            {
+                return;
+            }
+
             let workspace = Rc::downgrade(&workspace);
             let router = dispatch.clone();
             let source_handle = offer.handle.clone();
@@ -2027,13 +2100,8 @@ fn wire_managed_add(
                     if state.switching_account || !state.view.signed_in {
                         return false;
                     }
-                    for (destination, draft) in &state.pending {
-                        if !router.foreground(
-                            visit,
-                            Command::Edit(state.view.epoch, destination.clone(), draft.clone()),
-                        ) {
-                            return false;
-                        }
+                    if !state.forward_pending_edits(&router, visit) {
+                        return false;
                     }
                     state.switching_account = true;
                     true
@@ -2897,6 +2965,7 @@ fn render(
     }
     if new_epoch {
         current.pending.clear();
+        current.forwarded_edits.clear();
         current.positions.clear();
         current.anchors.clear();
         current.navigation_history = navigation_history::History::default();

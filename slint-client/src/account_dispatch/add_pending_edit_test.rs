@@ -8,7 +8,6 @@ use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
-#[ignore = "Add can drop an accepted Edit queued before the form opened"]
 fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
     init_no_event_loop();
     let idle = Arc::new(Mutex::new(None::<oneshot::Sender<()>>));
@@ -42,11 +41,14 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
                 .unwrap();
             let (commands, mut worker_input) = mpsc::unbounded_channel();
             dispatcher.runtime.install(&id, commands).unwrap();
+            let edits = Arc::new(AtomicUsize::new(0));
+            let delivered = edits.clone();
             let worker = tokio::spawn(async move {
                 while let Some(command) = worker_input.recv().await {
                     match command {
                         WorkerCommand::Activate(_, _, reply) => reply.send(true).unwrap(),
                         WorkerCommand::Foreground(_, Command::Edit(_, key, draft)) => {
+                            delivered.fetch_add(1, Ordering::Relaxed);
                             assert!(writer.edit(key, draft));
                         }
                         WorkerCommand::CheckDrafts(reply) => reply.send(writer.fence()).unwrap(),
@@ -154,6 +156,8 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
             ui.global::<Accounts>().invoke_add_account();
             assert!(ui.get_account_add_open());
             reached.await.unwrap();
+            assert!(router.check_drafts().await);
+            let while_add_open = open().try_draft(ROOM, None).unwrap();
 
             ui.global::<Accounts>().invoke_cancel_add();
             assert!(!ui.get_account_add_open());
@@ -162,9 +166,19 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
             assert!(router.check_drafts().await);
             let persisted = open().try_draft(ROOM, None).unwrap();
 
+            // The old frame has not yet acknowledged the edit. Reopening Add
+            // must still avoid queuing the same revision a second time.
+            ui.global::<Accounts>().invoke_add_account();
+            assert!(ui.get_account_add_open());
+            ui.global::<Accounts>().invoke_cancel_add();
+            assert!(!ui.get_account_add_open());
+            assert!(router.check_drafts().await);
+            assert_eq!(edits.load(Ordering::Relaxed), 1);
+
             assert!(router.stop(ExitMode::Save).await);
             assert!(task.await.unwrap().is_none());
             ui.hide().unwrap();
+            assert_eq!(while_add_open, NEW_TEXT);
             assert_eq!(
                 persisted, NEW_TEXT,
                 "the last accepted edit must reach disk after cancelling Add"
