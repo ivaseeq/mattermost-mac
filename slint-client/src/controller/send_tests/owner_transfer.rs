@@ -91,6 +91,9 @@ fn quit_waits_for_handoff_when_the_window_drops_its_reply() {
                         |_, _, _| async { panic!("handoff must reuse the authenticated worker") },
                         |_| ForegroundPorts::default(),
                     );
+                    // Detaching the legacy owner can cancel its background HTTP
+                    // work before the later Quit drain begins.
+                    server.begin_worker_retirement();
                     let reply = ownership.transfer(
                         &tokio::runtime::Handle::current(),
                         commands.clone(),
