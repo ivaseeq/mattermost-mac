@@ -460,6 +460,21 @@ impl Binding {
         self.with_access(expected, scope, || ()).is_some()
     }
 
+    fn present_prepared(
+        &self,
+        expected: &(Client, u64),
+        session: &mut Session,
+        presenter: &impl Presenter,
+        serial: u64,
+        (mut alert, post): (PreparedNotification, String),
+        is_focused: bool,
+    ) {
+        alert.sound &= session.sound;
+        let _ = self.with_access(expected, session.scope(), || {
+            session.present(presenter, serial, alert, post, is_focused);
+        });
+    }
+
     fn open(
         &self,
         window: &Postroom,
@@ -887,12 +902,16 @@ pub fn wire(
                 }
                 Response::Prepared(serial, event, result) if session.accepts(serial) => {
                     session.prepare = None;
-                    if let (Some((mut alert, post)), Some(expected)) = (result, &client) {
-                        alert.sound &= session.sound;
+                    if let (Some(prepared), Some(expected)) = (result, &client) {
                         let is_focused = focused(&window, &binding.state, &event, expected.1);
-                        let _ = binding.with_access(expected, session.scope(), || {
-                            session.present(&*native, serial, alert, post, is_focused);
-                        });
+                        binding.present_prepared(
+                            expected,
+                            &mut session,
+                            &*native,
+                            serial,
+                            prepared,
+                            is_focused,
+                        );
                     }
                 }
                 Response::Shown(serial, key, success) => {
@@ -1286,6 +1305,116 @@ mod tests {
         assert!(gate.take(&center, key).is_none());
         assert!(!gate.did_present(&center, 8, key, true));
         assert_eq!(center.removed.borrow().len(), 4);
+    }
+
+    #[test]
+    fn prepared_notification_cannot_present_after_visit_expiry() {
+        use crate::controller::Snapshot;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        async fn fixture_client() -> Client {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = format!("http://{}/", listener.local_addr().unwrap());
+            let respond = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                    assert!(head.len() <= 8192);
+                }
+                assert!(head.starts_with(b"GET /api/v4/users/me "));
+                let body = r#"{"id":"same-user","username":"fixture"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (client, ()) = tokio::join!(Client::resume(&server, "synthetic"), respond);
+            client.unwrap()
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (a, b) = runtime.block_on(async {
+            timeout(Duration::from_secs(5), async {
+                tokio::join!(fixture_client(), fixture_client())
+            })
+            .await
+            .unwrap()
+        });
+        assert_ne!(a.server(), b.server());
+        let center = MockCenter::default();
+        let binding = Binding {
+            state: Ui::default(),
+            slot: ClientSlot::default(),
+            navigation: Navigation::default(),
+            destination: Destination::Legacy(mpsc::unbounded_channel().0),
+            events: mpsc::channel(1).1,
+        };
+        let mut session = Session::default();
+        let enter = |session: &mut Session, client: &Client| {
+            session.reset(&center);
+            let epoch = 5;
+            binding.state.lock().unwrap().view = Arc::new(Snapshot {
+                signed_in: true,
+                epoch,
+                server: client.server().into(),
+                account: client.me().username.clone(),
+                notification_access: Some(AccessRevision::default()),
+                ..Default::default()
+            });
+            let expected = (client.clone(), epoch);
+            *binding.slot.lock().unwrap() = Some(expected.clone());
+            session.epoch = Some(epoch);
+            session.consent = Consent::Requesting;
+            assert!(session.authorization(session.serial, true, true));
+            expected
+        };
+        let deliver = |session: &mut Session, expected: &(Client, u64), serial, id| {
+            binding.present_prepared(
+                expected,
+                session,
+                &center,
+                serial,
+                (
+                    PreparedNotification {
+                        key: Uuid::from_u128(id),
+                        sound: false,
+                        preview: None,
+                    },
+                    "same-post-id".into(),
+                ),
+                false,
+            );
+        };
+
+        let a1 = enter(&mut session, &a);
+        let a1_serial = session.serial;
+        deliver(&mut session, &a1, a1_serial, 1);
+        let b_visit = enter(&mut session, &b);
+        let b_serial = session.serial;
+        deliver(&mut session, &b_visit, a1_serial, 2);
+        deliver(&mut session, &b_visit, b_serial, 3);
+        let a2 = enter(&mut session, &a);
+        let a2_serial = session.serial;
+        deliver(&mut session, &a2, a1_serial, 4);
+        deliver(&mut session, &a2, a2_serial, 5);
+
+        // Expiry clears the client slot before a replacement snapshot reaches the UI.
+        assert!(binding.slot.lock().unwrap().take().is_some());
+        assert!(session.accepts(a2_serial));
+        deliver(&mut session, &a2, a2_serial, 6);
+        assert_eq!(
+            &*center.delivered.borrow(),
+            &[Uuid::from_u128(1), Uuid::from_u128(3), Uuid::from_u128(5)]
+        );
     }
 
     #[test]
