@@ -174,16 +174,17 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                 );
             } else {
                 ui.invoke_change_draft(BEFORE_EXPIRY.into(), false);
+                // The UI forwards Edit asynchronously. Observe worker acceptance
+                // before issuing a fence through the separate dispatcher route.
+                let saved_view = super::snapshot(&mut events, &original, |view| {
+                    view.draft.text == BEFORE_EXPIRY
+                })
+                .await;
                 assert!(dispatch.check_drafts().await);
                 assert_eq!(
                     store(&a1, &a).try_draft(SAME_ROOM, None).unwrap(),
                     BEFORE_EXPIRY
                 );
-
-                let saved_view = super::snapshot(&mut events, &original, |view| {
-                    view.draft.text == BEFORE_EXPIRY
-                })
-                .await;
                 render(Event::Snapshot(original.activation.clone(), saved_view));
             }
 
@@ -193,6 +194,7 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
             if !restoring {
                 profile.set_catalog_available(false);
             }
+            a.begin_worker_retirement();
             expiry.release();
             // Wait for the worker to process the real 401 before restoring local I/O.
             let vacancy = loop {
@@ -379,6 +381,8 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                 }
                 assert_eq!(index.profiles, [a2.clone(), b1.clone()]);
                 assert!(FakeCatalog.load(&a3).unwrap().is_none());
+                a.begin_worker_retirement();
+                b.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 assert_eq!(
@@ -446,6 +450,8 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                 })
                 .await;
                 assert!(!panel.get_channel());
+                a.begin_worker_retirement();
+                b.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 let saved = store(&a2, &a);
@@ -480,6 +486,8 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                     BEFORE_EXPIRY
                 );
                 assert_eq!(store(&b1, &b).try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
+                a.begin_worker_retirement();
+                b.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 ui.hide().unwrap();
@@ -531,6 +539,8 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
             })
             .await;
             assert_eq!(ui.get_draft().as_str(), AFTER_SUBMIT);
+            a.begin_worker_retirement();
+            b.begin_worker_retirement();
             assert!(dispatch.stop(ExitMode::Save).await);
             assert!(task.await.unwrap().is_none());
 
