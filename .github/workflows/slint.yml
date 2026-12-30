@@ -3,9 +3,29 @@ name: Postroom desktop
 on:
   push:
     branches: [main]
-    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+    paths:
+      - 'slint-client/**'
+      - '!slint-client/docs/**/*.md'
+      - '!slint-client/docs/coverage-evidence.tsv'
+      - '!slint-client/docs/coverage-matrix.tsv'
+      - '!slint-client/docs/images/**'
+      - '!slint-client/docs/validate_coverage.py'
+      - 'integration/compose.yaml'
+      - 'integration/fixture.py'
+      - '.github/workflows/slint.yml'
+      - 'LICENSE'
   pull_request:
-    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+    paths:
+      - 'slint-client/**'
+      - '!slint-client/docs/**/*.md'
+      - '!slint-client/docs/coverage-evidence.tsv'
+      - '!slint-client/docs/coverage-matrix.tsv'
+      - '!slint-client/docs/images/**'
+      - '!slint-client/docs/validate_coverage.py'
+      - 'integration/compose.yaml'
+      - 'integration/fixture.py'
+      - '.github/workflows/slint.yml'
+      - 'LICENSE'
   workflow_dispatch:
 
 permissions:

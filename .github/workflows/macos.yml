@@ -5,11 +5,21 @@ on:
     paths-ignore:
       - 'slint-client/**'
       - '**/*.md'
+      - 'docs/conversation.png'
+      - 'docs/regressions.tsv'
+      - 'docs/test_regressions.py'
+      - 'docs/validate_regressions.py'
+      - '.github/workflows/coverage.yml'
       - '.github/workflows/slint.yml'
   pull_request:
     paths-ignore:
       - 'slint-client/**'
       - '**/*.md'
+      - 'docs/conversation.png'
+      - 'docs/regressions.tsv'
+      - 'docs/test_regressions.py'
+      - 'docs/validate_regressions.py'
+      - '.github/workflows/coverage.yml'
       - '.github/workflows/slint.yml'
 permissions:
   contents: read
