@@ -6,7 +6,11 @@ use crate::{
 };
 use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
 use slint::{ComponentHandle, Model, PhysicalSize};
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[test]
 #[ignore = "starts an isolated loopback TLS fixture and a headless window"]
@@ -319,7 +323,42 @@ async fn exercise(
         let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
             panic!("ordinary HTTPS Resume lost its managed writer");
         };
-        assert!(dispatch.check_drafts().await);
+        let started = Instant::now();
+        if !dispatch.check_drafts().await {
+            let check_ms = started.elapsed().as_millis();
+            // The first refusal still fails the test. A confirmed ordinary Save
+            // separates delayed persistence from loss of the latest accepted edit.
+            let stop_started = Instant::now();
+            let stopped = dispatch.stop(ExitMode::Save).await;
+            let stop_ms = stop_started.elapsed().as_millis();
+            let (draft, outbox) = if stopped {
+                match FakeCatalog.open_local_state(&account, server, user) {
+                    Ok(Some(store)) => {
+                        let draft = match store.try_draft(ROOM, None) {
+                            Ok(text) if text == expected_a => "latest",
+                            Ok(text) if text == DRAFT => "before-add",
+                            Ok(text) if text.is_empty() => "empty",
+                            Ok(_) => "different",
+                            Err(_) => "read-failed",
+                        };
+                        let outbox = match store.pending_sends() {
+                            Ok(sends) if sends.is_empty() => "empty",
+                            Ok(_) => "nonempty",
+                            Err(_) => "read-failed",
+                        };
+                        (draft, outbox)
+                    }
+                    Ok(None) => ("scope-unavailable", "unchecked"),
+                    Err(_) => ("open-failed", "unchecked"),
+                }
+            } else {
+                ("unchecked", "unchecked")
+            };
+            panic!(
+                "HTTPS draft check refused after {check_ms} ms. Ordinary Save confirmed: {stopped} \
+                 ({stop_ms} ms). Source draft after Save: {draft}. Source outbox: {outbox}."
+            );
+        }
         let assert_draft = |handle: &SessionHandle, server, expected| {
             let store = FakeCatalog
                 .open_local_state(handle, server, user)
