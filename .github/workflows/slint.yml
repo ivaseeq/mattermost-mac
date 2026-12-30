@@ -28,21 +28,25 @@ env:
 jobs:
   package:
     needs: live-linux
-    name: ${{ matrix.name }}
+    # The diagnostic branch skips the live job. Other refs still require it to pass.
+    if: >-
+      ${{ !cancelled() && (needs.live-linux.result == 'success' ||
+      (needs.live-linux.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr')) }}
+    name: >-
+      ${{ needs.live-linux.result == 'skipped' && 'macOS console and AX preflight' ||
+      matrix.os == 'macos-26' && 'macOS arm64 app bundle' || 'Windows x64 checks' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-26
-            name: macOS arm64 app bundle
-            artifact: Postroom-macos-arm64
-            files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
-          - os: windows-2025
-            name: Windows x64 checks
-            artifact: Postroom-windows-x64
-            files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
+        os: ${{ fromJSON(needs.live-linux.result == 'skipped' && '["macos-26"]' || '["macos-26","windows-2025"]') }}
+    env:
+      CONSOLE_PREFLIGHT_ONLY: ${{ needs.live-linux.result == 'skipped' && 'true' || 'false' }}
     defaults:
       run:
         shell: bash
@@ -50,28 +54,37 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Inspect the runner console and AX trust
+        if: env.CONSOLE_PREFLIGHT_ONLY == 'true' && runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/postroom-preflight.XXXXXXXX")
+          swiftc -parse-as-library slint-client/e2e/macos.swift -o "$scratch/postroom-e2e"
+          env -u MM_TEST_DRAFT_EXIT_UID -u MM_TEST_DRAFT_EXIT_HOME \
+            "$scratch/postroom-e2e" --draft-exit-preflight
       - name: Install Rust
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true'
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - name: Check Rust formatting
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         working-directory: slint-client
         run: cargo fmt --all --check
       - name: Test the workspace
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true'
         working-directory: slint-client
         run: cargo test --release --locked --workspace
       - name: Build the release binary
-        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && (runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages))
         working-directory: slint-client
         run: cargo build --release --locked --bin postroom
       - name: Package and verify macOS
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         run: slint-client/scripts/package-macos slint-client/target/release/postroom
       - name: Package and verify Windows
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.build_other_packages
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.build_other_packages
         shell: pwsh
         run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
       - name: Verify headless native-component interactions
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         working-directory: slint-client
         env:
           SLINT_EMIT_DEBUG_INFO: '1'
@@ -80,13 +93,18 @@ jobs:
         # credential round-trip or live server tests in the workspace.
         run: cargo test --release --locked --bin postroom -- --ignored --test-threads=1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && (runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages))
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.files }}
+          name: ${{ runner.os == 'macOS' && 'Postroom-macos-arm64' || 'Postroom-windows-x64' }}
+          path: ${{ runner.os == 'macOS' && 'slint-client/dist/Postroom-*-macos-arm64.zip*' || 'slint-client/dist/Postroom-*-windows-x64.zip*' }}
           if-no-files-found: error
 
   live-linux:
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr') }}
     name: Disposable Mattermost contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
