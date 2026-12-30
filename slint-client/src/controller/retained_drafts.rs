@@ -1332,7 +1332,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn restore_401_retires_the_current_visit_and_keeps_its_last_edit() {
-        exercise_restore_401(None).await;
+        exercise_restore_401(None, None).await;
     }
 
     #[tokio::test]
@@ -1342,7 +1342,14 @@ pub(crate) mod tests {
             NextRestoreVisit::Replacement,
             NextRestoreVisit::Return,
         ] {
-            exercise_restore_401(Some(target)).await;
+            exercise_restore_401(Some(target), None).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn reply_restore_401_preserves_both_editors_and_the_other_account_outbox() {
+        for next in [None, Some(NextRestoreVisit::OtherAccount), Some(NextRestoreVisit::Replacement)] {
+            exercise_restore_401(next, Some("root")).await;
         }
     }
 
@@ -1353,7 +1360,7 @@ pub(crate) mod tests {
         Return,
     }
 
-    async fn exercise_restore_401(next: Option<NextRestoreVisit>) {
+    async fn exercise_restore_401(next: Option<NextRestoreVisit>, root: Option<&str>) {
         use crate::controller::{
             runtime::fixture_remembered_binding,
             send_tests::{credentials, finish, logout_fixture, request_with_headers},
@@ -1363,11 +1370,14 @@ pub(crate) mod tests {
 
         const LATEST: &str = "last A1 editor input";
         const NEXT: &str = "new visit input";
+        const CHANNEL_TEXT: &str = "neighboring channel input";
+        const OTHER_CHANNEL: &str = "B neighboring channel input";
         let (listener, mut fixture) = RetainedDeliveryFixture::with_server().await;
-        let (_other_listener, other_client) = logout_fixture(false).await;
+        let (other_listener, other_client) = logout_fixture(false).await;
         tokio::time::timeout(std::time::Duration::from_secs(5), fixture.profile.scope(async {
             let controller = &mut fixture.controller;
-            let key = Destination { room: "room".into(), root: None };
+            let channel = Destination { room: "room".into(), root: None };
+            let key = Destination { room: channel.room.clone(), root: root.map(str::to_owned) };
             let client = controller.client.clone().unwrap();
             let a1 = &fixture.original;
             assert!(credentials::FakeCatalog.set_active(a1).unwrap());
@@ -1376,8 +1386,22 @@ pub(crate) mod tests {
             controller.install_authenticated(&super::super::open_sessions().unwrap(), client.clone(), binding, true);
             controller.workspace.selection.team = "team".into();
             controller.workspace.known_rooms.insert(key.room.clone());
+            if let Some(root) = root {
+                controller.workspace.selection.thread(Some(root.into()));
+                controller.root_post = Some(crate::controller::tests::history_post(root, 1, &key.room));
+                let edits = &mut controller.retained_draft_inputs[0].edits;
+                let held = edits.remove(&channel).unwrap();
+                edits.insert(key.clone(), held);
+                controller.ensure_draft(&channel);
+                controller.command(crate::Command::Edit(controller.epoch, channel.clone(), Draft {
+                    text: CHANNEL_TEXT.into(), edit: 1,
+                }));
+            }
             controller.view_ready = Some(controller.workspace.selection.clone());
-            controller.retained_review.active.as_mut().unwrap().selection = controller.workspace.selection.clone();
+            let review = controller.retained_review.active.as_mut().unwrap();
+            review.selection = controller.workspace.selection.clone();
+            review.thread_posts = root.map(|_| controller.visible_post_revision);
+            review.target = ReviewTarget::Editor(RetainedAddress { origin: 1, destination: key.clone() });
             controller.ensure_draft(&key);
             assert!(controller.foreground && controller.snapshot().signed_in);
             *controller.slot.lock().unwrap() = Some((client.clone(), controller.epoch));
@@ -1389,6 +1413,11 @@ pub(crate) mod tests {
                 Action::Restore { review: 5, editor_revision: 0, before_write, reply },
             ));
             answer_restore_request(&listener, "/channels/room", "200 OK", restore_room("team")).await;
+            if let Some(root) = root {
+                answer_restore_request(&listener, &format!("/posts/{root}"), "200 OK", serde_json::json!({
+                    "id": root, "channel_id": key.room, "user_id": client.me().id, "message": "fixture", "create_at": 1,
+                })).await;
+            }
             let (mut member, _) = listener.accept().await.unwrap();
             let (request, _) = request_with_headers(&mut member).await;
             assert!(request.starts_with(&format!("GET /chat/api/v4/channels/room/members/{} ", client.me().id)));
@@ -1442,12 +1471,26 @@ pub(crate) mod tests {
                 controller.retained_review.active = None;
                 None
             };
+            let other_pending = local_state::PendingSend {
+                pending_id: "b-uncertain-restore-control".into(),
+                channel_id: key.room.clone(),
+                root_id: key.root.clone(),
+                body: "B pending send".into(),
+                file_ids: Vec::new(),
+            };
             let mut selected_store = selected.as_ref().map(|(handle, selected_client)| {
                 assert!(credentials::FakeCatalog.set_active(handle).unwrap());
                 let mut store = credentials::FakeCatalog.open_local_state(handle, selected_client.server(), &selected_client.me().id)
                     .unwrap().unwrap();
                 if !matches!(next, Some(NextRestoreVisit::Return)) {
-                    store.set_draft(&key.room, None, NEXT).unwrap();
+                    store.set_draft(&key.room, root, NEXT).unwrap();
+                }
+                if matches!(next, Some(NextRestoreVisit::OtherAccount)) {
+                    if root.is_some() {
+                        store.set_draft(&channel.room, None, OTHER_CHANNEL).unwrap();
+                    }
+                    store.record_send(&other_pending).unwrap();
+                    assert_eq!(store.pending_sends().unwrap(), [other_pending.clone()]);
                 }
                 store
             });
@@ -1471,10 +1514,20 @@ pub(crate) mod tests {
                 assert!(controller.expired_draft_writes.is_none());
                 assert!(controller.writer.as_ref().unwrap().fence());
                 let store = selected_store.take().unwrap();
-                assert_eq!(store.try_draft(&key.room, None).unwrap(), NEXT);
-                assert!(store.pending_sends().unwrap().is_empty());
+                assert_eq!(store.try_draft(&key.room, root).unwrap(), NEXT);
                 if matches!(next, Some(NextRestoreVisit::OtherAccount)) {
-                    assert_eq!(controller.store.as_ref().unwrap().try_draft(&key.room, None).unwrap(), LATEST);
+                    assert_eq!(store.pending_sends().unwrap(), [other_pending]);
+                    if root.is_some() {
+                        assert_eq!(store.try_draft(&channel.room, None).unwrap(), OTHER_CHANNEL);
+                    }
+                    let a = controller.store.as_ref().unwrap();
+                    assert_eq!(a.try_draft(&key.room, root).unwrap(), LATEST);
+                    assert!(a.pending_sends().unwrap().is_empty());
+                    if root.is_some() {
+                        assert_eq!(a.try_draft(&channel.room, None).unwrap(), CHANNEL_TEXT);
+                    }
+                } else {
+                    assert!(store.pending_sends().unwrap().is_empty());
                 }
             } else {
                 assert!(!index.profiles.contains(a1));
@@ -1484,11 +1537,21 @@ pub(crate) mod tests {
                 let writes = controller.expired_draft_writes.as_ref().unwrap();
                 assert!(writes.writer.as_ref().unwrap().fence());
                 let store = writes.store.as_ref().unwrap();
-                assert_eq!(store.try_draft(&key.room, None).unwrap(), LATEST);
+                assert_eq!(store.try_draft(&key.room, root).unwrap(), LATEST);
+                if root.is_some() {
+                    assert_eq!(store.try_draft(&channel.room, None).unwrap(), CHANNEL_TEXT);
+                }
                 assert!(store.pending_sends().unwrap().is_empty());
             }
             assert_eq!(controller.retained_draft_inputs[0].edits[&key].text, "held input");
+            assert!(controller.jobs.is_empty(), "unexpected work after the Restore refusal");
         })).await.unwrap();
+        for server in [listener, other_listener] {
+            assert!(matches!(
+                server.into_std().unwrap().accept(),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            ), "Restore must not send a message POST to either account");
+        }
     }
 
     fn restore_room(team: &str) -> serde_json::Value {
