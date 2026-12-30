@@ -19,7 +19,9 @@ class DraftExitRunnerTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.record = self.root / "invocations"
-        self.refusal = self.root / "refuse-second-preflight"
+        self.refusal = self.root / "refuse-preflight"
+        self.close_timeout = self.root / "close-timeout"
+        self.extra_post = self.root / "extra-post"
         self.app = self.root / "Synthetic.app"
         executable = self.app / "Contents" / "MacOS" / "synthetic"
         executable.parent.mkdir(parents=True)
@@ -46,7 +48,7 @@ if sys.argv[1:] == ["--draft-exit-preflight"]:
     assert os.environ["HOME"] == os.environ["MM_TEST_DRAFT_EXIT_HOME"]
     assert "MM_TEST_TOKEN_A" not in os.environ
     proof = dict.fromkeys({runner.PREFLIGHT_CHECKS!r}, True)
-    if Path({str(self.refusal)!r}).exists() and len(record.read_text().splitlines()) > 1:
+    if Path({str(self.refusal)!r}).exists():
         proof["graphicsSessionMatchesConsole"] = False
     print(json.dumps(proof))
     sys.exit(0)
@@ -66,9 +68,23 @@ with urlopen(Request(peer + "/api/v4/posts", data=body, headers={{
     "Content-Type": "application/json",
 }}), timeout=5) as response:
     assert response.status == 201
+if Path({str(self.extra_post)!r}).exists():
+    request = Request(peer + "/api/v4/posts", data=body, headers={{
+        "Authorization": "Bearer " + os.environ["MM_TEST_TOKEN_A"],
+    }})
+    try:
+        urlopen(request, timeout=5)
+    except HTTPError as error:
+        assert error.code == 403
+    else:
+        raise AssertionError("extra POST was accepted")
 delayed = os.environ.get("MM_TEST_DRAFT_EXIT_DELAY_CONTROL") == "1"
 private = os.environ["MM_TEST_TOKEN_A"] + os.environ["HOME"]
 print(private, file=sys.stderr)
+if Path({str(self.close_timeout)!r}).exists():
+    print(json.dumps({{"scenario": os.environ["MM_TEST_DRAFT_EXIT"],
+                      **{runner.CLOSE_DIAGNOSTIC!r}, "private": private}}))
+    sys.exit(3)
 print(json.dumps({{
     "scenario": os.environ["MM_TEST_DRAFT_EXIT"],
     "executableSHA256": {runner.sha256(executable)!r},
@@ -88,14 +104,15 @@ print(json.dumps({{
             confirmed_uid=123, confirmed_home=self.root / "private-home",
             expected_driver_sha256=runner.sha256(self.driver),
             expected_executable_sha256=runner.sha256(executable),
-            summary=self.root / "evidence.jsonl", delayed_control=False,
+            summary=self.root / "evidence.jsonl", scenario="quit-channel", delayed_control=False,
         )
 
     def run_with_stub(self):
         logs = io.StringIO()
         with patch.object(runner, "verify_console"), contextlib.redirect_stdout(logs):
-            runner.run(self.args)
+            status = runner.run(self.args)
         self.assertNotIn(str(self.root), logs.getvalue())
+        return status
 
     def read_evidence(self):
         self.assertEqual(stat.S_IMODE(self.args.summary.stat().st_mode), 0o600)
@@ -112,28 +129,79 @@ print(json.dumps({{
         self.assertFalse(self.record.exists())
         self.assertFalse(self.args.summary.exists())
 
-    def test_suite_and_separate_delayed_control(self):
-        self.run_with_stub()
-        rows = self.read_evidence()
-        self.assertEqual([row["scenario"] for row in rows], list(runner.MODES))
-        for row in rows:
-            self.assertIs(row["quickExitConfirmed"], True)
-            self.assertEqual((row["oldPID"], row["newPID"]), (41, 42))
-            self.assertEqual(row["driverSHA256"], self.args.expected_driver_sha256)
-            self.assertEqual(row["upstreamClientMessagePostAttempts"], 0)
+    def test_each_invocation_runs_one_scenario(self):
+        for mode in runner.MODES:
+            with self.subTest(mode=mode):
+                self.args.scenario = mode
+                self.args.summary = self.root / f"{mode}.jsonl"
+                self.assertEqual(self.run_with_stub(), 0)
+                row, = self.read_evidence()
+                self.assertEqual(row["scenario"], mode)
+                self.assertIs(row["quickExitConfirmed"], True)
+                self.assertEqual((row["oldPID"], row["newPID"]), (41, 42))
+                self.assertEqual(row["driverSHA256"], self.args.expected_driver_sha256)
+                self.assertEqual(row["upstreamClientMessagePostAttempts"], 0)
+        self.assertEqual(self.record.read_text().splitlines(),
+                         [event for mode in runner.MODES for event in ("preflight", mode)])
+
+    def test_delayed_control_is_a_separate_quit_channel_run(self):
         self.args.delayed_control = True
-        self.args.summary = self.root / "delayed.jsonl"
-        self.run_with_stub()
+        self.args.scenario = "close-channel"
+        with self.assertRaisesRegex(runner.RunFailed, "requires quit-channel"):
+            self.run_with_stub()
+        self.assertFalse(self.record.exists())
+        self.args.scenario = "quit-channel"
+        self.assertEqual(self.run_with_stub(), 0)
         delayed, = self.read_evidence()
         self.assertEqual(delayed["scenario"], "quit-channel")
         self.assertIs(delayed["quickExitConfirmed"], False)
         self.assertEqual(delayed["finalEditToExitActionMs"], 230)
-        self.assertEqual(self.record.read_text().splitlines(),
-                         [event for mode in (*runner.MODES, "quit-channel") for event in ("preflight", mode)])
+        self.assertEqual(self.record.read_text().splitlines(), ["preflight", "quit-channel"])
 
-    def test_quartz_refusal_stops_remaining_cases(self):
+    def test_quartz_refusal_stops_before_scenario(self):
         self.refusal.touch()
         with self.assertRaisesRegex(runner.RunFailed, "Quartz"):
             self.run_with_stub()
-        self.assertEqual(self.record.read_text().splitlines(), ["preflight", "quit-channel", "preflight"])
-        self.assertEqual([row["scenario"] for row in self.read_evidence()], ["quit-channel"])
+        self.assertEqual(self.record.read_text().splitlines(), ["preflight"])
+        self.assertEqual(self.read_evidence(), [])
+
+    def test_close_timeout_preserves_structured_exit_three(self):
+        self.args.scenario = "close-thread"
+        self.close_timeout.touch()
+        argv = [
+            "run_draft_exit.py", "--scenario", self.args.scenario,
+            "--app", str(self.args.app), "--driver", str(self.args.driver), "--relay", str(self.args.relay),
+            "--expected-executable-sha256", self.args.expected_executable_sha256,
+            "--expected-driver-sha256", self.args.expected_driver_sha256,
+            "--summary", str(self.args.summary), "--confirm-disposable-arm64-vm",
+            "--confirmed-uid", str(self.args.confirmed_uid), "--confirmed-home", str(self.args.confirmed_home),
+        ]
+        with patch.object(runner, "verify_console"), patch.object(runner.signal, "signal"), patch.object(
+            sys, "argv", argv,
+        ), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as result:
+            runner.main()
+        self.assertEqual(result.exception.code, 3)
+        row, = self.read_evidence()
+        for key, value in runner.CLOSE_DIAGNOSTIC.items():
+            self.assertEqual(row[key], value)
+        self.assertEqual(row["scenario"], self.args.scenario)
+        self.assertIs(row["upstreamPostCheckPassed"], True)
+        self.assertNotIn("exactDraftRestored", row)
+        self.assertEqual(self.record.read_text().splitlines(), ["preflight", "close-thread"])
+
+    def test_exit_three_cannot_label_a_quit_as_close(self):
+        self.close_timeout.touch()
+        with self.assertRaisesRegex(runner.RunFailed, "expected Close diagnostic"):
+            self.run_with_stub()
+        self.assertEqual(self.record.read_text().splitlines(), ["preflight", "quit-channel"])
+        self.assertEqual(self.read_evidence(), [])
+
+    def test_close_diagnostic_does_not_invent_zero_posts(self):
+        self.args.scenario = "close-channel"
+        self.close_timeout.touch()
+        self.extra_post.touch()
+        self.assertEqual(self.run_with_stub(), 3)
+        row, = self.read_evidence()
+        self.assertEqual(row["outcome"], "close_window_gone_process_alive")
+        self.assertIs(row["upstreamPostCheckPassed"], False)
+        self.assertNotIn("upstreamClientMessagePostAttempts", row)

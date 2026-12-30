@@ -1,9 +1,10 @@
-"""Run four draft-exit cases on a previously verified app in a disposable ARM64 VM.
+"""Run one draft-exit case on a previously verified app in a disposable ARM64 VM.
 
 Supply the verified driver with --draft-exit-preflight (including Quartz)
 and the relay file from 17e2d5a. Take both expected binary SHA-256 values
-from the verified artifact record. --summary writes one JSON line per
-verified case. Run --delayed-control separately against a fresh fixture.
+from the verified artifact record. --summary writes one JSON line with the
+verified result or the structured Close diagnostic. Run each --scenario
+in a fresh VM. Use --scenario quit-channel --delayed-control separately.
 Before confirming the environment, verify the disposable Mac console account,
 Accessibility approval for the driver, and absence of Postroom sessions or
 running instances. Use the UID and home from that separate confirmation.
@@ -31,6 +32,12 @@ import draft_exit_fixture
 
 
 MODES = ("quit-channel", "quit-thread", "close-channel", "close-thread")
+CLOSE_DIAGNOSTIC = {
+    "outcome": "close_window_gone_process_alive",
+    "windowPresent": False,
+    "processTerminated": False,
+    "relaunchAttempted": False,
+}
 PREFLIGHT_CHECKS = (
     "consoleSessionPresent", "consoleMatchesProcess", "approvedConsoleMatches",
     "accessibilityTrusted", "graphicsSessionMatchesConsole", "consoleAndAXReady",
@@ -193,7 +200,7 @@ def run_driver(args, mode, directory, env):
         )
     except subprocess.TimeoutExpired:
         raise RunFailed("The native driver timed out. Check the disposable VM before retrying.") from None
-    if result.returncode:
+    if result.returncode not in (0, 3):
         raise RunFailed(f"The native driver exited with status {result.returncode}.")
     for line in reversed(result.stdout.splitlines()):
         try:
@@ -204,7 +211,20 @@ def run_driver(args, mode, directory, env):
             break
     else:
         raise RunFailed("The native driver did not emit evidence for this case.")
-    return summarize(proof, args, mode)
+    if result.returncode == 3:
+        if mode not in ("close-channel", "close-thread") or any(
+            type(proof.get(key)) is not type(value) or proof[key] != value
+            for key, value in CLOSE_DIAGNOSTIC.items()
+        ):
+            raise RunFailed("The native driver did not emit the expected Close diagnostic.")
+        return 3, {
+            "scenario": mode,
+            "driverSHA256": args.expected_driver_sha256,
+            "relaySHA256": RELAY_SHA256,
+            "expectedExecutableSHA256": args.expected_executable_sha256,
+            **CLOSE_DIAGNOSTIC,
+        }
+    return 0, summarize(proof, args, mode)
 
 
 def summarize(proof, args, mode):
@@ -239,7 +259,6 @@ def summarize(proof, args, mode):
         "scenario": mode,
         "driverSHA256": args.expected_driver_sha256,
         "relaySHA256": RELAY_SHA256,
-        "upstreamClientMessagePostAttempts": 0,
         **{key: proof[key] for key in (
             "executableSHA256", "quickExitConfirmed", "delayedQuitControl",
             "baselineStillOnDiskBeforeExitAction", *required_true, *counts, *measures,
@@ -263,16 +282,27 @@ def run_case(args, mode, root, relay_script):
             env = driver_environment(directory, upstream, relay_port, mode, args)
             verify_console(args)
             verified_executable(args.app, args.expected_executable_sha256)
-            evidence = run_driver(args, mode, directory, env)
-            witness = subprocess.run([sys.executable, "-I", FIXTURE_SCRIPT, "check", directory],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, timeout=10)
-            if fixture.poll() is not None or relay.poll() is not None or witness.returncode:
+            status, evidence = run_driver(args, mode, directory, env)
+            try:
+                witness = subprocess.run(
+                    [sys.executable, "-I", FIXTURE_SCRIPT, "check", directory],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=10,
+                )
+                upstream_ok = witness.returncode == 0 and fixture.poll() is None and relay.poll() is None
+            except (OSError, subprocess.SubprocessError):
+                upstream_ok = False
+            if status == 0 and not upstream_ok:
                 raise RunFailed("Independent upstream POST evidence failed.")
-    return evidence
+            evidence["upstreamPostCheckPassed"] = upstream_ok
+            if upstream_ok:
+                evidence["upstreamClientMessagePostAttempts"] = 0
+    return status, evidence
 
 
 def run(args):
+    if args.scenario not in MODES or (args.delayed_control and args.scenario != "quit-channel"):
+        raise RunFailed("Choose one scenario. The delayed control requires quit-channel.")
     for label, digest in (
         ("application executable", args.expected_executable_sha256),
         ("native driver", args.expected_driver_sha256),
@@ -295,13 +325,14 @@ def run(args):
     ) as scratch:
         relay_script = Path(scratch) / "loopback_gate.py"
         relay_script.write_bytes(relay_bytes)
-        modes = ("quit-channel",) if args.delayed_control else MODES
-        for mode in modes:
-            print(f"{mode}: starting", flush=True)
-            with tempfile.TemporaryDirectory(prefix=f"{mode}-", dir=scratch) as root:
-                evidence = run_case(args, mode, Path(root), relay_script)
-            print(json.dumps(evidence, sort_keys=True), file=summary, flush=True)
-            print(f"{mode}: native evidence and independent upstream check passed", flush=True)
+        print(f"{args.scenario}: starting", flush=True)
+        status, evidence = run_case(args, args.scenario, Path(scratch), relay_script)
+        print(json.dumps(evidence, sort_keys=True), file=summary, flush=True)
+        if status == 3:
+            print(f"{args.scenario}: window closed while process remained alive", flush=True)
+        else:
+            print(f"{args.scenario}: native evidence and independent upstream check passed", flush=True)
+        return status
 
 
 def interrupt(_signal, _frame):
@@ -316,14 +347,15 @@ def main():
     parser.add_argument("--expected-executable-sha256", required=True)
     parser.add_argument("--expected-driver-sha256", required=True)
     parser.add_argument("--summary", type=Path, required=True, help="New JSON Lines evidence file.")
-    parser.add_argument("--delayed-control", action="store_true", help="Run the delayed Quit case only.")
+    parser.add_argument("--scenario", choices=MODES, required=True, help="One case per fresh VM.")
+    parser.add_argument("--delayed-control", action="store_true", help="Delay quit-channel until after the disk write.")
     parser.add_argument("--confirm-disposable-arm64-vm", action="store_true", required=True)
     parser.add_argument("--confirmed-uid", type=int, required=True)
     parser.add_argument("--confirmed-home", type=Path, required=True)
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        run(args)
+        sys.exit(run(args))
     except RunFailed as error:
         parser.exit(1, f"{error}\n")
     except KeyboardInterrupt:
