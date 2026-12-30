@@ -12,6 +12,11 @@ use std::{
 };
 use tempfile::{Builder as TempBuilder, NamedTempFile};
 
+pub(crate) enum SessionFenceFailure {
+    KeepFenced,
+    RestorePrevious,
+}
+
 pub struct LocalState {
     pub(crate) directory: PathBuf,
     drafts_root: PathBuf,
@@ -157,15 +162,15 @@ impl LocalState {
         }
     }
 
-    // Keep an existing writer fenced across publication. A failed rename may
-    // restore its marker while the catalog and draft locks still exclude peers.
-    // The publication callback must return success once the index is renamed.
-    // Directory sync after that point can only affect the durability outcome.
+    // Hold the catalog and draft locks through publication. Only an exact
+    // selected-account reauthentication may restore the previous writer on
+    // failure before rename. Sync after rename cannot roll back the fence.
     pub(crate) fn publish_with_session_fence(
         base: &Path,
         server: &str,
         user_id: &str,
         owner: &str,
+        on_failure: SessionFenceFailure,
         publish: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let root = base.join("drafts-v1");
@@ -179,6 +184,10 @@ impl LocalState {
             Ok(_) => return Err(Error::InvalidLocalRecord),
             Err(err) if err.kind() == io::ErrorKind::NotFound => return publish(),
             Err(err) => return Err(err.into()),
+        }
+        if matches!(on_failure, SessionFenceFailure::KeepFenced) {
+            bind_generation(&directory, owner)?;
+            return publish();
         }
         let marker = directory.join(GENERATION_FILE);
         let previous = match fs::read_to_string(&marker) {

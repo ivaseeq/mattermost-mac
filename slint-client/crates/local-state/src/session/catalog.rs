@@ -2,7 +2,8 @@ use super::{SavedSession, valid_fields};
 use crate::{
     DraftAddress, Error, LocalState, Result, RetainedDraftRestore, RetainedRestoreReceipt,
     drafts::{
-        DraftErasure, create_private_dir, lock_storage, persist_file, storage_key, sync_directory,
+        DraftErasure, SessionFenceFailure, create_private_dir, lock_storage, persist_file,
+        storage_key, sync_directory,
     },
 };
 use directories::ProjectDirs;
@@ -409,7 +410,7 @@ impl SessionCatalog {
             });
         }
         self.migrate_locked(&mut index, Some(handle))??;
-        self.remember_locked(index, session)?
+        self.remember_locked(index, session, SessionFenceFailure::KeepFenced)?
     }
 
     /// Explicitly sign out the exact local-only binding and erase its local
@@ -447,7 +448,7 @@ impl SessionCatalog {
         {
             return Err(Error::SessionScopeConflict { remembered: None });
         }
-        self.remember_locked(index, session)?
+        self.remember_locked(index, session, SessionFenceFailure::KeepFenced)?
     }
 
     /// Remember a verified manual login, including promotion of an existing
@@ -465,7 +466,7 @@ impl SessionCatalog {
             .cloned()
             .map(SessionOnlyHandle);
         let outcome = match self.migrate_locked(&mut index, temporary.as_ref())? {
-            Ok(()) => self.remember_locked(index, session)?,
+            Ok(()) => self.remember_locked(index, session, SessionFenceFailure::KeepFenced)?,
             Err(write_error) => Err(write_error),
         };
         match outcome {
@@ -505,7 +506,8 @@ impl SessionCatalog {
         if index.profiles.as_slice() != std::slice::from_ref(expected) {
             return Ok(None);
         }
-        self.remember_locked(index, session)?.map(Some)
+        self.remember_locked(index, session, SessionFenceFailure::KeepFenced)?
+            .map(Some)
     }
 
     /// Replace the exact selected generation after its credential is rejected
@@ -527,13 +529,17 @@ impl SessionCatalog {
         {
             return Ok(None);
         }
-        self.remember_locked(index, session)?.map(Some)
+        // A pre-publication failure leaves the exact selected session in
+        // place. Its live writer can continue without reopening the editor.
+        self.remember_locked(index, session, SessionFenceFailure::RestorePrevious)?
+            .map(Some)
     }
 
     fn remember_locked(
         &self,
         mut index: Index,
         session: &SavedSession,
+        on_publish_failure: SessionFenceFailure,
     ) -> Result<Result<SessionHandle>> {
         if !index.migrated {
             return Err(Error::CredentialStoreAccessFailed);
@@ -569,6 +575,7 @@ impl SessionCatalog {
             &session.server,
             &session.user_id,
             &handle.generation,
+            on_publish_failure,
             || self.replace_index(&index),
         )?;
         if self.sync_index().is_err() && self.retry_index_sync().is_err() {

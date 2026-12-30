@@ -208,8 +208,19 @@ fn reopens_current_writer_after_failure_before_index_publication() -> Result<()>
         before.try_draft(EDITOR, None),
         Err(Error::AccountErased)
     ));
-    let current = catalog.open_local_state(&a1, SERVER, A)?.unwrap();
+    let mut current = catalog.open_local_state(&a1, SERVER, A)?.unwrap();
+    assert!(matches!(
+        before.set_draft(EDITOR, None, "A1 stale after reopening"),
+        Err(Error::AccountErased)
+    ));
+    assert!(matches!(
+        before.record_send(&reservation(FREE, "a1-stale", "stale pending send")),
+        Err(Error::AccountErased)
+    ));
     assert_eq!(current.try_draft(EDITOR, None)?, "A1 durable");
+    assert!(current.pending_send(FREE, None)?.is_none());
+    current.set_draft(EDITOR, None, "A1 reopened")?;
+    assert_eq!(current.try_draft(EDITOR, None)?, "A1 reopened");
     assert_eq!(
         current.pending_send(EDITOR, None)?.unwrap().pending_id,
         "a1-pending"
