@@ -289,6 +289,7 @@ fn catalog_failure_allows_retry_but_not_discarding_a_draft() {
 }
 
 fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
+    const REPLACEMENT: &str = "newer-synthetic-token";
     use crate::{
         Accounts, ManagedAccounts, ManagedWorkspace, Postroom, apply_managed_event, login_form,
         shutdown, wire_managed_switch,
@@ -553,7 +554,8 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                             );
                             let replacement = session_handle(2, 2);
                             let mut saved_b = credentials(&b);
-                            saved_b.token = "newer-synthetic-token".into();
+                            b.allow_replacement_resume(REPLACEMENT);
+                            saved_b.token = REPLACEMENT.into();
                             profile.remember_after_expiry(replacement.clone(), saved_b);
                             store(&replacement, &b).set_draft(SAME_ROOM, None, B_DRAFT).unwrap();
                         }
@@ -652,8 +654,17 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                         if replace_b {
                             let replacement = session_handle(2, 2);
                             assert_eq!(index.profiles, [a_handle.clone(), replacement.clone()]);
-                            assert_eq!(FakeCatalog.load(&replacement).unwrap().unwrap().token,
-                                "newer-synthetic-token");
+                            assert!(FakeCatalog.load(&replacement).unwrap().unwrap().token == REPLACEMENT);
+                            assert!(
+                                account_dispatch::verify_remembered(
+                                    replacement.clone(),
+                                    Some(a_handle.clone()),
+                                    index.active_revision,
+                                )
+                                .await
+                                .is_ok_and(|proof| proof.is_some_and(|proof| proof.target == replacement)),
+                                "replacement B must verify at its own server",
+                            );
                             assert_eq!(store(&replacement, &b).try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
                         } else {
                             assert_eq!(index.profiles, [a_handle.clone()]);

@@ -78,6 +78,7 @@ struct State {
     held_post: Option<String>,
     next_directory_401: Option<Hold>,
     next_resume_401: Option<Hold>,
+    replacement_for_resume: Option<&'static str>,
 }
 
 pub(super) struct Server {
@@ -168,6 +169,16 @@ impl Server {
         arm(&mut self.state.lock().unwrap().next_resume_401)
     }
 
+    pub(super) fn allow_replacement_resume(&self, replacement: &'static str) {
+        assert!(
+            self.token != replacement,
+            "replacement must use distinct credentials"
+        );
+        let mut state = self.state.lock().unwrap();
+        assert!(state.replacement_for_resume.is_none());
+        state.replacement_for_resume = Some(replacement);
+    }
+
     pub(super) fn assert_posts(&self, expected: &[&str]) {
         let state = self.state.lock().unwrap();
         assert_eq!(state.post_requests, expected.len(), "fixture POST count");
@@ -252,14 +263,20 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
         response(socket, "200 OK", &format!("Token: {token}\r\n"), me).await;
         return;
     }
+    let mut authorization = headers.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim())
+    });
+    let bearer = authorization
+        .next()
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let replacement = state.lock().unwrap().replacement_for_resume;
+    let matches_replacement = (method, path) == ("GET", "/api/v4/users/me")
+        && replacement.is_some()
+        && bearer == replacement;
     assert!(
-        headers
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .any(|(name, value)| {
-                name.eq_ignore_ascii_case("authorization")
-                    && value.trim() == format!("Bearer {token}")
-            }),
+        authorization.next().is_none() && (bearer == Some(token) || matches_replacement),
         "authentication crossed loopback origins"
     );
 
@@ -400,6 +417,50 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
         _ => panic!("unexpected fixture route: {method} {path}"),
     };
     json_reply(socket, json).await;
+}
+
+#[tokio::test]
+async fn replacement_resume_is_limited_to_its_own_loopback_origin_and_route() {
+    timeout(WAIT * 2, async {
+        let b = Server::start(SAME_ROOM).await;
+        b.allow_replacement_resume(SAME_TEAM);
+        assert!(Client::resume(&b.origin, SAME_TEAM).await.is_ok());
+        b.finish_and_assert_posts(&[]).await;
+
+        for (original, replacement, supplied, path) in [
+            (SAME_USER, None, SAME_TEAM, "/api/v4/users/me"),
+            (SAME_ROOM, Some(SAME_TEAM), SAME_USER, "/api/v4/users/me"),
+            (SAME_ROOM, Some(SAME_TEAM), SAME_TEAM, TEAMS),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let request =
+                format!("GET {path} HTTP/1.1\r\nAuthorization: Bearer {supplied}\r\n\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let state = Arc::new(Mutex::new(State {
+                replacement_for_resume: replacement,
+                ..State::default()
+            }));
+            let failure = tokio::spawn(serve(socket, original, "fixture", state))
+                .await
+                .expect_err("the fixture accepted authorization outside its configured scope");
+            let panic = failure.into_panic();
+            let expected = "authentication crossed loopback origins";
+            assert!(
+                panic.downcast_ref::<&str>().is_some_and(|s| *s == expected)
+                    || panic
+                        .downcast_ref::<String>()
+                        .is_some_and(|s| s == expected),
+                "unexpected failure of the authorization control"
+            );
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
