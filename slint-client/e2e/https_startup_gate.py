@@ -8,7 +8,7 @@ import ssl
 import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 
 
 def certificates(root):
@@ -46,15 +46,22 @@ def certificates(root):
 
 def run(test_binary, mode="dispatch"):
     requests = []
+    b_signed_in = Event()
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_GET(self):
-            account = {"Bearer fixture-a": "a", "Bearer fixture-b": "b"}.get(
-                self.headers.get("Authorization")
-            )
+            authorization = self.headers.get_all("Authorization", [])
+            if authorization == ["Bearer fixture-a"]:
+                account = "a"
+            elif authorization == ["Bearer fixture-b"] and b_signed_in.is_set():
+                account = "b"
+            else:
+                requests.append(("unexpected-authorization", None))
+                self.send_error(401)
+                return
             dispatch = mode != "dispatch" or len(requests) >= len(trusted_requests)
             if account and self.path == "/mattermost/api/v4/users/me":
                 requests.append(("me", account))
@@ -98,7 +105,8 @@ def run(test_binary, mode="dispatch"):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             if (self.path == "/mattermost/api/v4/users/login"
-                    and self.headers.get("Authorization") is None and 0 < length <= 4096
+                    and not self.headers.get_all("Authorization")
+                    and not self.headers.get_all("Cookie") and 0 < length <= 4096
                     and json.loads(self.rfile.read(length)) == {
                         "login_id": "bob", "password": "fixture-password-b",
                     }):
@@ -106,6 +114,7 @@ def run(test_binary, mode="dispatch"):
                 if mode == "mfa-cancel":
                     self.reply({"id": "mfa.validate_token.authenticate.app_error"}, status=401)
                 else:
+                    b_signed_in.set()
                     self.reply(identities["b"], token="fixture-b")
             else:
                 requests.append(("unexpected-post", None))
