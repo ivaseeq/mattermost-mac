@@ -516,8 +516,10 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
 
     crate::run_add_ui_test(WAIT, async {
         let mut dispatcher = dispatcher();
+        let origin = |account| format!("https://{account}.fixture.invalid/");
         let mut install = |account| {
-            let key = AccountKey::new(format!("https://{account}.fixture.invalid"), "same-user");
+            let server = origin(account);
+            let key = AccountKey::new(server.clone(), "same-user");
             let id = dispatcher
                 .runtime
                 .reserve(key, Some(handle(account)))
@@ -551,6 +553,7 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
                             reply
                                 .send(Some(crate::Snapshot {
                                     signed_in: true,
+                                    server: server.clone(),
                                     epoch,
                                     intent,
                                     ..Default::default()
@@ -592,12 +595,13 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             alerts: Some(alerts.clone()),
             ..Default::default()
         });
-        let workspace = |foreground: &Foreground| ManagedWorkspace {
+        let workspace = |foreground: &Foreground, account| ManagedWorkspace {
             foreground: foreground.clone().into(),
             state: Arc::new(Mutex::new(UiState {
                 adding_account: accounts.login.borrow().add_gate(),
                 view: Arc::new(crate::Snapshot {
                     signed_in: true,
+                    server: origin(account),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -610,7 +614,7 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             .unwrap();
         let a1 = dispatcher.foreground.clone().unwrap();
         assert!(a1.ports.notifications.is_none());
-        let first = Rc::new(RefCell::new(Some(workspace(&a1))));
+        let first = Rc::new(RefCell::new(Some(workspace(&a1, 1))));
         accounts.bind_notifications(&ui, &router, first.borrow().as_ref());
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
@@ -632,6 +636,12 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             handle: a1.handle.clone(),
             revision: 1,
         }));
+        let controls = ui.global::<Accounts>();
+        controls.set_can_add(true);
+        assert!(
+            controls.get_add_enabled(),
+            "the synthetic A visit must be ready for Add"
+        );
         ui.invoke_open_accounts();
         assert!(ui.get_accounts_open());
         let before_add = presenter.clears.get();
@@ -670,7 +680,7 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         let b1 = dispatcher.foreground.clone().unwrap();
         assert_eq!(alerts.receiver_is_closed_for_test(), Some(true));
         assert!(router.take_notifications(&a1.activation).is_none());
-        accounts.bind_notifications(&ui, &router, Some(&workspace(&b1)));
+        accounts.bind_notifications(&ui, &router, Some(&workspace(&b1, 2)));
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
             Some(&b1.activation)
@@ -688,7 +698,7 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         assert_ne!(a1.activation, a2.activation);
         assert!(router.take_notifications(&a1.activation).is_none());
         assert!(router.take_notifications(&b1.activation).is_none());
-        accounts.bind_notifications(&ui, &router, Some(&workspace(&a2)));
+        accounts.bind_notifications(&ui, &router, Some(&workspace(&a2, 1)));
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
             Some(&a2.activation)
