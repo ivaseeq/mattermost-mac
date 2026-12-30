@@ -181,6 +181,12 @@ pub(crate) enum Command {
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
+    OpenFollowedThread {
+        epoch: u64,
+        intent: u64,
+        source: Selection,
+        root: String,
+    },
     CancelPendingNavigation {
         epoch: u64,
         intent: u64,
@@ -1122,6 +1128,25 @@ impl Controller {
             }
             Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
                 self.open_original(intent, id, thread)
+            }
+            Command::OpenFollowedThread {
+                epoch,
+                intent,
+                source,
+                root,
+            } if self.current(epoch) => {
+                if self.workspace.selection.matches(&source)
+                    && source
+                        .room
+                        .as_ref()
+                        .is_none_or(|room| !self.denied.contains_key(room))
+                {
+                    self.open_original(intent, root, true);
+                } else {
+                    // A stale click still advanced the shared intent. Allow
+                    // the current room's refresh to finish under that intent.
+                    self.cancel_pending_navigation(epoch, intent);
+                }
             }
             Command::CancelPendingNavigation {
                 epoch,

@@ -1150,15 +1150,16 @@ impl Controller {
             | Command::SelectTeam(epoch, intent, ..)
             | Command::OpenThread(epoch, intent, ..)
             | Command::CloseThread(epoch, intent, ..)
-            | Command::OpenOriginal(epoch, intent, ..) => {
+            | Command::OpenOriginal(epoch, intent, ..)
+            | Command::OpenFollowedThread { epoch, intent, .. } => {
                 // Keep the latest request, but let the current channel's
                 // refresh finish before using its directory or posts.
                 // Cancellation can apply a held backfill and revoke the
                 // source before the deferred OpenOriginal is installed.
-                let original_source_room = if matches!(&command, Command::OpenOriginal(..)) {
-                    self.workspace.selection.room.clone()
-                } else {
-                    None
+                let original_source_room = match &command {
+                    Command::OpenOriginal(..) => self.workspace.selection.room.clone(),
+                    Command::OpenFollowedThread { source, .. } => source.room.clone(),
+                    _ => None,
                 };
                 if self.cancel_pending_navigation(epoch, intent) && self.current(epoch) {
                     self.foreground_navigation = Some(ForegroundNavigation {

@@ -161,6 +161,97 @@ async fn reconnect_opens_original_only_with_current_membership() {
 }
 
 #[tokio::test]
+async fn followed_thread_click_from_before_revocation_does_not_read_original() {
+    timeout(DEADLINE, async {
+        const ROOT: &str = "cross-team-root";
+        const ROOM: &str = "cross-team-room";
+        const TEAM: &str = "beta";
+        let (mut fixture, held) = Reconnect::start().await;
+        let old_source = fixture.controller.workspace.selection.clone();
+        assert_eq!(old_source.room.as_deref(), Some(SOURCE));
+
+        // Apply the revoke before the old Followed Threads frame has been
+        // replaced. The actor has already started loading the fallback room.
+        fixture.controller.live_event(Some(LiveEvent::MembershipChanged(Some(SOURCE.into()))));
+        drop(held);
+        assert!(matches!(
+            fixture.controller.jobs.join_next().await,
+            Some(Err(error)) if error.is_cancelled()
+        ));
+        assert!(fixture.controller.denied.contains_key(SOURCE));
+        let stale_intent = fixture.next_intent();
+        fixture.controller.foreground_command(Command::OpenFollowedThread {
+            epoch: EPOCH,
+            intent: stale_intent,
+            source: old_source,
+            root: "stale-root".into(),
+        }).await;
+        fixture.finish_selection(stale_intent, TARGET, None).await;
+        fixture.controller.resume_foreground_navigation();
+        assert!(fixture.controller.jobs.is_empty(), "the stale click must not start a GET");
+        assert!(fixture.controller.foreground_navigation.is_none());
+
+        // The worker can also finish loading B before the delayed click
+        // reaches it. The direct, ready path must settle the click as well.
+        let stale_intent = fixture.next_intent();
+        fixture.controller.foreground_command(Command::OpenFollowedThread {
+            epoch: EPOCH,
+            intent: stale_intent,
+            source: old_source,
+            root: "stale-root".into(),
+        }).await;
+        assert_eq!(fixture.controller.intent, stale_intent);
+        assert!(fixture.controller.jobs.is_empty());
+
+        let current = fixture.controller.foreground_snapshot();
+        let intent = fixture.next_intent();
+        fixture.controller.foreground_command(Command::OpenFollowedThread {
+            epoch: EPOCH,
+            intent,
+            source: current.selection,
+            root: ROOT.into(),
+        }).await;
+        let user = &fixture.user;
+        let (first, path) = request(&fixture.server).await;
+        assert_eq!(path, format!("/posts/{ROOT}"));
+        let post = json!({"id": ROOT, "channel_id": ROOM, "user_id": user, "message": "other team", "create_at": 2});
+        let room = json!({"id": ROOM, "name": ROOM, "display_name": ROOM, "team_id": TEAM, "type": "P"});
+        reply_json(first, post.clone()).await;
+        for _ in 0..8 {
+            let (stream, path) = request(&fixture.server).await;
+            let body = if path == format!("/channels/{ROOM}") {
+                room.clone()
+            } else if path.starts_with(&format!("/channels/{ROOM}/posts?")) {
+                json!({})
+            } else if path == format!("/posts/{ROOT}/thread") {
+                post_list(&[(ROOT, "")], ROOM, user, "other team")
+            } else if path == format!("/channels/{ROOM}/members/{user}") {
+                json!({"channel_id": ROOM, "user_id": user})
+            } else if path == "/users/me/teams" {
+                json!([{"id": TEAM, "name": TEAM, "display_name": TEAM}])
+            } else if path == "/users/me/channels" {
+                json!([room])
+            } else if path == format!("/users/me/teams/{TEAM}/channels/members") {
+                json!([])
+            } else {
+                panic!("unexpected fixture request {path}");
+            };
+            reply_json(stream, body).await;
+        }
+        let job = fixture.controller.jobs.join_next().await.unwrap().unwrap();
+        assert!(matches!(&job, Job::Original(_, Ok(_))));
+        fixture.controller.complete(job);
+        let visible = fixture.controller.foreground_snapshot();
+        assert_eq!(visible.intent, intent);
+        assert_eq!(visible.selection.team, TEAM);
+        assert_eq!(visible.selection.room.as_deref(), Some(ROOM));
+        assert_eq!(visible.selection.root.as_deref(), Some(ROOT));
+    })
+    .await
+    .expect("only the current click must open the cross-team thread");
+}
+
+#[tokio::test]
 async fn reconnect_ignores_navigation_from_another_activation() {
     timeout(DEADLINE, async {
         let (_server, client) = send_tests::logout_fixture(false).await;

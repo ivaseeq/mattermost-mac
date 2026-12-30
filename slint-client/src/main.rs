@@ -1098,9 +1098,15 @@ fn wire_workspace(
                 return;
             }
             let epoch = state.view.epoch;
+            let source = state.view.selection.clone();
             drop(state);
             let intent = next_ui_navigation(&window, &navigation);
-            let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
+            let _ = commands.send(Command::OpenFollowedThread {
+                epoch,
+                intent,
+                source,
+                root: id,
+            });
         }
     });
     composer::wire(ui, runtime.clone(), slot.clone(), state.clone());
