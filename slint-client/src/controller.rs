@@ -1223,6 +1223,9 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        // A notification may already hold a snapshot after checking the client slot.
+        // Retire that snapshot's delivery gate before clearing or reusing the slot.
+        std::mem::take(&mut self.notification_access).retire();
         self.first_manual_add = false;
         self.retained_review = retained_drafts::ReviewState::default();
         self.forward.close();

@@ -91,8 +91,14 @@ enum Consent {
     Denied,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct AccessRevision(Arc<std::sync::Mutex<u64>>);
+#[derive(Clone, Debug)]
+pub(crate) struct AccessRevision(Arc<std::sync::Mutex<Option<u64>>>);
+
+impl Default for AccessRevision {
+    fn default() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(0))))
+    }
+}
 
 impl PartialEq for AccessRevision {
     fn eq(&self, other: &Self) -> bool {
@@ -102,12 +108,18 @@ impl PartialEq for AccessRevision {
 
 impl AccessRevision {
     pub(crate) fn set(&self, revision: u64) {
-        *self.0.lock().unwrap() = revision;
+        if let Some(current) = self.0.lock().unwrap().as_mut() {
+            *current = revision;
+        }
+    }
+
+    pub(crate) fn retire(self) {
+        *self.0.lock().unwrap() = None;
     }
 
     fn while_current<T>(&self, revision: u64, apply: impl FnOnce() -> T) -> Option<T> {
         let current = self.0.lock().unwrap();
-        (*current == revision).then(apply)
+        (*current == Some(revision)).then(apply)
     }
 }
 
@@ -425,13 +437,11 @@ impl Binding {
             && self.owns_visit()
     }
 
-    fn with_access<T>(
+    fn checked_snapshot(
         &self,
         expected: &(Client, u64),
-        scope: Option<Scope>,
-        apply: impl FnOnce() -> T,
-    ) -> Option<T> {
-        let scope = scope?;
+        scope: Scope,
+    ) -> Option<Arc<crate::controller::Snapshot>> {
         if !self.is_current() {
             return None;
         }
@@ -453,6 +463,17 @@ impl Binding {
         {
             return None;
         }
+        Some(view)
+    }
+
+    fn with_access<T>(
+        &self,
+        expected: &(Client, u64),
+        scope: Option<Scope>,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let scope = scope?;
+        let view = self.checked_snapshot(expected, scope)?;
         scope.authorize(&view, apply)
     }
 
@@ -1022,7 +1043,7 @@ pub fn wire(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[derive(Default)]
@@ -1049,6 +1070,68 @@ mod tests {
         }
 
         fn badge(&self, _: u64) {}
+    }
+
+    pub(crate) struct CheckedPreview {
+        scope: Scope,
+        view: Arc<crate::controller::Snapshot>,
+        session: Session,
+    }
+
+    impl CheckedPreview {
+        pub(crate) fn hold(
+            view: crate::controller::Snapshot,
+            slot: ClientSlot,
+            client: &Client,
+        ) -> Self {
+            let epoch = view.epoch;
+            let session = Session {
+                epoch: Some(epoch),
+                membership: view.membership_revision,
+                posts: view.post_revision,
+                consent: Consent::Allowed,
+                preview: true,
+                ..Default::default()
+            };
+            let state = Ui::default();
+            state.lock().unwrap().view = Arc::new(view);
+            let binding = Binding {
+                state,
+                slot,
+                navigation: Navigation::default(),
+                destination: Destination::Legacy(mpsc::unbounded_channel().0),
+                events: mpsc::channel(1).1,
+            };
+            let scope = session.scope().unwrap();
+            let view = binding
+                .checked_snapshot(&(client.clone(), epoch), scope)
+                .unwrap();
+            assert_eq!(scope.authorize(&view, || ()), Some(()));
+            Self {
+                scope,
+                view,
+                session,
+            }
+        }
+
+        pub(crate) fn deliver(mut self) -> usize {
+            let center = MockCenter::default();
+            let serial = self.session.serial;
+            let _ = self.scope.authorize(&self.view, || {
+                self.session.present(
+                    &center,
+                    serial,
+                    PreparedNotification {
+                        key: Uuid::from_u128(1),
+                        sound: false,
+                        preview: Some("synthetic message".into()),
+                    },
+                    "same-post-id".into(),
+                    false,
+                );
+            });
+            center.delivered.into_inner().len()
+        }
     }
 
     #[test]

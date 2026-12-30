@@ -1394,6 +1394,22 @@ pub(crate) mod tests {
             assert!(request.starts_with(&format!("GET /chat/api/v4/channels/room/members/{} ", client.me().id)));
             controller.command(crate::Command::Edit(epoch, key.clone(), Draft { text: LATEST.into(), edit: 1 }));
 
+            let previews = next.is_none().then(|| {
+                use crate::notifications::{tests::CheckedPreview, AccessRevision};
+                let a = CheckedPreview::hold(controller.snapshot(), controller.slot.clone(), &client);
+                let b_slot = super::super::ClientSlot::default();
+                *b_slot.lock().unwrap() = Some((other_client.clone(), epoch));
+                let b = CheckedPreview::hold(super::super::Snapshot {
+                    signed_in: true,
+                    epoch,
+                    server: other_client.server().into(),
+                    account: other_client.me().username.clone(),
+                    notification_access: Some(AccessRevision::default()),
+                    ..Default::default()
+                }, b_slot, &other_client);
+                (a, b)
+            });
+
             let selected = if let Some(next) = next {
                 // Capture A1's final queued edit at the handoff. The held HTTP
                 // request still completes on A1's controller.
@@ -1440,6 +1456,12 @@ pub(crate) mod tests {
             finish(controller).await;
             assert_eq!(result.await.unwrap(), RestoreStatus::Unavailable);
             assert!(matches!(permission.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+            // Both previews already passed their client-slot check before the
+            // 401. Release them before publishing a replacement snapshot.
+            if let Some((a, b)) = previews {
+                assert_eq!(a.deliver(), 0);
+                assert_eq!(b.deliver(), 1);
+            }
 
             let index = credentials::FakeCatalog.index().unwrap();
             if let Some((handle, _)) = selected {
