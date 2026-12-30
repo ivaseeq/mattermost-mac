@@ -27,10 +27,15 @@ cargo run --locked --release
 
 The [Slint design study](slint-client/docs/slint-design.md) connects source-level findings from real applications to native interaction and regression tests. The [official Web and Desktop inventory](slint-client/docs/reference-inventory.md) covers the user-facing baseline, desktop integration and server-specific capabilities. The [workflow coverage matrix](slint-client/docs/coverage.md) tracks what a person can do on a Mattermost server and what each workflow needs to pass in the native client. It includes permissions, enterprise sign-in, files, search, calls and plugin behavior. The [desktop-client research](docs/desktop-client-review.md) records earlier findings and their original benchmarks.
 
+## Install an Apple Silicon preview
+
+Open [Postroom desktop in GitHub Actions](https://github.com/ivaseeq/mattermost-mac/actions/workflows/slint.yml), select a successful macOS ARM64 job, and download its **Postroom-macos-arm64** artifact. Record the full commit from the job's checkout log. For a pull-request run, use the merge SHA the job checked out. Unpack the artifact wrapper to get the Postroom ZIP and its companion checksum. GitHub's artifact digest covers the wrapper. The job does not publish an independent digest for the inner ZIP.
+
+Use the [single-package verification and extraction steps](slint-client/e2e/README.md#verify-and-extract-the-macos-preview). Open the extracted **Postroom.app**, or move the verified preview to Applications if you want to keep it. The preview is ad hoc signed. Review requirements for [Developer ID signing and notarization](slint-client/docs/macos-signing.md) before distribution.
+
 ## Verify macOS installation and updates
 
-The preview packages use ad hoc signing. See [macOS signing and update checks](slint-client/docs/macos-signing.md) for the separate Developer ID and notarization gates. With two local Apple
-Silicon ZIPs and their SHA-256 files, run the [isolated install smoke check](slint-client/e2e/README.md#mise-install-update-and-rollback).
+For update and rollback verification with two local Apple Silicon ZIPs and their SHA-256 files, run the [isolated install smoke check](slint-client/e2e/README.md#mise-install-update-and-rollback).
 It uses mise's local-file backend, verifies the extracted apps and tests both
 a rejected update and rollback, without touching your installation or mise
 configuration. The earlier Swift project's mise configuration does not install

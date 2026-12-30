@@ -28,6 +28,8 @@ jobs:
           root = Path.cwd()
           files = [Path("AGENTS.md"), *sorted(Path(".agents/skills").rglob("SKILL.md"))]
           missing = []
+          if Path("CONTRIBUTING.md").is_file():
+              files.append(Path("CONTRIBUTING.md"))
           for source in files:
               for link in re.findall(r"\]\(([^\s)]+)\)", source.read_text(encoding="utf-8")):
                   target = urlsplit(link)

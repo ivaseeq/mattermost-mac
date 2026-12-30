@@ -8,21 +8,23 @@ The release target is a complete desktop replacement. The order below prioritize
 | --- | --- |
 | Architecture and integration | Coordinate interface changes and scoped account context; split the controller incrementally as features land. Use the built artifact from the integrated revision as the release reference. |
 | Product audit | Maintain the 23 reference groups, action-level acceptance, Swift regressions, custom capabilities and the [legacy migration audit](legacy-migration.md). Update evidence with the corresponding implementation. |
-| Design and UX | Evolve Slint tokens and native interactions. Review real renders and compare matched tasks before promoting new surfaces. Run periodic independent public-safe design consultations. |
-| Authorization | Integrate TOTP after comparing archived and current changes. Reuse the isolated SSO preflight, then implement and test the supported return path. Account lifecycle and scoping precede multi-workspace claims. |
+| Design and UX | Evolve Slint tokens and native interactions. Follow the [product interaction decisions](product.md#interaction-decisions) for task comparisons, native renders and independent design feedback. |
+| Authorization | Retest the integrated TOTP challenge and retry on the candidate. Reuse the isolated SSO preflight when implementing and testing the supported return path. Account lifecycle and scoping precede multi-workspace claims. |
 | Navigation | Expand channel discovery, creation, sidebar organization and member management. Enable multi-workspace routing after account scope is shared across requests, storage and windows. |
 | Conversation | Restore Swift message actions and autocomplete, then extend the editor and richer send modes. Confirm uncertain-send reconciliation, locale and IME before adding more ways to send. |
-| Sync | Integrate unread work with the session, controller and main entry point. Build catch-up, receipts and server drafts on scoped data and ordered invalidation. Retest existing outbox and revoke paths. |
+| Sync | Retest channel and thread unread behavior on the integrated candidate. Extend catch-up, receipts and server drafts with scoped data and ordered invalidation. Retest existing outbox and revoke paths. |
 | Search and activity | Extend search, pins, mentions and followed threads on the shared authorized exact-target route. Verify limits, stale routes, read state and context return. |
-| Media | Add multiselect, paste/drop, gallery, Quick Look, transfer queue and safe retries. Verify real native dialogs and bytes on each target. |
+| Media | Verify multiselect, paste and gallery against their remaining acceptance cases. Complete drop, Quick Look, transfer queue and safe retries. Verify real native dialogs and bytes on each target. |
 | Desktop | Implement per-workspace notifications and permissions, Dock and exact activation. Extend link routing, windows, settings, accessibility and platform-specific lifecycle. |
 | Enterprise | Add capability gating, then exercise real Calls and configured plugins with versioned adapters or isolated web UI. Validate custom identity and restrictions on separate fixtures. |
 | QA and performance | Maintain isolated stock and custom fixtures with synthetic datasets and distinct roles. Coordinate heavy Linux, build and server work on the designated test host and native checks on their respective platforms. |
 | Release engineering | Verify CI, artifacts, license and provenance for one shipping revision. Exercise mise install, update, failed upgrade, rollback and uninstall with preserved data where required. |
 
-The initial integration base is `3af310a`. The coordinating owner compares the incoming TOTP and unread implementations against that base, resolves shared controller and entry point changes, and verifies the combined artifact. Keep legacy source available until each relevant behavior has an equivalent or open action. Update the central PR only through the integration owner after local validation and independent review. The product baseline documents source and historical evidence without assuming parallel work has landed.
+The [legacy migration audit](legacy-migration.md) records `3af310a`, the initial integration base. Keep legacy source available until each relevant behavior has an equivalent or open action. The integration owner resolves shared changes, verifies the combined artifact and updates the integration PR after local validation and independent review.
 
 ## Required integrated scenarios
+
+For the current Apple Silicon checkpoint, use one [verified macOS preview](../README.md#install-an-apple-silicon-preview). Record its source SHA, package digest and native results in the [runtime log](../slint-client/docs/runtime-verification.md) and link the applicable actions in the [matrix](../slint-client/docs/coverage.md). Read the generated report against its named revision. The full cross-platform criteria remain under [release gates](#release-gates).
 
 - Password, allowed token, TOTP success/reject/retry, configured SSO, expired session and restored identity; two simultaneous servers with identical room names.
 - Two accounts exchange posts and replies, edit, delete, react and pin. A network cut before send and a lost response after server acceptance give no lost confirmed post and no client-created duplicate. Restart with drafts and pending sends intact.
