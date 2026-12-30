@@ -183,6 +183,20 @@ async fn exercise() -> (Postroom, TcpListener, RetainedDeliveryFixture) {
         assert!(controller.store.as_ref().unwrap().try_draft(ROOM, Some(ROOT)).unwrap().is_empty());
 
         controller.command(edit);
+        // A conflict preserves the held text, so ordinary Quit must refuse
+        // until the user resolves it. Discard only the reviewed held draft.
+        assert!(!controller.drafts_ready_for_exit());
+        let ticket = controller.retained_review.active.as_ref().unwrap().ticket;
+        panel.invoke_finish(true);
+        ui.invoke_close_retained_draft();
+        let discard = queue.try_recv().expect("confirming discard must queue the reviewed draft");
+        assert!(matches!(&discard, Command::RetainedDraft(_, _, Action::Discard(id)) if *id == ticket));
+        controller.command(discard);
+        assert!(controller.retained_draft_inputs.is_empty());
+        render(controller.snapshot());
+        assert_eq!(ui.get_reply_draft().as_str(), LAST_REPLY);
+        assert_eq!(ui.get_draft().as_str(), CHANNEL_TEXT);
+
         ui.invoke_request_quit();
         let check = queue.try_recv().expect("ordinary Quit must ask the controller to save");
         assert!(matches!(&check, Command::CheckDrafts(_)));
