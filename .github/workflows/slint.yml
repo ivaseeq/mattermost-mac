@@ -257,6 +257,8 @@ jobs:
           scratch="$RUNNER_TEMP/postroom-draft-exit"
           confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
           confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
           swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver"
           MM_TEST_DRAFT_EXIT_UID="$confirmed_uid" \
@@ -264,9 +266,11 @@ jobs:
             "$driver" --draft-exit-preflight |
             jq -e '.consoleAndAXReady == true and .graphicsSessionMatchesConsole == true' >/dev/null
 
+          scenario="$DRAFT_EXIT_CASE"
+          delayed=false
           case "$DRAFT_EXIT_CASE" in
-            delayed-control) set -- --scenario quit-channel --delayed-control ;;
-            quit-channel|quit-thread|close-channel|close-thread) set -- --scenario "$DRAFT_EXIT_CASE" ;;
+            delayed-control) scenario=quit-channel; delayed=true; set -- --scenario "$scenario" --delayed-control ;;
+            quit-channel|quit-thread|close-channel|close-thread) set -- --scenario "$scenario" ;;
             *) exit 1 ;;
           esac
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
@@ -281,7 +285,51 @@ jobs:
             --confirm-disposable-arm64-vm \
             --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" || status=$?
           if [[ -s "$scratch/evidence.jsonl" ]]; then
-            cat "$scratch/evidence.jsonl"
+            jq -ecs --arg scenario "$scenario" --argjson delayed "$delayed" --argjson status "$status" \
+              --arg driver "$driver_sha" --arg executable "$PACKAGE_EXECUTABLE_SHA256" \
+              --arg harness "$harness_sha" '
+                select(length == 1) | .[0] |
+                select(.scenario == $scenario and .driverSHA256 == $driver) |
+                select(
+                  ($status == 0 and .executableSHA256 == $executable and
+                   .delayedQuitControl == $delayed and .upstreamPostCheckPassed == true) or
+                  ($status == 3 and .expectedExecutableSHA256 == $executable and
+                   ($scenario == "close-channel" or $scenario == "close-thread") and
+                   .outcome == "close_window_gone_process_alive" and
+                   .windowPresent == false and .processTerminated == false and .relaunchAttempted == false)
+                ) |
+                {
+                  package: {
+                    runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                    jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                    baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD, mergeSHA: env.PACKAGE_MERGE,
+                    artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
+                    executableSHA256: $executable
+                  },
+                  harnessSHA: $harness, exitStatus: $status, scenario: $scenario, delayedQuitControl: $delayed,
+                  evidence: with_entries(select(
+                    (.key == "driverSHA256" or .key == "relaySHA256") and
+                    (.value | type == "string" and test("^[0-9a-f]{64}$")) or
+                    .key == "outcome" and .value == "close_window_gone_process_alive" or
+                    (.key as $key | [
+                      "windowPresent", "processTerminated", "relaunchAttempted",
+                      "quickExitConfirmed", "baselineStillOnDiskBeforeExitAction",
+                      "exactDraftOnDiskAfterExit", "exactDraftRestored", "thirdChannelControlDetected",
+                      "upstreamPostCheckPassed", "clientMessagePostAttempts", "peerNewPosts",
+                      "relayRejectedPostControlAttempts", "oldPID", "newPID", "finalEditToExitActionMs",
+                      "finalEditToObservedProcessExitMs", "peerCheckedChannels",
+                      "upstreamClientMessagePostAttempts"
+                    ] | index($key) != null) and
+                    (.value | type == "number" or type == "boolean")
+                  ))
+                }
+              ' "$scratch/evidence.jsonl" > "$scratch/verified-evidence.json"
+            cat "$scratch/verified-evidence.json"
+            {
+              printf '%s\n' '### Draft exit evidence' '```json'
+              jq . "$scratch/verified-evidence.json"
+              printf '%s\n' '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           else
             [[ "$status" != 0 ]] || exit 1
           fi
