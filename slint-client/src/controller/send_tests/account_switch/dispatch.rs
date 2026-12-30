@@ -278,13 +278,13 @@ fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
                     store(&a_handle, &a).try_draft(SAME_ROOM, None).unwrap(),
                     A_NEWER
                 );
+                a.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
-                a.assert_posts(&[]);
                 ui.hide().unwrap();
             })
             .await;
-        a.finish().await;
+        a.finish_and_assert_posts(&[]).await;
     });
 }
 
