@@ -1341,3 +1341,6 @@ async fn cancelled_ready_start_joins_before_the_replacement_generation_launches(
     );
     assert!(dispatcher.stop_all(ExitMode::Save).await);
 }
+
+#[path = "add_pending_edit_test.rs"]
+mod add_pending_edit_test;
