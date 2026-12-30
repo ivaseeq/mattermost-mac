@@ -36,7 +36,7 @@ async fn opening_restore_suppresses_a_queued_channel_receipt_without_a_tick() {
             controller.workspace.selection.root = Some("thread".into());
         }
         controller.view_ready = Some(controller.workspace.selection.clone());
-        controller.workspace.posts = vec![history_post("tail", 1, ROOM)];
+        controller.workspace.posts = vec![tests::history_post("tail", 1, ROOM)];
         let selection = controller.workspace.selection.clone();
         let sample = |now| {
             *ports.visibility.lock().unwrap() = Some(VisibleRoom {
