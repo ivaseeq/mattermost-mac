@@ -465,6 +465,7 @@ export component Postroom inherits Window {
         if root.exit-warning-open { quit-dialog.close(); }
         if root.accounts-open && !keep-accounts { accounts-overlay.close(); }
         root.appearance-requested = false;
+        root.accounts-requested = false;
         if root.appearance-open { appearance-overlay.close(); }
         root.file-chooser-feedback = "";
         if !root.signed-in && MediaPreview.file != "" { MediaPreview.close(false); }
@@ -534,6 +535,18 @@ export component Postroom inherits Window {
         }
     }
 
+    // Keep the request on the window before dismissing the menu item.
+    private property <bool> accounts-requested;
+    changed accounts-requested => {
+        if root.accounts-requested {
+            root.accounts-requested = false;
+            if root.signed-in && !workspace-menu.is-open && root.can-open-accounts {
+                workspace-menu-button.take-focus();
+                root.open-accounts();
+            }
+        }
+    }
+
     private property <bool> can-open-accounts: !root.accounts-open && !root.retained-draft-open
         && !root.checking-drafts && !root.exit-warning-open && !root.busy && !root.mfa-required && !root.appearance-open;
 
@@ -546,6 +559,7 @@ export component Postroom inherits Window {
     }
 
     public function close-accounts() {
+        root.accounts-requested = false;
         root.accounts-restoring-source = false;
         if root.accounts-open { accounts-overlay.close(); }
     }
@@ -993,17 +1007,6 @@ export component Postroom inherits Window {
                                         workspace-menu.show();
                                     }
                                 }
-                                open-accounts-timer := Timer {
-                                    interval: 1ms;
-                                    running: false;
-                                    triggered => {
-                                        self.stop();
-                                        if root.signed-in && !root.checking-drafts && !root.exit-warning-open {
-                                            workspace-menu-button.take-focus();
-                                            root.open-accounts();
-                                        }
-                                    }
-                                }
                                 workspace-menu := PopupWindow {
                                     width: 270px;
                                     height: Availability.visible ? 350px : workspace-actions.showing-notifications ? 338px
@@ -1239,8 +1242,8 @@ export component Postroom inherits Window {
                                                     text: @tr("Accounts…");
                                                     enabled: root.can-open-accounts;
                                                     clicked => {
+                                                        root.accounts-requested = true;
                                                         workspace-menu.close();
-                                                        open-accounts-timer.running = true;
                                                     }
                                                 }
                                                 item-signout := WorkspaceMenuItem {
