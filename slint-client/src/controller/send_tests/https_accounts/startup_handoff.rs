@@ -86,6 +86,10 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
                 let view = views.recv().await.expect("legacy HTTPS worker stopped");
                 if startup_handoff_ready(&view, false)
                     && view.selection.room.as_deref() == Some(ROOM)
+                    && view
+                        .history_address
+                        .as_ref()
+                        .is_some_and(|address| address.room == ROOM)
                 {
                     break view;
                 }
@@ -114,6 +118,19 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
             assert_eq!(confirmed.active, index.active);
             assert_eq!(confirmed.active_revision, index.active_revision);
 
+            let editor_ready = || {
+                ui.get_signed_in()
+                    && !ui.get_busy()
+                    && ui.get_server_address().as_str() == server
+                    && ui.get_account_label().as_str() == "alice"
+                    && ui.get_selected_room().as_str() == ROOM
+                    && ui.get_channel_readable()
+                    && !crate::retained_drafts::editor_writing(&ui, false)
+            };
+            while !editor_ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                mock_elapsed_time(Duration::from_millis(32));
+            }
             ui.set_draft(DRAFT.into());
             ui.invoke_change_draft(DRAFT.into(), false);
             let editor = Destination {
@@ -142,7 +159,9 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
             assert!(ports.slot.lock().unwrap().is_none());
 
             let controls = ui.global::<Accounts>();
-            while !ui.get_signed_in() || ui.get_busy() || !controls.get_can_add() {
+            // Accounts can verify A before the managed worker has published
+            // its confirmed timeline. Wait for both the offer and the editor.
+            while !controls.get_can_add() || !editor_ready() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 mock_elapsed_time(Duration::from_millis(32));
             }
