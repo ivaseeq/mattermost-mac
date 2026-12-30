@@ -99,6 +99,194 @@ jobs:
           path: ${{ runner.os == 'macOS' && 'slint-client/dist/Postroom-*-macos-arm64.zip*' || 'slint-client/dist/Postroom-*-windows-x64.zip*' }}
           if-no-files-found: error
 
+  draft-exit-e2e:
+    # Keep disabled until the exact #9 package record below is verified and approved.
+    if: >-
+      ${{ false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Draft exit (${{ matrix.case }})
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [quit-channel, quit-thread, close-channel, close-thread, delayed-control]
+    env:
+      PACKAGE_RUN: ''
+      PACKAGE_ATTEMPT: ''
+      PACKAGE_JOB: ''
+      PACKAGE_ARTIFACT: ''
+      PACKAGE_BASE: ''
+      PACKAGE_HEAD: ''
+      PACKAGE_MERGE: ''
+      PACKAGE_ARTIFACT_SHA256: ''
+      PACKAGE_ZIP_SHA256: ''
+      PACKAGE_EXECUTABLE_SHA256: ''
+    steps:
+      - name: Confirm the fresh VM console before checkout
+        shell: bash
+        env:
+          DRAFT_EXIT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_EXIT_RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          for id in "$PACKAGE_RUN" "$PACKAGE_ATTEMPT" "$PACKAGE_JOB" "$PACKAGE_ARTIFACT"; do
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+          done
+          for digest in "$PACKAGE_BASE" "$PACKAGE_HEAD" "$PACKAGE_MERGE"; do
+            [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          done
+          for digest in "$PACKAGE_ARTIFACT_SHA256" "$PACKAGE_ZIP_SHA256" "$PACKAGE_EXECUTABLE_SHA256"; do
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          done
+          umask 077
+          mkdir "$RUNNER_TEMP/postroom-draft-exit"
+          swift - <<'SWIFT'
+          import Foundation
+          import SystemConfiguration
+          import Darwin
+
+          func fail() -> Never {
+              FileHandle.standardError.write(Data("Fresh runner console could not be independently confirmed.\n".utf8))
+              exit(1)
+          }
+
+          var uid: uid_t = 0
+          guard let name = SCDynamicStoreCopyConsoleUser(nil, &uid, nil) as String?,
+                uid != 0, name != "loginwindow",
+                let record = name.withCString({ getpwnam($0) }),
+                record.pointee.pw_uid == uid, let directory = record.pointee.pw_dir else { fail() }
+          let home = String(cString: directory)
+          // Compare against the process only after resolving the console account.
+          guard uid == getuid(), uid == geteuid(),
+                home.hasPrefix("/"), !home.contains("\r"), !home.contains("\n"),
+                home == NSHomeDirectory(), home == ProcessInfo.processInfo.environment["HOME"],
+                let temp = ProcessInfo.processInfo.environment["RUNNER_TEMP"] else { fail() }
+
+          var metadata = stat()
+          let dataPath = home + "/Library/Application Support/io.github.ivaseeq.Postroom"
+          guard lstat(dataPath, &metadata) != 0 && errno == ENOENT else { fail() }
+          do {
+              let path = URL(fileURLWithPath: temp).appendingPathComponent("postroom-draft-exit/console.json")
+              let record = try JSONSerialization.data(withJSONObject: ["uid": uid, "home": home])
+              try record.write(to: path, options: [.withoutOverwriting])
+          } catch { fail() }
+          SWIFT
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify the exact #9 artifact and package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          [[ -f "$scratch/console.json" ]]
+          repo=ivaseeq/mattermost-mac
+          gh api "repos/$repo/actions/runs/$PACKAGE_RUN/attempts/$PACKAGE_ATTEMPT" |
+            jq -e --arg head "$PACKAGE_HEAD" '
+              .path == ".github/workflows/slint.yml" and .event == "pull_request" and
+              .head_branch == "OP/postroom-d01-arm64-draft" and
+              .head_sha == $head and .status == "completed" and
+              any(.pull_requests[]; .number == 9)
+            ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$PACKAGE_JOB" |
+            jq -e --argjson run "$PACKAGE_RUN" --argjson attempt "$PACKAGE_ATTEMPT" --arg head "$PACKAGE_HEAD" '
+              .run_id == $run and .run_attempt == $attempt and .head_sha == $head and
+              .name == "macOS arm64 app bundle" and .conclusion == "success" and
+              any(.steps[]; .name == "Package and verify macOS" and .conclusion == "success")
+            ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$PACKAGE_JOB/logs" > "$scratch/source-job.log"
+          tr -d '\r' < "$scratch/source-job.log" |
+            awk -v sha="$PACKAGE_MERGE" '
+              /git log -1 --format=%H$/ { getline; if ($NF == sha) match_checkout = 1 }
+              END { exit !match_checkout }
+            '
+          gh api "repos/$repo/git/commits/$PACKAGE_MERGE" |
+            jq -e --arg base "$PACKAGE_BASE" --arg head "$PACKAGE_HEAD" '
+              [.parents[].sha] == [$base, $head]
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$PACKAGE_ARTIFACT" |
+            jq -e --argjson run "$PACKAGE_RUN" --arg head "$PACKAGE_HEAD" --arg digest "sha256:$PACKAGE_ARTIFACT_SHA256" '
+              .name == "Postroom-macos-arm64" and .expired == false and .digest == $digest and
+              .workflow_run.id == $run and .workflow_run.head_sha == $head and
+              .workflow_run.repository_id == .workflow_run.head_repository_id
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$PACKAGE_ARTIFACT/zip" > "$scratch/artifact.zip"
+          [[ $(shasum -a 256 "$scratch/artifact.zip" | cut -d ' ' -f1) == "$PACKAGE_ARTIFACT_SHA256" ]]
+          python3 -I - "$scratch" <<'PYTHON'
+          import re
+          import stat
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          root = Path(sys.argv[1])
+          with ZipFile(root / "artifact.zip") as archive:
+              names = archive.namelist()
+              packages = [name for name in names if re.fullmatch(r"Postroom-[0-9][A-Za-z0-9.+-]*-macos-arm64\.zip", name)]
+              if len(packages) != 1 or sorted(names) != sorted([packages[0], packages[0] + ".sha256"]):
+                  raise SystemExit("Unexpected artifact archive members.")
+              if any(stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in archive.infolist()):
+                  raise SystemExit("Unexpected artifact archive member type.")
+              for name in names:
+                  (root / name).write_bytes(archive.read(name))
+          PYTHON
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          package=${packages[0]}
+          [[ $(shasum -a 256 "$package" | cut -d ' ' -f1) == "$PACKAGE_ZIP_SHA256" ]]
+          slint-client/scripts/verify-macos "$package"
+          ditto -x -k "$package" "$scratch"
+          [[ $(shasum -a 256 "$scratch/Postroom.app/Contents/MacOS/postroom" | cut -d ' ' -f1) == "$PACKAGE_EXECUTABLE_SHA256" ]]
+      - name: Repeat the console and AX check, then run one case
+        shell: bash
+        env:
+          DRAFT_EXIT_CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          driver="$scratch/postroom-e2e"
+          swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver"
+          MM_TEST_DRAFT_EXIT_UID="$confirmed_uid" \
+          MM_TEST_DRAFT_EXIT_HOME="$confirmed_home" \
+            "$driver" --draft-exit-preflight |
+            jq -e '.consoleAndAXReady == true and .graphicsSessionMatchesConsole == true' >/dev/null
+
+          case "$DRAFT_EXIT_CASE" in
+            delayed-control) set -- --scenario quit-channel --delayed-control ;;
+            quit-channel|quit-thread|close-channel|close-thread) set -- --scenario "$DRAFT_EXIT_CASE" ;;
+            *) exit 1 ;;
+          esac
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          status=0
+          python3 -E slint-client/e2e/run_draft_exit.py \
+            "$@" \
+            --app "$scratch/Postroom.app" --driver "$driver" \
+            --relay slint-client/e2e/loopback_gate.py \
+            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/evidence.jsonl" \
+            --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" || status=$?
+          if [[ -s "$scratch/evidence.jsonl" ]]; then
+            cat "$scratch/evidence.jsonl"
+          else
+            [[ "$status" != 0 ]] || exit 1
+          fi
+          exit "$status"
+
   live-linux:
     if: >-
       ${{ !(github.event_name == 'pull_request' &&
