@@ -1199,6 +1199,9 @@ async fn join_writer(writer: Option<DraftWriter>, mode: ExitMode) -> bool {
 }
 
 #[cfg(test)]
+mod reconnect_navigation_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::controller::{
