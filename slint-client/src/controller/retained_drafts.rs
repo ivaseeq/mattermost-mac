@@ -1264,23 +1264,37 @@ pub(crate) mod tests {
                         .unwrap().unwrap().set_draft(&key.room, None, disk).unwrap();
                 }
 
-                let (reply, result) = oneshot::channel();
-                let (before_write, mut permission) = oneshot::channel();
-                controller.command(crate::Command::RetainedDraft(
-                    controller.epoch, controller.intent,
-                    Action::Restore { review: 5, editor_revision: 0, before_write, reply },
-                ));
-                let denied = matches!(retry, RestoreRetry::Denied);
-                answer_restore_request(&listener, "/channels/room", "200 OK", restore_room("team")).await;
-                answer_restore_membership(&listener, &client.me().id, denied).await;
-                finish(controller).await;
-                if denied {
-                    assert!(matches!(permission.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+                let retries = if matches!(retry, RestoreRetry::Confirm) {
+                    fixture.profile.fail_next_restore_after_write();
+                    &[RestoreStatus::Failed, RestoreStatus::Restored][..]
                 } else {
-                    permission.try_recv().unwrap().send(true).unwrap();
+                    std::slice::from_ref(&expected)
+                };
+                for &retry_result in retries {
+                    let (reply, result) = oneshot::channel();
+                    let (before_write, mut permission) = oneshot::channel();
+                    controller.command(crate::Command::RetainedDraft(
+                        controller.epoch, controller.intent,
+                        Action::Restore { review: 5, editor_revision: 0, before_write, reply },
+                    ));
+                    let denied = matches!(retry, RestoreRetry::Denied);
+                    answer_restore_request(&listener, "/channels/room", "200 OK", restore_room("team")).await;
+                    answer_restore_membership(&listener, &client.me().id, denied).await;
                     finish(controller).await;
+                    if denied {
+                        assert!(matches!(permission.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+                    } else {
+                        permission.try_recv().unwrap().send(true).unwrap();
+                        finish(controller).await;
+                    }
+                    assert_eq!(result.await.unwrap(), retry_result);
+                    if retry_result == RestoreStatus::Failed {
+                        let retained = &controller.retained_draft_inputs[0];
+                        assert!(retained.restore_receipts.contains_key(&key));
+                        assert_eq!(retained.edits[&key].text, "held input");
+                        assert!(controller.snapshot().draft.text.is_empty());
+                    }
                 }
-                assert_eq!(result.await.unwrap(), expected);
                 if matches!(retry, RestoreRetry::Confirm) {
                     assert!(controller.retained_draft_inputs.is_empty());
                     assert_eq!(controller.snapshot().draft, Draft { text: "held input".into(), edit: 1 });

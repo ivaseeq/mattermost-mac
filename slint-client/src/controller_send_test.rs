@@ -3045,6 +3045,13 @@ pub(super) mod credentials {
                     if draft != receipt.text || !files.is_empty() || pending.is_some() {
                         return Ok(RetainedDraftRestore::DraftOccupied);
                     }
+                    if profile
+                        .0
+                        .restore_error_after_write
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        return Ok(RetainedDraftRestore::SyncUnconfirmed(receipt.clone()));
+                    }
                     Ok(RetainedDraftRestore::Restored)
                 })
                 .unwrap_or(Err(Error::CredentialStoreAccessFailed))
