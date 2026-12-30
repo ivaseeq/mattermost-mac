@@ -3,9 +3,9 @@ name: Postroom desktop
 on:
   push:
     branches: [main]
-    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'AGENTS.md', '.agents/skills/**', 'LICENSE']
   pull_request:
-    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'AGENTS.md', '.agents/skills/**', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -90,6 +90,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the action coverage report
+        run: python3 slint-client/docs/validate_coverage.py --check
       - name: Check bundled Russian messages and plural forms
         run: python3 slint-client/scripts/check-translations.py
       - name: Install Rust
