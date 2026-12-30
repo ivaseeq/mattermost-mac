@@ -270,3 +270,67 @@ fn retained_restore_allows_only_one_contending_write() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn retained_restore_post_rename_sync_failure_keeps_published_and_newer_text() -> Result<()> {
+    use crate::drafts::FAIL_NEXT_DIRECTORY_SYNC;
+    use std::os::unix::fs::MetadataExt;
+
+    let root = tempfile::tempdir()?;
+    let credentials = Fake::default();
+    let first = catalog(&root, &credentials);
+    let peer = catalog(&root, &credentials);
+    first.migrate_legacy()?;
+    let account = fixture("https://a.example", "user", "token");
+    let handle = first.remember(&account)?;
+    assert!(first.set_active(&handle)?);
+    let (state, continuity) = first
+        .open_local_state_with_continuity(&handle, &account.server, &account.user_id)?
+        .unwrap();
+    let mut other = peer
+        .open_local_state(&handle, &account.server, &account.user_id)?
+        .unwrap();
+    let revision = first.index()?.active_revision;
+    let held = "retained\ntext";
+
+    for (room, newer) in [("unchanged", None), ("changed", Some("newer edit"))] {
+        let address = DraftAddress {
+            room_id: room.into(),
+            root_id: Some("root".into()),
+        };
+        let thread = address.root_id.as_deref();
+        let path = state.path(room, thread)?;
+        assert!(!path.try_exists()?);
+        FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+            assert!(failure.replace(Some(state.directory.clone())).is_none());
+        });
+        let restore =
+            || first.restore_retained_draft(&continuity, &handle, revision, &state, &address, held);
+        assert!(matches!(
+            restore(),
+            Err(Error::DraftIo(error))
+                if error.to_string() == "fixture draft directory sync failed after rename"
+        ));
+        assert_eq!(fs::read_to_string(&path)?, held);
+
+        if let Some(newer) = newer {
+            other.set_draft(room, thread, newer)?;
+        }
+        let expected = newer.unwrap_or(held);
+        let inode = fs::metadata(&path)?.ino();
+        {
+            let (_catalog_lock, index) = first.read()?;
+            assert_eq!(index.active.as_ref(), Some(&handle));
+            assert_eq!(index.active_revision, revision);
+            assert!(first.confirms_continuity_locked(&index, &continuity, &handle)?);
+            let _draft_lock = state.lock_active()?;
+            sync_directory(&state.directory)?;
+            assert_eq!(state.read_destination(&path)?.draft, expected);
+        }
+        assert_eq!(restore()?, RetainedDraftRestore::DraftOccupied);
+        assert_eq!(fs::metadata(&path)?.ino(), inode);
+        assert_eq!(other.try_draft(room, thread)?, expected);
+    }
+    Ok(())
+}

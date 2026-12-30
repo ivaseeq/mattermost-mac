@@ -604,7 +604,20 @@ fn remove_directory(path: &Path) -> Result<()> {
     }
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(crate) static FAIL_NEXT_DIRECTORY_SYNC: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn sync_directory(_directory: &Path) -> Result<()> {
+    #[cfg(all(test, unix))]
+    if FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        failure.as_deref() == Some(_directory) && failure.take().is_some()
+    }) {
+        return Err(io::Error::other("fixture draft directory sync failed after rename").into());
+    }
     #[cfg(unix)]
     File::open(_directory)?.sync_all()?;
     Ok(())
