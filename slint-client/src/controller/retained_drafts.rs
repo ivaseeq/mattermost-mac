@@ -1077,6 +1077,7 @@ pub(crate) mod tests {
     #[derive(Clone, Copy)]
     enum RestoreCase {
         Empty,
+        EmptyReply,
         NewEdit,
         ForeignDraft,
         AmbiguousWrite(RestoreRetry),
@@ -1100,6 +1101,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn retained_restore_reloads_the_empty_editor_without_a_text_reply() {
         exercise_retained_restore(RestoreCase::Empty).await;
+    }
+
+    #[tokio::test]
+    async fn retained_restore_reloads_the_empty_reply_without_touching_the_channel() {
+        exercise_retained_restore(RestoreCase::EmptyReply).await;
     }
 
     #[tokio::test]
@@ -1160,7 +1166,7 @@ pub(crate) mod tests {
             let controller = &mut fixture.controller;
             let key = Destination {
                 room: "room".into(),
-                root: matches!(case, RestoreCase::WrongRoot).then(|| "root".into()),
+                root: matches!(case, RestoreCase::WrongRoot | RestoreCase::EmptyReply).then(|| "root".into()),
             };
             let client = controller.client.clone().unwrap();
             assert!(credentials::FakeCatalog.set_active(&fixture.original).unwrap());
@@ -1182,6 +1188,13 @@ pub(crate) mod tests {
             controller.view_ready = Some(controller.workspace.selection.clone());
             controller.retained_review.active.as_mut().unwrap().selection = controller.workspace.selection.clone();
             controller.ensure_draft(&key);
+            if matches!(case, RestoreCase::EmptyReply) {
+                let channel = Destination { room: key.room.clone(), root: None };
+                controller.ensure_draft(&channel);
+                controller.command(crate::Command::Edit(controller.epoch, channel, Draft {
+                    text: "neighboring channel input".into(), edit: 1,
+                }));
+            }
             let (reply, mut result) = oneshot::channel();
             let (before_write, mut permission) = oneshot::channel();
             controller.command(crate::Command::RetainedDraft(
@@ -1192,7 +1205,7 @@ pub(crate) mod tests {
             let team = if matches!(case, RestoreCase::WrongTeam) { "neighbor" } else { "team" };
             answer_restore_request(&listener, "/channels/room", "200 OK", restore_room(team)).await;
             let expected = match case {
-                RestoreCase::Empty => RestoreStatus::Restored,
+                RestoreCase::Empty | RestoreCase::EmptyReply => RestoreStatus::Restored,
                 RestoreCase::NewEdit => {
                     controller.command(crate::Command::Edit(controller.epoch, key.clone(), Draft {
                         text: "new editor text".into(),
@@ -1227,6 +1240,11 @@ pub(crate) mod tests {
                     body.len()
                 ).as_bytes()).await.unwrap();
             } else {
+                if let Some(root) = &key.root {
+                    answer_restore_request(&listener, &format!("/posts/{root}"), "200 OK", serde_json::json!({
+                        "id": root, "channel_id": key.room, "user_id": client.me().id, "message": "fixture", "create_at": 1,
+                    })).await;
+                }
                 answer_restore_membership(&listener, &client.me().id, matches!(case, RestoreCase::Denied)).await;
             }
             finish(controller).await;
@@ -1254,6 +1272,19 @@ pub(crate) mod tests {
                 assert!(controller.retained_draft_inputs.is_empty());
                 assert_eq!(controller.snapshot().draft, Draft { text: "held input".into(), edit: 1 });
                 assert_eq!(store.try_draft(&key.room, None).unwrap(), "held input");
+            } else if matches!(case, RestoreCase::EmptyReply) {
+                assert!(controller.retained_draft_inputs.is_empty());
+                let view = controller.snapshot();
+                assert_eq!(view.reply_draft, Draft { text: "held input".into(), edit: 1 });
+                assert_eq!(view.draft.text, "neighboring channel input");
+                assert_eq!(store.try_draft(&key.room, key.root.as_deref()).unwrap(), "held input");
+                assert_eq!(store.try_draft(&key.room, None).unwrap(), "neighboring channel input");
+                assert!(controller.jobs.is_empty());
+                assert!(matches!(
+                    listener.into_std().unwrap().accept(),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                ), "Restore must not send a message POST");
+                return;
             } else {
                 assert_eq!(controller.retained_draft_inputs[0].edits[&key].text, "held input");
                 let (editor, disk) = match case {
