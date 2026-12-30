@@ -1,0 +1,89 @@
+name: Postroom macOS diagnostic pilot
+
+on:
+  push:
+    branches: [OP/postroom-night-pilot]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'ivaseeq/mattermost-mac' && !github.event.deleted
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PILOT_SOURCE_SHA: 0eb9e6b9f3cccbdcd9b915cdde4015c91ae003c7
+      RUSTUP_TOOLCHAIN: '1.99.1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.PILOT_SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+      - name: Verify the diagnostic source
+        working-directory: source
+        run: |
+          set -euo pipefail
+          [[ "$PILOT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$PILOT_SOURCE_SHA"
+          test "$(uname -m)" = arm64
+      - name: Build and preflight the native pilot
+        working-directory: source/slint-client
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          target_dir="$RUNNER_TEMP/postroom-night-pilot-target"
+          cargo build --locked --release --bin postroom --features native-pilot \
+            --target-dir "$target_dir"
+          pilot="$target_dir/release/postroom"
+          test "$(lipo -archs "$pilot")" = arm64
+          python3 -I - "$pilot" <<'PYTHON'
+          import sys
+          from pathlib import Path
+
+          binary = Path(sys.argv[1]).read_bytes()
+          if (b"--pilot-preflight" not in binary or b'"nativePilot":true' not in binary
+              or b"io.github.ivaseeq.postroom.session.v1" in binary
+              or b"io.github.ivaseeq.postroom.session.v2" in binary):
+              raise SystemExit("Expected a pilot executable without native session services.")
+          PYTHON
+          preflight=$("$pilot" --pilot-preflight)
+          test "$preflight" = '{"nativePilot":true,"privateData":true,"keychain":false,"crossProcessResume":false}'
+      - name: Package the diagnostic executable and checksums
+        working-directory: source
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/postroom-night-pilot-stage"
+          artifact="$RUNNER_TEMP/postroom-night-pilot-artifact"
+          mkdir "$stage" "$artifact"
+          install -m 755 "$RUNNER_TEMP/postroom-night-pilot-target/release/postroom" \
+            "$stage/postroom-native-pilot"
+          cp LICENSE slint-client/licenses/LicenseRef-Slint-Royalty-free-2.0.md \
+            slint-client/licenses/emojis.txt "$stage/"
+          python3 slint-client/scripts/third-party-notices.py --target aarch64-apple-darwin \
+            --output "$stage/THIRD-PARTY-NOTICES.txt"
+          printf '%s\n' "$PILOT_SOURCE_SHA" > "$stage/source-sha.txt"
+          (
+            cd "$stage"
+            shasum -a 256 postroom-native-pilot > postroom-native-pilot.sha256
+            COPYFILE_DISABLE=1 tar -czf "$artifact/Postroom-native-pilot-macos-arm64.tar.gz" \
+              postroom-native-pilot postroom-native-pilot.sha256 source-sha.txt \
+              LICENSE LicenseRef-Slint-Royalty-free-2.0.md emojis.txt THIRD-PARTY-NOTICES.txt
+          )
+          (
+            cd "$artifact"
+            shasum -a 256 Postroom-native-pilot-macos-arm64.tar.gz \
+              > Postroom-native-pilot-macos-arm64.tar.gz.sha256
+          )
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Postroom-macos-arm64-diagnostic-pilot-${{ env.PILOT_SOURCE_SHA }}
+          path: ${{ runner.temp }}/postroom-night-pilot-artifact/
+          if-no-files-found: error
+          retention-days: 1
