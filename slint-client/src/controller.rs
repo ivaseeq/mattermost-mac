@@ -499,6 +499,7 @@ struct RetainedDraftInput {
     continuity: Option<runtime::RetainedContinuity>,
     epoch: u64,
     edits: HashMap<Destination, Draft>,
+    restore_receipts: HashMap<Destination, runtime::RetainedRestoreReceipt>,
 }
 
 impl ExpiredDraftWrites {
@@ -3079,6 +3080,7 @@ impl Controller {
                     return false;
                 };
                 self.retained_draft_inputs.push(RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
                     binding,
                     continuity: writes.continuity.take(),
                     epoch: writes.epoch,

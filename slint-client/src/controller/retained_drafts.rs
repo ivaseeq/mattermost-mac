@@ -181,20 +181,24 @@ impl Controller {
     }
 
     fn own_retained_inputs(&self) -> impl DoubleEndedIterator<Item = &RetainedDraftInput> {
-        self.retained_draft_inputs.iter().filter(|input| {
-            input.epoch != self.epoch
-                && self.session.as_ref().is_some_and(|binding| {
-                    input
-                        .continuity
-                        .as_ref()
-                        .is_some_and(|proof| proof.confirms(binding))
-                })
-                && self.client.as_ref().is_some_and(|client| {
-                    input
-                        .binding
-                        .matches_identity(client.server(), &client.me().id)
-                })
-        })
+        self.retained_draft_inputs
+            .iter()
+            .filter(|input| self.owns_retained_input(input))
+    }
+
+    fn owns_retained_input(&self, input: &RetainedDraftInput) -> bool {
+        input.epoch != self.epoch
+            && self.session.as_ref().is_some_and(|binding| {
+                input
+                    .continuity
+                    .as_ref()
+                    .is_some_and(|proof| proof.confirms(binding))
+            })
+            && self.client.as_ref().is_some_and(|client| {
+                input
+                    .binding
+                    .matches_identity(client.server(), &client.me().id)
+            })
     }
 
     fn reviewed_input(&self, review: &Review) -> Option<&Draft> {
@@ -482,6 +486,7 @@ impl Controller {
     }
 
     fn restore_retained_into_editor(&mut self, request: &RestoreRequest) -> RestoreStatus {
+        use super::runtime::RetainedDraftRestore;
         use crate::draft_io::DraftFence;
         use std::time::Duration;
 
@@ -510,9 +515,11 @@ impl Controller {
         if !self.empty_restore_editor(&request.key, request.editor_revision) {
             return RestoreStatus::Conflict;
         }
-        let Some(input) = self
-            .own_retained_inputs()
-            .find(|input| input.epoch == request.origin)
+        let Some((index, input)) = self
+            .retained_draft_inputs
+            .iter()
+            .enumerate()
+            .find(|(_, input)| input.epoch == request.origin && self.owns_retained_input(input))
         else {
             return RestoreStatus::Unavailable;
         };
@@ -537,35 +544,41 @@ impl Controller {
             room_id: request.key.room.clone(),
             root_id: request.key.root.clone(),
         };
-        match proof.restore_into_empty(
-            &request.handle,
-            request.active_revision,
-            store,
-            &address,
-            &text,
-        ) {
-            Ok(local_state::RetainedDraftRestore::Restored) => {}
-            Ok(local_state::RetainedDraftRestore::DraftOccupied) => return RestoreStatus::Conflict,
-            Ok(local_state::RetainedDraftRestore::Stale) => return RestoreStatus::Unavailable,
-            Err(_) => {
-                // A rename may have happened before sync failed. Retain the
-                // source and leave publication to a verified read.
-                return match store.try_draft(&address.room_id, address.root_id.as_deref()) {
-                    Ok(current) if !current.is_empty() && current != text => {
-                        RestoreStatus::Conflict
-                    }
-                    _ => RestoreStatus::Failed,
-                };
+        // Every attempt reaches this point only after fresh room access and
+        // permission from the exact editor. A receipt restricts retries to
+        // confirming the existing file, even if it is now missing.
+        let outcome = match input.restore_receipts.get(&request.key) {
+            Some(receipt) => proof.confirm_restore(store, receipt),
+            None => proof.restore_into_empty(
+                &request.handle,
+                request.active_revision,
+                store,
+                &address,
+                &text,
+            ),
+        };
+        match outcome {
+            Ok(RetainedDraftRestore::Restored) => {}
+            Ok(RetainedDraftRestore::DraftOccupied) => return RestoreStatus::Conflict,
+            Ok(RetainedDraftRestore::Stale) => return RestoreStatus::Unavailable,
+            Ok(RetainedDraftRestore::SyncUnconfirmed(receipt)) => {
+                self.retained_draft_inputs[index]
+                    .restore_receipts
+                    .insert(request.key.clone(), receipt);
+                return RestoreStatus::Failed;
             }
+            Err(_) => return RestoreStatus::Failed,
         }
 
         // Read through normal draft storage. Keep the result private until
         // the route and continuity are checked again, even after a successful
         // write. This never feeds the text back into the writer queue.
-        let Ok(saved) = store.try_draft(&address.room_id, address.root_id.as_deref()) else {
+        let Ok((saved, files, pending)) =
+            store.draft_with_pending_send(&address.room_id, address.root_id.as_deref())
+        else {
             return RestoreStatus::Failed;
         };
-        if saved != text {
+        if saved != text || !files.is_empty() || pending.is_some() {
             return RestoreStatus::Conflict;
         }
         let Ok(current) = super::open_sessions().and_then(|sessions| sessions.index()) else {
@@ -585,16 +598,11 @@ impl Controller {
             },
         );
 
-        if let Some(index) = self
-            .retained_draft_inputs
-            .iter()
-            .position(|input| input.epoch == request.origin)
-        {
-            let input = &mut self.retained_draft_inputs[index];
-            input.edits.remove(&request.key);
-            if input.edits.is_empty() {
-                self.retained_draft_inputs.remove(index);
-            }
+        let input = &mut self.retained_draft_inputs[index];
+        input.edits.remove(&request.key);
+        input.restore_receipts.remove(&request.key);
+        if input.edits.is_empty() {
+            self.retained_draft_inputs.remove(index);
         }
         self.reconcile_retained_drafts();
         RestoreStatus::Restored
@@ -646,6 +654,7 @@ impl Controller {
         {
             let input = &mut self.retained_draft_inputs[index];
             input.edits.remove(&address.destination);
+            input.restore_receipts.remove(&address.destination);
             if input.edits.is_empty() {
                 self.retained_draft_inputs.remove(index);
             }
@@ -965,6 +974,7 @@ pub(crate) mod tests {
                         session: Some(binding.clone()),
                         client: Some(client),
                         retained_draft_inputs: vec![RetainedDraftInput {
+                            restore_receipts: HashMap::new(),
                             continuity: RetainedContinuity::capture(&binding),
                             binding,
                             epoch: 1,
@@ -1053,7 +1063,7 @@ pub(crate) mod tests {
         Empty,
         NewEdit,
         ForeignDraft,
-        AmbiguousWrite,
+        AmbiguousWrite(RestoreRetry),
         StaleActivation,
         Denied,
         WrongTeam,
@@ -1061,6 +1071,14 @@ pub(crate) mod tests {
         EditWhileWaiting,
         RefusedWrite,
         ClosedPermission,
+    }
+
+    #[derive(Clone, Copy)]
+    enum RestoreRetry {
+        Confirm,
+        Changed,
+        Missing,
+        Denied,
     }
 
     #[tokio::test]
@@ -1088,7 +1106,18 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn retained_restore_keeps_the_source_when_rename_precedes_an_error() {
-        exercise_retained_restore(RestoreCase::AmbiguousWrite).await;
+        exercise_retained_restore(RestoreCase::AmbiguousWrite(RestoreRetry::Confirm)).await;
+    }
+
+    #[tokio::test]
+    async fn retained_restore_retry_preserves_replaced_or_missing_drafts() {
+        exercise_retained_restore(RestoreCase::AmbiguousWrite(RestoreRetry::Changed)).await;
+        exercise_retained_restore(RestoreCase::AmbiguousWrite(RestoreRetry::Missing)).await;
+    }
+
+    #[tokio::test]
+    async fn retained_restore_retry_checks_fresh_membership() {
+        exercise_retained_restore(RestoreCase::AmbiguousWrite(RestoreRetry::Denied)).await;
     }
 
     #[tokio::test]
@@ -1144,16 +1173,8 @@ pub(crate) mod tests {
                 Action::Restore { review: 5, editor_revision: 0, before_write, reply },
             ));
 
-            let (mut channel, _) = listener.accept().await.unwrap();
-            let (headers, _) = request_with_headers(&mut channel).await;
-            assert!(headers.starts_with("GET /chat/api/v4/channels/room "));
             let team = if matches!(case, RestoreCase::WrongTeam) { "neighbor" } else { "team" };
-            let body = serde_json::json!({"id":"room", "team_id":team, "type":"P", "name":"private", "display_name":"Private"}).to_string();
-            channel.write_all(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len(),
-            ).as_bytes()).await.unwrap();
-            drop(channel);
+            answer_restore_request(&listener, "/channels/room", "200 OK", restore_room(team)).await;
             let expected = match case {
                 RestoreCase::Empty => RestoreStatus::Restored,
                 RestoreCase::NewEdit => {
@@ -1168,7 +1189,7 @@ pub(crate) mod tests {
                         .unwrap().unwrap().set_draft(&key.room, None, "saved by another instance").unwrap();
                     RestoreStatus::Conflict
                 }
-                RestoreCase::AmbiguousWrite => {
+                RestoreCase::AmbiguousWrite(_) => {
                     fixture.profile.fail_next_restore_after_write();
                     RestoreStatus::Failed
                 }
@@ -1190,20 +1211,7 @@ pub(crate) mod tests {
                     body.len()
                 ).as_bytes()).await.unwrap();
             } else {
-            let (mut member, _) = listener.accept().await.unwrap();
-            let (headers, _) = request_with_headers(&mut member).await;
-            assert!(headers.starts_with(&format!("GET /chat/api/v4/channels/room/members/{} ", client.me().id)));
-
-            let (status, body) = if matches!(case, RestoreCase::Denied) {
-                ("403 Forbidden", "{}".to_owned())
-            } else {
-                ("200 OK", serde_json::json!({"channel_id": "room", "user_id": client.me().id}).to_string())
-            };
-            member.write_all(format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len(),
-            ).as_bytes()).await.unwrap();
-            drop(member);
+                answer_restore_membership(&listener, &client.me().id, matches!(case, RestoreCase::Denied)).await;
             }
             finish(controller).await;
             if let Ok(permit) = permission.try_recv() {
@@ -1235,7 +1243,7 @@ pub(crate) mod tests {
                 let (editor, disk) = match case {
                     RestoreCase::NewEdit | RestoreCase::EditWhileWaiting => ("new editor text", "new editor text"),
                     RestoreCase::ForeignDraft => ("", "saved by another instance"),
-                    RestoreCase::AmbiguousWrite => ("", "held input"),
+                    RestoreCase::AmbiguousWrite(_) => ("", "held input"),
                     _ => ("", ""),
                 };
                 let view = controller.snapshot();
@@ -1243,7 +1251,98 @@ pub(crate) mod tests {
                 assert_eq!(draft.text, editor);
                 assert_eq!(store.try_draft(&key.room, key.root.as_deref()).unwrap(), disk);
             }
+            if let RestoreCase::AmbiguousWrite(retry) = case {
+                assert!(controller.retained_draft_inputs[0].restore_receipts.contains_key(&key));
+                let (expected, disk) = match retry {
+                    RestoreRetry::Confirm => (RestoreStatus::Restored, "held input"),
+                    RestoreRetry::Changed => (RestoreStatus::Conflict, "newer disk edit"),
+                    RestoreRetry::Missing => (RestoreStatus::Conflict, ""),
+                    RestoreRetry::Denied => (RestoreStatus::Unavailable, "held input"),
+                };
+                if matches!(retry, RestoreRetry::Changed | RestoreRetry::Missing) {
+                    credentials::FakeCatalog.open_local_state(&fixture.original, client.server(), &client.me().id)
+                        .unwrap().unwrap().set_draft(&key.room, None, disk).unwrap();
+                }
+
+                let (reply, result) = oneshot::channel();
+                let (before_write, mut permission) = oneshot::channel();
+                controller.command(crate::Command::RetainedDraft(
+                    controller.epoch, controller.intent,
+                    Action::Restore { review: 5, editor_revision: 0, before_write, reply },
+                ));
+                let denied = matches!(retry, RestoreRetry::Denied);
+                answer_restore_request(&listener, "/channels/room", "200 OK", restore_room("team")).await;
+                answer_restore_membership(&listener, &client.me().id, denied).await;
+                finish(controller).await;
+                if denied {
+                    assert!(matches!(permission.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+                } else {
+                    permission.try_recv().unwrap().send(true).unwrap();
+                    finish(controller).await;
+                }
+                assert_eq!(result.await.unwrap(), expected);
+                if matches!(retry, RestoreRetry::Confirm) {
+                    assert!(controller.retained_draft_inputs.is_empty());
+                    assert_eq!(controller.snapshot().draft, Draft { text: "held input".into(), edit: 1 });
+                } else {
+                    let retained = &controller.retained_draft_inputs[0];
+                    assert!(retained.restore_receipts.contains_key(&key));
+                    assert_eq!(retained.edits[&key].text, "held input");
+                    assert!(controller.snapshot().draft.text.is_empty());
+                }
+                let store = controller.store.as_ref().unwrap();
+                assert_eq!(store.try_draft(&key.room, None).unwrap(), disk);
+                assert!(store.pending_sends().unwrap().is_empty());
+                assert!(controller.jobs.is_empty());
+                let listener = listener.into_std().unwrap();
+                assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+            }
         })).await.unwrap();
+    }
+
+    fn restore_room(team: &str) -> serde_json::Value {
+        serde_json::json!({"id":"room", "team_id":team, "type":"P", "name":"private", "display_name":"Private"})
+    }
+
+    async fn answer_restore_membership(
+        listener: &tokio::net::TcpListener,
+        user: &str,
+        denied: bool,
+    ) {
+        let (status, body) = if denied {
+            ("403 Forbidden", serde_json::json!({}))
+        } else {
+            (
+                "200 OK",
+                serde_json::json!({"channel_id": "room", "user_id": user}),
+            )
+        };
+        answer_restore_request(
+            listener,
+            &format!("/channels/room/members/{user}"),
+            status,
+            body,
+        )
+        .await;
+    }
+
+    async fn answer_restore_request(
+        listener: &tokio::net::TcpListener,
+        path: &str,
+        status: &str,
+        body: serde_json::Value,
+    ) {
+        use crate::controller::send_tests::request_with_headers;
+        use tokio::io::AsyncWriteExt;
+
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut socket).await;
+        assert!(headers.starts_with(&format!("GET /chat/api/v4{path} ")));
+        let body = body.to_string();
+        socket.write_all(format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len(),
+        ).as_bytes()).await.unwrap();
     }
 
     fn test_handle(generation: u8) -> local_state::SessionHandle {

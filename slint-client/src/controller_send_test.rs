@@ -2606,6 +2606,14 @@ pub(super) mod credentials {
         sign_outs: std::collections::HashSet<SessionHandle>,
     }
 
+    #[derive(Clone)]
+    pub(in crate::controller) struct FixtureRestoreReceipt {
+        handle: SessionHandle,
+        revision: u64,
+        address: local_state::DraftAddress,
+        text: String,
+    }
+
     pub(super) struct SavedProfiles {
         pub(super) active: Option<SessionHandle>,
         pub(super) entries: Vec<(SessionHandle, SavedSession)>,
@@ -2971,8 +2979,8 @@ pub(super) mod credentials {
             store: &mut LocalState,
             address: &local_state::DraftAddress,
             text: &str,
-        ) -> Result<local_state::RetainedDraftRestore> {
-            use local_state::RetainedDraftRestore;
+        ) -> Result<crate::controller::runtime::RetainedDraftRestore> {
+            use crate::controller::runtime::RetainedDraftRestore;
             if !self.confirms_continuity(proof, handle)? {
                 return Ok(RetainedDraftRestore::Stale);
             }
@@ -2998,9 +3006,44 @@ pub(super) mod credentials {
                         .restore_error_after_write
                         .swap(false, std::sync::atomic::Ordering::AcqRel)
                     {
-                        return Err(Error::DraftIo(std::io::Error::other(
-                            "fixture restore sync failed",
-                        )));
+                        return Ok(RetainedDraftRestore::SyncUnconfirmed(
+                            FixtureRestoreReceipt {
+                                handle: handle.clone(),
+                                revision,
+                                address: address.clone(),
+                                text: text.to_owned(),
+                            },
+                        ));
+                    }
+                    Ok(RetainedDraftRestore::Restored)
+                })
+                .unwrap_or(Err(Error::CredentialStoreAccessFailed))
+        }
+
+        pub(in crate::controller) fn confirm_retained_restore(
+            &self,
+            proof: &FixtureContinuity,
+            store: &LocalState,
+            receipt: &FixtureRestoreReceipt,
+        ) -> Result<crate::controller::runtime::RetainedDraftRestore> {
+            use crate::controller::runtime::RetainedDraftRestore;
+            if !self.confirms_continuity(proof, &receipt.handle)? {
+                return Ok(RetainedDraftRestore::Stale);
+            }
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let state = profile.0.selection.lock().unwrap();
+                    if state.profiles.active.as_ref() != Some(&receipt.handle)
+                        || state.revision != receipt.revision
+                    {
+                        return Ok(RetainedDraftRestore::Stale);
+                    }
+                    let (draft, files, pending) = store.draft_with_pending_send(
+                        &receipt.address.room_id,
+                        receipt.address.root_id.as_deref(),
+                    )?;
+                    if draft != receipt.text || !files.is_empty() || pending.is_some() {
+                        return Ok(RetainedDraftRestore::DraftOccupied);
                     }
                     Ok(RetainedDraftRestore::Restored)
                 })
@@ -5384,12 +5427,14 @@ async fn unavailable_retained_discard_targets_only_one_proven_entry_without_meta
             session: Some(binding.clone()),
             retained_draft_inputs: vec![
                 RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
                     continuity: runtime::RetainedContinuity::capture(&binding),
                     binding: binding.clone(),
                     epoch: 1,
                     edits: HashMap::from([(inaccessible.clone(), secret.clone())]),
                 },
                 RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
                     continuity: runtime::RetainedContinuity::capture(&binding),
                     binding,
                     epoch: 3,
@@ -5614,6 +5659,7 @@ async fn retained_input_requires_current_manual_sign_in_and_exact_live_access() 
                 store: Some(store),
                 writer: Some(writer),
                 retained_draft_inputs: vec![RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
                     continuity: runtime::RetainedContinuity::capture(&binding),
                     binding,
                     epoch: 0,

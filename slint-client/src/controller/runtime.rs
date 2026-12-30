@@ -178,6 +178,19 @@ pub(super) struct RetainedContinuity(
     #[cfg(test)] super::send_tests::credentials::FixtureContinuity,
 );
 
+#[cfg(test)]
+pub(super) use super::send_tests::credentials::FixtureRestoreReceipt as RetainedRestoreReceipt;
+#[cfg(not(test))]
+pub(super) use local_state::{RetainedDraftRestore, RetainedRestoreReceipt};
+
+#[cfg(test)]
+pub(super) enum RetainedDraftRestore {
+    Restored,
+    DraftOccupied,
+    Stale,
+    SyncUnconfirmed(RetainedRestoreReceipt),
+}
+
 impl RetainedContinuity {
     #[cfg(test)]
     pub(super) fn capture(binding: &RuntimeBinding) -> Option<Self> {
@@ -202,8 +215,16 @@ impl RetainedContinuity {
         store: &mut super::LocalState,
         address: &local_state::DraftAddress,
         text: &str,
-    ) -> local_state::Result<local_state::RetainedDraftRestore> {
+    ) -> local_state::Result<RetainedDraftRestore> {
         manual_catalog()?.restore_retained_draft(&self.0, handle, revision, store, address, text)
+    }
+
+    pub(super) fn confirm_restore(
+        &self,
+        store: &super::LocalState,
+        receipt: &RetainedRestoreReceipt,
+    ) -> local_state::Result<RetainedDraftRestore> {
+        manual_catalog()?.confirm_retained_restore(&self.0, store, receipt)
     }
 
     fn confirms_handle(&self, handle: &SessionHandle) -> bool {
@@ -1510,6 +1531,7 @@ mod tests {
         let draft = edit("retained text", 7);
         let controller = Controller {
             retained_draft_inputs: vec![RetainedDraftInput {
+                restore_receipts: HashMap::new(),
                 continuity: None,
                 binding,
                 epoch: 4,
@@ -1754,6 +1776,7 @@ mod tests {
                     epoch: 5,
                     managed_runtime: true,
                     retained_draft_inputs: vec![RetainedDraftInput {
+                        restore_receipts: HashMap::new(),
                         continuity: RetainedContinuity::capture(&prior.binding),
                         binding: prior.binding.clone(),
                         epoch: 4,
