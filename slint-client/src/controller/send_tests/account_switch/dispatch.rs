@@ -161,6 +161,7 @@ async fn background_401_retires_only_a_before_a_b_a_returns() {
 }
 
 #[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 async fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
     use crate::{Accounts, ManagedAccounts, ManagedWorkspace, Postroom, UiState, login_form};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
@@ -752,6 +753,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
 }
 
 #[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 async fn verified_switch_button_activates_b_and_preserves_a_writer() {
     use crate::{
         AccountRow, Handoff, ManagedAccounts, ManagedWorkspace, Postroom, UiState, accounts,
@@ -883,7 +885,7 @@ async fn verified_switch_button_activates_b_and_preserves_a_writer() {
                 let button = |label: &str| {
                     let manager = ElementHandle::find_by_accessible_label(&ui, "Accounts")
                         .find(|element| element.accessible_role() == Some(AccessibleRole::Groupbox))
-                        .unwrap();
+                        .expect("rendered Accounts group");
                     manager
                         .query_descendants()
                         .match_accessible_label(label)
