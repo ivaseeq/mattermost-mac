@@ -183,7 +183,7 @@ async fn followed_thread_click_from_before_revocation_does_not_read_original() {
         fixture.controller.foreground_command(Command::OpenFollowedThread {
             epoch: EPOCH,
             intent: stale_intent,
-            source: old_source,
+            source: old_source.clone(),
             root: "stale-root".into(),
         }).await;
         fixture.finish_selection(stale_intent, TARGET, None).await;
