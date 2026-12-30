@@ -28,12 +28,16 @@ to their verified builds. [Automatic channel read](runtime-verification.md#autom
 
 Edit `coverage-matrix.tsv` and add source records to `coverage-evidence.tsv` as needed. Use one row per observable action or closely coupled action pair, and cite the group baseline via `reference` plus any Swift or archive regression sources. Specify the result that would verify the action. For a pass, record the action, exact client revision, artifact digest and OS if applicable, server build and configuration, role, setup, UI result, server outcome and cleanup in durable evidence. Record independent review separately. When the candidate changes, review the applicability of previous results before updating the report revision. Use Python 3.10+.
 
+For a temporary assessment, run `python3 slint-client/docs/validate_coverage.py --revision <commit>` to print the candidate report without writing it.
+
+To update the checked-in report, review the matrix and evidence against the new candidate, set `DEFAULT_REVISION` in `validate_coverage.py` to its commit, then run both commands without a revision override. Commit the new default and generated report together with any corresponding matrix and evidence changes.
+
 ```sh
 python3 slint-client/docs/validate_coverage.py --write
 python3 slint-client/docs/validate_coverage.py --check
 ```
 
-Use `--revision <commit>` consistently with both commands when assessing a new candidate. Running the validator with no mode prints the report without writing it. The checks cover the 23 groups, stable unique IDs, required cells, valid level states, evidence links and candidate revision, legacy references and report freshness. Passing the validator establishes documentation integrity. Candidate workflow evidence comes from the checks above.
+The checks cover the 23 groups, stable unique IDs, required cells, valid level states, evidence links and candidate revision, legacy references and report freshness. Passing the validator establishes documentation integrity. Candidate workflow evidence comes from the checks above.
 
 ## Reference and fixture
 
