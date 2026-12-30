@@ -1810,7 +1810,9 @@ impl Controller {
                     }
                 }
             }
-            Job::Read(epoch, generation, result) if self.current_receipt(epoch, generation) => {
+            Job::Read(epoch, generation, result)
+                if self.current_foreground_visit(epoch, generation) =>
+            {
                 self.receipt_job = None;
                 self.receipt_drained = None;
                 match result {
@@ -1820,7 +1822,7 @@ impl Controller {
                 }
             }
             Job::Unread(epoch, generation, room, result)
-                if self.current_receipt(epoch, generation) =>
+                if self.current_foreground_visit(epoch, generation) =>
             {
                 self.receipt_job = None;
                 self.receipt_drained = None;
@@ -2749,7 +2751,7 @@ impl Controller {
         }));
     }
 
-    fn current_receipt(&self, epoch: u64, generation: u64) -> bool {
+    fn current_foreground_visit(&self, epoch: u64, generation: u64) -> bool {
         self.foreground && self.current(epoch) && self.receipt_generation == generation
     }
 

@@ -129,6 +129,7 @@ pub(super) struct RetainedAddress {
 
 pub(super) struct RestoreRequest {
     epoch: u64,
+    foreground_generation: u64,
     intent: u64,
     membership: u64,
     thread_posts: Option<u64>,
@@ -387,6 +388,7 @@ impl Controller {
         }
         let request = RestoreRequest {
             epoch,
+            foreground_generation: self.receipt_generation,
             intent,
             membership: self.membership_revision,
             thread_posts: key.root.as_ref().map(|_| self.visible_post_revision),
@@ -428,7 +430,21 @@ impl Controller {
                     .then_some(RestoreStatus::Conflict)
             }
             Ok(_) => Some(RestoreStatus::Unavailable),
-            Err(error) if error.is_unauthorized() || matches!(error.status(), Some(403 | 404)) => {
+            Err(error) if error.is_unauthorized() => {
+                // A credential rejection belongs to the visit that made the
+                // request, even if its editor moved or closed meanwhile.
+                if self.current_foreground_visit(request.epoch, request.foreground_generation)
+                    && self
+                        .session
+                        .as_ref()
+                        .and_then(super::RuntimeBinding::remembered_handle)
+                        == Some(&request.handle)
+                {
+                    self.expired();
+                }
+                Some(RestoreStatus::Unavailable)
+            }
+            Err(error) if matches!(error.status(), Some(403 | 404)) => {
                 Some(RestoreStatus::Unavailable)
             }
             Err(_) => Some(RestoreStatus::Failed),
@@ -1311,6 +1327,145 @@ pub(crate) mod tests {
                 let listener = listener.into_std().unwrap();
                 assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
             }
+        })).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_401_retires_the_current_visit_and_keeps_its_last_edit() {
+        exercise_restore_401(None).await;
+    }
+
+    #[tokio::test]
+    async fn restore_401_from_a1_preserves_b_and_a2() {
+        for target in [
+            NextRestoreVisit::OtherAccount,
+            NextRestoreVisit::Replacement,
+            NextRestoreVisit::Return,
+        ] {
+            exercise_restore_401(Some(target)).await;
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum NextRestoreVisit {
+        OtherAccount,
+        Replacement,
+        Return,
+    }
+
+    async fn exercise_restore_401(next: Option<NextRestoreVisit>) {
+        use crate::controller::{
+            runtime::fixture_remembered_binding,
+            send_tests::{credentials, finish, logout_fixture, request_with_headers},
+            session_binding::Catalog,
+        };
+        use tokio::io::AsyncWriteExt;
+
+        const LATEST: &str = "last A1 editor input";
+        const NEXT: &str = "new visit input";
+        let (listener, mut fixture) = RetainedDeliveryFixture::with_server().await;
+        let (_other_listener, other_client) = logout_fixture(false).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), fixture.profile.scope(async {
+            let controller = &mut fixture.controller;
+            let key = Destination { room: "room".into(), root: None };
+            let client = controller.client.clone().unwrap();
+            let a1 = &fixture.original;
+            assert!(credentials::FakeCatalog.set_active(a1).unwrap());
+            let binding = fixture_remembered_binding(&client, a1);
+            controller.managed_runtime = true;
+            controller.install_authenticated(&super::super::open_sessions().unwrap(), client.clone(), binding, true);
+            controller.workspace.selection.team = "team".into();
+            controller.workspace.known_rooms.insert(key.room.clone());
+            controller.view_ready = Some(controller.workspace.selection.clone());
+            controller.retained_review.active.as_mut().unwrap().selection = controller.workspace.selection.clone();
+            controller.ensure_draft(&key);
+            assert!(controller.foreground && controller.snapshot().signed_in);
+            *controller.slot.lock().unwrap() = Some((client.clone(), controller.epoch));
+            let epoch = controller.epoch;
+            let (reply, result) = oneshot::channel();
+            let (before_write, mut permission) = oneshot::channel();
+            controller.command(crate::Command::RetainedDraft(
+                epoch, controller.intent,
+                Action::Restore { review: 5, editor_revision: 0, before_write, reply },
+            ));
+            answer_restore_request(&listener, "/channels/room", "200 OK", restore_room("team")).await;
+            let (mut member, _) = listener.accept().await.unwrap();
+            let (request, _) = request_with_headers(&mut member).await;
+            assert!(request.starts_with(&format!("GET /chat/api/v4/channels/room/members/{} ", client.me().id)));
+            controller.command(crate::Command::Edit(epoch, key.clone(), Draft { text: LATEST.into(), edit: 1 }));
+
+            let selected = if let Some(next) = next {
+                // Capture A1's final queued edit at the handoff. The held HTTP
+                // request still completes on A1's controller.
+                assert!(controller.writer.as_ref().unwrap().fence());
+                controller.foreground = false;
+                controller.receipt_generation += 1;
+                match next {
+                    NextRestoreVisit::OtherAccount => {
+                        let b: local_state::SessionHandle = serde_json::from_value(serde_json::json!({
+                            "account": "2".repeat(64), "generation": "1".repeat(64),
+                        })).unwrap();
+                        let saved = credentials::verified(&other_client);
+                        fixture.profile.remember_after_expiry(b.clone(), saved);
+                        Some((b, other_client.clone()))
+                    }
+                    NextRestoreVisit::Replacement => {
+                        assert_eq!(credentials::FakeCatalog.forget(a1).unwrap(), local_state::SessionRemoval::Removed);
+                        let a2 = test_handle(2);
+                        fixture.profile.remember_after_expiry(a2.clone(), credentials::verified(&client));
+                        Some((a2, client.clone()))
+                    }
+                    NextRestoreVisit::Return => {
+                        controller.foreground = true;
+                        controller.command(crate::Command::Edit(epoch, key.clone(), Draft { text: NEXT.into(), edit: 2 }));
+                        Some((a1.clone(), client.clone()))
+                    }
+                }
+            } else {
+                // Closing Review does not change the credential that got 401.
+                controller.retained_review.active = None;
+                None
+            };
+            let mut selected_store = selected.as_ref().map(|(handle, selected_client)| {
+                assert!(credentials::FakeCatalog.set_active(handle).unwrap());
+                let mut store = credentials::FakeCatalog.open_local_state(handle, selected_client.server(), &selected_client.me().id)
+                    .unwrap().unwrap();
+                if !matches!(next, Some(NextRestoreVisit::Return)) {
+                    store.set_draft(&key.room, None, NEXT).unwrap();
+                }
+                store
+            });
+            member.write_all(b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+            drop(member);
+            finish(controller).await;
+            assert_eq!(result.await.unwrap(), RestoreStatus::Unavailable);
+            assert!(matches!(permission.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+
+            let index = credentials::FakeCatalog.index().unwrap();
+            if let Some((handle, _)) = selected {
+                assert_eq!(index.active.as_ref(), Some(&handle));
+                assert_eq!(controller.epoch, epoch);
+                assert!(controller.snapshot().signed_in);
+                assert!(controller.expired_draft_writes.is_none());
+                assert!(controller.writer.as_ref().unwrap().fence());
+                let store = selected_store.take().unwrap();
+                assert_eq!(store.try_draft(&key.room, None).unwrap(), NEXT);
+                assert!(store.pending_sends().unwrap().is_empty());
+                if matches!(next, Some(NextRestoreVisit::OtherAccount)) {
+                    assert_eq!(controller.store.as_ref().unwrap().try_draft(&key.room, None).unwrap(), LATEST);
+                }
+            } else {
+                assert!(!index.profiles.contains(a1));
+                assert!(!controller.snapshot().signed_in);
+                assert!(controller.slot.lock().unwrap().is_none());
+                assert!(controller.epoch > epoch);
+                let writes = controller.expired_draft_writes.as_ref().unwrap();
+                assert!(writes.writer.as_ref().unwrap().fence());
+                let store = writes.store.as_ref().unwrap();
+                assert_eq!(store.try_draft(&key.room, None).unwrap(), LATEST);
+                assert!(store.pending_sends().unwrap().is_empty());
+            }
+            assert_eq!(controller.retained_draft_inputs[0].edits[&key].text, "held input");
         })).await.unwrap();
     }
 
