@@ -1,5 +1,7 @@
 #[path = "controller/send_tests/account_switch.rs"]
 mod account_switch;
+#[path = "controller/send_tests/https_accounts.rs"]
+mod https_accounts;
 #[path = "controller/send_tests/owner_transfer.rs"]
 mod owner_transfer;
 #[path = "controller/send_tests/retained_visibility.rs"]
@@ -2710,9 +2712,19 @@ pub(super) mod credentials {
     impl SharedProfile {
         fn is_loopback(saved: &SavedSession) -> bool {
             let url = url::Url::parse(&saved.server).unwrap();
-            url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.port().is_some()
+            let fixture = match (url.scheme(), url.host_str()) {
+                ("http", Some("127.0.0.1")) => url.port().is_some(),
+                ("https", Some("localhost" | "127.0.0.1")) => {
+                    url.port().is_some_and(|port| port >= 1024)
+                        && url.path() == "/mattermost"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").as_deref()
+                            == Ok(saved.server.as_str())
+                }
+                _ => false,
+            };
+            fixture
                 && url.username().is_empty()
                 && url.password().is_none()
                 && !saved.token.is_empty()
