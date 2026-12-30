@@ -234,6 +234,13 @@ fn account_manager_uses_keys_and_requires_explicit_actions() {
         accounts.set_adding(false);
         let open_workspace_accounts = || {
             activate("Workspace menu");
+            for _ in 0..8 {
+                if focus() == "Drafts" {
+                    break;
+                }
+                frame();
+            }
+            assert_eq!(focus(), "Drafts", "Workspace menu did not take focus");
             // Navigate the menu itself. The hidden sign-in view has a button
             // with the same accessible label.
             for _ in 0..16 {
@@ -244,8 +251,15 @@ fn account_manager_uses_keys_and_requires_explicit_actions() {
             }
             assert_eq!(focus(), "Accounts…");
             press(Key::Return);
-            frame();
-            assert!(ui.get_accounts_open());
+            // The menu closes before the Accounts timer opens its popup.
+            for _ in 0..8 {
+                if ui.get_accounts_open() && focus() == "Close accounts" {
+                    break;
+                }
+                frame();
+            }
+            assert!(ui.get_accounts_open(), "Workspace → Accounts did not open");
+            assert_eq!(focus(), "Close accounts");
         };
 
         ui.set_signed_in(true);

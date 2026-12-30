@@ -188,8 +188,6 @@ async fn ordinary_resume_with_one_remembered_account_can_reach_add_wiring() {
                 assert_eq!(unchanged.active.as_ref(), Some(&handle));
                 assert_eq!(unchanged.active_revision, index.active_revision);
                 assert_eq!(unchanged.profiles, [handle]);
-
-                server.begin_quit_drain();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
             })
@@ -262,8 +260,6 @@ async fn ordinary_resume_with_changed_selection_keeps_only_the_source_owner() {
                         .map(|(_, epoch)| *epoch),
                     Some(pair.view.epoch)
                 );
-                a.begin_quit_drain();
-                b.begin_quit_drain();
                 stop_legacy(&pair.ownership, &pair.commands).await;
                 assert_eq!(FakeCatalog.index().unwrap().active, Some(pair.b.clone()));
                 let saved = FakeCatalog
@@ -408,8 +404,6 @@ async fn check_startup_catalog_recovery(replace_generation: bool) {
                         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
                     ));
                     assert!(dispatch.exit_scope(None).is_some());
-                    a.begin_quit_drain();
-                    b.begin_quit_drain();
                     stop_legacy(&pair.ownership, &pair.commands).await;
                     assert_eq!(FakeCatalog.index().unwrap().active, Some(replacement));
                 } else {
@@ -444,8 +438,6 @@ async fn check_startup_catalog_recovery(replace_generation: bool) {
                     release.send(()).unwrap();
                     assert!(dispatch.check_drafts().await);
                     assert!(matches!(fence.try_recv(), Ok(DraftFence::Saved)));
-                    a.begin_quit_drain();
-                    b.begin_quit_drain();
                 }
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
@@ -612,8 +604,6 @@ fn changed_generation_after_detach_recovers_the_draft_through_accounts_switch() 
                     assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&renewed));
                     assert!(FakeCatalog.load(&pair.b).unwrap().is_some());
                     assert!(FakeCatalog.load(&pair.a).unwrap().is_none());
-                    a.begin_quit_drain();
-                    b.begin_quit_drain();
                     assert!(dispatch.stop(ExitMode::Save).await);
                     assert!(task.await.unwrap().is_none());
                     ui.hide().unwrap();
@@ -719,8 +709,6 @@ async fn generation_changed_after_adoption_read_cannot_publish_the_old_workspace
                     .unwrap();
                 assert_eq!(saved.try_draft(SAME_ROOM, None).unwrap(), draft.text);
                 assert!(FakeCatalog.load(&pair.b).unwrap().is_some());
-                a.begin_quit_drain();
-                b.begin_quit_drain();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
             })
@@ -785,8 +773,6 @@ async fn resumed_pair_transfers_the_original_writer_before_any_switch() {
                 assert_eq!(after.active, before.active);
                 assert_eq!(after.active_revision, before.active_revision);
                 assert_eq!(after.profiles, before.profiles);
-                a.begin_quit_drain();
-                b.begin_quit_drain();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
             })
