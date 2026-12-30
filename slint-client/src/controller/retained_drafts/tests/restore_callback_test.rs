@@ -156,3 +156,6 @@ async fn exercise(concurrent_edit: bool) {
         ui.hide().unwrap();
     }).await;
 }
+
+#[path = "restore_thread_test.rs"]
+mod restore_thread;
