@@ -1011,88 +1011,157 @@ mod tests {
         use std::{cell::Cell, rc::Rc};
 
         init_no_event_loop();
-        for (language, restore, conflict, editor) in [
+        for (language, restore, conflict, close, channel, thread) in [
             (
                 "en",
                 "Restore to editor",
                 "Restore requires an empty editor with no pending changes. Neither draft was changed.",
-                "Message",
+                "Close retained draft",
+                "Retained channel draft",
+                "Retained reply draft",
             ),
             (
                 "ru",
                 "Восстановить в редактор",
                 "Для восстановления нужен пустой редактор без незавершённых изменений. Ни один черновик не изменён.",
-                "Сообщение",
+                "Закрыть черновик из прошлой сессии",
+                "Черновик сообщения из прошлой сессии",
+                "Черновик ответа из прошлой сессии",
             ),
         ] {
             slint::select_bundled_translation(language).unwrap();
-            let ui = Postroom::new().unwrap();
-            ui.window().set_size(PhysicalSize::new(640, 500));
-            ui.show().unwrap();
-            ui.set_signed_in(true);
-            ui.set_selected_team("team".into());
-            ui.set_selected_room("room".into());
-            ui.set_draft("existing editor text".into());
-            let frame = || mock_elapsed_time(Duration::from_millis(32));
-            frame();
-            let panel = ui.global::<RetainedDrafts>();
-            panel.set_restore_mode(true);
-            panel.on_review(|_| true);
-            panel.set_phase(1);
-            panel.set_can_restore(true);
-            panel.set_restore_status(1);
-            ui.invoke_review_retained_draft(false);
-            frame();
-            let label = |text| {
-                ElementHandle::find_by_accessible_label(&ui, text)
-                    .next()
-                    .unwrap()
-            };
-            for item in [label(conflict), label(restore)] {
-                assert!(item.size().height > 0.);
-                assert!(item.absolute_position().y + item.size().height <= 500.);
-            }
-            assert_eq!(label(restore).accessible_enabled(), Some(false));
-            assert_eq!(ui.get_draft().as_str(), "existing editor text");
+            for reply in [false, true] {
+                let ui = Postroom::new().unwrap();
+                ui.window().set_size(PhysicalSize::new(640, 500));
+                ui.show().unwrap();
+                ui.window()
+                    .dispatch_event(WindowEvent::WindowActiveChanged(true));
+                ui.set_signed_in(true);
+                ui.set_selected_team("team".into());
+                ui.set_selected_room("room".into());
+                if reply {
+                    ui.set_thread_root("thread".into());
+                    ui.set_thread_parent(crate::PostRow {
+                        id: "thread".into(),
+                        ..Default::default()
+                    });
+                }
+                let set_text = |text: &str| {
+                    if reply {
+                        ui.set_reply_draft(text.into());
+                    } else {
+                        ui.set_draft(text.into());
+                    }
+                };
+                let set_uploading = |value| {
+                    if reply {
+                        ui.set_reply_uploading(value);
+                    } else {
+                        ui.set_draft_uploading(value);
+                    }
+                };
+                set_text("existing editor text");
+                let frame = || mock_elapsed_time(Duration::from_millis(32));
+                frame();
+                let panel = ui.global::<RetainedDrafts>();
+                panel.set_restore_mode(true);
+                panel.set_reviewing_reply(reply);
+                panel.on_review(move |requested| requested == reply);
+                panel.set_phase(1);
+                panel.set_can_restore(true);
+                panel.set_restore_status(1);
+                ui.invoke_review_retained_draft(reply);
+                frame();
 
-            let restores = Rc::new(Cell::new(0));
-            let count = restores.clone();
-            panel.on_restore(move || {
-                count.set(count.get() + 1);
-                true
-            });
-            panel.set_restore_status(0);
-            frame();
-            assert_eq!(label(restore).accessible_enabled(), Some(false));
-            ui.set_draft("".into());
-            ui.set_draft_uploading(true);
-            frame();
-            assert_eq!(label(restore).accessible_enabled(), Some(false));
-            ui.set_draft_uploading(false);
-            frame();
-            label(restore).invoke_accessible_default_action();
-            assert_eq!(restores.get(), 1);
-            panel.set_restore_writing(true);
-            frame();
-            assert_eq!(label(restore).accessible_enabled(), Some(false));
-            panel.set_restore_writing(false);
-            ui.invoke_focus_restored_draft(false);
-            frame();
-            assert!(!ui.get_retained_draft_open());
-            let focus = i_slint_core::window::WindowInner::from_pub(ui.window())
-                .focus_item
-                .borrow()
-                .upgrade()
-                .unwrap();
-            assert_eq!(
-                focus
-                    .accessible_string_property(
-                        i_slint_core::accessibility::AccessibleStringProperty::Label
-                    )
-                    .as_deref(),
-                Some(editor)
-            );
-            ui.hide().unwrap();
+                let label = |text| {
+                    ElementHandle::find_by_accessible_label(&ui, text)
+                        .next()
+                        .unwrap()
+                };
+                let focused = |property| {
+                    WindowInner::from_pub(ui.window())
+                        .focus_item
+                        .borrow()
+                        .upgrade()
+                        .unwrap()
+                        .accessible_string_property(property)
+                };
+                let press = |text: SharedString| {
+                    ui.window()
+                        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                    ui.window()
+                        .dispatch_event(WindowEvent::KeyReleased { text });
+                    frame();
+                };
+                for item in [
+                    label(if reply { thread } else { channel }),
+                    label(conflict),
+                    label(restore),
+                    label(close),
+                ] {
+                    let position = item.absolute_position();
+                    assert!(item.size().height > 0. && position.y >= 0.);
+                    assert!(position.y + item.size().height <= 500.);
+                }
+                assert_eq!(label(restore).accessible_enabled(), Some(false));
+                assert_eq!(
+                    focused(AccessibleStringProperty::Label).as_deref(),
+                    Some(close)
+                );
+                assert_eq!(
+                    if reply {
+                        ui.get_reply_draft()
+                    } else {
+                        ui.get_draft()
+                    }
+                    .as_str(),
+                    "existing editor text"
+                );
+
+                let restores = Rc::new(Cell::new(0));
+                let count = restores.clone();
+                panel.on_restore(move || {
+                    count.set(count.get() + 1);
+                    true
+                });
+                panel.set_restore_status(0);
+                set_text("");
+                set_uploading(true);
+                frame();
+                assert_eq!(label(restore).accessible_enabled(), Some(false));
+                set_uploading(false);
+                frame();
+                press(Key::Tab.into());
+                assert_eq!(
+                    focused(AccessibleStringProperty::Label).as_deref(),
+                    Some(restore)
+                );
+                press(Key::Return.into());
+                assert_eq!(restores.get(), 1);
+                panel.set_restore_writing(true);
+                press(Key::Escape.into());
+                assert!(ui.get_retained_draft_open());
+                assert_eq!(label(restore).accessible_enabled(), Some(false));
+
+                panel.set_restore_writing(false);
+                panel.set_restore_pending(true);
+                press(Key::Escape.into());
+                assert!(!ui.get_retained_draft_open());
+                panel.set_restore_pending(false);
+                ui.invoke_review_retained_draft(reply);
+                ui.invoke_focus_restored_draft(reply);
+                frame();
+                assert!(!ui.get_retained_draft_open());
+                assert_eq!(
+                    focused(AccessibleStringProperty::Id).as_deref(),
+                    Some(if reply {
+                        "reply-draft-editor"
+                    } else {
+                        "channel-draft-editor"
+                    })
+                );
+                ui.hide().unwrap();
+            }
         }
         slint::select_bundled_translation("en").unwrap();
     }
