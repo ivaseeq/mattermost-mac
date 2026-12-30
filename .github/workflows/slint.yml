@@ -40,7 +40,7 @@ jobs:
             artifact: Postroom-macos-arm64
             files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
           - os: windows-2025
-            name: Windows x64 portable archive
+            name: Windows x64 checks
             artifact: Postroom-windows-x64
             files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
     defaults:
@@ -106,7 +106,7 @@ jobs:
 
   package-linux:
     needs: live-linux
-    name: Linux x86-64 portable archive
+    name: Linux x86-64 checks
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     container:
