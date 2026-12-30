@@ -17,7 +17,9 @@ mod workspace_view;
 pub use appearance::{
     AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme,
 };
-pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry, RetainedDraftRestore};
+pub use draft_index::{
+    DraftAddress, DraftDiscard, DraftListEntry, RetainedDraftRestore, RetainedRestoreReceipt,
+};
 pub use drafts::LocalState;
 pub use emoji_history::RECENT_EMOJI_LIMIT;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};

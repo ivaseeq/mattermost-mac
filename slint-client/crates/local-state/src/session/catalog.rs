@@ -1,6 +1,6 @@
 use super::{SavedSession, valid_fields};
 use crate::{
-    DraftAddress, Error, LocalState, Result, RetainedDraftRestore,
+    DraftAddress, Error, LocalState, Result, RetainedDraftRestore, RetainedRestoreReceipt,
     drafts::{
         DraftErasure, create_private_dir, lock_storage, persist_file, storage_key, sync_directory,
     },
@@ -251,7 +251,7 @@ impl SessionCatalog {
 
     /// Restore text to an empty editor of the currently selected account.
     /// The caller checks server access and settles in-memory edits first.
-    /// A filesystem error during sync can follow a successful draft rename.
+    /// `SyncUnconfirmed` means the draft rename succeeded before sync failed.
     pub fn restore_retained_draft(
         &self,
         continuity: &SessionContinuity,
@@ -262,14 +262,47 @@ impl SessionCatalog {
         text: &str,
     ) -> Result<RetainedDraftRestore> {
         let (_lock, index) = self.read()?;
-        if index.active.as_ref() != Some(handle)
-            || index.active_revision != active_revision
-            || !self.confirms_continuity_locked(&index, continuity, handle)?
-            || !state.is_remembered_session_at(self.base(), handle)?
+        if !self.restore_selection_is_current(&index, continuity, handle, active_revision, state)? {
+            return Ok(RetainedDraftRestore::Stale);
+        }
+        state.restore_empty_draft(handle, active_revision, &continuity.root, address, text)
+    }
+
+    /// Confirm only the published file captured by the receipt, without
+    /// rewriting the draft. The caller must recheck server access first.
+    pub fn confirm_retained_restore(
+        &self,
+        continuity: &SessionContinuity,
+        state: &LocalState,
+        receipt: &RetainedRestoreReceipt,
+    ) -> Result<RetainedDraftRestore> {
+        let (_lock, index) = self.read()?;
+        if receipt.catalog_root != continuity.root
+            || !self.restore_selection_is_current(
+                &index,
+                continuity,
+                &receipt.handle,
+                receipt.active_revision,
+                state,
+            )?
         {
             return Ok(RetainedDraftRestore::Stale);
         }
-        state.restore_empty_draft(address, text)
+        state.confirm_empty_draft_restore(receipt)
+    }
+
+    fn restore_selection_is_current(
+        &self,
+        index: &Index,
+        continuity: &SessionContinuity,
+        handle: &SessionHandle,
+        active_revision: u64,
+        state: &LocalState,
+    ) -> Result<bool> {
+        Ok(index.active.as_ref() == Some(handle)
+            && index.active_revision == active_revision
+            && self.confirms_continuity_locked(index, continuity, handle)?
+            && state.is_remembered_session_at(self.base(), handle)?)
     }
 
     /// Load this exact generation. Missing and retired credentials return None,
