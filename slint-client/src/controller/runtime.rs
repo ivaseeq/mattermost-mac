@@ -2536,3 +2536,6 @@ mod tests {
         assert_eq!(open().try_draft("room", None).unwrap(), "durable draft");
     }
 }
+
+#[cfg(test)]
+mod deferred_navigation_invalidation_test;

@@ -1,0 +1,100 @@
+use super::{Command, Controller, oneshot};
+use crate::{controller::send_tests::logout_fixture, next_navigation};
+use mm_client::LiveEvent;
+use std::time::Duration;
+use tokio::{net::TcpListener, time::timeout};
+
+const SOURCE: &str = "source-room";
+const ORIGINAL: &str = "target-post";
+
+async fn pending_original() -> (TcpListener, Controller) {
+    let (server, client) = timeout(Duration::from_secs(5), logout_fixture(false))
+        .await
+        .unwrap();
+    let mut controller = Controller {
+        client: Some(client),
+        managed_runtime: true,
+        epoch: 5,
+        ..Controller::default()
+    };
+    controller.workspace.select_room(Some(SOURCE.into()));
+    controller.view_ready = Some(controller.workspace.selection.clone());
+    assert!(controller.foreground_ready());
+    controller.live_event(Some(LiveEvent::Connected));
+
+    let intent = next_navigation(&controller.navigation);
+    controller
+        .foreground_command(Command::OpenOriginal(
+            controller.epoch,
+            intent,
+            ORIGINAL.into(),
+            false,
+        ))
+        .await;
+    assert!(!controller.foreground_ready());
+    assert_eq!(
+        controller.foreground_navigation.as_ref().unwrap().intent,
+        intent
+    );
+    assert!(controller.open_job.is_none());
+    (server, controller)
+}
+
+#[tokio::test]
+async fn source_revocation_retires_deferred_original_before_recovery() {
+    let (_server, mut controller) = pending_original().await;
+
+    controller.live_event(Some(LiveEvent::MembershipChanged(Some(SOURCE.into()))));
+    assert!(controller.denied.contains_key(SOURCE));
+    assert!(controller.foreground_ready());
+    assert!(controller.workspace.selection.room.is_none());
+
+    controller.resume_foreground_navigation();
+    assert!(
+        controller.open_job.is_none(),
+        "a request from the revoked channel must not start after recovery"
+    );
+    assert!(controller.foreground_navigation.is_none());
+}
+
+#[tokio::test]
+async fn detaching_the_account_discards_its_deferred_navigation() {
+    let (_server, mut controller) = pending_original().await;
+
+    // The old worker can keep its session and reconnect later. Its request
+    // must be gone when the visit ends, before any new intent is assigned.
+    let epoch = controller.epoch;
+    controller.detach_foreground().await;
+    assert!(controller.foreground_navigation.is_none());
+    assert_eq!(controller.epoch, epoch);
+}
+
+#[tokio::test]
+async fn a_new_add_intent_discards_deferred_navigation_before_recovery() {
+    let (_server, mut controller) = pending_original().await;
+    let intent = next_navigation(&controller.navigation);
+    let (reply, result) = oneshot::channel();
+
+    controller
+        .foreground_command(Command::CancelPendingNavigation {
+            epoch: controller.epoch,
+            intent,
+            reply,
+        })
+        .await;
+    assert!(result.await.unwrap().is_none());
+    assert_eq!(controller.foreground_snapshot().intent, intent);
+    assert!(!controller.foreground_ready());
+    controller.resume_foreground_navigation();
+    assert!(controller.foreground_navigation.is_none());
+
+    controller.view_ready = Some(controller.workspace.selection.clone());
+    assert!(controller.foreground_ready());
+    controller.resume_foreground_navigation();
+    assert!(controller.open_job.is_none());
+    assert!(controller.foreground_navigation.is_none());
+    assert_eq!(
+        controller.foreground_snapshot().selection.room.as_deref(),
+        Some(SOURCE)
+    );
+}
