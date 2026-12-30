@@ -273,6 +273,40 @@ fn retained_restore_allows_only_one_contending_write() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn retained_restore_identity_failure_leaves_the_target_unpublished() -> Result<()> {
+    use crate::draft_index::FAIL_NEXT_RESTORE_IDENTITY_READ;
+
+    let root = tempfile::tempdir()?;
+    let credentials = Fake::default();
+    let catalog = catalog(&root, &credentials);
+    catalog.migrate_legacy()?;
+    let account = fixture("https://a.example", "user", "token");
+    let handle = catalog.remember(&account)?;
+    assert!(catalog.set_active(&handle)?);
+    let (state, continuity) = catalog
+        .open_local_state_with_continuity(&handle, &account.server, &account.user_id)?
+        .unwrap();
+    let revision = catalog.index()?.active_revision;
+    let address = DraftAddress {
+        room_id: "room".into(),
+        root_id: None,
+    };
+    let path = state.path(&address.room_id, None)?;
+    let restore =
+        || catalog.restore_retained_draft(&continuity, &handle, revision, &state, &address, "held");
+    FAIL_NEXT_RESTORE_IDENTITY_READ.with(|failure| {
+        assert!(failure.replace(Some(state.directory.clone())).is_none());
+    });
+    assert!(matches!(restore(), Err(Error::DraftIo(error))
+        if error.to_string() == "fixture restore identity read failed"));
+    assert!(!path.try_exists()?);
+    assert_eq!(restore()?, RetainedDraftRestore::Restored);
+    assert_eq!(state.try_draft(&address.room_id, None)?, "held");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn retained_restore_post_rename_sync_failure_keeps_published_and_newer_text() -> Result<()> {
     use crate::drafts::FAIL_NEXT_DIRECTORY_SYNC;
     use std::os::unix::fs::MetadataExt;

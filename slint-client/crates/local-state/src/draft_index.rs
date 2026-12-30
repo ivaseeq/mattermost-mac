@@ -100,6 +100,21 @@ struct FileRevision {
     identity: (u64, u64, i64, i64),
 }
 
+impl FileRevision {
+    fn matches_published_restore(&self, before_rename: &Self) -> bool {
+        #[cfg(unix)]
+        // Rename can update ctime. The open descriptor keeps the inode alive.
+        return (self.identity.0, self.identity.1)
+            == (before_rename.identity.0, before_rename.identity.1)
+            && self.modified == before_rename.modified;
+        #[cfg(not(unix))]
+        {
+            let _ = before_rename;
+            false
+        }
+    }
+}
+
 impl LocalState {
     // The catalog lock must remain held through this compare-and-write.
     pub(crate) fn restore_empty_draft(
@@ -129,9 +144,18 @@ impl LocalState {
         let mut pending = NamedTempFile::new_in(&self.directory)?;
         pending.write_all(text.as_bytes())?;
         pending.as_file().sync_all()?;
+        // Only Unix can fail the directory sync. Capture the identity before
+        // publication so a failed metadata read leaves the editor unchanged.
+        let version = if cfg!(unix) {
+            Some(restore_version_before_publish(
+                pending.as_file(),
+                &self.directory,
+            )?)
+        } else {
+            None
+        };
         let published = pending.persist(&path).map_err(|error| error.error)?;
-        if sync_directory(&self.directory).is_err() {
-            let version = metadata_revision(published.metadata()?)?;
+        if let Err(error) = sync_directory(&self.directory) {
             return Ok(RetainedDraftRestore::SyncUnconfirmed(
                 RetainedRestoreReceipt {
                     handle: handle.clone(),
@@ -141,7 +165,7 @@ impl LocalState {
                     generation: self.generation.clone(),
                     published: PublishedDraft {
                         file: Arc::new(published),
-                        version,
+                        version: version.ok_or(error)?,
                     },
                     content_digest: storage_key("retained-restore-v1", [text]),
                 },
@@ -165,7 +189,9 @@ impl LocalState {
         let room = &receipt.address.room_id;
         let root = receipt.address.root_id.as_deref();
         let path = self.path(room, root)?;
-        if file_revision(&path)?.as_ref() != Some(&receipt.published.version) {
+        if !file_revision(&path)?
+            .is_some_and(|version| version.matches_published_restore(&receipt.published.version))
+        {
             return Ok(RetainedDraftRestore::DraftOccupied);
         }
         let (draft, attachments) = self.read_indexed_draft(&path)?;
@@ -429,6 +455,23 @@ fn metadata_revision(metadata: Metadata) -> Result<FileRevision> {
             metadata.ctime_nsec(),
         ),
     })
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(crate) static FAIL_NEXT_RESTORE_IDENTITY_READ: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn restore_version_before_publish(file: &File, _directory: &Path) -> Result<FileRevision> {
+    #[cfg(all(test, unix))]
+    if FAIL_NEXT_RESTORE_IDENTITY_READ.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        failure.as_deref() == Some(_directory) && failure.take().is_some()
+    }) {
+        return Err(io::Error::other("fixture restore identity read failed").into());
+    }
+    metadata_revision(file.metadata()?)
 }
 
 #[cfg(test)]
