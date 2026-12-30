@@ -1698,6 +1698,8 @@ async fn exercise_switch(response: LateResponse) {
                 assert!(
                     dispatch.foreground(&a1.activation, Command::Edit(a_view.epoch, room(), newer))
                 );
+                // Deactivation may close a connection before its first HTTP byte.
+                a.begin_worker_retirement();
                 let (b1, b_view) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
                 assert_eq!(b_view.draft.text, "B before editing");
                 assert!(dispatch.foreground(
@@ -1729,6 +1731,7 @@ async fn exercise_switch(response: LateResponse) {
                     old_a.clone()
                 };
 
+                b.begin_worker_retirement();
                 let (a2, a_returned) =
                     visit(&dispatch, &mut events, Some(&b1), &returning_a, &a).await;
                 assert_ne!(a1.activation, a2.activation);
@@ -1792,9 +1795,11 @@ async fn exercise_switch(response: LateResponse) {
                     assert_eq!(live.draft.text, A_NEWER);
                 }
 
+                a.begin_worker_retirement();
                 let (_, b_returned) = visit(&dispatch, &mut events, Some(&a2), &b_handle, &b).await;
                 assert_eq!(b_returned.draft.text, B_DRAFT);
                 assert!(dispatch.check_drafts().await);
+                b.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 let a_store = store(&returning_a, &a);
@@ -1807,12 +1812,10 @@ async fn exercise_switch(response: LateResponse) {
                 assert_eq!(committed.len(), 1);
                 assert_eq!(committed[0].body, ORIGINAL);
                 assert!(right.posts(SAME_ROOM).await.unwrap().is_empty());
-                a.assert_posts(&[ORIGINAL]);
-                b.assert_posts(&[]);
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[ORIGINAL]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("account switch regression timed out");
