@@ -264,9 +264,46 @@ fn activate(ui: &Postroom, label: &str) {
 }
 
 fn open_accounts(ui: &Postroom) {
+    let focused_label = || {
+        i_slint_core::window::WindowInner::from_pub(ui.window())
+            .focus_item
+            .borrow()
+            .upgrade()
+            .and_then(|item| {
+                item.accessible_string_property(
+                    i_slint_core::accessibility::AccessibleStringProperty::Label,
+                )
+            })
+            .unwrap_or_default()
+    };
+    assert!(!ui.get_accounts_open());
     activate(ui, "Workspace menu");
-    activate(ui, "Accounts…");
-    assert!(ui.get_accounts_open());
+    for _ in 0..8 {
+        if focused_label() == "Drafts" {
+            break;
+        }
+        frame();
+    }
+    assert_eq!(focused_label(), "Drafts", "Workspace menu did not take focus");
+    // The sign-in surface has another button named Accounts…. Navigate
+    // from the actual popup so Return acts on its focused menu item.
+    for _ in 0..16 {
+        if focused_label() == "Accounts…" {
+            break;
+        }
+        press(ui, Key::DownArrow.into());
+        frame();
+    }
+    assert_eq!(focused_label(), "Accounts…");
+    press(ui, Key::Return.into());
+    for _ in 0..8 {
+        frame();
+        if ui.get_accounts_open() && focused_label() == "Close accounts" {
+            break;
+        }
+    }
+    assert!(ui.get_accounts_open(), "Workspace → Accounts did not open");
+    assert_eq!(focused_label(), "Close accounts");
 }
 
 fn account_action(ui: &Postroom, label: &str) {
