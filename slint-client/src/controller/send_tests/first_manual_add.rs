@@ -1,4 +1,4 @@
-use super::{SAME_ROOM, SAME_USER, Server, WAIT};
+use super::{SAME_ROOM, SAME_TEAM, SAME_USER, Server, WAIT};
 use crate::{
     Accounts, Postroom, ReaderRoute, Snapshot, Ui, WorkspaceOwner, WorkspaceOwnership,
     controller::{self, runtime::ForegroundPorts, session_binding::Catalog},
@@ -9,7 +9,7 @@ use crate::{
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use local_state::SavedSession;
 use slint::{ComponentHandle, PhysicalSize};
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 
 use super::super::{
@@ -39,15 +39,76 @@ fn first_manual_login_can_open_add_without_resume() {
     let _entered = runtime.enter();
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
-        let result = timeout(WAIT * 4, exercise(handle)).await;
+        let stage = Cell::new("starting the login fixture");
+        let result = timeout(WAIT * 4, exercise(handle, &stage)).await;
         slint::quit_event_loop().unwrap();
-        result.expect("first manual login did not reach Add");
+        assert!(
+            result.is_ok(),
+            "first manual Add timed out while {}",
+            stage.get()
+        );
     })
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
 }
 
-async fn exercise(runtime: tokio::runtime::Handle) {
+fn workspace_ready_for_add(ui: &Postroom, server: &str) -> bool {
+    ui.get_signed_in()
+        && !ui.get_busy()
+        && ui.global::<Accounts>().get_can_add()
+        && ui.get_server_address().as_str() == server
+        && ui.get_selected_team().as_str() == SAME_TEAM
+        && ui.get_selected_room().as_str() == SAME_ROOM
+        && ui.get_channel_readable()
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered account form"]
+fn first_manual_add_waits_for_the_confirmed_channel() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Postroom::new().unwrap();
+    ui.window().set_size(PhysicalSize::new(640, 500));
+    ui.show().unwrap();
+    let state = Ui::default();
+    let ports = ForegroundPorts::default();
+    let server = "http://127.0.0.1:8000/";
+    ui.set_server_address(server.into());
+    ui.global::<Accounts>().set_can_add(true);
+
+    // A verified Add offer can coexist with the managed worker's
+    // incomplete frame. Its signed-in and busy flags alone allow a click.
+    let incomplete = Snapshot {
+        signed_in: true,
+        ..Default::default()
+    };
+    render(
+        &ui,
+        &state,
+        &ports.navigation,
+        &ports.visibility,
+        Arc::new(incomplete.clone()),
+    );
+    assert!(ui.get_signed_in() && !ui.get_busy() && ui.global::<Accounts>().get_can_add());
+    assert_eq!(ui.get_selected_room().as_str(), "");
+    assert!(!workspace_ready_for_add(&ui, server));
+
+    let mut confirmed = incomplete;
+    confirmed.server = server.into();
+    confirmed.selection.team = SAME_TEAM.into();
+    confirmed.selection.room = Some(SAME_ROOM.into());
+    render(
+        &ui,
+        &state,
+        &ports.navigation,
+        &ports.visibility,
+        Arc::new(confirmed),
+    );
+    mock_elapsed_time(Duration::from_millis(35));
+    assert!(workspace_ready_for_add(&ui, server));
+    ui.hide().unwrap();
+}
+
+async fn exercise(runtime: tokio::runtime::Handle, stage: &Cell<&'static str>) {
     let server = Server::start("first-manual-add-token").await;
     let account = session_handle(1, 1);
     let profile = SharedProfile::new(Vec::new());
@@ -87,9 +148,11 @@ async fn exercise(runtime: tokio::runtime::Handle) {
                 "fixture".into(),
                 "synthetic-password".into(),
             );
+            stage.set("waiting for the Login request");
             login.arrived().await;
             login.release();
 
+            stage.set("waiting for the legacy channel after Login");
             let epoch = loop {
                 let view = views.recv().await.expect("manual login controller stopped");
                 if view.signed_in && !view.busy && view.selection.room.as_deref() == Some(SAME_ROOM)
@@ -104,6 +167,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
             assert_eq!(selected.active.as_ref(), Some(&account));
             assert_eq!(selected.profiles.as_slice(), std::slice::from_ref(&account));
 
+            stage.set("checking the remembered Login for handoff");
             let (_, admission) = wait_for_startup_handoff(
                 &ui.as_weak(),
                 &state,
@@ -117,6 +181,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
 
             #[cfg(target_os = "macos")]
             let file_drop = crate::media::FileDrop::new(&ui, &state, &commands, &ports.navigation);
+            stage.set("transferring the first workspace to the dispatcher");
             verify_workspace_handoff(
                 &ui,
                 &runtime,
@@ -133,7 +198,8 @@ async fn exercise(runtime: tokio::runtime::Handle) {
             )
             .await;
             assert!(commands.is_closed());
-            while !ui.get_signed_in() || ui.get_busy() || !ui.global::<Accounts>().get_can_add() {
+            stage.set("waiting for the confirmed managed channel and Add offer");
+            while !workspace_ready_for_add(&ui, &server.origin) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 mock_elapsed_time(Duration::from_millis(35));
             }
@@ -144,6 +210,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
                 .next()
                 .expect("Accounts must expose Add account after the first login");
             assert_eq!(add.accessible_enabled(), Some(true));
+            stage.set("waiting for Add to open after the click");
             add.invoke_accessible_default_action();
             crate::wait_for_add_form(&ui).await;
             assert!(ui.get_account_add_open() && ui.get_signed_in());
@@ -152,6 +219,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
 
             ui.global::<Accounts>().invoke_cancel_add();
             assert!(!ui.get_account_add_open() && ui.get_accounts_open());
+            stage.set("stopping the managed workspace after Cancel");
             let WorkspaceOwner::Managed(dispatch) = ownership.take_for_shutdown().await else {
                 panic!("the first account must keep its managed owner");
             };
@@ -159,6 +227,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
             ui.hide().unwrap();
         })
         .await;
+    stage.set("draining the fixture and checking for unexpected posts");
     server.finish_and_assert_posts(&[]).await;
 }
 
