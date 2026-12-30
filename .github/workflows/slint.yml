@@ -192,6 +192,7 @@ jobs:
           scratch="$RUNNER_TEMP/postroom-draft-exit"
           [[ -f "$scratch/console.json" ]]
           repo=ivaseeq/mattermost-mac
+          upload_action=actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
           gh api "repos/$repo/actions/runs/$PACKAGE_RUN/attempts/$PACKAGE_ATTEMPT" |
             jq -e --arg head "$PACKAGE_HEAD" '
               .path == ".github/workflows/slint.yml" and .event == "pull_request" and
@@ -200,16 +201,34 @@ jobs:
               any(.pull_requests[]; .number == 9)
             ' >/dev/null
           gh api "repos/$repo/actions/jobs/$PACKAGE_JOB" |
-            jq -e --argjson run "$PACKAGE_RUN" --argjson attempt "$PACKAGE_ATTEMPT" --arg head "$PACKAGE_HEAD" '
+            jq -e --argjson run "$PACKAGE_RUN" --argjson attempt "$PACKAGE_ATTEMPT" \
+              --arg head "$PACKAGE_HEAD" --arg upload_step "Run $upload_action" '
               .run_id == $run and .run_attempt == $attempt and .head_sha == $head and
               .name == "macOS arm64 app bundle" and .conclusion == "success" and
-              any(.steps[]; .name == "Package and verify macOS" and .conclusion == "success")
+              any(.steps[]; .name == "Package and verify macOS" and .conclusion == "success") and
+              ([.steps[] | select(.name == $upload_step) | .conclusion] == ["success"])
             ' >/dev/null
-          gh api "repos/$repo/actions/jobs/$PACKAGE_JOB/logs" > "$scratch/source-job.log"
+          gh api --allow-escape-sequences "repos/$repo/actions/jobs/$PACKAGE_JOB/logs" > "$scratch/source-job.log"
+          artifact_url="https://github.com/$repo/actions/runs/$PACKAGE_RUN/artifacts/$PACKAGE_ARTIFACT"
           tr -d '\r' < "$scratch/source-job.log" |
-            awk -v sha="$PACKAGE_MERGE" '
+            awk -v sha="$PACKAGE_MERGE" -v upload_step="##[group]Run $upload_action" \
+                -v id="$PACKAGE_ARTIFACT" -v url="$artifact_url" '
               /git log -1 --format=%H$/ { getline; if ($NF == sha) match_checkout = 1 }
-              END { exit !match_checkout }
+              !sub(/^[0-9][0-9-]*T[0-9:.]+Z /, "") { next }
+              /^##\[group\]Run / {
+                uploading = ($0 == upload_step)
+                if (uploading) groups++
+              }
+              /^Post job cleanup\.$/ { uploading = 0 }
+              uploading && /^Artifact Postroom-macos-arm64 has been successfully uploaded! Final size is [1-9][0-9]* bytes\. Artifact ID is [1-9][0-9]*$/ {
+                records++
+                if ("id:" $NF == "id:" id) match_id = 1
+              }
+              uploading && /^Artifact download URL: / {
+                urls++
+                if ($0 == "Artifact download URL: " url && match_id) match_url = 1
+              }
+              END { exit !(match_checkout && groups == 1 && records == 1 && urls == 1 && match_id && match_url) }
             '
           gh api "repos/$repo/git/commits/$PACKAGE_MERGE" |
             jq -e --arg base "$PACKAGE_BASE" --arg head "$PACKAGE_HEAD" '
