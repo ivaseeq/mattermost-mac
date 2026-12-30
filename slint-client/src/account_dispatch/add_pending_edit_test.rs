@@ -192,6 +192,15 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
         );
         ui.invoke_select_room("other room".into());
         ui.invoke_open_thread("other root".into());
+        let (search, mut search_receiver) = mpsc::unbounded_channel();
+        crate::open_action_result(
+            &ui,
+            &workspace.borrow().as_ref().unwrap().state,
+            &search,
+            &navigation,
+            "other result".into(),
+        );
+        assert!(search_receiver.try_recv().is_err());
         assert_eq!(navigation.load(Ordering::Acquire), intent);
         assert!(reply.send(Some(settled(epoch, intent))).is_ok());
         crate::wait_for_add_form(&ui).await;
@@ -224,15 +233,21 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
             assert_eq!(ui.get_draft().as_str(), NEW_TEXT);
         }
 
-        // The old frame has not yet acknowledged the edit. Reopening Add
-        // must still avoid queuing the same revision a second time.
+        // A route that settled before cancellation is the route Add and
+        // Back must both use. The earlier edit still belongs to ROOM.
+        const LANDED: &str = "route settled before Add";
         ui.global::<Accounts>().invoke_add_account();
         let (epoch, intent, reply) = cancellations.recv().await.unwrap();
-        assert!(reply.send(Some(settled(epoch, intent))).is_ok());
+        let mut landed = settled(epoch, intent);
+        landed.selection.room = Some(LANDED.into());
+        landed.draft = Default::default();
+        assert!(reply.send(Some(landed)).is_ok());
         crate::wait_for_add_form(&ui).await;
         assert!(ui.get_account_add_open());
+        assert_eq!(ui.get_selected_room().as_str(), LANDED);
         ui.global::<Accounts>().invoke_cancel_add();
         assert!(!ui.get_account_add_open());
+        assert_eq!(ui.get_selected_room().as_str(), LANDED);
         assert!(router.check_drafts().await);
         assert_eq!(edits.load(Ordering::Relaxed), 1);
 

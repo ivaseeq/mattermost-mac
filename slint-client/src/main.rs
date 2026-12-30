@@ -1093,7 +1093,12 @@ fn wire_workspace(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let epoch = state.lock().unwrap().view.epoch;
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let epoch = state.view.epoch;
+            drop(state);
             let intent = next_ui_navigation(&window, &navigation);
             let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
         }
@@ -2303,7 +2308,12 @@ fn open_action_result(
     navigation: &Navigation,
     id: String,
 ) {
-    let epoch = state.lock().unwrap().view.epoch;
+    let state = state.lock().unwrap();
+    if state.adding_account.load(Ordering::Acquire) {
+        return;
+    }
+    let epoch = state.view.epoch;
+    drop(state);
     let intent = next_navigation(navigation);
     rich_body::reading::close(ui);
     let sent = commands
