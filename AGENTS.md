@@ -28,3 +28,9 @@ Read the applicable skills before working on a change. Pass the selected skills,
 - Run heavy builds, Linux suites and server integration on the designated test host. Use isolated stock and custom servers, disposable profiles and synthetic accounts with distinct roles. Run native UI checks on each target OS. Keep real accounts, closed server code, private addresses, credentials and private discussions out of the repository and shared evidence.
 - Update the [action matrix](slint-client/docs/coverage.md) with source-backed progress and run `python3 slint-client/docs/validate_coverage.py --check`. Record the exact source revision and package digest, OS, effective server version and policy, role, observable result, server observation and follow-up for applicable levels. Keep older results scoped to their artifacts.
 - Require independent review for release decisions, including privacy, licenses and distribution. Verify installation, update, failure recovery and rollback together with functional and performance gates.
+
+## Work planning and handoffs
+
+- For user-facing macOS changes, record the concrete difference from Mattermost Desktop, the affected scenario and what the user should observe on the candidate. Split work into changes whose outcomes can be checked independently.
+- Name the recipient of each review or verification handoff, confirm they accepted it and record the next observable signal.
+- On every queue review, even without new events, check unfinished work, its age, missed or unacknowledged handoffs, CI and expected signals. Distinguish queued, running or blocked work from confirmed idle time. Fix missed handoffs and unblock work in progress first. Check for an active attempt before retrying or reassigning work.
