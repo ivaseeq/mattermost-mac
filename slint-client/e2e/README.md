@@ -20,11 +20,25 @@ Start with a fresh test profile and no existing Postroom session. The driver che
 
 ## Verify and extract the macOS preview
 
-Set `PREVIEW_ZIP` to the ZIP from the [selected Actions run](../../README.md#install-an-apple-silicon-preview) and `EXPECTED_ZIP_SHA256` to its independently trusted SHA-256. Keep the companion `.sha256` next to the ZIP. Run from the repository root with `scratch` set to your isolated output directory. Stop if any command fails.
+Set `PREVIEW_ZIP` to the absolute path of the inner ZIP from the [selected Actions run](../../README.md#install-an-apple-silicon-preview), with its companion `.sha256` next to it. Find `BUILD_SHA` in the macOS ARM64 job's checkout step (`git log -1 --format=%H`). For a pull-request run, use that run's checked-out merge commit. Set `BUILD_CHECKOUT` to the absolute path of a clean checkout at that exact commit. The verifier uses the checkout's license files and notice pins. If the commit cannot be recovered, leave package verification open.
+
+The preview check below verifies the ZIP against its sidecar and checks the bundle using those sources. The job publishes the ZIP and sidecar together inside the Actions artifact. The Actions digest is for the outer wrapper.
+
+For candidate acceptance or release, first compare the inner ZIP to a trusted release or acceptance record that explicitly pairs its SHA-256 and filename with `BUILD_SHA`. Set `EXPECTED_ZIP_SHA256` from that record:
 
 ```sh
-test "$(shasum -a 256 "$PREVIEW_ZIP" | awk '{print $1}')" = "$EXPECTED_ZIP_SHA256" &&
-  slint-client/scripts/verify-macos "$PREVIEW_ZIP" &&
+test -n "$EXPECTED_ZIP_SHA256" &&
+  test "$(shasum -a 256 "$PREVIEW_ZIP" | awk '{print $1}')" = "$EXPECTED_ZIP_SHA256"
+```
+
+CI supplies no separate record of the inner digest. If there is no independently recorded value for the selected build, record preview integrity only and leave the acceptance or release digest check open.
+
+Set `scratch` to your isolated output directory. Stop if any verification command fails.
+
+```sh
+test "$(git -C "$BUILD_CHECKOUT" rev-parse HEAD)" = "$BUILD_SHA" &&
+  test -z "$(git -C "$BUILD_CHECKOUT" status --porcelain)" &&
+  "$BUILD_CHECKOUT/slint-client/scripts/verify-macos" "$PREVIEW_ZIP" &&
   preview_dir=$(mktemp -d "$scratch/preview.XXXXXXXX") &&
   ditto -x -k "$PREVIEW_ZIP" "$preview_dir" &&
   APP_BUNDLE="$preview_dir/Postroom.app"

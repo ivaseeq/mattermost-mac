@@ -29,7 +29,7 @@ The [Slint design study](slint-client/docs/slint-design.md) connects source-leve
 
 ## Install an Apple Silicon preview
 
-Open [Postroom desktop in GitHub Actions](https://github.com/ivaseeq/mattermost-mac/actions/workflows/slint.yml), select a successful macOS ARM64 job for the revision you want, and download its **Postroom-macos-arm64** artifact. Record the source commit actually built. For a pull-request run, check the merge revision used by the job as well as the PR head. Unpack the artifact wrapper to get the Postroom ZIP and its checksum.
+Open [Postroom desktop in GitHub Actions](https://github.com/ivaseeq/mattermost-mac/actions/workflows/slint.yml), select a successful macOS ARM64 job, and download its **Postroom-macos-arm64** artifact. Record the full commit from the job's checkout log. For a pull-request run, use the merge SHA the job checked out. Unpack the artifact wrapper to get the Postroom ZIP and its companion checksum. GitHub's artifact digest covers the wrapper. The job does not publish an independent digest for the inner ZIP.
 
 Use the [single-package verification and extraction steps](slint-client/e2e/README.md#verify-and-extract-the-macos-preview). Open the extracted **Postroom.app**, or move the verified preview to Applications if you want to keep it. The preview is ad hoc signed. Review requirements for [Developer ID signing and notarization](slint-client/docs/macos-signing.md) before distribution.
 
