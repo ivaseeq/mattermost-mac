@@ -7,6 +7,11 @@ on:
   pull_request:
     paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
   workflow_dispatch:
+    inputs:
+      build_other_packages:
+        description: Build Linux and Windows packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +40,7 @@ jobs:
             artifact: Postroom-macos-arm64
             files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
           - os: windows-2025
-            name: Windows x64 portable archive
+            name: Windows x64 checks
             artifact: Postroom-windows-x64
             files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
     defaults:
@@ -55,13 +60,14 @@ jobs:
         working-directory: slint-client
         run: cargo test --release --locked --workspace
       - name: Build the release binary
+        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
         working-directory: slint-client
         run: cargo build --release --locked --bin postroom
       - name: Package and verify macOS
         if: runner.os == 'macOS'
         run: slint-client/scripts/package-macos slint-client/target/release/postroom
       - name: Package and verify Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.build_other_packages
         shell: pwsh
         run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
       - name: Verify headless native-component interactions
@@ -74,6 +80,7 @@ jobs:
         # credential round-trip or live server tests in the workspace.
         run: cargo test --release --locked --bin postroom -- --ignored --test-threads=1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
@@ -99,7 +106,7 @@ jobs:
 
   package-linux:
     needs: live-linux
-    name: Linux x86-64 portable archive
+    name: Linux x86-64 checks
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     container:
@@ -125,14 +132,43 @@ jobs:
           dbus-run-session -- cargo test --release --locked --offline portal_contract -- --ignored
           cargo build --release --locked --offline --bin postroom
       - name: Package and verify Linux
+        if: github.event_name == 'workflow_dispatch' && inputs.build_other_packages
         run: slint-client/scripts/package-linux slint-client/target/release/postroom
-      - name: Verify extracted app starts on temporary X11
+      - name: Install X11 smoke dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get install -y --no-install-recommends xvfb x11-utils xauth fonts-dejavu-core libfontconfig1 libx11-6 libx11-xcb1 libxi6 libxcursor1 libxkbcommon-x11-0 libegl1 libgl1
-          slint-client/scripts/smoke-linux slint-client/dist/Postroom-*-linux-amd64.tar.gz
+      - name: Verify Linux binary starts on temporary X11
+        if: github.event_name != 'workflow_dispatch' || !inputs.build_other_packages
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          mkdir -m 700 "$scratch/home" "$scratch/runtime"
+          export HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+          export XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache"
+          unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+          export SLINT_BACKEND=winit-software XDG_SESSION_TYPE=x11
+          timeout 30s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' bash -ec '
+            "$1" >"$2" 2>&1 & app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
+            for ((attempt = 0; attempt < 60; attempt++)); do
+              if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+              if window=$(xwininfo -name Postroom 2>/dev/null) && grep -Fq "Map State: IsViewable" <<<"$window"; then
+                printf "%s\n" "Postroom X11 window opened on a temporary display"
+                exit 0
+              fi
+              sleep 0.25
+            done
+            cat "$2" >&2
+            exit 1
+          ' bash slint-client/target/release/postroom "$scratch/startup.log"
+      - name: Verify extracted app starts on temporary X11
+        if: github.event_name == 'workflow_dispatch' && inputs.build_other_packages
+        run: slint-client/scripts/smoke-linux slint-client/dist/Postroom-*-linux-amd64.tar.gz
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: github.event_name == 'workflow_dispatch' && inputs.build_other_packages
         with:
           name: Postroom-linux-amd64
           path: slint-client/dist/Postroom-*-linux-amd64.tar.gz*
