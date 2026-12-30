@@ -88,6 +88,37 @@ async fn reconnect_opens_thread_from_the_refreshed_timeline() {
 }
 
 #[tokio::test]
+async fn reconnect_reports_a_thread_evicted_from_the_refreshed_timeline() {
+    timeout(DEADLINE, async {
+        let (mut fixture, held) = Reconnect::start().await;
+        let intent = fixture.next_intent();
+        let clicked = fixture.controller.workspace.posts[0].id.clone();
+        assert_eq!(clicked, "cached-root");
+        fixture
+            .controller
+            .foreground_command(Command::OpenThread(EPOCH, intent, SOURCE.into(), clicked))
+            .await;
+
+        fixture.finish_backfill(held).await;
+        fixture.assert_refreshed(intent);
+        assert_eq!(fixture.controller.workspace.posts[0].id, ROOT);
+        fixture.controller.resume_foreground_navigation();
+
+        let view = fixture.controller.foreground_snapshot();
+        assert_eq!(view.intent, intent);
+        assert_eq!(view.selection.room.as_deref(), Some(SOURCE));
+        assert!(view.selection.root.is_none());
+        assert_eq!(view.error, "This thread is no longer available.");
+        assert!(fixture.controller.jobs.is_empty());
+
+        fixture.next_click(TARGET).await;
+        assert!(fixture.controller.foreground_snapshot().error.is_empty());
+    })
+    .await
+    .expect("an evicted thread must leave the refreshed channel usable");
+}
+
+#[tokio::test]
 async fn reconnect_opens_original_only_with_current_membership() {
     for allowed in [true, false] {
         timeout(DEADLINE, async {

@@ -2403,6 +2403,7 @@ impl Controller {
             return;
         }
         let Some(post) = self.workspace.posts.iter().find(|post| post.id == id) else {
+            self.error = "This thread is no longer available.".into();
             return;
         };
         let root = if post.root_id.is_empty() {
