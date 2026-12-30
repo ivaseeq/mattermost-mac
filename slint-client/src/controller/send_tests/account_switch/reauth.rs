@@ -3,8 +3,8 @@ use super::{
     SharedProfile, WAIT, account_dispatch, credentials, session_handle, store, visit,
 };
 use crate::{
-    Accounts, Command, ManagedAccounts, ManagedWorkspace, Postroom, apply_managed_event,
-    login_form, shutdown,
+    Accounts, Command, ManagedAccounts, ManagedWorkspace, Postroom, RetainedDrafts,
+    apply_managed_event, login_form, shutdown,
 };
 use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
 use local_state::{PendingSend, SavedSession, SessionRemoval};
@@ -46,6 +46,11 @@ fn deferred_reauth_after_publish_read_failure_preserves_a_new_selection() {
     run_workflow(ExpiryCleanup::RetryPublishedAfterSwitch);
 }
 
+#[test]
+fn reauth_after_directory_401_restores_the_final_editor_input() {
+    run_workflow(ExpiryCleanup::RestoreFinalInput);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpiryCleanup {
     FixtureRetry,
@@ -54,6 +59,7 @@ enum ExpiryCleanup {
     ReselectExpiredHandle,
     RetryPublished,
     RetryPublishedAfterSwitch,
+    RestoreFinalInput,
 }
 
 impl ExpiryCleanup {
@@ -155,23 +161,36 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
             render(Event::Foreground(Some(original.clone())));
             render(Event::Snapshot(original.activation.clone(), view.clone()));
 
-            ui.invoke_change_draft(BEFORE_EXPIRY.into(), false);
-            assert!(dispatch.check_drafts().await);
-            assert_eq!(
-                store(&a1, &a).try_draft(SAME_ROOM, None).unwrap(),
-                BEFORE_EXPIRY
-            );
+            let restoring = cleanup == ExpiryCleanup::RestoreFinalInput;
+            if restoring {
+                assert!(ui.get_draft().is_empty());
+                assert!(
+                    store(&a1, &a)
+                        .try_draft(SAME_ROOM, None)
+                        .unwrap()
+                        .is_empty()
+                );
+            } else {
+                ui.invoke_change_draft(BEFORE_EXPIRY.into(), false);
+                assert!(dispatch.check_drafts().await);
+                assert_eq!(
+                    store(&a1, &a).try_draft(SAME_ROOM, None).unwrap(),
+                    BEFORE_EXPIRY
+                );
 
-            let saved_view = super::snapshot(&mut events, &original, |view| {
-                view.draft.text == BEFORE_EXPIRY
-            })
-            .await;
-            render(Event::Snapshot(original.activation.clone(), saved_view));
+                let saved_view = super::snapshot(&mut events, &original, |view| {
+                    view.draft.text == BEFORE_EXPIRY
+                })
+                .await;
+                render(Event::Snapshot(original.activation.clone(), saved_view));
+            }
 
             let mut expiry = a.hold_next_directory_401();
             assert!(dispatch.foreground(&original.activation, Command::Refresh(view.epoch)));
             expiry.arrived().await;
-            profile.set_catalog_available(false);
+            if !restoring {
+                profile.set_catalog_available(false);
+            }
             expiry.release();
             // Wait for the worker to process the real 401 before restoring local I/O.
             let vacancy = loop {
@@ -182,10 +201,18 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                 render(frame);
             };
             assert!(!dispatch.is_foreground(&original.activation));
-            assert!(FakeCatalog.index().is_err());
             assert!(original.ports.slot.lock().unwrap().is_none());
 
-            profile.set_catalog_available(true);
+            if restoring {
+                // The old editor is still on screen, but the dispatcher has
+                // already revoked its command route. Only the renderer's
+                // normal handoff can carry this last input into the next visit.
+                assert!(ui.get_signed_in());
+                ui.invoke_change_draft(BEFORE_EXPIRY.into(), false);
+            } else {
+                assert!(FakeCatalog.index().is_err());
+                profile.set_catalog_available(true);
+            }
             if cleanup == ExpiryCleanup::FixtureRetry {
                 // Isolate Send from deferred expiry cleanup in this scenario.
                 assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&a1));
@@ -194,7 +221,7 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
             render(vacancy);
             assert!(!ui.get_signed_in());
             assert!(workspace.borrow().is_none());
-            assert!(dispatch.check_drafts().await);
+            assert_eq!(dispatch.check_drafts().await, !restoring);
 
             let mut pump = async |reason: &str, ready: &dyn Fn() -> bool| {
                 timeout(WAIT, async {
@@ -363,6 +390,70 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
                 return;
             }
 
+            if restoring {
+                let panel = ui.global::<RetainedDrafts>();
+                pump("the empty A2 editor and its retained-input action", &|| {
+                    !ui.get_busy()
+                        && ui.get_signed_in()
+                        && ui.get_selected_room().as_str() == SAME_ROOM
+                        && ui.get_draft().is_empty()
+                        && panel.get_channel()
+                })
+                .await;
+                assert_eq!(
+                    workspace
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .foreground
+                        .remembered
+                        .as_ref(),
+                    Some(&a2)
+                );
+                assert!(FakeCatalog.load(&a1).unwrap().is_none());
+                assert!(panel.get_restore_mode());
+                assert!(!dispatch.check_drafts().await);
+
+                ui.invoke_review_retained_draft(false);
+                pump("Restore ready for the exact empty editor", &|| {
+                    ui.get_retained_draft_open()
+                        && panel.get_phase() == 1
+                        && panel.get_can_restore()
+                })
+                .await;
+                assert!(panel.get_body().is_empty());
+                panel.invoke_finish(false);
+                ui.invoke_close_retained_draft();
+                pump("the previous review to close", &|| {
+                    !ui.get_retained_draft_open() && panel.get_scope().is_empty()
+                })
+                .await;
+                assert!(panel.get_channel());
+                assert!(!dispatch.check_drafts().await);
+
+                ui.invoke_review_retained_draft(false);
+                pump("Restore ready again after reopening", &|| {
+                    ui.get_retained_draft_open()
+                        && panel.get_phase() == 1
+                        && panel.get_can_restore()
+                })
+                .await;
+                assert!(panel.invoke_restore());
+                pump("the restored editor and dismissed panel", &|| {
+                    ui.get_draft().as_str() == BEFORE_EXPIRY && !ui.get_retained_draft_open()
+                })
+                .await;
+                assert!(!panel.get_channel());
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                let saved = store(&a2, &a);
+                assert_eq!(saved.try_draft(SAME_ROOM, None).unwrap(), BEFORE_EXPIRY);
+                assert!(saved.pending_sends().unwrap().is_empty());
+                assert_eq!(store(&b1, &b).try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
+                ui.hide().unwrap();
+                return;
+            }
+
             pump("A's reauthenticated editor or Login failure", &|| {
                 !ui.get_busy()
                     && if ui.get_signed_in() {
@@ -453,7 +544,8 @@ async fn exercise(runtime: &tokio::runtime::Handle, cleanup: ExpiryCleanup) {
         ExpiryCleanup::SelectOtherAccount
         | ExpiryCleanup::ReselectExpiredHandle
         | ExpiryCleanup::RetryPublished
-        | ExpiryCleanup::RetryPublishedAfterSwitch => &[],
+        | ExpiryCleanup::RetryPublishedAfterSwitch
+        | ExpiryCleanup::RestoreFinalInput => &[],
     };
     a.finish_and_assert_posts(expected).await;
     b.finish_and_assert_posts(&[]).await;
