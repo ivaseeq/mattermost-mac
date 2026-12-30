@@ -711,7 +711,23 @@ where
     }
 }
 
+#[cfg(all(feature = "native-pilot", not(target_os = "macos")))]
+compile_error!("native-pilot is only for the macOS test build");
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "native-pilot")]
+    let _pilot_dir = {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args == ["--pilot-preflight"] {
+            let _dir = local_state::start_native_pilot()?;
+            println!(r#"{{"nativePilot":true,"privateData":true,"keychain":false,"crossProcessResume":false}}"#);
+            return Ok(());
+        }
+        if args != ["--native-pilot"] {
+            return Err("This pilot build requires --native-pilot or --pilot-preflight.".into());
+        }
+        local_state::start_native_pilot()?
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

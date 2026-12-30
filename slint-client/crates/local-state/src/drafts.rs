@@ -2,7 +2,6 @@ use crate::{
     Error, Result, SessionHandle,
     outbox::{PendingSend, RecordedSend},
 };
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,16 +28,16 @@ pub struct LocalState {
 impl LocalState {
     /// Open the drafts for one account on one Mattermost installation.
     pub fn open(server: &str, user_id: &str) -> Result<Self> {
-        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")
+        let root = crate::profile_dir()
             .ok_or(Error::DataDirectoryUnavailable)?;
-        Self::open_at(dirs.data_local_dir(), server, user_id)
+        Self::open_at(&root, server, user_id)
     }
 
     /// Open the active storage generation without creating or reviving an account.
     pub fn open_existing(server: &str, user_id: &str) -> Result<Self> {
-        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")
+        let root = crate::profile_dir()
             .ok_or(Error::DataDirectoryUnavailable)?;
-        Self::open_existing_at(dirs.data_local_dir(), server, user_id)
+        Self::open_existing_at(&root, server, user_id)
     }
 
     fn open_existing_at(base: &Path, server: &str, user_id: &str) -> Result<Self> {

@@ -19,10 +19,10 @@ fn valid_fields(server: &str, user_id: &str, token: &str) -> bool {
         .all(|field| !field.trim().is_empty() && !field.chars().any(char::is_control))
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(all(not(feature = "native-pilot"), any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub use native::{forget_session, load_session, save_session};
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+#[cfg(any(feature = "native-pilot", not(any(target_os = "macos", target_os = "linux", target_os = "windows"))))]
 pub fn save_session(
     _server: &str,
     _user_id: &str,
@@ -32,17 +32,17 @@ pub fn save_session(
     Err(Error::CredentialStoreUnavailable)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+#[cfg(any(feature = "native-pilot", not(any(target_os = "macos", target_os = "linux", target_os = "windows"))))]
 pub fn load_session() -> Result<Option<SavedSession>> {
     Err(Error::CredentialStoreUnavailable)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+#[cfg(any(feature = "native-pilot", not(any(target_os = "macos", target_os = "linux", target_os = "windows"))))]
 pub fn forget_session() -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(all(not(feature = "native-pilot"), any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod native {
     use super::*;
     use keyring_core::{Entry, Error as KeyringError, api::CredentialStoreApi};

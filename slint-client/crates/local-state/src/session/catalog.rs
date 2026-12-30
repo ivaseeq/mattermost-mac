@@ -6,7 +6,6 @@ use crate::{
         storage_key, sync_directory,
     },
 };
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -98,11 +97,14 @@ pub struct SessionCatalog {
 
 impl SessionCatalog {
     pub fn open() -> Result<Self> {
-        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")
+        let root = crate::profile_dir()
             .ok_or(Error::DataDirectoryUnavailable)?;
         Ok(Self {
-            root: dirs.data_local_dir().join("sessions-v2"),
+            root: root.join("sessions-v2"),
+            #[cfg(not(feature = "native-pilot"))]
             credentials: Box::new(NativeCredentials),
+            #[cfg(feature = "native-pilot")]
+            credentials: Box::new(PilotCredentials),
             #[cfg(test)]
             fail_sync_after_rename: 0.into(),
             #[cfg(test)]
@@ -1245,8 +1247,10 @@ trait Credentials: Send + Sync {
     fn delete(&self, handle: &SessionHandle) -> Result<()>;
 }
 
+#[cfg(not(feature = "native-pilot"))]
 struct NativeCredentials;
 
+#[cfg(not(feature = "native-pilot"))]
 impl Credentials for NativeCredentials {
     fn legacy(&self) -> Result<Option<SavedSession>> {
         super::load_session()
@@ -1278,6 +1282,54 @@ impl Credentials for NativeCredentials {
         return super::native::delete_v2(&_handle.credential_key());
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         Err(Error::CredentialStoreUnavailable)
+    }
+}
+
+#[cfg(feature = "native-pilot")]
+struct PilotCredentials;
+
+// Reopening the catalog within this process shares its synthetic credentials.
+// A new process starts with an empty map and a new private data directory.
+#[cfg(feature = "native-pilot")]
+static PILOT_SESSIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, SecretSession>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(feature = "native-pilot")]
+impl Credentials for PilotCredentials {
+    fn legacy(&self) -> Result<Option<SavedSession>> {
+        Ok(None)
+    }
+
+    fn consume_legacy(&self, _: &SavedSession) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn read(&self, handle: &SessionHandle) -> Result<Option<SavedSession>> {
+        Ok(PILOT_SESSIONS.lock().unwrap().get(&handle.credential_key())
+            .map(|session| copy_pilot_session(&session.0)))
+    }
+
+    fn write(&self, handle: &SessionHandle, session: &SavedSession) -> Result<()> {
+        PILOT_SESSIONS.lock().unwrap().insert(
+            handle.credential_key(), SecretSession(copy_pilot_session(session)),
+        );
+        Ok(())
+    }
+
+    fn delete(&self, handle: &SessionHandle) -> Result<()> {
+        PILOT_SESSIONS.lock().unwrap().remove(&handle.credential_key());
+        Ok(())
+    }
+}
+
+#[cfg(feature = "native-pilot")]
+fn copy_pilot_session(session: &SavedSession) -> SavedSession {
+    SavedSession {
+        server: session.server.clone(),
+        user_id: session.user_id.clone(),
+        token: session.token.clone(),
+        login_session: session.login_session,
     }
 }
 

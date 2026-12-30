@@ -31,6 +31,10 @@ pub(crate) fn normalize(input: &str) -> Result<Url> {
     {
         return Err(Error::Address);
     }
+    #[cfg(feature = "native-pilot")]
+    if url.scheme() != "http" || url.host() != Some(Host::Ipv4(std::net::Ipv4Addr::LOCALHOST)) {
+        return Err(Error::InvalidInput("The native pilot requires a synthetic HTTP server on 127.0.0.1."));
+    }
     match url.scheme() {
         "https" => {}
         "http" if is_loopback(&url) => {}
@@ -72,7 +76,7 @@ pub(crate) fn is_loopback(url: &Url) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "native-pilot")))]
 mod tests {
     use super::*;
 
@@ -133,5 +137,15 @@ mod tests {
         for part in ["..", "%2e%2e", "a/b", "https://other.example", "a?b"] {
             assert!(endpoint(&server, &["channels", part]).is_err(), "{part}");
         }
+    }
+}
+
+
+#[cfg(all(test, feature = "native-pilot"))]
+#[test]
+fn native_pilot_rejects_nonfixture_origins() {
+    assert!(normalize("http://127.0.0.1:8080").is_ok());
+    for origin in ["https://example.invalid", "http://localhost:8080", "http://[::1]:8080"] {
+        assert!(normalize(origin).is_err());
     }
 }

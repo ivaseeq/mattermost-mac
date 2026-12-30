@@ -15,6 +15,9 @@ path = "src/main.rs"
 members = ["crates/mm-client", "crates/local-state"]
 resolver = "3"
 
+[features]
+native-pilot = ["local-state/native-pilot", "mm-client/native-pilot"]
+
 [dependencies]
 futures-util = "0.3"
 emojis = "=0.9.1"
