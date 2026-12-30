@@ -6,8 +6,8 @@ use super::session_binding::{self, Catalog};
 #[cfg(test)]
 use super::spawn_with_test_catalog as spawn_account_worker;
 use super::{
-    Client, ClientSlot, Command, Controller, DraftWriter, Navigation, ReadOrder, RuntimeBinding,
-    Snapshot, Visibility, draft_handoff, open_sessions, posting_access,
+    Client, ClientSlot, Command, Controller, DraftWriter, ForegroundNavigation, Navigation,
+    ReadOrder, RuntimeBinding, Snapshot, Visibility, draft_handoff, open_sessions, posting_access,
     session_binding::switch::{PreparedSwitch, SwitchSelection},
 };
 use crate::draft_io::{DraftFence, ExitMode};
@@ -972,6 +972,9 @@ async fn run_worker<A: Clone + Eq>(
             publish(WorkerEvent::SessionEnded(deferred));
         }
         if changed {
+            if active.as_ref().is_some_and(&is_foreground) {
+                controller.resume_foreground_navigation();
+            }
             controller.reconcile_presentation();
             if let Some(activation) = active
                 .as_ref()
@@ -1050,6 +1053,7 @@ impl Controller {
 
     async fn detach_foreground(&mut self) {
         self.foreground = false;
+        self.foreground_navigation = None;
         self.receipt_generation = self.receipt_generation.wrapping_add(1);
         if let Some(job) = self.receipt_job.take() {
             job.abort();
@@ -1107,6 +1111,19 @@ impl Controller {
         }
     }
 
+    fn resume_foreground_navigation(&mut self) {
+        let Some(pending) = &self.foreground_navigation else {
+            return;
+        };
+        if !self.current(pending.epoch) || self.navigation.load(Ordering::Acquire) != pending.intent
+        {
+            self.foreground_navigation = None;
+        } else if self.foreground_ready() {
+            let pending = self.foreground_navigation.take().unwrap();
+            self.command(pending.command);
+        }
+    }
+
     async fn foreground_command(&mut self, command: Command) {
         match command {
             Command::Resume
@@ -1124,6 +1141,22 @@ impl Controller {
             Command::Refresh(epoch) if self.current(epoch) => self.command(Command::Refresh(epoch)),
             Command::Edit(..) | Command::CancelPendingNavigation { .. } => self.command(command),
             _ if self.foreground_ready() => self.command(command),
+            Command::SelectRoom(epoch, intent, ..)
+            | Command::SelectTeam(epoch, intent, ..)
+            | Command::OpenThread(epoch, intent, ..)
+            | Command::CloseThread(epoch, intent, ..)
+            | Command::OpenOriginal(epoch, intent, ..) => {
+                // Keep the latest request, but let the current channel's
+                // refresh finish before using its directory or posts.
+                if self.cancel_pending_navigation(epoch, intent) && self.current(epoch) {
+                    self.foreground_navigation = Some(ForegroundNavigation {
+                        epoch,
+                        intent,
+                        command,
+                    });
+                    self.resume_foreground_navigation();
+                }
+            }
             _ => {}
         }
     }

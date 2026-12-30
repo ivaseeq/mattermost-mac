@@ -610,6 +610,12 @@ enum SessionRetirement {
     RejectedResume(SessionHandle),
 }
 
+struct ForegroundNavigation {
+    epoch: u64,
+    intent: u64,
+    command: Command,
+}
+
 struct Controller {
     client: Option<Client>,
     store: Option<LocalState>,
@@ -666,6 +672,7 @@ struct Controller {
     foreground: bool,
     managed_runtime: bool,
     awaiting_foreground_directory: bool,
+    foreground_navigation: Option<ForegroundNavigation>,
     read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
@@ -759,6 +766,7 @@ impl Default for Controller {
             foreground: true,
             managed_runtime: false,
             awaiting_foreground_directory: false,
+            foreground_navigation: None,
             read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
@@ -1275,6 +1283,7 @@ impl Controller {
         self.forward.close();
         self.posting_access.invalidate();
         self.close_draft_panel();
+        self.foreground_navigation = None;
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
         self.jobs.abort_all();
