@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Security
@@ -442,6 +443,21 @@ struct Peer {
         return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
     }
 
+    func threadPosts(root: String) async throws -> [Post] {
+        let data = try await request("posts/\(root)/thread")
+        return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
+    }
+
+    func joinedChannelIDs() async throws -> Set<String> {
+        struct Channel: Decodable { let id: String }
+        let data = try await request("users/me/channels")
+        let ids = try JSONDecoder().decode([Channel].self, from: data).map(\.id)
+        guard ids.allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
+            throw E2EFailure("Invalid fixture channel inventory.")
+        }
+        return Set(ids)
+    }
+
     func reply(to root: String, in channel: String, text: String) async throws {
         _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
     }
@@ -490,8 +506,66 @@ struct Peer {
     }
 }
 
+struct DraftPostCounter {
+    struct Snapshot: Decodable, Equatable {
+        let runID: String
+        let attempts: Int
+        let complete: Bool
+    }
+
+    let base: URL
+    private let session = URLSession(configuration: .ephemeral, delegate: RejectRedirect(), delegateQueue: nil)
+
+    func snapshot() async throws -> Snapshot {
+        let url = base.appendingPathComponent("__postroom_fixture/post-attempts")
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 5))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let value = try? JSONDecoder().decode(Snapshot.self, from: data),
+              value.complete, !value.runID.isEmpty, value.attempts >= 0 else {
+            throw E2EFailure("Draft-exit POST attempt evidence is unavailable.")
+        }
+        return value
+    }
+
+    func prove() async throws -> Snapshot {
+        let before = try await snapshot()
+        guard before.attempts == 0 else {
+            throw E2EFailure("Draft-exit checks require a fresh POST attempt counter.")
+        }
+        var control = URLRequest(url: base.appendingPathComponent("api/v4/posts"), timeoutInterval: 5)
+        control.httpMethod = "POST"
+        let (_, response) = try await session.data(for: control)
+        let after = try await snapshot()
+        guard [401, 403].contains((response as? HTTPURLResponse)?.statusCode ?? 0),
+              after.runID == before.runID, after.attempts == 1 else {
+            throw E2EFailure("The rejected synthetic POST did not increment the counter exactly once.")
+        }
+        return after
+    }
+
+    func verify(_ baseline: Snapshot) async throws {
+        let current = try await snapshot()
+        guard current.runID == baseline.runID else {
+            throw E2EFailure("Draft-exit POST attempt evidence was interrupted by a relay restart.")
+        }
+        guard current == baseline else {
+            throw E2EFailure("The fixture relay observed an unexpected message POST attempt.")
+        }
+    }
+}
+
 @main
 struct MacOSE2E {
+    private enum DraftExit: String {
+        case quitChannel = "quit-channel"
+        case quitThread = "quit-thread"
+        case closeChannel = "close-channel"
+        case closeThread = "close-thread"
+
+        var quits: Bool { self == .quitChannel || self == .quitThread }
+        var isThread: Bool { self == .quitThread || self == .closeThread }
+    }
+
     @MainActor
     static func main() async {
         do { try await run() }
@@ -499,27 +573,6 @@ struct MacOSE2E {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
             exit(1)
         }
-    }
-
-    private static func draftExitConsole() -> (present: Bool, matchesProcess: Bool, matchesApproval: Bool) {
-        let environment = ProcessInfo.processInfo.environment
-        var consoleUID: uid_t = 0
-        guard let consoleUser = SCDynamicStoreCopyConsoleUser(nil, &consoleUID, nil) as String?,
-              consoleUID != 0, consoleUser != "loginwindow" else {
-            return (false, false, false)
-        }
-        guard consoleUID == getuid(), consoleUID == geteuid(),
-              consoleUser == NSUserName(),
-              NSHomeDirectoryForUser(consoleUser) == NSHomeDirectory() else {
-            return (true, false, false)
-        }
-        guard let requestedUID = environment["MM_TEST_DRAFT_EXIT_UID"].flatMap({ uid_t($0) }),
-              let requestedHome = environment["MM_TEST_DRAFT_EXIT_HOME"], requestedHome.hasPrefix("/"),
-              requestedUID == consoleUID, requestedHome == NSHomeDirectory(),
-              environment["HOME"] == requestedHome else {
-            return (true, true, false)
-        }
-        return (true, true, true)
     }
 
     @MainActor
@@ -531,12 +584,14 @@ struct MacOSE2E {
             }
             let console = draftExitConsole()
             let accessibilityTrusted = AXIsProcessTrusted()
+            let graphicsSessionMatchesConsole = console.matchesProcess && activeGraphicsSessionMatchesConsole()
             let result = [
                 "consoleSessionPresent": console.present,
                 "consoleMatchesProcess": console.matchesProcess,
                 "approvedConsoleMatches": console.matchesApproval,
                 "accessibilityTrusted": accessibilityTrusted,
-                "consoleAndAXReady": console.matchesApproval && accessibilityTrusted,
+                "graphicsSessionMatchesConsole": graphicsSessionMatchesConsole,
+                "consoleAndAXReady": console.matchesApproval && graphicsSessionMatchesConsole && accessibilityTrusted,
             ]
             let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
             print(String(decoding: json, as: UTF8.self))
@@ -549,6 +604,24 @@ struct MacOSE2E {
             throw E2EFailure("Grant Accessibility to the terminal or driver in the disposable macOS test session.")
         }
         let environment = ProcessInfo.processInfo.environment
+        let draftExitDelayControl = environment["MM_TEST_DRAFT_EXIT_DELAY_CONTROL"] == "1"
+        let draftExit: DraftExit?
+        if let mode = environment["MM_TEST_DRAFT_EXIT"] {
+            guard let selected = DraftExit(rawValue: mode),
+                  !environment.contains(where: {
+                      $0.key.hasPrefix("MM_TEST_") && $0.key.hasSuffix("_ONLY") && $0.value == "1"
+                  }),
+                  environment["MM_TEST_INSTALL_PHASE"] == nil,
+                  environment["MM_TEST_NOTIFICATION_PERMISSION"] == nil else {
+                throw E2EFailure("Choose one draft-exit mode: quit-channel, quit-thread, close-channel or close-thread.")
+            }
+            draftExit = selected
+        } else {
+            draftExit = nil
+        }
+        if draftExitDelayControl && draftExit?.quits != true {
+            throw E2EFailure("The delayed draft-exit control requires a Command-Q scenario.")
+        }
         func required(_ name: String) throws -> String {
             guard let value = environment[name], !value.isEmpty else { throw E2EFailure("Missing \(name).") }
             return value
@@ -579,7 +652,7 @@ struct MacOSE2E {
         }
         let reconnect = environment["MM_TEST_RECONNECT_ONLY"] == "1"
         let peerBase: URL
-        if reconnect {
+        if reconnect || draftExit != nil {
             guard let bypass = URL(string: try required("MM_TEST_PEER_URL")),
                   bypass.scheme == "http", bypass.host == "127.0.0.1",
                   bypass.user == nil, bypass.password == nil, bypass.query == nil, bypass.fragment == nil,
@@ -590,6 +663,7 @@ struct MacOSE2E {
         } else {
             peerBase = base
         }
+        let postCounter = DraftPostCounter(base: base)
         let peer = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_B"))
         _ = try await peer.posts(in: scenario.channelID)
 
@@ -628,6 +702,7 @@ struct MacOSE2E {
                 throw E2EFailure("Test package is not compiled for the isolated synthetic credential namespace.")
             }
         }
+        if draftExit != nil { try requireDraftExitSession(bundleID: bundleID) }
         try requireNoSavedPostroomSession(service: isolatedProfile ? installService : nil)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -640,6 +715,17 @@ struct MacOSE2E {
             configuration.environment = ["HOME": installHome]
         }
         let previousApp = NSWorkspace.shared.frontmostApplication
+        let postBaseline: DraftPostCounter.Snapshot?
+        if draftExit != nil {
+            guard base.scheme == "http", base.host == "127.0.0.1",
+                  base.port != peerBase.port else {
+                throw E2EFailure("Draft exit requires an HTTP loopback relay separate from peer readback.")
+            }
+            postBaseline = try await postCounter.prove()
+        } else {
+            postBaseline = nil
+        }
+        if draftExit != nil { try requireDraftExitSession(bundleID: bundleID) }
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         defer {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
@@ -719,6 +805,17 @@ struct MacOSE2E {
         }
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
+        if let draftExit, let postBaseline {
+            let author = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_A"))
+            try await verifyDraftExit(
+                draftExit, app: app, configuration: configuration, running: running,
+                scenario: scenario, peer: peer, author: author,
+                controlChannel: try required("MM_TEST_CHANNEL"), searchNames: searchNames,
+                editorNames: draftExit.isThread ? replyNames : composerNames, serverNames: serverNames,
+                delayControl: draftExitDelayControl, postCounter: postCounter, postBaseline: postBaseline
+            )
+            return
+        }
         if isInstallTest {
             let version = appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
             let expected = try required("MM_TEST_INSTALL_VERSION")
@@ -1324,6 +1421,237 @@ struct MacOSE2E {
         ]
         let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
         try await signOut(ui: ui, running: running, serverNames: serverNames)
+        print(String(decoding: json, as: UTF8.self))
+    }
+
+    private static func draftExitConsole() -> (present: Bool, matchesProcess: Bool, matchesApproval: Bool) {
+        let environment = ProcessInfo.processInfo.environment
+        var consoleUID: uid_t = 0
+        guard let consoleUser = SCDynamicStoreCopyConsoleUser(nil, &consoleUID, nil) as String?,
+              consoleUID != 0, consoleUser != "loginwindow" else {
+            return (false, false, false)
+        }
+        guard let record = consoleUser.withCString({ getpwnam($0) }),
+              record.pointee.pw_uid == consoleUID,
+              let home = record.pointee.pw_dir,
+              String(cString: home) == NSHomeDirectory(),
+              consoleUID == getuid(), consoleUID == geteuid(),
+              consoleUser == NSUserName() else {
+            return (true, false, false)
+        }
+        guard let requestedUID = environment["MM_TEST_DRAFT_EXIT_UID"].flatMap({ uid_t($0) }),
+              let requestedHome = environment["MM_TEST_DRAFT_EXIT_HOME"], requestedHome.hasPrefix("/"),
+              requestedUID == consoleUID, requestedHome == NSHomeDirectory(),
+              environment["HOME"] == requestedHome else {
+            return (true, true, false)
+        }
+        return (true, true, true)
+    }
+
+    private static func activeGraphicsSessionMatchesConsole() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let uid = session[kCGSessionUserIDKey] as? NSNumber else {
+            return false
+        }
+        return uid.uint32Value == getuid()
+            && session[kCGSessionOnConsoleKey] as? Bool == true
+            && session[kCGSessionLoginDoneKey] as? Bool == true
+    }
+
+    @MainActor
+    private static func requireDraftExitSession(bundleID: String) throws {
+        guard draftExitConsole().matchesApproval,
+              activeGraphicsSessionMatchesConsole(),
+              AXIsProcessTrusted(),
+              bundleID == "io.github.ivaseeq.postroom",
+              !NSWorkspace.shared.runningApplications.contains(where: {
+                  $0.bundleIdentifier == bundleID || $0.bundleIdentifier?.hasPrefix(bundleID + ".") == true
+              }) else {
+            throw E2EFailure("Draft-exit checks require the approved test console, a matching active graphics session, existing Accessibility trust, and no running Postroom instance.")
+        }
+    }
+
+    @MainActor
+    private static func verifyDraftExit(
+        _ mode: DraftExit, app: URL, configuration: NSWorkspace.OpenConfiguration,
+        running: NSRunningApplication, scenario: Scenario, peer: Peer, author: Peer,
+        controlChannel: String,
+        searchNames: [String], editorNames: [String], serverNames: [String], delayControl: Bool,
+        postCounter: DraftPostCounter, postBaseline: DraftPostCounter.Snapshot
+    ) async throws {
+        guard let executable = Bundle(url: app)?.executableURL?.resolvingSymlinksInPath(),
+              running.executableURL?.resolvingSymlinksInPath() == executable else {
+            throw E2EFailure("The first process did not launch the candidate executable.")
+        }
+        let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
+        func channelHistory() async throws -> [String: Set<String>] {
+            let channels = try await author.joinedChannelIDs()
+            guard controlChannel != scenario.channelID, controlChannel != scenario.alternateID,
+                  channels.isSuperset(of: [scenario.channelID, scenario.alternateID, controlChannel]) else {
+                throw E2EFailure("The fixture must include both seeded channels and a third control channel.")
+            }
+            var history: [String: Set<String>] = [:]
+            for id in channels.sorted() {
+                let posts = try await peer.posts(in: id)
+                guard posts.count < 40 else {
+                    throw E2EFailure("The fixture history exceeds the complete readback window.")
+                }
+                history[id] = Set(posts.map(\.id))
+            }
+            return history
+        }
+
+        let beforeControl = try await channelHistory()
+        try await peer.send(in: controlChannel, text: "Synthetic draft-exit readback control")
+        let baseline = try await channelHistory()
+        guard let oldControl = beforeControl[controlChannel], let newControl = baseline[controlChannel],
+              newControl.isSuperset(of: oldControl), newControl.count == oldControl.count + 1,
+              let root = try await peer.posts(in: scenario.channelID).min(by: { $0.id < $1.id }) else {
+            throw E2EFailure("The independent readback did not detect the third-channel control post.")
+        }
+        let thread = mode.isThread ? try await peer.threadPosts(root: root.id) : []
+
+        func verifyHistory() async throws {
+            let current = try await channelHistory()
+            let replies = mode.isThread ? try await peer.threadPosts(root: root.id) : []
+            guard current == baseline, Set(replies.map(\.id)) == Set(thread.map(\.id)) else {
+                throw E2EFailure("The peer observed changed fixture post IDs during draft recovery.")
+            }
+        }
+
+        func editor(in ui: PostroomWindow) async throws -> AXUIElement {
+            try await ui.fill(ui.input(searchNames), scenario.search)
+            try ui.click(await ui.roomAction(scenario.channel))
+            _ = try await ui.wait("the seeded channel history") { $0.displays(root.message) }
+            if mode.isThread {
+                try ui.click(await ui.threadAction(for: root.message, id: root.id))
+            }
+            return try await ui.input(editorNames)
+        }
+
+        let ui = PostroomWindow(pid: running.processIdentifier)
+        let input = try await editor(in: ui)
+        guard (input.attribute(kAXValueAttribute) as String?) == "" else {
+            throw E2EFailure("The fresh fixture editor already contained a draft.")
+        }
+        let initial = scenario.draft + "\n" + UUID().uuidString
+        let expected = initial + "\nfinal edit"
+        let closeTarget: (window: AXUIElement, button: AXUIElement)?
+        if mode.quits {
+            closeTarget = nil
+        } else {
+            guard let window: AXUIElement = ui.application.attribute(kAXFocusedWindowAttribute),
+                  let button: AXUIElement = window.attribute(kAXCloseButtonAttribute) else {
+                throw E2EFailure("The fixture window has no native Close button.")
+            }
+            closeTarget = (window, button)
+        }
+        try await ui.fill(input, initial)
+        let initialBytes = Data(initial.utf8)
+        let drafts = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/io.github.ivaseeq.Postroom/drafts-v1")
+        let draftFile: URL = try await until("the baseline draft on disk", seconds: 10) {
+            let files = FileManager.default.enumerator(at: drafts, includingPropertiesForKeys: [.isRegularFileKey])
+            while let file = files?.nextObject() as? URL {
+                if file.lastPathComponent.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                   (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                   (try? Data(contentsOf: file)) == initialBytes { return file }
+            }
+            return nil
+        }
+        let originalWindowWasListed = closeTarget.map { target in
+            let windows: [AXUIElement]? = ui.application.attribute(kAXWindowsAttribute)
+            return windows?.contains { CFEqual($0, target.window) } == true
+        } ?? false
+        let finalBytes = Data(expected.utf8)
+        let editStarted = ContinuousClock.now
+        guard AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, expected as CFString) == .success,
+              (input.attribute(kAXValueAttribute) as String?) == expected else {
+            throw E2EFailure("Quick exit unverified: the final edit was not observed in the editor.")
+        }
+        if delayControl {
+            _ = try await until("the final draft on disk before the delayed Quit control", seconds: 10) {
+                (try? Data(contentsOf: draftFile)) == finalBytes ? true : nil
+            }
+        }
+        let baselineBeforeExit = (try? Data(contentsOf: draftFile)) == initialBytes
+        if !delayControl && (!baselineBeforeExit || milliseconds(since: editStarted) >= 80) {
+            throw E2EFailure("Quick exit unverified: could not dispatch while only the baseline was on disk within 80 ms.")
+        }
+        if let closeTarget {
+            try ui.click(closeTarget.button)
+        } else {
+            try ui.key(12, flags: .maskCommand) // Command-Q
+        }
+        let exitActionMs = milliseconds(since: editStarted)
+        let exitObservedMs: Int64
+        do {
+            exitObservedMs = try await until("the original process to exit after \(mode.rawValue)", seconds: 15, pollMs: 5) {
+                running.isTerminated ? milliseconds(since: editStarted) : nil
+            }
+        } catch let failure as E2EFailure {
+            guard let closeTarget else { throw failure }
+            let windows: [AXUIElement]? = running.isTerminated
+                ? nil : ui.application.attribute(kAXWindowsAttribute)
+            let listed = originalWindowWasListed
+                ? windows?.contains { CFEqual($0, closeTarget.window) } : nil
+            let windowState = listed.map { $0 ? "present" : "absent" } ?? "unknown"
+            let processState = running.isTerminated ? "exited after timeout" : "still running"
+            throw E2EFailure(
+                "\(mode.rawValue) unverified at exit timeout. Original PID \(running.processIdentifier) \(processState). "
+                    + "Original window in the AX window list: \(windowState). No relaunch was attempted."
+            )
+        }
+        // The candidate's first background write is scheduled after 160 ms.
+        // Keep a margin and require observed process exit, even for queued keys.
+        let quickExitConfirmed = baselineBeforeExit && exitActionMs < 80 && exitObservedMs < 140
+        if delayControl && quickExitConfirmed {
+            throw E2EFailure("The delayed Quit control incorrectly qualified as a quick exit.")
+        }
+        if !delayControl && !quickExitConfirmed {
+            throw E2EFailure("Quick exit unverified: the process was not observed to exit within the pre-write timing budget.")
+        }
+        guard (try? Data(contentsOf: draftFile)) == finalBytes else {
+            throw E2EFailure("Draft recovery unverified: the last edit did not match the file after exit and before relaunch.")
+        }
+        try await verifyHistory()
+        try await postCounter.verify(postBaseline)
+
+        try requireDraftExitSession(bundleID: Bundle(url: app)?.bundleIdentifier ?? "")
+        let relaunched = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        defer { relaunched.terminate() }
+        guard relaunched.processIdentifier != running.processIdentifier,
+              relaunched.executableURL?.resolvingSymlinksInPath() == executable,
+              SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe)) == digest else {
+            throw E2EFailure("Draft recovery requires a new process of the same candidate executable.")
+        }
+        let restored = PostroomWindow(pid: relaunched.processIdentifier)
+        let restoredEditor = try await editor(in: restored)
+        _ = try await until("the exact draft in the reopened editor", seconds: 12) {
+            (restoredEditor.attribute(kAXValueAttribute) as String?) == expected ? true : nil
+        }
+        try await verifyHistory()
+        try await signOut(ui: restored, running: relaunched, serverNames: serverNames)
+        try await postCounter.verify(postBaseline)
+        let evidence: [String: Any] = [
+            "scenario": mode.rawValue,
+            "oldPID": running.processIdentifier,
+            "newPID": relaunched.processIdentifier,
+            "executableSHA256": digest.map { String(format: "%02x", $0) }.joined(),
+            "finalEditToExitActionMs": exitActionMs,
+            "finalEditToObservedProcessExitMs": exitObservedMs,
+            "baselineStillOnDiskBeforeExitAction": baselineBeforeExit,
+            "quickExitConfirmed": quickExitConfirmed,
+            "delayedQuitControl": delayControl,
+            "exactDraftOnDiskAfterExit": true,
+            "exactDraftRestored": true,
+            "peerCheckedChannels": baseline.count,
+            "thirdChannelControlDetected": true,
+            "peerNewPosts": 0,
+            "relayRejectedPostControlAttempts": postBaseline.attempts,
+            "clientMessagePostAttempts": 0
+        ]
+        let json = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
     }
 
