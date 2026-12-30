@@ -1,11 +1,14 @@
 """Run the Postroom HTTPS startup probe in two isolated child processes."""
 
 import argparse
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
+import sys
 import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +46,72 @@ def certificates(root):
         "-set_serial", "1", "-days", "1", "-sha256", "-extfile", "cert.cnf",
         "-extensions", "server", "-out", "server.pem",
     )
+
+
+class DrainingServer(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def __init__(self, handler, tls, account=None):
+        self.tls = tls
+        self.fixture_account = account
+        self.handler_errors = []
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def process_request_thread(self, request, address):
+        # Do not block accept on a peer that has not begun its TLS handshake.
+        request.settimeout(5)
+        try:
+            connection = self.tls.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            # A trust refusal or a disconnect before HTTP cannot be a POST.
+            request.close()
+            return
+        except Exception:
+            self.handle_error(request, address)
+            request.close()
+            return
+        super().process_request_thread(connection, address)
+
+    def handle_error(self, request, address):
+        error = sys.exc_info()[1]
+        if not isinstance(error, (BrokenPipeError, ConnectionResetError)):
+            self.handler_errors.append(error)
+
+    def drain(self):
+        # Call only after the child exited and serve_forever stopped. Requests
+        # already in the listen queue still belong to this probe.
+        self.socket.setblocking(False)
+        try:
+            while True:
+                try:
+                    request, address = self.get_request()
+                except BlockingIOError:
+                    break
+                self.process_request(request, address)
+        finally:
+            # ThreadingMixIn closes the listener and joins non-daemon handlers.
+            self.server_close()
+        if self.handler_errors:
+            raise RuntimeError("HTTPS fixture handler failed during the probe") from self.handler_errors[0]
+
+
+@contextmanager
+def running_server(handler, tls, account=None):
+    server = DrainingServer(handler, tls, account)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        thread.join()
+        server.drain()
+
+
+def reject_unexpected_requests(requests):
+    if any(kind.startswith("unexpected-") for kind, _ in requests):
+        raise RuntimeError("unexpected HTTPS fixture request")
+
 
 
 def run(test_binary, mode="dispatch"):
@@ -114,11 +183,23 @@ def run(test_binary, mode="dispatch"):
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
+            if not (0 <= length <= 4096) or self.headers.get_all("Transfer-Encoding"):
+                requests.append(("unexpected-post", None))
+                self.send_error(400)
+                return
+            try:
+                body = self.rfile.read(length)
+            except OSError as error:
+                requests.append(("unexpected-post", None))
+                raise RuntimeError("unfinished HTTPS fixture POST") from error
+            if len(body) != length:
+                requests.append(("unexpected-post", None))
+                raise RuntimeError("truncated HTTPS fixture POST")
             if (self.server.fixture_account in (None, "b")
                     and self.path == "/mattermost/api/v4/users/login"
                     and not self.headers.get_all("Authorization")
-                    and not self.headers.get_all("Cookie") and 0 < length <= 4096
-                    and json.loads(self.rfile.read(length)) == {
+                    and not self.headers.get_all("Cookie") and length > 0
+                    and json.loads(body) == {
                         "login_id": "alice" if distinct_installations else "bob",
                         "password": "fixture-password-b",
                     }):
@@ -156,95 +237,72 @@ def run(test_binary, mode="dispatch"):
         certificates(root)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, ExitStack() as peers:
-            server.fixture_account = "a" if distinct_installations else None
-            server.socket = tls.wrap_socket(server.socket, server_side=True)
-            thread = Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                env = os.environ.copy()
-                env.pop("SSL_CERT_DIR", None)
-                host = "127.0.0.1" if mode != "dispatch" else "localhost"
-                env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{server.server_port}/mattermost"
+        def run_case(trust, name):
+            requests.clear()
+            b_signed_in.clear()
+            env = os.environ.copy()
+            env.pop("SSL_CERT_DIR", None)
+            env["SSL_CERT_FILE"] = str(root / ("trusted.pem" if trust == "trusted" else "unrelated.pem"))
+            env["POSTROOM_TEST_TLS_TRUST"] = trust
+            with ExitStack() as servers:
+                port = servers.enter_context(running_server(Fixture, tls, "a" if distinct_installations else None))
+                host = "localhost" if mode == "dispatch" else "127.0.0.1"
+                env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
                 if distinct_installations:
-                    peer = peers.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
-                    peer.fixture_account = "b"
-                    peer.socket = tls.wrap_socket(peer.socket, server_side=True)
-                    worker = Thread(target=peer.serve_forever)
-                    worker.start()
-                    peers.callback(worker.join)
-                    peers.callback(peer.shutdown)
-                    env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://127.0.0.1:{peer.server_port}/mattermost"
-                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
-                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
-                    probe(test_binary, env, f"startup_handoff::{two_installation_probes[mode]}")
-                    if any(kind.startswith("unexpected-") for kind, _ in requests):
-                        raise RuntimeError("request crossed HTTPS installations or used an unexpected route")
-                    logins = [i for i, request in enumerate(requests) if request == ("login", "b")]
-                    if len(logins) != 1 or ("me", "a") not in requests[:logins[0]]:
-                        raise RuntimeError("A must resume before the single login on B")
-                    before, after = requests[:logins[0]], requests[logins[0] + 1:]
-                    if any(account == "b" for _, account in before):
-                        raise RuntimeError("B received a request before its login")
-                    if mode == "two-installations":
-                        if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(after):
-                            raise RuntimeError("missing account-scoped reads after adding B")
-                    elif any(account == "b" for _, account in after) or b_signed_in.is_set():
-                        raise RuntimeError("B must not obtain a session, read a channel or receive a post")
-                    return
-                if mode == "mfa-cancel":
-                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
-                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
-                    probe(test_binary, env, "mfa_cancel::https_mfa_cancel_persists_an_edit_accepted_before_add")
-                    if requests.count(("login", "b")) != 1 or ("me", "b") in requests:
-                        raise RuntimeError("MFA Cancel must leave B unverified")
-                    if any(kind.startswith("unexpected-") for kind, _ in requests):
-                        raise RuntimeError("unexpected MFA Cancel REST request")
-                    return
-                if mode == "startup-handoff":
-                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
-                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
-                    probe(test_binary, env, "startup_handoff::ordinary_numeric_https_resume_transfers_to_add")
-                    if requests.count(("me", "a")) < 2:
-                        raise RuntimeError("Resume and managed Add must each verify A")
-                    if any(account != "a" or kind == "login" for kind, account in requests):
-                        raise RuntimeError("ordinary handoff must leave only A authenticated")
-                    return
-                if mode == "add":
-                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
-                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
-                    probe(test_binary, env, "add_callbacks::https_add_then_switch_back_through_account_callbacks")
-                    logins = [i for i, (kind, _) in enumerate(requests) if kind == "login"]
-                    if len(logins) != 1 or ("me", "a") not in requests[:logins[0]]:
-                        raise RuntimeError("Add must authenticate B once after verifying A")
-                    if ("me", "b") in requests[:logins[0]] or ("me", "b") not in requests[logins[0]:]:
-                        raise RuntimeError("B must become available through the Add login")
-                    if ("me", "a") not in requests[logins[0]:]:
-                        raise RuntimeError("A was not reverified after Add")
-                    if any(kind.startswith("unexpected-") for kind, _ in requests):
-                        raise RuntimeError("unexpected Add or Switch REST request")
-                    return
-                for case, ca, expected in (
-                    ("untrusted", "unrelated.pem", []),
-                    ("trusted", "trusted.pem", trusted_requests),
-                ):
-                    env["SSL_CERT_FILE"] = str(root / ca)
-                    env["POSTROOM_TEST_TLS_TRUST"] = case
-                    probe(test_binary, env, "https_transport_and_dispatch_preserve_two_drafts_on_one_installation")
-                    if requests[:len(expected)] != expected or (case == "untrusted" and requests):
-                        raise RuntimeError(f"unexpected REST requests during {case} probe")
-                    if case == "trusted":
-                        dispatched = requests[len(expected):]
-                        if any(kind.startswith("unexpected-") for kind, _ in dispatched):
-                            raise RuntimeError("unexpected dispatcher REST route or authorization")
-                        if [account for kind, account in dispatched if kind == "me"] != ["a", "b", "a"]:
-                            raise RuntimeError("dispatcher did not verify A, B and A in order")
-                        if not {("users/me/channels", "a"), ("users/me/channels", "b")} <= set(dispatched):
-                            raise RuntimeError("missing account-scoped dispatcher directory reads")
-                    print(f"{case}: passed")
-            finally:
-                server.shutdown()
-                thread.join()
+                    peer = servers.enter_context(running_server(Fixture, tls, "b"))
+                    env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://127.0.0.1:{peer}/mattermost"
+                probe(test_binary, env, name)
+            # No listener or handler can add an entry beyond this point.
+            reject_unexpected_requests(requests)
+            return requests.copy()
+
+        if distinct_installations:
+            journal = run_case("trusted", f"startup_handoff::{two_installation_probes[mode]}")
+            logins = [i for i, request in enumerate(journal) if request == ("login", "b")]
+            if len(logins) != 1 or ("me", "a") not in journal[:logins[0]]:
+                raise RuntimeError("A must resume before the single login on B")
+            before, after = journal[:logins[0]], journal[logins[0] + 1:]
+            if any(account == "b" for _, account in before):
+                raise RuntimeError("B received a request before its login")
+            if mode == "two-installations":
+                if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(after):
+                    raise RuntimeError("missing account-scoped reads after adding B")
+            elif any(account == "b" for _, account in after) or b_signed_in.is_set():
+                raise RuntimeError("B must not obtain a session, read a channel or receive a post")
+            return
+        if mode == "mfa-cancel":
+            journal = run_case("trusted", "mfa_cancel::https_mfa_cancel_persists_an_edit_accepted_before_add")
+            if journal.count(("login", "b")) != 1 or ("me", "b") in journal:
+                raise RuntimeError("MFA Cancel must leave B unverified")
+            return
+        if mode == "startup-handoff":
+            journal = run_case("trusted", "startup_handoff::ordinary_numeric_https_resume_transfers_to_add")
+            if journal.count(("me", "a")) < 2:
+                raise RuntimeError("Resume and managed Add must each verify A")
+            if any(account != "a" or kind == "login" for kind, account in journal):
+                raise RuntimeError("ordinary handoff must leave only A authenticated")
+            return
+        if mode == "add":
+            journal = run_case("trusted", "add_callbacks::https_add_then_switch_back_through_account_callbacks")
+            logins = [i for i, (kind, _) in enumerate(journal) if kind == "login"]
+            if len(logins) != 1 or ("me", "a") not in journal[:logins[0]]:
+                raise RuntimeError("Add must authenticate B once after verifying A")
+            if ("me", "b") in journal[:logins[0]] or ("me", "b") not in journal[logins[0]:]:
+                raise RuntimeError("B must become available through the Add login")
+            if ("me", "a") not in journal[logins[0]:]:
+                raise RuntimeError("A was not reverified after Add")
+            return
+        for case, expected in (("untrusted", []), ("trusted", trusted_requests)):
+            journal = run_case(case, "https_transport_and_dispatch_preserve_two_drafts_on_one_installation")
+            if journal[:len(expected)] != expected or (case == "untrusted" and journal):
+                raise RuntimeError(f"unexpected REST requests during {case} probe")
+            if case == "trusted":
+                dispatched = journal[len(expected):]
+                if [account for kind, account in dispatched if kind == "me"] != ["a", "b", "a"]:
+                    raise RuntimeError("dispatcher did not verify A, B and A in order")
+                if not {("users/me/channels", "a"), ("users/me/channels", "b")} <= set(dispatched):
+                    raise RuntimeError("missing account-scoped dispatcher directory reads")
+            print(f"{case}: passed")
 
 
 def probe(test_binary, env, name):
@@ -256,12 +314,93 @@ def probe(test_binary, env, name):
         raise RuntimeError(f"{name} probe failed\n{result.stdout}{result.stderr}")
 
 
+def check_drain():
+    with tempfile.TemporaryDirectory(prefix="postroom-https-drain-") as temp:
+        root = Path(temp)
+        certificates(root)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(root / "server.pem", root / "server.key")
+        client_tls = ssl.create_default_context(cafile=root / "trusted.pem")
+        body = b'{"message":"late fixture POST"}'
+
+        for already_accepted in (False, True):
+            received, closing, release = Event(), Event(), Event()
+            journal = []
+
+            class HeldPost(BaseHTTPRequestHandler):
+                def log_message(self, *_):
+                    pass
+
+                def do_POST(self):
+                    assert self.rfile.read(int(self.headers["Content-Length"])) == body
+                    received.set()
+                    if not release.wait(5):
+                        raise RuntimeError("timed out waiting to log the held POST")
+                    journal.append(("unexpected-post", None))
+                    self.send_response(204)
+                    self.end_headers()
+
+            class ObservedServer(DrainingServer):
+                def server_close(self):
+                    closing.set()
+                    super().server_close()
+
+            server = ObservedServer(HeldPost, tls)
+            with socket.create_connection(server.server_address, timeout=5) as raw:
+                def send():
+                    with client_tls.wrap_socket(raw, server_hostname="127.0.0.1") as client:
+                        client.sendall(
+                            b"POST /mattermost/api/v4/posts HTTP/1.1\r\nHost: localhost\r\n"
+                            + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                            + body
+                        )
+                        with client.makefile("rb") as response:
+                            assert response.readline().startswith(b"HTTP/1.0 204 ")
+
+                def finish():
+                    server.drain()
+                    return journal.copy()
+
+                with ThreadPoolExecutor(max_workers=2) as tasks:
+                    sent = tasks.submit(send)
+                    try:
+                        if already_accepted:
+                            server.process_request(*server.get_request())
+                            assert received.wait(5), "accepted POST did not reach its handler"
+                        # Otherwise the client's TCP connection is still in the
+                        # listen queue when drain begins.
+                        finished = tasks.submit(finish)
+                        assert closing.wait(5), "fixture did not close its listener"
+                        assert received.wait(5), "drain discarded a queued POST"
+                        assert not journal, "the handler must still be holding the POST"
+                    finally:
+                        release.set()
+                    sent.result(timeout=5)
+                    snapshot = finished.result(timeout=5)
+                    assert snapshot == [("unexpected-post", None)]
+                    try:
+                        reject_unexpected_requests(snapshot)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise AssertionError("the zero-POST check accepted a late message")
+            print(f"{'accepted' if already_accepted else 'queued'} POST: rejected after drain")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("test_binary", type=Path)
+    parser.add_argument("test_binary", type=Path, nargs="?")
+    parser.add_argument("--check-drain", action="store_true")
     parser.add_argument("--mode", default="dispatch", choices=(
         "dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations",
         "ordinary-mfa-cancel", "ordinary-login-error",
     ))
     args = parser.parse_args()
-    run(args.test_binary.resolve(strict=True), args.mode)
+    if args.check_drain:
+        if args.test_binary is not None:
+            parser.error("--check-drain does not use a Rust test binary")
+        check_drain()
+    else:
+        if args.test_binary is None:
+            parser.error("test_binary is required")
+        run(args.test_binary.resolve(strict=True), args.mode)
