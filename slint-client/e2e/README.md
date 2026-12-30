@@ -18,9 +18,29 @@ If the fixture runs remotely, forward its published port to a local loopback por
 
 Start with a fresh test profile and no existing Postroom session. The driver checks for an existing Postroom credential by item metadata before opening the app and after signing out. The fixture's generated account and unique loopback address scope the test drafts. Use an interactive desktop with the display awake. Grant Accessibility and Screen Recording permissions to the terminal or driver in that profile. Avoid running other UI automation in the same desktop session. A dedicated profile prevents a retained Postroom session or a Keychain prompt from affecting a real account.
 
+## Verify and extract the macOS preview
+
+Set `PREVIEW_ZIP` to the ZIP from the [selected Actions run](../../README.md#install-an-apple-silicon-preview) and `EXPECTED_ZIP_SHA256` to its independently trusted SHA-256. Keep the companion `.sha256` next to the ZIP. Run from the repository root with `scratch` set to your isolated output directory. Stop if any command fails.
+
+```sh
+test "$(shasum -a 256 "$PREVIEW_ZIP" | awk '{print $1}')" = "$EXPECTED_ZIP_SHA256" &&
+  slint-client/scripts/verify-macos "$PREVIEW_ZIP" &&
+  preview_dir=$(mktemp -d "$scratch/preview.XXXXXXXX") &&
+  ditto -x -k "$PREVIEW_ZIP" "$preview_dir" &&
+  APP_BUNDLE="$preview_dir/Postroom.app"
+```
+
+Keep the extracted copy in scratch for acceptance. Use that exact `APP_BUNDLE` below.
+
 ## Run the packaged client
 
-Verify the archive against its companion SHA-256 file before extracting it. Run the bundle from scratch space.
+Before launching the driver, record the executable SHA-256 from the verified ZIP and check it against the extracted file:
+
+```sh
+binary="$(cd "$APP_BUNDLE/Contents/MacOS" && pwd -P)/postroom"
+archive_binary_sha=$(unzip -p "$PREVIEW_ZIP" Postroom.app/Contents/MacOS/postroom | shasum -a 256 | awk '{print $1}')
+test "$(shasum -a 256 "$binary" | awk '{print $1}')" = "$archive_binary_sha"
+```
 
 ```sh
 . "$scratch/fixture.env"
@@ -28,6 +48,14 @@ python3 slint-client/e2e/seed.py > "$scratch/scenario.json"
 swiftc -parse-as-library slint-client/e2e/macos.swift -o "$scratch/postroom-e2e"
 "$scratch/postroom-e2e" "$APP_BUNDLE" "$scratch/scenario.json" \
   "$scratch/workspace.png" > "$scratch/window.json"
+```
+
+While the isolated candidate is running, identify its PID and check the loaded executable from a second shell in the same test profile. Use the same `binary` and `archive_binary_sha` values. Record the PID, path and digest with the receipt. Leave package acceptance open if the process identity or either digest cannot be verified.
+
+```sh
+pid=$(pgrep -x postroom) &&
+  lsof -a -p "$pid" -d txt -Fn | grep -Fx "n$binary" &&
+  test "$(shasum -a 256 "$binary" | awk '{print $1}')" = "$archive_binary_sha"
 ```
 
 A passing run exercises the following steps.

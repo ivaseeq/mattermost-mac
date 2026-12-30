@@ -1,17 +1,20 @@
 # macOS VoiceOver and IME acceptance inputs
 
-Use the isolated Apple Silicon copy of Postroom
-`456258d646eb66b05913db6fb10bd83936def0de` from ZIP SHA-256
-`77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
-Use the [disposable Mattermost fixture and test profile](README.md#prepare-the-server-and-the-test-profile)
-and record the package and test-copy digests, macOS build, input source and
-window size. Run in an interactive slot with the required assistive technology
-and input source already available. The steps below are pending native checks.
+Use the [verified Apple Silicon preview](README.md#verify-and-extract-the-macos-preview)
+for the candidate under test and the [disposable fixture and test profile](README.md#prepare-the-server-and-the-test-profile).
+Record the source SHA, archive digest, executable digest and PID, macOS build,
+input source and window size. Use an interactive slot with the required
+assistive technology and input source already available.
+
+The original recipe was scoped to revision `456258d646eb66b05913db6fb10bd83936def0de`
+and ZIP SHA-256 `77d19329794f074a775c8b8243d032fa6a7434f226f9fa42d9131c994d83716f`.
+That ZIP had no Enter-to-send setting. Keep its IME check in newline mode
+when reproducing that historical recipe.
 
 ## VoiceOver across the compact Inbox viewport
 
-The revision locks Slint and its winit backend to 1.19.1, winit to 0.30.13,
-AccessKit to 0.25.2 and the macOS adapter to 0.27.3.
+The original recipe used Slint and its winit backend 1.19.1, winit 0.30.13,
+AccessKit 0.25.2 and macOS adapter 0.27.3.
 [Slint #12645](https://github.com/slint-ui/slint/issues/12645) describes loss
 or misdirection of accessibility focus when a virtualized list delegates
 focus by index. [Slint #13425](https://github.com/slint-ui/slint/pull/13425)
@@ -50,11 +53,9 @@ covers focus and exact opening with native keys.
 
 ## IME confirmation in both editors and message search
 
-The pinned [composer](../ui/composer.slint) sends via **Send / Send reply**
-or Control+Return. Outside composition, plain Return inserts a line break.
-This ZIP has no Enter-to-send mode. Apply the candidate-confirmation check
-on this ZIP using its existing behavior. The additional requirement for
-an enabled Enter-to-send mode applies once a candidate offers that mode.
+Repeat the channel and thread checks in both [composer](../ui/composer.slint)
+settings, **Return inserts a new line** and **Return sends**. Set each editor's
+mode before starting composition and use fresh message markers per run.
 
 **Seed.** Create two channels, A and B, and a thread in A with one existing
 reply. Seed a single post in B with text `IME-OLD-RESULT`. Confirm that
@@ -74,8 +75,10 @@ history from the peer and record the baseline. A loopback trace can count
 2. Repeat in the thread editor with the other prefix and **Send reply**.
    The peer should see one matching reply under the seeded root. For each
    editor, the first Return commits precisely the candidate without adding
-   a newline or issuing a POST. The later explicit send adds one POST and
-   one message with the exact committed text.
+   a newline or issuing a POST in either mode. The later explicit send adds
+   one POST and one message with the exact committed text. Once marked text
+   has ended, verify ordinary Return in a fresh draft: it inserts a newline
+   without sending in newline mode, and sends exactly once in send mode.
 3. While A is active, display the old result from B in **Search messages**.
    Focus the query field and start real composition for a different term.
    Press Escape once while marked text is visible. Observe cancellation,
@@ -87,7 +90,7 @@ history from the peer and record the baseline. A loopback trace can count
 
 Record the candidate and committed result from the real input method.
 Set-up via Accessibility can select controls, while preedit and candidate
-confirmation need native input. Report the Enter-to-send variant separately
-if that setting exists on the tested build. Retain server post IDs and
+confirmation need native input. Report both Return modes and both editors
+separately. Retain server post IDs and
 status/count deltas, without any session credentials. Remove the fixture
 and temporary profile after the interactive run.

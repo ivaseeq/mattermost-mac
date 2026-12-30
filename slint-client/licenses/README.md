@@ -38,11 +38,12 @@ regenerates the notice payload from the locked originals and requires it to
 match this pin before moving the archive into the distribution directory.
 
 When dependencies, original notices or the bundle format change, regenerate
-each affected target with a complete isolated offline Cargo cache:
+each affected target with a complete isolated offline Cargo cache. Set
+`scratch` to an existing isolated output directory. For Apple Silicon macOS:
 
 ```sh
-python3 slint-client/scripts/third-party-notices.py --target <target> \
-  --output <scratch>/THIRD-PARTY-NOTICES.txt
+python3 slint-client/scripts/third-party-notices.py --target aarch64-apple-darwin \
+  --output "$scratch/THIRD-PARTY-NOTICES.txt"
 ```
 
 Review the changes in the crate inventory, license declarations and original
