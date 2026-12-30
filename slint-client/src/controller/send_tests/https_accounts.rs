@@ -18,6 +18,8 @@ use tokio::sync::mpsc;
 mod add_callbacks;
 #[path = "https_accounts/mfa_cancel.rs"]
 mod mfa_cancel;
+#[path = "https_accounts/startup_handoff.rs"]
+mod startup_handoff;
 
 fn run_https_fixture(mode: &str) {
     let result = std::process::Command::new("python3")

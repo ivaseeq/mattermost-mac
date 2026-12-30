@@ -158,6 +158,15 @@ def run(test_binary, mode="dispatch"):
                     if any(kind.startswith("unexpected-") for kind, _ in requests):
                         raise RuntimeError("unexpected MFA Cancel REST request")
                     return
+                if mode == "startup-handoff":
+                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
+                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
+                    probe(test_binary, env, "startup_handoff::ordinary_numeric_https_resume_transfers_to_add")
+                    if requests.count(("me", "a")) < 2:
+                        raise RuntimeError("Resume and managed Add must each verify A")
+                    if any(account != "a" or kind == "login" for kind, account in requests):
+                        raise RuntimeError("ordinary handoff must leave only A authenticated")
+                    return
                 if mode == "add":
                     env["SSL_CERT_FILE"] = str(root / "trusted.pem")
                     env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
@@ -207,6 +216,6 @@ def probe(test_binary, env, name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test_binary", type=Path)
-    parser.add_argument("--mode", choices=("dispatch", "add", "mfa-cancel"), default="dispatch")
+    parser.add_argument("--mode", choices=("dispatch", "add", "mfa-cancel", "startup-handoff"), default="dispatch")
     args = parser.parse_args()
     run(args.test_binary.resolve(strict=True), args.mode)
