@@ -74,3 +74,70 @@ class DraftExitFixtureTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected upstream counters"):
                 check(directory)
             self.assertEqual(self.request("GET", UPSTREAM_STATS)[1]["posts"], 3)
+
+    def test_remembered_session_reads_directory_and_managed_thread(self):
+        fixture = self.fixture
+        status, user, token = self.request("POST", "/api/v4/users/login", body={
+            "login_id": fixture.author["username"], "password": fixture.password,
+        })
+        self.assertEqual(status, 200)
+        actor, team = user["id"], fixture.team["id"]
+
+        # Every request makes a separate connection. Resume uses the same
+        # token and user, with no second password login.
+        status, resumed, _ = self.request("GET", "/api/v4/users/me", token=token)
+        self.assertEqual((status, resumed), (200, user))
+        self.assertEqual(self.request("GET", "/api/v4/users/me")[0], 401)
+        self.assertEqual(
+            self.request("GET", "/api/v4/users/me/teams", token=token)[:2],
+            (200, [fixture.team]),
+        )
+        status, memberships, _ = self.request(
+            "GET", f"/api/v4/users/me/teams/{team}/channels/members", token=token,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual({(row["channel_id"], row["user_id"]) for row in memberships},
+                         {(channel, actor) for channel in fixture.channels})
+
+        # A visible thread loads its channel timeline, thread page and exact
+        # self-membership before the managed view can become ready.
+        channel_path = f"/api/v4/channels/{fixture.channel}"
+        status, timeline, _ = self.request(
+            "GET", channel_path + "/posts?per_page=60&collapsedThreads=true", token=token,
+        )
+        self.assertEqual((status, timeline["order"]), (200, [fixture.root]))
+        status, thread, _ = self.request("GET", f"/api/v4/posts/{fixture.root}/thread", token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(thread["posts"]), {fixture.root, fixture.reply})
+        status, membership, _ = self.request("GET", f"{channel_path}/members/{actor}", token=token)
+        self.assertEqual((status, membership["channel_id"], membership["user_id"]),
+                         (200, fixture.channel, actor))
+        self.assertEqual(self.request("GET", f"{channel_path}/members/{fixture.peer['id']}", token=token)[0], 404)
+
+        # The posting check after the visible editor settles includes a
+        # separate bare GET for the reply root and requires explicit delete_at.
+        with self.subTest("posting access"):
+            team_member = self.request("GET", f"/api/v4/teams/{team}/members/{actor}", token=token)[1]
+            roles = sorted({user["roles"], membership["roles"], team_member["roles"]})
+            status, definitions, _ = self.request("POST", "/api/v4/roles/names", token=token, body=roles)
+            self.assertEqual((status, [row["name"] for row in definitions]), (200, roles))
+            status, root, _ = self.request("GET", f"/api/v4/posts/{fixture.root}", token=token)
+            self.assertEqual(status, 200)
+            self.assertEqual((root["id"], root["channel_id"], root["root_id"], root["delete_at"]),
+                             (fixture.root, fixture.channel, "", 0))
+
+        with self.subTest("sidebar inventory"):
+            route = f"/api/v4/users/{actor}/teams/{team}/channels/categories"
+            status, catalog, _ = self.request("GET", route, token=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(catalog["order"], [row["id"] for row in catalog["categories"]])
+            self.assertEqual([row["type"] for row in catalog["categories"]],
+                             ["favorites", "channels", "direct_messages"])
+            self.assertEqual(set(catalog["categories"][1]["channel_ids"]), set(fixture.channels))
+            for row in catalog["categories"]:
+                self.assertEqual((row["user_id"], row["team_id"]), (actor, team))
+                self.assertEqual((row["sorting"], row["muted"], row["collapsed"]),
+                                 ("manual", False, False))
+            self.assertEqual(self.request("GET", route, token=fixture.token_b)[0], 404)
+
+        self.assertEqual(self.request("GET", UPSTREAM_STATS)[1]["attempts"], 0)

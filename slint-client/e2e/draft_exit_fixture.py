@@ -54,6 +54,7 @@ class Fixture:
             )
         }
         self.channel, self.alternate, self.control = self.channels
+        self.catalogs = {user["id"]: self.catalog(user["id"]) for user in (self.author, self.peer)}
         self.root, self.reply = sorted((fixture_id(), fixture_id()))
         self.posts = {
             self.root: self.post(self.root, self.channel, "Seeded root", now - 2, reply_count=1),
@@ -66,8 +67,27 @@ class Fixture:
         return {
             "id": post_id, "channel_id": channel, "message": message,
             "user_id": self.peer["id"], "create_at": timestamp, "update_at": timestamp,
-            "root_id": root_id, "reply_count": reply_count, "type": "",
+            "root_id": root_id, "reply_count": reply_count, "type": "", "delete_at": 0,
         }
+
+    def catalog(self, actor):
+        categories = [
+            {
+                "id": fixture_id(), "type": kind, "display_name": title,
+                "user_id": actor, "team_id": self.team["id"], "sorting": "manual",
+                "collapsed": False, "muted": False, "channel_ids": channels,
+            }
+            for kind, title, channels in (
+                ("favorites", "Favorites", []),
+                ("channels", "Channels", list(self.channels)),
+                ("direct_messages", "Direct Messages", []),
+            )
+        ]
+        return {"order": [row["id"] for row in categories], "categories": categories}
+
+    def find_post(self, post_id):
+        with self.lock:
+            return self.posts.get(post_id)
 
     def scenario(self):
         return {
@@ -220,8 +240,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
         if path == f"/api/v4/posts/{fixture.root}/thread":
             self.reply(200, fixture.page(thread=True))
+        elif (post_id := path.removeprefix("/api/v4/posts/")) != path:
+            post = fixture.find_post(post_id)
+            if post is None:
+                self.reply(404, {})
+            else:
+                self.reply(200, post)
         elif path == f"/api/v4/users/{actor}/teams/{team}/channels/categories":
-            self.reply(501, {})
+            self.reply(200, fixture.catalogs[actor])
         elif path == "/api/v4/websocket":
             self.reply(503, {})
         elif path in routes:
