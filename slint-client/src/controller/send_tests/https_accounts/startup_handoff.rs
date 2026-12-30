@@ -81,7 +81,7 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
             login_form::wire_legacy(&ui, &state, &commands);
             crate::wire_workspace(&ui, runtime, &state, &ports, &commands);
             let changes = watch_startup_handoff_ui(&ui, &ports.visibility);
-            commands.send(Command::Resume).unwrap();
+            assert!(commands.send(Command::Resume).is_ok());
             let view = loop {
                 let view = views.recv().await.expect("legacy HTTPS worker stopped");
                 if startup_handoff_ready(&view, false)
@@ -116,10 +116,11 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
 
             ui.set_draft(DRAFT.into());
             ui.invoke_change_draft(DRAFT.into(), false);
-            assert_eq!(
-                state.lock().unwrap().pending.values().next().unwrap().text,
-                DRAFT
-            );
+            let editor = Destination {
+                room: ROOM.into(),
+                root: None,
+            };
+            assert_eq!(state.lock().unwrap().pending[&editor].text, DRAFT);
             #[cfg(target_os = "macos")]
             let file_drop = crate::media::FileDrop::new(&ui, &state, &commands, &ports.navigation);
             verify_workspace_handoff(
@@ -145,6 +146,7 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 mock_elapsed_time(Duration::from_millis(32));
             }
+            assert_eq!(ui.get_selected_room().as_str(), ROOM);
             assert_eq!(ui.get_draft().as_str(), DRAFT);
             ui.invoke_open_accounts();
             assert!(ui.get_accounts_open());
