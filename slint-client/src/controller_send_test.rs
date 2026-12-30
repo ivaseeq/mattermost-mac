@@ -301,8 +301,8 @@ async fn manual_add_preserves_the_active_accounts_writer_and_draft() {
                 b.assert_posts(&[]);
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("manual Add fixture timed out");
@@ -3235,8 +3235,8 @@ pub(super) mod credentials {
             })
             .await
             .unwrap();
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     }
 
     fn log(call: &'static str) {

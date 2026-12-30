@@ -75,15 +75,13 @@ struct State {
     held_post: Option<String>,
     next_directory_401: Option<Hold>,
     next_resume_401: Option<Hold>,
-    draining_quit: bool,
-    retiring_worker: bool,
 }
 
 pub(super) struct Server {
     pub(super) origin: String,
     pub(super) token: &'static str,
     state: Arc<Mutex<State>>,
-    stop: Option<oneshot::Sender<bool>>,
+    stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
 }
 
@@ -102,14 +100,9 @@ impl Server {
             let mut connections = JoinSet::new();
             loop {
                 tokio::select! {
-                    drain = &mut shutdown => {
-                        if !drain.unwrap_or(false) {
-                            connections.abort_all();
-                        }
+                    _ = &mut shutdown => {
                         while let Some(result) = connections.join_next().await {
-                            if let Err(error) = result {
-                                assert!(error.is_cancelled(), "loopback request failed: {error}");
-                            }
+                            result.unwrap();
                         }
                         return;
                     }
@@ -169,29 +162,15 @@ impl Server {
         );
     }
 
-    pub(super) fn begin_quit_drain(&self) {
-        let mut state = self.state.lock().unwrap();
-        assert!(state.next_ack.is_none() && state.next_login.is_none());
-        assert!(state.next_directory_401.is_none() && state.next_resume_401.is_none());
-        state.draining_quit = true;
-    }
-
-    pub(super) fn begin_worker_retirement(&self) {
-        self.state.lock().unwrap().retiring_worker = true;
-    }
-
-    async fn stop_and_join(&mut self, drain: bool) {
-        let _ = self.stop.take().unwrap().send(drain);
-        timeout(WAIT, &mut self.task).await.unwrap().unwrap();
-    }
-
-    pub(super) async fn finish(mut self) {
-        let drain = self.state.lock().unwrap().draining_quit;
-        self.stop_and_join(drain).await;
-    }
-
     pub(super) async fn finish_and_assert_posts(mut self, expected: &[&str]) {
-        self.stop_and_join(true).await;
+        let _ = self.stop.take().unwrap().send(());
+        timeout(WAIT, &mut self.task).await.unwrap().unwrap();
+        {
+            let state = self.state.lock().unwrap();
+            assert!(state.next_ack.is_none() && state.next_login.is_none());
+            assert!(state.next_directory_401.is_none() && state.next_resume_401.is_none());
+            assert!(state.next_post_before_count.is_none());
+        }
         self.assert_posts(expected);
     }
 }
@@ -225,12 +204,12 @@ async fn response(mut socket: TcpStream, status: &str, headers: &str, body: Valu
 }
 
 async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mutex<State>>) {
-    let Some((headers, body)) = read_fixture_request(&mut socket, || {
-        let state = state.lock().unwrap();
-        state.draining_quit || state.retiring_worker
-    })
-    .await
-    .expect("loopback fixture HTTP request") else {
+    // A client can abandon a TCP connection before writing a request.
+    // Once any HTTP bytes arrive, the parser still requires a complete request.
+    let Some((headers, body)) = read_fixture_request(&mut socket, || true)
+        .await
+        .expect("loopback fixture HTTP request")
+    else {
         return;
     };
     let mut request = headers.lines().next().unwrap().split_whitespace();
@@ -400,20 +379,46 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
 }
 
 #[tokio::test]
-async fn worker_retirement_fixture_accepts_a_closed_empty_connection() {
+async fn account_switch_fixture_accepts_a_closed_empty_connection() {
     timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
         let (socket, _) = listener.accept().await.unwrap();
-        let state = Arc::new(Mutex::new(State {
-            retiring_worker: true,
-            ..State::default()
-        }));
+        let state = Arc::new(Mutex::new(State::default()));
         client.shutdown().await.unwrap();
         serve(socket, "fixture-token", "fixture", state.clone()).await;
         assert_eq!(state.lock().unwrap().post_requests, 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn account_switch_fixture_rejects_truncated_headers_and_body() {
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        for request in [
+            b"POST /api/v4/posts HTTP/1.1\r\nHost: loopback\r\n".as_slice(),
+            b"POST /api/v4/posts HTTP/1.1\r\nContent-Length: 2\r\n\r\na".as_slice(),
+        ] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let state = Arc::new(Mutex::new(State::default()));
+            client.write_all(request).await.unwrap();
+            client.shutdown().await.unwrap();
+            let failure = tokio::spawn(serve(socket, "fixture-token", "fixture", state.clone()))
+                .await
+                .expect_err("the fixture accepted a truncated request");
+            let panic = failure.into_panic();
+            let message = panic.downcast::<String>().expect("unexpected panic type");
+            assert!(message.contains("UnexpectedEof"), "{message}");
+            let expected = format!("EOF after {} bytes", request.len());
+            assert!(message.contains(expected.as_str()), "{message}");
+            assert_eq!(state.lock().unwrap().post_requests, 0);
+        }
     })
     .await
     .unwrap();
@@ -494,10 +499,8 @@ async fn account_switch_fixture_ack_preserves_newer_draft_and_neighbor_outbox() 
         assert!(a_store.pending_sends().unwrap().is_empty());
         assert_drafts(&a_store, &b_store, &b_pending);
         assert_eq!(left.posts(SAME_ROOM).await.unwrap().len(), 1);
-        a.assert_posts(&[ORIGINAL]);
-        b.assert_posts(&[]);
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[ORIGINAL]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .unwrap();
@@ -522,8 +525,8 @@ async fn account_switch_fixture_401_is_held_and_scoped_to_its_original_origin() 
         assert_eq!(left.teams().await.unwrap()[0].id, SAME_TEAM);
         a.assert_posts(&[]);
         b.assert_posts(&[]);
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .unwrap();
@@ -605,8 +608,8 @@ async fn shared_catalog_flows_through_dispatcher_and_worker_tasks() {
     assert!(FakeCatalog.load(&session_handle(1, 1)).unwrap().is_none());
     a.assert_posts(&[]);
     b.assert_posts(&[]);
-    a.finish().await;
-    b.finish().await;
+    a.finish_and_assert_posts(&[]).await;
+    b.finish_and_assert_posts(&[]).await;
 }
 
 #[tokio::test]
@@ -624,7 +627,6 @@ async fn quit_drain_rejects_a_post_counted_after_finish_starts() {
     });
     before_count.arrived().await;
     server.assert_posts(&[]);
-    server.begin_quit_drain();
 
     let finish = AssertUnwindSafe(server.finish_and_assert_posts(&[])).catch_unwind();
     tokio::pin!(finish);

@@ -269,7 +269,7 @@ async fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
             ui.hide().unwrap();
         })
         .await;
-    a.finish().await;
+    a.finish_and_assert_posts(&[]).await;
 }
 
 #[test]
@@ -737,8 +737,8 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                     ui.hide().unwrap();
                 })
                 .await;
-            a.finish().await;
-            b.finish().await;
+            a.finish_and_assert_posts(&[]).await;
+            b.finish_and_assert_posts(&[]).await;
         })
         .await;
         for &(cancel, replace, select) in cases {
@@ -1040,8 +1040,8 @@ async fn verified_switch_button_activates_b_and_preserves_a_writer() {
                 ui.hide().unwrap();
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[ORIGINAL]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("verified account switch button regression timed out");
@@ -1144,8 +1144,8 @@ fn system_quit_drains_accounts_before_the_new_foreground_reaches_the_ui() {
         b.assert_posts(&[]);
     }));
     runtime.block_on(async {
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     });
 }
 
@@ -1263,8 +1263,8 @@ async fn manual_session_only_owns_its_writer_without_demoting_saved_accounts() {
                 b.assert_posts(&[]);
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("temporary account regression timed out");
@@ -1338,8 +1338,8 @@ async fn sign_out_a_allows_b_from_the_current_login_route() {
                 b.assert_posts(&[]);
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("sign-out to remembered account regression timed out");
@@ -1425,7 +1425,6 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                 let (b1, view) = if same_visit {
                     (source, source_view)
                 } else {
-                    a.begin_worker_retirement();
                     visit(&dispatch, &mut events, Some(&source), &b_handle, &b).await
                 };
                 assert!(dispatch.foreground(
@@ -1468,9 +1467,6 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                     FakeCatalog.index().unwrap().active_revision,
                     index.active_revision
                 );
-                // Deactivation can cancel a connection before it sends its
-                // first HTTP byte. Keep all complete requests in the ledger.
-                b.begin_worker_retirement();
                 release.send(()).unwrap();
 
                 let returned = loop {
@@ -1486,7 +1482,6 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                 assert_eq!(committed.active, Some(a_handle));
                 assert_eq!(committed.active_revision, index.active_revision + 1);
                 assert!(dispatch.check_drafts().await);
-                a.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 let saved = store(&b_handle, &b);
@@ -1611,7 +1606,7 @@ async fn resumed_owner_handoff_preserves_its_in_flight_send_and_newer_edit() {
                 server.assert_posts(&[ORIGINAL]);
             })
             .await;
-        server.finish().await;
+        server.finish_and_assert_posts(&[ORIGINAL]).await;
     })
     .await
     .unwrap();
@@ -1698,8 +1693,6 @@ async fn exercise_switch(response: LateResponse) {
                 assert!(
                     dispatch.foreground(&a1.activation, Command::Edit(a_view.epoch, room(), newer))
                 );
-                // Deactivation may close a connection before its first HTTP byte.
-                a.begin_worker_retirement();
                 let (b1, b_view) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
                 assert_eq!(b_view.draft.text, "B before editing");
                 assert!(dispatch.foreground(
@@ -1730,8 +1723,6 @@ async fn exercise_switch(response: LateResponse) {
                 } else {
                     old_a.clone()
                 };
-
-                b.begin_worker_retirement();
                 let (a2, a_returned) =
                     visit(&dispatch, &mut events, Some(&b1), &returning_a, &a).await;
                 assert_ne!(a1.activation, a2.activation);
@@ -1794,12 +1785,9 @@ async fn exercise_switch(response: LateResponse) {
                     assert_eq!(live.epoch, a_returned.epoch);
                     assert_eq!(live.draft.text, A_NEWER);
                 }
-
-                a.begin_worker_retirement();
                 let (_, b_returned) = visit(&dispatch, &mut events, Some(&a2), &b_handle, &b).await;
                 assert_eq!(b_returned.draft.text, B_DRAFT);
                 assert!(dispatch.check_drafts().await);
-                b.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 let a_store = store(&returning_a, &a);

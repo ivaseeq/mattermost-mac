@@ -204,9 +204,6 @@ async fn first_manual_add_requires_the_current_remembered_generation() {
                         assert!(view.resumed_remembered.is_none());
                         assert!(FakeCatalog.index().unwrap().profiles.is_empty());
                     }
-                    // Stopping the signed-in controller can cancel an idle
-                    // connection before it writes any HTTP request bytes.
-                    server.begin_quit_drain();
                     controller.stop_jobs_for_exit().await;
                 })
                 .await;
