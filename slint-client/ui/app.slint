@@ -337,6 +337,11 @@ export component Postroom inherits Window {
     private property <string> thread-opener;
     private property <string> action-focus;
     out property <bool> retained-draft-open: retained-draft-overlay.is-open;
+    callback retained-draft-opening();
+    function show-retained-draft() {
+        root.retained-draft-opening();
+        retained-draft-overlay.show();
+    }
     public function close-retained-draft() {
         if root.retained-draft-open { retained-draft-overlay.close(); }
         RetainedDrafts.body = "";
@@ -357,7 +362,7 @@ export component Postroom inherits Window {
 
     public function review-retained-draft(reply: bool) {
         if !root.retained-draft-open && RetainedDrafts.review(reply) {
-            retained-draft-overlay.show();
+            root.show-retained-draft();
         }
     }
 
@@ -1868,7 +1873,7 @@ export component Postroom inherits Window {
                             height: parent.height;
                             review-unavailable => {
                                 if !root.retained-draft-open && RetainedDrafts.review-unavailable() {
-                                    retained-draft-overlay.show();
+                                    root.show-retained-draft();
                                 }
                             }
                         }

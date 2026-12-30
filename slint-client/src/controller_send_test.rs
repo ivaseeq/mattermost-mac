@@ -2,6 +2,8 @@
 mod account_switch;
 #[path = "controller/send_tests/owner_transfer.rs"]
 mod owner_transfer;
+#[path = "controller/send_tests/retained_visibility.rs"]
+mod retained_visibility;
 
 use super::*;
 use serde_json::{Value, json};

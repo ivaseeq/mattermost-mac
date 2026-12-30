@@ -2600,6 +2600,11 @@ impl ReaderTarget {
     }
 }
 
+fn wire_retained_draft_read_visibility(ui: &Postroom, route: &ReaderRoute) {
+    let route = route.clone();
+    ui.on_retained_draft_opening(move || route.clear());
+}
+
 fn track_visibility(
     ui: &Postroom,
     reader_route: &ReaderRoute,
@@ -2607,6 +2612,7 @@ fn track_visibility(
     #[cfg(target_os = "macos")] window_state: Rc<window_state::WindowState>,
     #[cfg(target_os = "macos")] shutdown: Rc<shutdown::Shutdown>,
 ) -> Timer {
+    wire_retained_draft_read_visibility(ui, reader_route);
     let occluded = Rc::new(Cell::new(false));
     ui.window().on_winit_window_event({
         #[cfg(target_os = "macos")]
