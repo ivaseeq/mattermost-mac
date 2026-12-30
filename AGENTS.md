@@ -2,6 +2,17 @@
 
 Postroom is an open-source Rust and Slint replacement for Mattermost Desktop. Apple Silicon macOS is the primary platform. Linux and Windows also require native runtime acceptance. [Product scope](docs/product.md), [roadmap](docs/roadmap.md), [action matrix](slint-client/docs/coverage.md).
 
+## Project skills
+
+Read the applicable skills before working on a change. Pass the selected skills, task boundaries and verification constraints to any subtasks. Make reversible decisions autonomously within the authorized scope.
+
+- Drafts, outbox, send acknowledgement and quit → [postroom-reliability](.agents/skills/postroom-reliability/SKILL.md).
+- Account and route boundaries, access revocation and stale work → [postroom-account-isolation](.agents/skills/postroom-account-isolation/SKILL.md).
+- Mattermost REST, WebSocket, policy and fixture behavior → [postroom-mattermost-contract](.agents/skills/postroom-mattermost-contract/SKILL.md).
+- Slint interactions, focus, layout and accessibility → [postroom-native-ux](.agents/skills/postroom-native-ux/SKILL.md).
+- Regression reproduction and coverage evidence → [postroom-regression](.agents/skills/postroom-regression/SKILL.md).
+- Packaged native workflows, relaunch and acceptance evidence → [postroom-acceptance](.agents/skills/postroom-acceptance/SKILL.md).
+
 ## Implementation
 
 - Develop in the existing `slint-client` workspace. Keep the conversation and shell native. Put Mattermost REST and WebSocket contracts in `mm-client`, versioned durable data in `local-state`, and UI-free OS integration behind platform boundaries.
