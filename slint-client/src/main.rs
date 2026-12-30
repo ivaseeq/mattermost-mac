@@ -3866,6 +3866,9 @@ mod tests {
             let ui = Postroom::new().unwrap();
             ui.show().unwrap();
             ui.set_signed_in(true);
+            // Finish the sign-in UI transition before Accounts opens during
+            // the catalog read. Its change handler closes an open Accounts popup.
+            mock_elapsed_time(Duration::ZERO);
             let state = startup_handoff_test_state();
             let changes = watch_startup_handoff_ui(&ui, &Visibility::default());
             let window = ui.as_weak();
@@ -3889,6 +3892,7 @@ mod tests {
             assert!(ui.get_accounts_open());
             assert_eq!(checks.get(), 1);
             mock_elapsed_time(Duration::from_millis(32));
+            assert!(ui.get_accounts_open());
             poll_fn(|cx| {
                 assert!(wait.as_mut().poll(cx).is_pending());
                 Poll::Ready(())
