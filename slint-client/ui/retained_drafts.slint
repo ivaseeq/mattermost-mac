@@ -31,6 +31,8 @@ export global RetainedDrafts {
     // 0 is idle, 1 is an editor conflict, 2 is a retryable failure, 3 is unavailable.
     in property <int> restore-status;
     in property <string> restored-revision;
+    in property <string> dismissed-restore-scope;
+    in property <string> dismissed-restore-ticket;
     callback restore() -> bool;
 }
 

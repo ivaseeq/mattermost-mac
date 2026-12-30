@@ -4,11 +4,12 @@ use crate::{
         Action, Content, RestoreStatus, ReviewView, TextTicket, TextUse,
     },
 };
+use futures_util::future::{AbortHandle, Abortable};
 use i_slint_core::{
     accessibility::AccessibleStringProperty, items::TextInput, window::WindowInner,
 };
 use slint::{ComponentHandle, SharedString};
-use std::{ops::ControlFlow, sync::atomic::Ordering};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc, sync::atomic::Ordering};
 use tokio::sync::oneshot;
 
 fn scope(view: &Snapshot, intent: u64) -> SharedString {
@@ -22,8 +23,19 @@ fn scope(view: &Snapshot, intent: u64) -> SharedString {
     .into()
 }
 
+fn review_was_dismissed(view: &Snapshot, panel: &RetainedDrafts<'_>) -> bool {
+    !panel.get_dismissed_restore_scope().is_empty()
+        && panel.get_dismissed_restore_scope() == scope(view, view.intent)
+        && view.retained_drafts.review.as_ref().is_some_and(|review| {
+            review.ticket.to_string() == panel.get_dismissed_restore_ticket().as_str()
+        })
+}
+
 fn review<'a>(view: &'a Snapshot, panel: &RetainedDrafts<'_>) -> Option<&'a ReviewView> {
     let review = view.retained_drafts.review.as_ref()?;
+    if review_was_dismissed(view, panel) {
+        return None;
+    }
     if panel.get_reviewing_unavailable() {
         return review.destination.is_none().then_some(review);
     }
@@ -110,7 +122,16 @@ fn restore_editor_revision(ui: &Postroom, state: &Ui, reply: bool) -> Option<u64
     .then_some(draft.edit)
 }
 
-fn wire_restore(ui: &Postroom, state: &Ui, commands: &Sender, navigation: &Navigation) {
+type RestoreTask = Rc<RefCell<Option<AbortHandle>>>;
+
+fn wire_restore(
+    ui: &Postroom,
+    state: &Ui,
+    commands: &Sender,
+    navigation: &Navigation,
+) -> RestoreTask {
+    let restore_task = RestoreTask::default();
+    let task = restore_task.clone();
     let (window, state, commands, navigation) = (
         ui.as_weak(),
         state.clone(),
@@ -173,73 +194,79 @@ fn wire_restore(ui: &Postroom, state: &Ui, commands: &Sender, navigation: &Navig
         panel.set_restore_pending(true);
 
         let (window, state, navigation) = (window.clone(), state.clone(), navigation.clone());
-        let next = slint::spawn_local(async move {
-            let current = |ui: &Postroom| {
-                let panel = ui.global::<RetainedDrafts>();
-                ui.get_retained_draft_open()
-                    && panel.get_restore_mode()
-                    && panel.get_restore_pending()
-                    && !panel.get_retiring()
-                    && panel.get_scope() == expected
-                    && panel.get_ticket() == ticket
-                    && panel.get_reviewing_reply() == reply
-                    && navigation.load(Ordering::Acquire) == intent
-                    && scope(&state.lock().unwrap().view, intent) == expected
-            };
-
-            let mut editor_conflict = false;
-            if let Ok(permit) = ready.await {
-                let granted = window.upgrade().is_some_and(|ui| {
-                    if !current(&ui) {
-                        return false;
-                    }
-                    let view = state.lock().unwrap().view.clone();
+        let (abort, registration) = AbortHandle::new_pair();
+        let next = slint::spawn_local(Abortable::new(
+            async move {
+                let current = |ui: &Postroom| {
                     let panel = ui.global::<RetainedDrafts>();
-                    if !review(&view, &panel).is_some_and(|active| {
-                        active.ticket.to_string() == ticket.as_str()
-                            && matches!(active.content, Content::Ready(_))
-                    }) {
-                        return false;
-                    }
-                    if restore_editor_revision(&ui, &state, reply) != Some(revision) {
-                        editor_conflict = true;
-                        return false;
-                    }
-                    ui.global::<RetainedDrafts>().set_restore_writing(true);
-                    true
-                });
-                let _ = permit.send(granted);
-            }
-            let status = complete.await.unwrap_or(RestoreStatus::Failed);
-            let Some(ui) = window.upgrade() else { return };
-            if !current(&ui) {
-                return;
-            }
-            let panel = ui.global::<RetainedDrafts>();
-            if status == RestoreStatus::Restored {
-                if let Some(next) = revision.checked_add(1) {
-                    panel.set_restored_revision(next.to_string().into());
-                    let view = state.lock().unwrap().view.clone();
-                    finish_restore(&ui, &view);
+                    ui.get_retained_draft_open()
+                        && panel.get_restore_mode()
+                        && panel.get_restore_pending()
+                        && !panel.get_retiring()
+                        && panel.get_scope() == expected
+                        && panel.get_ticket() == ticket
+                        && panel.get_reviewing_reply() == reply
+                        && navigation.load(Ordering::Acquire) == intent
+                        && scope(&state.lock().unwrap().view, intent) == expected
+                };
+
+                let mut editor_conflict = false;
+                if let Ok(permit) = ready.await {
+                    let granted = window.upgrade().is_some_and(|ui| {
+                        if !current(&ui) {
+                            return false;
+                        }
+                        let view = state.lock().unwrap().view.clone();
+                        let panel = ui.global::<RetainedDrafts>();
+                        if !review(&view, &panel).is_some_and(|active| {
+                            active.ticket.to_string() == ticket.as_str()
+                                && matches!(active.content, Content::Ready(_))
+                        }) {
+                            return false;
+                        }
+                        if restore_editor_revision(&ui, &state, reply) != Some(revision) {
+                            editor_conflict = true;
+                            return false;
+                        }
+                        ui.global::<RetainedDrafts>().set_restore_writing(true);
+                        true
+                    });
+                    let _ = permit.send(granted);
+                }
+                let status = complete.await.unwrap_or(RestoreStatus::Failed);
+                let Some(ui) = window.upgrade() else { return };
+                if !current(&ui) {
                     return;
                 }
-            }
-            panel.set_restore_writing(false);
-            panel.set_restore_pending(false);
-            panel.set_restore_status(match status {
-                _ if editor_conflict => 1,
-                RestoreStatus::Conflict => 1,
-                RestoreStatus::Unavailable => 3,
-                _ => 2,
-            });
-        });
+                let panel = ui.global::<RetainedDrafts>();
+                if status == RestoreStatus::Restored {
+                    if let Some(next) = revision.checked_add(1) {
+                        panel.set_restored_revision(next.to_string().into());
+                        let view = state.lock().unwrap().view.clone();
+                        finish_restore(&ui, &view);
+                        return;
+                    }
+                }
+                panel.set_restore_writing(false);
+                panel.set_restore_pending(false);
+                panel.set_restore_status(match status {
+                    _ if editor_conflict => 1,
+                    RestoreStatus::Conflict => 1,
+                    RestoreStatus::Unavailable => 3,
+                    _ => 2,
+                });
+            },
+            registration,
+        ));
         if next.is_err() {
             panel.set_restore_pending(false);
             panel.set_restore_status(2);
             return false;
         }
+        task.replace(Some(abort));
         true
     });
+    restore_task
 }
 
 fn finish_restore(ui: &Postroom, view: &Snapshot) {
@@ -284,7 +311,7 @@ pub(crate) fn update_restore_editor(ui: &Postroom, state: &Ui, intent: u64) {
 
 pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender, navigation: &Navigation) {
     let panel = ui.global::<RetainedDrafts>();
-    wire_restore(ui, state, commands, navigation);
+    let restore_task = wire_restore(ui, state, commands, navigation);
     let start_review = {
         let (window, state, commands, navigation) = (
             ui.as_weak(),
@@ -308,7 +335,7 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender, navigation: &Na
             if current.is_empty()
                 || !available
                 || !panel.get_scope().is_empty()
-                || view.retained_drafts.review.is_some()
+                || (view.retained_drafts.review.is_some() && !review_was_dismissed(view, &panel))
             {
                 return false;
             }
@@ -351,6 +378,34 @@ pub(crate) fn wire(ui: &Postroom, state: &Ui, commands: &Sender, navigation: &Na
             };
             let panel = window.global::<RetainedDrafts>();
             if panel.get_restore_writing() {
+                return;
+            }
+            if !discard && panel.get_restore_mode() && panel.get_restore_pending() {
+                if let Some(task) = restore_task.borrow_mut().take() {
+                    task.abort();
+                }
+                let view = state.lock().unwrap().view.clone();
+                let intent = navigation.load(Ordering::Acquire);
+                let current = scope(&view, intent);
+                let ticket = panel.get_ticket();
+                let closing = review(&view, &panel).filter(|review| {
+                    !current.is_empty()
+                        && current == panel.get_scope()
+                        && review.ticket.to_string() == ticket.as_str()
+                });
+                if let Some(review) = closing {
+                    let _ = commands.send(Command::RetainedDraft(
+                        view.epoch,
+                        intent,
+                        Action::Close(review.ticket),
+                    ));
+                }
+                invalidate(&window);
+                if closing.is_some() {
+                    panel.set_dismissed_restore_scope(current);
+                    panel.set_dismissed_restore_ticket(ticket);
+                }
+                render(&window, &view, intent);
                 return;
             }
             panel.set_retiring(true);
@@ -548,6 +603,8 @@ pub(crate) fn invalidate(ui: &Postroom) {
     panel.set_restore_writing(false);
     panel.set_restore_status(0);
     panel.set_restored_revision(SharedString::default());
+    panel.set_dismissed_restore_scope(SharedString::default());
+    panel.set_dismissed_restore_ticket(SharedString::default());
     panel.set_body(SharedString::default());
     panel.set_phase(0);
     panel.set_channel(false);
@@ -639,6 +696,15 @@ mod tests {
 
     #[test]
     fn retained_restore_handshake_checks_channel_and_reply_editor_at_write_time() {
+        run_restore_handshake(false);
+    }
+
+    #[test]
+    fn retained_restore_close_can_retry_without_navigation() {
+        run_restore_handshake(true);
+    }
+
+    fn run_restore_handshake(reopen: bool) {
         use futures_util::FutureExt;
         use i_slint_backend_testing::init_integration_test_with_mock_time;
         use std::{
@@ -659,7 +725,7 @@ mod tests {
         slint::spawn_local(async move {
             let outcome = AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(8), async {
                 for reply in [false, true] {
-                    check_restore_handshake(reply).await;
+                    check_restore_handshake(reply, reopen).await;
                 }
             }))
             .catch_unwind()
@@ -675,7 +741,7 @@ mod tests {
         }
     }
 
-    async fn check_restore_handshake(reply: bool) {
+    async fn check_restore_handshake(reply: bool, reopen: bool) {
         use crate::workspace::Draft;
 
         let ui = Postroom::new().unwrap();
@@ -736,7 +802,8 @@ mod tests {
         draw(&view);
         assert!(panel.get_can_restore());
 
-        let mut request = || {
+        let request = |queue: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+                       expected_ticket| {
             assert!(panel.invoke_restore());
             assert!(panel.get_restore_pending());
             assert!(!panel.get_restore_writing());
@@ -744,7 +811,7 @@ mod tests {
                 5,
                 0,
                 Action::Restore {
-                    review: 7,
+                    review,
                     editor_revision: 0,
                     before_write,
                     reply: completion,
@@ -753,6 +820,7 @@ mod tests {
             else {
                 panic!("the restore callback did not send the scoped controller command");
             };
+            assert_eq!(review, expected_ticket);
             (before_write, completion)
         };
         let wait_until = async |ready: &dyn Fn() -> bool| {
@@ -760,7 +828,53 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         };
-        let (before_write, completion) = request();
+        let ticket = if reopen {
+            let (late_permit, late_result) = request(&mut queue, 7);
+            panel.invoke_finish(false);
+            ui.invoke_close_retained_draft();
+            assert!(!panel.get_restore_pending());
+            assert!(panel.get_scope().is_empty());
+            assert!(matches!(
+                queue.try_recv(),
+                Ok(Command::RetainedDraft(5, 0, Action::Close(7)))
+            ));
+
+            // Deliberately keep the old review snapshot until the second open
+            // has happened. The command queue orders Close before Review.
+            ui.invoke_review_retained_draft(reply);
+            assert!(ui.get_retained_draft_open());
+            assert!(
+                matches!(queue.try_recv(), Ok(Command::RetainedDraft(5, 0, Action::Review(key))) if key == destination)
+            );
+            draw(&view);
+            assert!(panel.get_ticket().is_empty());
+            assert_eq!(panel.get_phase(), 0);
+            view.retained_drafts.review.as_mut().unwrap().ticket = 8;
+            draw(&view);
+            assert_eq!(panel.get_ticket().as_str(), "8");
+
+            let (before_write, completion) = request(&mut queue, 8);
+            let (permit, grant) = oneshot::channel();
+            if late_permit.send(permit).is_ok() {
+                assert_ne!(grant.await.ok(), Some(true));
+            }
+            let _ = late_result.send(RestoreStatus::Unavailable);
+            assert!(panel.get_restore_pending());
+            assert!(!panel.get_restore_writing());
+            assert_eq!(panel.get_ticket().as_str(), "8");
+
+            let (permit, grant) = oneshot::channel();
+            before_write.send(permit).unwrap();
+            assert!(grant.await.unwrap());
+            assert!(editor_writing(&ui, reply));
+            completion.send(RestoreStatus::Failed).unwrap();
+            wait_until(&|| !panel.get_restore_pending()).await;
+            assert_eq!(panel.get_restore_status(), 2);
+            8
+        } else {
+            7
+        };
+        let (before_write, completion) = request(&mut queue, ticket);
         let editor = restore_editor_item(&ui, reply)
             .unwrap()
             .downcast::<TextInput>()
@@ -787,7 +901,7 @@ mod tests {
         );
         assert!(!panel.invoke_restore());
         state.lock().unwrap().pending.remove(&destination);
-        let (before_write, completion) = request();
+        let (before_write, completion) = request(&mut queue, ticket);
         let (permit, grant) = oneshot::channel();
         before_write.send(permit).unwrap();
         assert!(grant.await.unwrap());
