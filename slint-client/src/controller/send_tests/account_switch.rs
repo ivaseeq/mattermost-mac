@@ -8,7 +8,10 @@ use super::{
     Client, ConfirmedSend, LocalState, PendingSend, WAIT, json_reply, read_fixture_request,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    io::ErrorKind,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
@@ -92,6 +95,10 @@ impl Server {
 
     pub(super) async fn start_named(token: &'static str, username: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::start_listening(listener, token, username)
+    }
+
+    fn start_listening(listener: TcpListener, token: &'static str, username: &'static str) -> Self {
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State::default()));
         let requests = state.clone();
@@ -100,18 +107,34 @@ impl Server {
             let mut connections = JoinSet::new();
             loop {
                 tokio::select! {
+                    biased;
                     _ = &mut shutdown => {
+                        // Sources have stopped. Read the OS backlog directly even
+                        // when Tokio has not delivered listener readiness yet.
+                        let listener = listener.into_std().unwrap();
+                        loop {
+                            match listener.accept() {
+                                Ok((socket, _)) => {
+                                    socket.set_nonblocking(true).unwrap();
+                                    let socket = TcpStream::from_std(socket).unwrap();
+                                    connections.spawn(serve(socket, token, username, requests.clone()));
+                                }
+                                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                                Err(error) => panic!("drain loopback fixture backlog: {error}"),
+                            }
+                        }
+                        drop(listener);
                         while let Some(result) = connections.join_next().await {
                             result.unwrap();
                         }
                         return;
                     }
+                    completed = connections.join_next(), if !connections.is_empty() => {
+                        completed.unwrap().unwrap();
+                    }
                     accepted = listener.accept() => {
                         let (socket, _) = accepted.unwrap();
                         connections.spawn(serve(socket, token, username, requests.clone()));
-                    }
-                    completed = connections.join_next(), if !connections.is_empty() => {
-                        completed.unwrap().unwrap();
                     }
                 }
             }
@@ -162,6 +185,7 @@ impl Server {
         );
     }
 
+    /// Call after all sources of requests have stopped.
     pub(super) async fn finish_and_assert_posts(mut self, expected: &[&str]) {
         let _ = self.stop.take().unwrap().send(());
         timeout(WAIT, &mut self.task).await.unwrap().unwrap();
@@ -610,6 +634,49 @@ async fn shared_catalog_flows_through_dispatcher_and_worker_tasks() {
     b.assert_posts(&[]);
     a.finish_and_assert_posts(&[]).await;
     b.finish_and_assert_posts(&[]).await;
+}
+
+#[tokio::test]
+async fn quit_drain_rejects_a_complete_post_waiting_in_the_listener_backlog() {
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    timeout(WAIT * 2, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let token = "quit-backlog-token";
+        let body = json!({
+            "channel_id": SAME_ROOM,
+            "message": ORIGINAL,
+            "pending_post_id": "backlog-post",
+            "props": {"postroom_pending_id": "backlog-post"}
+        })
+        .to_string();
+        let request = format!(
+            "POST {POSTS} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        // The listener has never been polled. On this single-threaded runtime
+        // finish sends shutdown before the new server task first runs.
+        let server = Server::start_listening(listener, token, "fixture");
+        let state = server.state.clone();
+        let failure = AssertUnwindSafe(server.finish_and_assert_posts(&[]))
+            .catch_unwind()
+            .await
+            .expect_err("the final check accepted a POST in the listener backlog");
+        let message = failure.downcast::<String>().expect("unexpected panic type");
+        assert!(message.contains("fixture POST count"), "{message}");
+        let state = state.lock().unwrap();
+        assert_eq!(state.post_requests, 1);
+        assert_eq!(state.posts[0]["message"], ORIGINAL);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
