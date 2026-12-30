@@ -55,7 +55,7 @@ fn first_manual_login_can_open_add_without_resume() {
 fn workspace_ready_for_add(ui: &Postroom, server: &str) -> bool {
     ui.get_signed_in()
         && !ui.get_busy()
-        && ui.global::<Accounts>().get_can_add()
+        && ui.global::<Accounts>().get_add_enabled()
         && ui.get_server_address().as_str() == server
         && ui.get_selected_team().as_str() == SAME_TEAM
         && ui.get_selected_room().as_str() == SAME_ROOM
@@ -90,6 +90,7 @@ fn first_manual_add_waits_for_the_confirmed_channel() {
     );
     assert!(ui.get_signed_in() && !ui.get_busy() && ui.global::<Accounts>().get_can_add());
     assert_eq!(ui.get_selected_room().as_str(), "");
+    assert!(!ui.global::<Accounts>().get_add_enabled());
     assert!(!workspace_ready_for_add(&ui, server));
 
     let mut confirmed = incomplete;

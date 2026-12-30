@@ -3,7 +3,7 @@ use crate::{
     Accounts, AddOffer, ManagedAccounts, ManagedWorkspace, Postroom, Snapshot,
     draft_io::DraftWriter, wire_managed_add, workspace::Selection as WorkspaceSelection,
 };
-use i_slint_backend_testing::mock_elapsed_time;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 
@@ -81,6 +81,7 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
             panic!("cancelled Add must not start a switch")
         }));
         let ui = Postroom::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 500));
         ui.show().unwrap();
         let accounts = Rc::new(ManagedAccounts::default());
         #[cfg(target_os = "macos")]
@@ -100,22 +101,27 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
             &file_drop,
         )
         .unwrap();
+        let confirmed = Arc::new(Snapshot {
+            signed_in: true,
+            server: SERVER.into(),
+            epoch: 1,
+            selection: WorkspaceSelection {
+                room: Some(ROOM.into()),
+                ..Default::default()
+            },
+            draft: crate::workspace::Draft {
+                text: "Saved before Add".into(),
+                edit: 0,
+            },
+            ..Default::default()
+        });
         active.render(
             &ui,
             &router,
             &original.activation,
             Arc::new(Snapshot {
                 signed_in: true,
-                server: SERVER.into(),
                 epoch: 1,
-                selection: WorkspaceSelection {
-                    room: Some(ROOM.into()),
-                    ..Default::default()
-                },
-                draft: crate::workspace::Draft {
-                    text: "Saved before Add".into(),
-                    edit: 0,
-                },
                 ..Default::default()
             }),
         );
@@ -156,6 +162,29 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
 
         ui.invoke_open_accounts();
         assert!(ui.get_accounts_open());
+        let add_button = || {
+            ElementHandle::find_by_accessible_label(&ui, "Add account")
+                .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .expect("Accounts has an Add button")
+        };
+        let recovering_intent = navigation.load(Ordering::Acquire);
+        assert!(ui.get_signed_in() && !ui.get_busy());
+        assert_eq!(add_button().accessible_enabled(), Some(false));
+        add_button().invoke_accessible_default_action();
+        ui.global::<Accounts>().invoke_add_account();
+        assert_eq!(navigation.load(Ordering::Acquire), recovering_intent);
+        assert!(!gate.load(Ordering::Acquire));
+        assert!(!ui.get_account_add_open());
+        assert!(cancellations.try_recv().is_err());
+
+        // Release the confirmed frame only after both early click paths.
+        workspace
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .render(&ui, &router, &original.activation, confirmed);
+        assert_eq!(add_button().accessible_enabled(), Some(true));
+        assert_eq!(ui.get_selected_room().as_str(), ROOM);
 
         // Pause the only worker until the real input and Add callbacks have
         // both returned. The regular edit relay cannot forward the edit first.
@@ -181,7 +210,7 @@ fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
                 .any(|draft| draft.text == NEW_TEXT)
         );
         let old_intent = crate::next_navigation(&navigation);
-        ui.global::<Accounts>().invoke_add_account();
+        add_button().invoke_accessible_default_action();
         resume.send(()).unwrap();
         let (epoch, intent, reply) = cancellations.recv().await.unwrap();
         assert_eq!(intent, old_intent + 1);

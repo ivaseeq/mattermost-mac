@@ -23,6 +23,8 @@ export global Accounts {
     in property <bool> busy;
     in property <bool> adding;
     in property <bool> can-add: false;
+    in property <bool> workspace-ready;
+    out property <bool> add-enabled: Accounts.can-add && Accounts.workspace-ready;
     // Enable only when the account management callbacks are wired.
     in property <bool> management-enabled: false;
     callback switch-account(string);
@@ -297,7 +299,7 @@ export component AccountsPane inherits Rectangle {
     public function focus-close() { close-button.take-focus(); }
 
     public function restore-add-focus() {
-        if Accounts.can-add { add-button.take-focus(); }
+        if Accounts.add-enabled { add-button.take-focus(); }
         else { close-button.take-focus(); }
     }
 
@@ -329,7 +331,7 @@ export component AccountsPane inherits Rectangle {
                 add-button := ActionButton {
                     text: @tr("Add account");
                     horizontal-stretch: 0;
-                    enabled: Accounts.can-add;
+                    enabled: Accounts.add-enabled;
                     clicked => { root.request-add(); }
                 }
                 close-button := ActionButton {

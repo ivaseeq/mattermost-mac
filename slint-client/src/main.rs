@@ -1247,6 +1247,11 @@ impl ManagedWorkspace {
         view: Arc<Snapshot>,
     ) {
         if &self.foreground.activation == activation && dispatch.is_foreground(activation) {
+            // A navigation in progress can keep the previous frame visible
+            // even after the worker starts withholding its workspace.
+            if !workspace_ready_for_account_add(&view) {
+                ui.global::<Accounts>().set_workspace_ready(false);
+            }
             let ports = &self.foreground.ports;
             render(ui, &self.state, &ports.navigation, &ports.visibility, view);
         }
@@ -2064,6 +2069,12 @@ async fn wait_for_add_form(ui: &Postroom) {
     }
 }
 
+fn workspace_ready_for_account_add(view: &Snapshot) -> bool {
+    // During restore the worker publishes a signed-in placeholder without
+    // a server. A confirmed workspace need not have a selected channel.
+    view.signed_in && !view.busy && !view.server.is_empty()
+}
+
 fn wire_managed_add(
     ui: &Postroom,
     runtime: &tokio::runtime::Handle,
@@ -2097,6 +2108,10 @@ fn wire_managed_add(
             });
     }
     let controls = ui.global::<Accounts>();
+    controls.set_workspace_ready(workspace.borrow().as_ref().is_some_and(|active| {
+        let state = active.state.lock().unwrap();
+        !state.switching_account && workspace_ready_for_account_add(&state.view)
+    }));
     controls.on_add_account({
         let window = ui.as_weak();
         let runtime = runtime.clone();
@@ -2109,7 +2124,8 @@ fn wire_managed_add(
             let (Some(offer), Some(active)) = (offer.as_ref(), current.as_ref()) else {
                 return;
             };
-            if !ui.get_accounts_open()
+            if !ui.global::<Accounts>().get_add_enabled()
+                || !ui.get_accounts_open()
                 || ui.get_account_add_open()
                 || !ui.get_signed_in()
                 || ui.get_checking_drafts()
@@ -3252,6 +3268,8 @@ fn render(
     sidebar_categories::render(ui, &view, &old, pending_navigation);
     let switching_account = state.lock().unwrap().switching_account;
     ui.set_busy(view.busy || switching_account);
+    ui.global::<Accounts>()
+        .set_workspace_ready(!switching_account && workspace_ready_for_account_add(&view));
     ui.set_history_visible(view.history_visible);
     ui.set_history_loading(view.history_loading);
     ui.set_history_can_load(view.history_can_load);

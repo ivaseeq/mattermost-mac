@@ -320,6 +320,7 @@ fn account_manager_uses_keys_and_requires_explicit_actions() {
         let close_accounts = button("Close accounts");
         accounts.set_busy(true);
         accounts.set_can_add(true);
+        accounts.set_workspace_ready(true);
         let weak = ui.as_weak();
         accounts.on_add_account(move || {
             let ui = weak.unwrap();
