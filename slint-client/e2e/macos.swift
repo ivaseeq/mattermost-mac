@@ -3,6 +3,7 @@ import ApplicationServices
 import CryptoKit
 import Foundation
 import Security
+import SystemConfiguration
 
 struct E2EFailure: LocalizedError {
     let message: String
@@ -500,9 +501,47 @@ struct MacOSE2E {
         }
     }
 
+    private static func draftExitConsole() -> (present: Bool, matchesProcess: Bool, matchesApproval: Bool) {
+        let environment = ProcessInfo.processInfo.environment
+        var consoleUID: uid_t = 0
+        guard let consoleUser = SCDynamicStoreCopyConsoleUser(nil, &consoleUID, nil) as String?,
+              consoleUID != 0, consoleUser != "loginwindow" else {
+            return (false, false, false)
+        }
+        guard consoleUID == getuid(), consoleUID == geteuid(),
+              consoleUser == NSUserName(),
+              NSHomeDirectoryForUser(consoleUser) == NSHomeDirectory() else {
+            return (true, false, false)
+        }
+        guard let requestedUID = environment["MM_TEST_DRAFT_EXIT_UID"].flatMap({ uid_t($0) }),
+              let requestedHome = environment["MM_TEST_DRAFT_EXIT_HOME"], requestedHome.hasPrefix("/"),
+              requestedUID == consoleUID, requestedHome == NSHomeDirectory(),
+              environment["HOME"] == requestedHome else {
+            return (true, true, false)
+        }
+        return (true, true, true)
+    }
+
     @MainActor
     static func run() async throws {
         let args = CommandLine.arguments
+        if args.dropFirst().first == "--draft-exit-preflight" {
+            guard args.count == 2 else {
+                throw E2EFailure("Usage: postroom-e2e --draft-exit-preflight")
+            }
+            let console = draftExitConsole()
+            let accessibilityTrusted = AXIsProcessTrusted()
+            let result = [
+                "consoleSessionPresent": console.present,
+                "consoleMatchesProcess": console.matchesProcess,
+                "approvedConsoleMatches": console.matchesApproval,
+                "accessibilityTrusted": accessibilityTrusted,
+                "consoleAndAXReady": console.matchesApproval && accessibilityTrusted,
+            ]
+            let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+            print(String(decoding: json, as: UTF8.self))
+            return
+        }
         guard args.count == 4 else {
             throw E2EFailure("Usage: postroom-e2e /path/to/Postroom.app scenario.json screenshot.png")
         }
