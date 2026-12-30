@@ -1,0 +1,5 @@
+# Contributing to Postroom
+
+1. Check existing issues, open PRs and [coverage](slint-client/docs/coverage.md). Give each significant user outcome one issue, one owner and one branch. Coordinate with the owner of an existing PR before taking on overlapping work. Keep one current description of the outcome and remaining work. Small, self-contained changes can start with a PR.
+2. Open one focused PR against `integration/slint-desktop`. Use `Refs #…` for the related issue. Close the issue after integration and verification of its target scenario on the integrated revision.
+3. Keep acceptance evidence in the [action matrix and evidence ledger](slint-client/docs/coverage.md). Link action IDs from the PR and update the existing entry when the result changes. Follow the [current platform priorities](docs/roadmap.md#current-acceptance-for-apple-silicon-macos) and [project instructions](AGENTS.md). For macOS acceptance, pin the source revision and archive SHA-256 and [run that exact package](slint-client/e2e/README.md#run-the-packaged-client). Use synthetic data in public examples.

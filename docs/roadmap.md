@@ -2,6 +2,10 @@
 
 The release target is a complete desktop replacement. The order below prioritizes safe everyday workflows and allows parallel integration. The [action matrix](../slint-client/docs/coverage.md) describes the baseline and outstanding evidence for each task.
 
+## Current acceptance for Apple Silicon macOS
+
+Verify the Apple Silicon macOS package first, including installation, update, rollback and the integrated workflows below. Track progress in the [action matrix](../slint-client/docs/coverage.md). Windows and Linux packaging and native acceptance follow this phase and remain part of the full replacement goal.
+
 ## Work and dependencies
 
 | Direction | Work and integration dependencies |
@@ -29,7 +33,7 @@ The initial integration base is `3af310a`. The coordinating owner compares the i
 - A notification opens the exact destination without falsely clearing another channel. Revoke private-room access while disconnected, then verify stale views, routes, files and persistent data are denied or purged as required.
 - Page large histories with stable position during peer arrivals and mixed heights. Run parallel file uploads with cancel/retry and a full destination disk.
 - Compose in English, Russian and an IME, then complete daily flows by keyboard and native assistive technologies. Exercise real Calls and configured plugin workflows.
-- Install in a clean profile, update, reject an altered or failing update, roll back with preserved data, and uninstall. Run the actual packages on Apple Silicon, Linux and Windows.
+- Install in a clean profile, update, reject an altered or failing update, roll back with preserved data, and uninstall. Run each actual package during its platform's acceptance phase.
 
 Record API, component, packaged workflow and review evidence separately. Pin source revision, artifact SHA, OS, server build and configuration, roles, setup, visible result, server readback and cleanup. Positive and denied/absent cases must reflect each capability's actual policy and role. The [runtime log](../slint-client/docs/runtime-verification.md) records earlier narrower results.
 

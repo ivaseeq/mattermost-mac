@@ -24,6 +24,7 @@ Read the applicable skills before working on a change. Pass the selected skills,
 
 ## Evidence and integration
 
+- Follow the [contribution workflow](CONTRIBUTING.md) and pass its issue, PR and evidence conventions to applicable subtasks.
 - Work in the assigned worktree and branch. Keep ownership boundaries, coordinate shared contracts and preserve concurrent work. The integration owner combines branches, verifies the combined artifact and controls publication.
 - Run heavy builds, Linux suites and server integration on the designated test host. Use isolated stock and custom servers, disposable profiles and synthetic accounts with distinct roles. Run native UI checks on each target OS. Keep real accounts, closed server code, private addresses, credentials and private discussions out of the repository and shared evidence.
 - Update the [action matrix](slint-client/docs/coverage.md) with source-backed progress and run `python3 slint-client/docs/validate_coverage.py --check`. Record the exact source revision and package digest, OS, effective server version and policy, role, observable result, server observation and follow-up for applicable levels. Keep older results scoped to their artifacts.
