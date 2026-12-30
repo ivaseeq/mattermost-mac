@@ -6,6 +6,7 @@ export component ExitWarning inherits Rectangle {
     in property <string> hint;
     in property <string> retry;
     in property <string> discard;
+    in property <bool> allow-discard: true;
     callback stay();
     callback check();
     callback exit();
@@ -23,7 +24,13 @@ export component ExitWarning inherits Rectangle {
             }
             if event.text == Key.Tab || event.text == Key.Backtab {
                 let back = event.modifiers.shift || event.text == Key.Backtab;
-                if (stay-button.has-focus && back) || (retry-button.has-focus && !back) {
+                if !root.allow-discard {
+                    if stay-button.has-focus {
+                        retry-button.take-focus();
+                    } else {
+                        stay-button.take-focus();
+                    }
+                } else if (stay-button.has-focus && back) || (retry-button.has-focus && !back) {
                     discard-button.take-focus();
                 } else if (stay-button.has-focus && !back) || (discard-button.has-focus && back) {
                     retry-button.take-focus();
@@ -55,7 +62,7 @@ export component ExitWarning inherits Rectangle {
                     font-weight: 700;
                     wrap: word-wrap;
                 }
-                Text {
+                if root.hint != "" : Text {
                     text: root.hint;
                     color: Paper.ink;
                     font-size: 14px;
@@ -72,6 +79,8 @@ export component ExitWarning inherits Rectangle {
                 }
                 discard-button := ActionButton {
                     text: root.discard;
+                    visible: root.allow-discard;
+                    enabled: root.allow-discard;
                     clicked => { root.exit(); }
                 }
             }

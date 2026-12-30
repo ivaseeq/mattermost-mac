@@ -1,0 +1,414 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export struct AccountRow {
+    key: string,
+    label: string,
+    alias: string,
+    server: string,
+    login: string,
+    state: string,
+    active: bool,
+    unread: int,
+    mentions: int,
+    remembered: bool,
+}
+
+export global Accounts {
+    in property <[AccountRow]> rows;
+    // At most two quick tabs, with the active account first. All accounts
+    // remain available through the manager, regardless of the tab set.
+    in property <[AccountRow]> tabs;
+    in property <bool> busy;
+    in property <bool> adding;
+    in property <bool> can-add: false;
+    // Enable only when the account management callbacks are wired.
+    in property <bool> management-enabled: false;
+    callback switch-account(string);
+    callback sign-in-account(string);
+    callback add-account();
+    callback cancel-add();
+    callback rename-account(string, string);
+    callback move-account(string, int);
+    callback sign-out-account(string);
+
+    public pure function identity(row: AccountRow) -> string {
+        return "@" + row.login + " · " + row.server;
+    }
+
+    public pure function status(state: string) -> string {
+        return state == "online" ? @tr("Online")
+            : state == "offline" ? @tr("Offline")
+            : state == "expired" ? @tr("Sign-in expired")
+            : state == "connecting" ? @tr("Connecting…")
+            : state == "new" ? @tr("New account") : @tr("Unavailable");
+    }
+
+    public pure function counts(row: AccountRow) -> string {
+        return (row.mentions > 0 ? @tr("{n} mention. " | "{n} mentions. " % row.mentions) : "")
+            + (row.unread > 0 ? @tr("{n} unread" | "{n} unread" % row.unread) : "");
+    }
+
+    public pure function can-switch(row: AccountRow) -> bool {
+        return !row.active && row.key != "" && row.state == "online" && !Accounts.busy;
+    }
+}
+
+export component AccountTabs inherits HorizontalLayout {
+    callback manage();
+    private property <bool> duplicate-labels: Accounts.tabs.length > 1
+        && Accounts.tabs[0].label == Accounts.tabs[1].label;
+    spacing: 5px;
+    for row[index] in Accounts.tabs : VerticalLayout {
+        visible: index < 2;
+        min-width: 0px;
+        horizontal-stretch: 1;
+        ActionButton {
+            // The caption uses the button's full width at this font size and weight.
+            private property <bool> needs-picker: root.duplicate-labels || row.label == ""
+                || label-measure.preferred-width > self.width;
+            text: row.label;
+            a11y-label: row.label + " · " + Accounts.identity(row);
+            a11y-description: (row.active ? @tr("Active account. ") : "")
+                + Accounts.status(row.state) + ". " + Accounts.counts(row)
+                + (self.needs-picker ? " " + @tr("Accounts…") : "");
+            min-width: 0px;
+            horizontal-padding: 4px;
+            on-dark: true;
+            quiet: !row.active;
+            checkable: true;
+            selected: row.active;
+            enabled: row.active || Accounts.can-switch(row);
+            clicked => {
+                if self.needs-picker { root.manage(); }
+                else if Accounts.can-switch(row) { Accounts.switch-account(row.key); }
+            }
+            label-measure := Text {
+                visible: false;
+                text: row.label;
+                font-size: 12px;
+                font-weight: 650;
+            }
+        }
+        Text {
+            text: (row.state == "expired" ? "! " : "")
+                + (row.mentions > 0 ? "@" + (row.mentions > 99 ? "99+" : "\{row.mentions}")
+                    : row.unread > 0 ? (row.unread > 99 ? "99+" : "\{row.unread}") : "");
+            height: 14px;
+            color: row.mentions > 0 || row.state == "expired" ? Paper.apricot : Paper.light-muted;
+            font-size: 11px;
+            font-weight: 650;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+    ActionButton {
+        text: @tr("Accounts…");
+        icon: @image-url("assets/pixel-more.png");
+        icon-only: true;
+        horizontal-padding: 9px;
+        horizontal-stretch: 0;
+        on-dark: true;
+        clicked => { root.manage(); }
+    }
+}
+
+component AccountAddress inherits Rectangle {
+    in property <string> identity;
+    height: 30px;
+    border-radius: Paper.pixel-radius;
+    border-width: address.has-focus ? Paper.focus-width : 1px;
+    border-color: address.has-focus ? Paper.focus : Paper.field-line;
+    address := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.identity;
+        accessible-label: @tr("Account address");
+        color: Paper.ink;
+        font-size: 13px;
+        single-line: true;
+        read-only: true;
+        vertical-alignment: center;
+    }
+}
+
+component AccountActions inherits VerticalLayout {
+    in property <AccountRow> account;
+    in property <bool> can-raise;
+    in property <bool> can-lower;
+    private property <string> form;
+    private property <string> alias-edit;
+    private property <AccountRow> sign-out-target;
+    private property <bool> can-manage: Accounts.management-enabled && !Accounts.busy;
+    private property <bool> can-sign-out: root.can-manage && root.account.state != "connecting"
+        && (root.account.remembered || root.account.state == "online" || root.account.state == "offline" || root.account.state == "expired");
+    private property <bool> can-confirm-sign-out: root.can-sign-out && root.sign-out-target.key != ""
+        && root.sign-out-target.key == root.account.key && root.sign-out-target.server == root.account.server
+        && root.sign-out-target.login == root.account.login;
+    callback before-switch();
+    callback confirmed-signout();
+    spacing: 6px;
+
+    function cancel() {
+        let was-rename = root.form == "rename";
+        root.form = "";
+        if was-rename { rename.take-focus(); }
+        else { sign-out.take-focus(); }
+    }
+
+    // Only this scope handles Escape when a form is open.
+    FocusScope {
+        vertical-stretch: 1;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && root.form != "" {
+                if !event.repeat { root.cancel(); }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            visible: root.form == "";
+            spacing: 4px;
+            if root.form == "" : AccountAddress {
+                identity: Accounts.identity(root.account);
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Switch");
+                    enabled: root.form == "" && Accounts.can-switch(root.account);
+                    emphasized: self.enabled;
+                    clicked => {
+                        let key = root.account.key;
+                        root.before-switch();
+                        Accounts.switch-account(key);
+                    }
+                }
+                ActionButton {
+                    text: @tr("Sign in…");
+                    enabled: root.form == "" && root.can-manage && (root.account.state == "expired" || root.account.state == "offline");
+                    clicked => {
+                        let key = root.account.key;
+                        root.before-switch();
+                        Accounts.sign-in-account(key);
+                    }
+                }
+                rename := ActionButton {
+                    text: @tr("Rename");
+                    quiet: true;
+                    enabled: root.form == "" && root.can-manage;
+                    clicked => {
+                        root.alias-edit = root.account.alias;
+                        root.form = "rename";
+                        alias-field.take-focus();
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Move up");
+                    enabled: root.form == "" && root.can-manage && root.can-raise;
+                    clicked => { Accounts.move-account(root.account.key, -1); }
+                }
+                ActionButton {
+                    text: @tr("Move down");
+                    enabled: root.form == "" && root.can-manage && root.can-lower;
+                    clicked => { Accounts.move-account(root.account.key, 1); }
+                }
+                sign-out := ActionButton {
+                    text: @tr("Sign out");
+                    quiet: true;
+                    enabled: root.form == "" && root.can-sign-out;
+                    clicked => {
+                        root.sign-out-target = root.account;
+                        root.form = "sign-out";
+                        cancel-button.take-focus();
+                    }
+                }
+            }
+        }
+        // Keep focus targets mounted so opening a form can focus it immediately.
+        VerticalLayout {
+            visible: root.form != "";
+            spacing: 6px;
+            alias-field := Field {
+                collapsed: root.form != "rename";
+                label: @tr("Local account name");
+                value <=> root.alias-edit;
+                input-height: 34px;
+            }
+            if root.form == "sign-out" : Text {
+                text: @tr("Sign out of {}?", root.sign-out-target.label);
+                color: Paper.ink;
+                overflow: elide;
+                height: self.preferred-height;
+            }
+            if root.form == "sign-out" : AccountAddress {
+                identity: Accounts.identity(root.sign-out-target);
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                cancel-button := ActionButton {
+                    text: @tr("Cancel");
+                    collapsed: root.form == "";
+                    clicked => { root.cancel(); }
+                }
+                ActionButton {
+                    text: root.form == "rename" ? @tr("Save name") : @tr("Confirm sign out");
+                    collapsed: root.form == "";
+                    emphasized: true;
+                    enabled: root.form == "rename" ? root.can-manage : root.can-confirm-sign-out;
+                    clicked => {
+                        if root.form == "rename" {
+                            Accounts.rename-account(root.account.key, root.alias-edit);
+                            root.cancel();
+                        } else if root.form == "sign-out" && root.can-confirm-sign-out {
+                            let key = root.sign-out-target.key;
+                            root.form = "";
+                            root.confirmed-signout();
+                            Accounts.sign-out-account(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AccountsPane inherits Rectangle {
+    callback dismiss();
+    callback request-add();
+    private property <string> selected-key;
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: Paper.pixel-radius;
+    forward-focus: close-button;
+    accessible-role: groupbox;
+    accessible-label: @tr("Accounts");
+
+    public function focus-close() { close-button.take-focus(); }
+
+    public function restore-add-focus() {
+        if Accounts.can-add { add-button.take-focus(); }
+        else { close-button.take-focus(); }
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        forward-focus: close-button;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !event.repeat { root.dismiss(); }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: @tr("Accounts");
+                    color: Paper.ink;
+                    font-size: 21px;
+                    font-weight: 650;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                add-button := ActionButton {
+                    text: @tr("Add account");
+                    horizontal-stretch: 0;
+                    enabled: Accounts.can-add;
+                    clicked => { root.request-add(); }
+                }
+                close-button := ActionButton {
+                    text: @tr("Close");
+                    a11y-label: @tr("Close accounts");
+                    horizontal-stretch: 0;
+                    enabled: root.visible;
+                    clicked => { root.dismiss(); }
+                }
+            }
+            if Accounts.rows.length == 0 : Text {
+                text: @tr("No accounts yet.");
+                color: Paper.muted;
+            }
+            ListView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                for row in Accounts.rows : Rectangle {
+                    height: 66px;
+                    ActionButton {
+                        width: parent.width;
+                        height: parent.height;
+                        menu-item: true;
+                        selected: row.key == root.selected-key;
+                        checkable: true;
+                        a11y-label: row.label + " · " + Accounts.identity(row);
+                        a11y-description: (row.active ? @tr("Active account. ") : "")
+                            + Accounts.status(row.state) + ". " + Accounts.counts(row);
+                        clicked => { root.selected-key = row.key; }
+                    }
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 5px;
+                        padding-bottom: 8px;
+                        spacing: 2px;
+                        Text {
+                            text: row.label;
+                            color: Paper.ink;
+                            font-weight: 650;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: Accounts.identity(row);
+                            color: Paper.muted;
+                            font-size: 12px;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: (row.active ? @tr("Active account. ") : "")
+                                + Accounts.status(row.state) + " · " + Accounts.counts(row);
+                            color: row.state == "expired" ? Paper.ember : Paper.muted;
+                            font-size: 12px;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+            if root.selected-key != "" : Rectangle {
+                height: 128px;
+                for row[index] in Accounts.rows : Rectangle {
+                    if row.key == root.selected-key : AccountActions {
+                        width: parent.width;
+                        height: parent.height;
+                        account: row;
+                        can-raise: index > 0;
+                        can-lower: index + 1 < Accounts.rows.length;
+                        before-switch => { root.dismiss(); }
+                        confirmed-signout => {
+                            close-button.take-focus();
+                            root.selected-key = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,28 +4,71 @@ mod downloads;
 #[path = "controller/downloads_test.rs"]
 mod downloads_test;
 mod draft_attachments;
+pub(crate) mod draft_handoff;
 pub(crate) mod drafts_panel;
 pub(crate) mod forward;
+pub(crate) mod manual_auth;
 #[cfg(test)]
 #[path = "controller/media_access_test.rs"]
 mod media_access_test;
 #[path = "navigation_history/controller.rs"]
 mod navigation_history;
 pub(crate) mod posting_access;
+pub(crate) mod retained_drafts;
+pub(crate) mod runtime;
+mod session_binding;
 pub(crate) mod sidebar_categories;
 mod uploads;
 use uploads::Uploads;
 pub(crate) use uploads::{AttachmentScope, UploadStatus};
 
 use crate::workspace::{Attempt, Destination, Draft, Selection, Workspace};
-use crate::{DeliveryState, draft_io::DraftWriter, room_membership::removed_room_ids};
+use crate::{
+    DeliveryState,
+    draft_io::{DraftFence, DraftWriter},
+    room_membership::removed_room_ids,
+};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use draft_attachments::AttachmentCheck;
-use local_state::{ConfirmedSend, LocalState, PendingSend};
+use local_state::{
+    ConfirmedSend, LocalState, PendingSend, SavedSession, SessionHandle, SessionRemoval,
+};
+use manual_auth::{SignInAttempt, can_retry_mfa};
+use session_binding::{Activation, Binding, Remember, Resume, Sessions};
+
 #[cfg(not(test))]
-use local_state::{forget_session, load_session, save_session};
+type RuntimeCatalog = local_state::SessionCatalog;
 #[cfg(test)]
-use send_tests::credentials::{forget_session, load_session, open_account, save_session};
+type RuntimeCatalog = send_tests::credentials::FakeCatalog;
+type RuntimeBinding = Binding<<RuntimeCatalog as session_binding::Catalog>::Temporary>;
+
+pub(crate) fn same_startup_selection(
+    expected: &local_state::SessionIndex,
+    current: &local_state::SessionIndex,
+) -> bool {
+    expected.active == current.active
+        && expected.active_revision == current.active_revision
+        && expected.profiles == current.profiles
+}
+
+pub(crate) fn owner_selection_is_current(
+    handle: &SessionHandle,
+    startup: Option<&local_state::SessionIndex>,
+) -> bool {
+    open_sessions()
+        .and_then(|sessions| sessions.index())
+        .is_ok_and(|index| {
+            index.active.as_ref() == Some(handle)
+                && startup.is_none_or(|expected| same_startup_selection(expected, &index))
+        })
+}
+
+fn open_sessions() -> local_state::Result<Sessions<RuntimeCatalog>> {
+    #[cfg(not(test))]
+    return Sessions::open();
+    #[cfg(test)]
+    Ok(Sessions::with_catalog(RuntimeCatalog::default()))
+}
 
 use mm_client::{
     Client, Error, FileError, FileInfo, LiveEvent, MAX_POST_FILES, OpenOriginal, Post,
@@ -47,11 +90,6 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 use uuid::Uuid;
-
-#[cfg(not(test))]
-fn open_account(server: &str, user: &str) -> local_state::Result<LocalState> {
-    LocalState::open(server, user)
-}
 
 const HISTORY_PAGE: usize = 60;
 const HISTORY_MAX: usize = 180;
@@ -107,10 +145,27 @@ impl VisibleRoom {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerTransferReply {
+    Accepted,
+    Retained,
+    CatalogUnavailable,
+}
+
 pub(crate) enum Command {
+    DescribeOwner(
+        u64,
+        tokio::sync::oneshot::Sender<Option<runtime::OwnerRoute>>,
+    ),
+    TransferOwner(
+        runtime::OwnerIdentity,
+        Option<Arc<local_state::SessionIndex>>,
+        tokio::sync::oneshot::Sender<OwnerTransferReply>,
+    ),
     SidebarCategories(u64, String, sidebar_categories::Action),
     Forward(forward::Action),
     DraftPanel(u64, u64, drafts_panel::Action),
+    RetainedDraft(u64, u64, retained_drafts::Action),
     Resume,
     Login {
         server: String,
@@ -208,6 +263,7 @@ pub(crate) struct Snapshot {
     pub forward: forward::Panel,
     pub posting: posting_access::Restrictions,
     pub draft_panel: drafts_panel::Panel,
+    pub retained_drafts: retained_drafts::Panel,
     pub epoch: u64,
     pub intent: u64,
     pub history_address: Option<crate::navigation_history::Address>,
@@ -216,6 +272,7 @@ pub(crate) struct Snapshot {
     pub post_revision: u64,
     pub visible_post_revision: u64,
     pub membership_revision: u64,
+    pub(crate) notification_access: Option<crate::notifications::AccessRevision>,
     // A navigation may already have switched the controller to a different
     // team while the old team is still visible. Carry explicit room denials
     // independently of the current team's directory.
@@ -226,6 +283,7 @@ pub(crate) struct Snapshot {
     pub history_label: String,
     pub history_can_load: bool,
     pub signed_in: bool,
+    pub resumed_remembered: Option<SessionHandle>,
     pub busy: bool,
     pub mfa_required: bool,
     pub account: String,
@@ -288,8 +346,16 @@ enum Job {
     SidebarCategories(sidebar_categories::Completion),
     Forward(forward::Completion),
     DraftPanel(drafts_panel::Completion),
+    RetainedDraft(u64, u64, Result<bool>),
+    RestoreRetainedDraft(
+        retained_drafts::RestoreRequest,
+        retained_drafts::RestoreBeforeWrite,
+        Result<bool>,
+    ),
+    ConfirmRetainedRestore(retained_drafts::RestoreRequest, bool),
+    UnavailableRetainedDraft(u64, u64, Result<Option<retained_drafts::RetainedAddress>>),
     Channel(channel_directory::Completion),
-    Auth(u64, Result<Client>, bool, Option<SignInAttempt>),
+    Auth(u64, Result<Client>, Option<Resume>, Option<SignInAttempt>),
     TeamsRemoved(u64, u64, Vec<Team>, String),
     Directory(u64, u64, Result<Directory>),
     Favorites(u64, u64, String, Result<Vec<String>>),
@@ -304,24 +370,18 @@ enum Job {
         replies: Option<Result<Vec<Post>>>,
     },
     Older(u64, u64, u64, Selection, String, usize, Result<Vec<Post>>),
-    Read(u64, Result<()>),
+    Read(u64, u64, Result<()>),
     PostingAccess(
         posting_access::Check,
         Option<mm_client::ChannelPostingAccess>,
     ),
-    Unread(u64, String, Result<()>),
+    Unread(u64, u64, String, Result<()>),
     Original(OriginalRequest, Result<Box<(Directory, OpenOriginal)>>),
     History(navigation_history::Completion),
     Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
     Download(downloads::Completion),
     Delivery(u64, Destination, String, Result<Option<Post>>, bool),
-}
-
-struct SignInAttempt {
-    server: String,
-    login: String,
-    secret: String,
 }
 
 #[derive(Default)]
@@ -415,16 +475,149 @@ fn merge_older(current: &mut Vec<Post>, mut older: Vec<Post>, room: &str) -> usi
     added
 }
 
+struct ExpiredDraftWrites {
+    binding: Option<RuntimeBinding>,
+    continuity: Option<runtime::RetainedContinuity>,
+    epoch: u64,
+    store: Option<LocalState>,
+    writer: Option<DraftWriter>,
+    fence: Option<std::sync::mpsc::Receiver<DraftFence>>,
+    edits: HashMap<Destination, (String, Option<Draft>)>,
+    display: Option<ExpiredDisplay>,
+    late: HashMap<Destination, Draft>,
+}
+
+struct ExpiredDisplay {
+    frame: Arc<draft_handoff::Frame>,
+    revisions: HashMap<Destination, u64>,
+}
+
+// Recovery stays private to the controller until an account-scoped recovery
+// action can prove access. It never feeds workspace entries or the new writer.
+struct RetainedDraftInput {
+    binding: RuntimeBinding,
+    continuity: Option<runtime::RetainedContinuity>,
+    epoch: u64,
+    edits: HashMap<Destination, Draft>,
+}
+
+impl ExpiredDraftWrites {
+    fn receive_display(&mut self) -> bool {
+        if let Some(display) = &self.display {
+            let Some(edits) = display.frame.final_edits() else {
+                return false;
+            };
+            self.late.extend(edits.iter().filter_map(|(key, draft)| {
+                let accepted = display.revisions.get(key)?;
+                (draft.edit > *accepted).then(|| (key.clone(), draft.clone()))
+            }));
+            self.display = None;
+        }
+        true
+    }
+
+    fn save(&mut self) -> DraftFence {
+        if let Some(writer) = self.writer.as_ref() {
+            if self.fence.is_none() {
+                self.fence = writer.request_fence();
+            }
+            let Some(fence) = self.fence.as_ref() else {
+                return DraftFence::Retry;
+            };
+            match fence.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => {
+                    self.fence = None;
+                    match result {
+                        DraftFence::Saved => {}
+                        DraftFence::Retry => return DraftFence::Retry,
+                        DraftFence::AccountErased(queued) => return self.capture(queued),
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return DraftFence::Retry,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    self.fence = None;
+                    return DraftFence::Retry;
+                }
+            }
+        }
+        let mut erased = false;
+        if let Some(store) = self.store.as_mut() {
+            self.edits.retain(|key, (original, draft)| {
+                let Some(draft) = draft.as_ref().filter(|_| !erased) else {
+                    return true;
+                };
+                match store.recover_draft(&key.room, key.root.as_deref(), original, &draft.text) {
+                    Ok(true) => false,
+                    Err(local_state::Error::AccountErased) => {
+                        erased = true;
+                        true
+                    }
+                    _ => true,
+                }
+            });
+        }
+        if erased {
+            self.capture(HashMap::new())
+        } else if self.edits.is_empty() {
+            DraftFence::Saved
+        } else {
+            DraftFence::Retry
+        }
+    }
+
+    fn capture(&self, mut queued: HashMap<Destination, Draft>) -> DraftFence {
+        for (key, (_, draft)) in &self.edits {
+            if let Some(draft) = draft
+                && queued
+                    .get(key)
+                    .is_none_or(|current| draft.edit >= current.edit)
+            {
+                queued.insert(key.clone(), draft.clone());
+            }
+        }
+        DraftFence::AccountErased(queued)
+    }
+
+    fn finish(mut self, mode: crate::draft_io::ExitMode) -> bool {
+        if mode == crate::draft_io::ExitMode::DiscardUnwritten {
+            if let Some(writer) = self.writer.take() {
+                writer.discard_without_waiting();
+            }
+            return true;
+        }
+        let stopped = self.writer.take().is_none_or(|writer| writer.finish(mode));
+        stopped
+            && self.receive_display()
+            && self.late.is_empty()
+            && matches!(self.save(), DraftFence::Saved)
+    }
+}
+
+enum SessionRetirement {
+    SignOut {
+        binding: RuntimeBinding,
+        unlink_confirmed: bool,
+    },
+    Expired(RuntimeBinding),
+    RejectedResume(SessionHandle),
+}
+
 struct Controller {
     client: Option<Client>,
     store: Option<LocalState>,
     recent_emoji: Vec<String>,
     writer: Option<DraftWriter>,
+    writer_continuity: Option<runtime::RetainedContinuity>,
+    expired_draft_writes: Option<ExpiredDraftWrites>,
+    retained_draft_inputs: Vec<RetainedDraftInput>,
+    retained_review: retained_drafts::ReviewState,
+    draft_display: draft_handoff::DraftDisplay,
     unwritten_edits: HashMap<Destination, String>,
     unreadable_drafts: HashSet<Destination>,
     storage_failed: bool,
-    retired: Option<LocalState>,
-    clear_saved_session: bool,
+    session: Option<RuntimeBinding>,
+    retirement: Option<SessionRetirement>,
+    uncertain_commit: Option<RuntimeBinding>,
     logout: Option<tokio::task::JoinHandle<bool>>,
     io_errors: mpsc::UnboundedSender<u64>,
     workspace: Workspace,
@@ -438,6 +631,7 @@ struct Controller {
     post_revision: u64,
     visible_post_revision: u64,
     membership_revision: u64,
+    notification_access: crate::notifications::AccessRevision,
     active_context: Option<String>,
     history_result: Option<(u64, Option<crate::navigation_history::Address>)>,
     history_read: Option<navigation_history::Pending>,
@@ -459,9 +653,16 @@ struct Controller {
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
     receipt_job: Option<AbortHandle>,
+    receipt_drained: Option<tokio::sync::oneshot::Receiver<()>>,
+    receipt_generation: u64,
+    foreground: bool,
+    managed_runtime: bool,
+    awaiting_foreground_directory: bool,
     read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
+    resume_attempted: bool,
+    first_manual_add: bool,
     mfa_attempt: Option<Arc<SignInAttempt>>,
     directory_id: u64,
     channels: channel_directory::State,
@@ -487,6 +688,7 @@ struct Controller {
     error: String,
     read_error: String,
     storage_error: String,
+    owner_handoff_warning: bool,
     delivery_errors: HashMap<Destination, String>,
 }
 
@@ -497,11 +699,17 @@ impl Default for Controller {
             store: None,
             recent_emoji: Vec::new(),
             writer: None,
+            writer_continuity: None,
+            expired_draft_writes: None,
+            retained_draft_inputs: Vec::new(),
+            retained_review: retained_drafts::ReviewState::default(),
+            draft_display: draft_handoff::DraftDisplay::default(),
             unwritten_edits: HashMap::new(),
             unreadable_drafts: HashSet::new(),
             storage_failed: false,
-            retired: None,
-            clear_saved_session: false,
+            session: None,
+            retirement: None,
+            uncertain_commit: None,
             logout: None,
             io_errors: mpsc::unbounded_channel().0,
             workspace: Workspace::default(),
@@ -515,6 +723,7 @@ impl Default for Controller {
             post_revision: 0,
             visible_post_revision: 0,
             membership_revision: 0,
+            notification_access: Default::default(),
             active_context: None,
             history_result: None,
             history_read: None,
@@ -534,9 +743,16 @@ impl Default for Controller {
             view_generation: Arc::default(),
             view_ready: None,
             receipt_job: None,
+            receipt_drained: None,
+            receipt_generation: 0,
+            foreground: true,
+            managed_runtime: false,
+            awaiting_foreground_directory: false,
             read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
+            resume_attempted: false,
+            first_manual_add: false,
             mfa_attempt: None,
             directory_id: 0,
             channels: channel_directory::State::default(),
@@ -562,6 +778,7 @@ impl Default for Controller {
             error: String::new(),
             read_error: String::new(),
             storage_error: String::new(),
+            owner_handoff_warning: false,
             delivery_errors: HashMap::new(),
         }
     }
@@ -574,8 +791,9 @@ pub(crate) async fn run(
     navigation: Navigation,
     visibility: Visibility,
     posting_visibility: posting_access::Visibility,
+    draft_display: draft_handoff::DraftDisplay,
     notification_events: mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>,
-) {
+) -> Option<runtime::TransferredOwner> {
     let (io_errors, mut failed_saves) = mpsc::unbounded_channel();
     let mut controller = Controller {
         io_errors,
@@ -583,6 +801,7 @@ pub(crate) async fn run(
         navigation,
         visibility,
         posting_visibility,
+        draft_display,
         notification_events: Some(notification_events),
         ..Controller::default()
     };
@@ -603,43 +822,56 @@ pub(crate) async fn run(
                     {
                         eprintln!("A draft write failed during shutdown.");
                     }
-                    // A quick quit after explicit sign-out must not cancel its bounded request.
-                    if let Some(job) = controller.logout.take() {
-                        let _ = job.await;
+                    if let Some(writes) = controller.expired_draft_writes.take()
+                        && !writes.finish(mode)
+                    {
+                        eprintln!("A draft from the expired session could not be saved.");
                     }
-                    break
+                    controller.await_logout_for_exit().await;
+                    return None;
+                },
+                Some(Command::DescribeOwner(epoch, reply)) => {
+                    let _ = reply.send(controller.describe_owner(epoch));
+                    false
+                },
+                Some(Command::TransferOwner(expected, startup, reply)) => {
+                    if reply.is_closed()
+                        || !matches!(controller.describe_owner(expected.epoch),
+                            Some(runtime::OwnerRoute::Remembered(current)) if current == expected)
+                    {
+                        let _ = reply.send(OwnerTransferReply::Retained);
+                        continue;
+                    }
+                    let prepared = startup.as_deref().map_or(OwnerTransferReply::Accepted, |index| {
+                        controller.prepare_owner_handoff(&expected.handle, index)
+                    });
+                    if prepared != OwnerTransferReply::Accepted {
+                        let _ = reply.send(prepared);
+                        controller.reconcile_presentation();
+                        let view = Arc::new(controller.snapshot());
+                        last = Some(view.clone());
+                        publish(view);
+                        continue;
+                    }
+                    commands.close();
+                    while let Ok(command) = commands.try_recv() {
+                        match &command {
+                            Command::Edit(epoch, ..) if *epoch == expected.epoch => controller.command(command),
+                            Command::PostChanged(..) | Command::MissingMembership { .. }
+                            | Command::ReactionEmojiUsed(..) => controller.command(command),
+                            _ => {}
+                        }
+                    }
+                    let owner = runtime::TransferredOwner::take(controller, failed_saves, expected).await;
+                    let _ = reply.send(OwnerTransferReply::Accepted);
+                    return Some(owner);
                 },
                 Some(command) => { controller.command(command); true }
             },
-            result = async { controller.logout.as_mut().unwrap().await }, if controller.logout.is_some() => {
-                controller.complete_logout(result.unwrap_or(false));
-                true
-            },
-            job = controller.jobs.join_next(), if !controller.jobs.is_empty() => {
-                if let Some(Ok(job)) = job { controller.complete(job); }
-                true
-            },
-            event = async {
-                match controller.live.as_mut() {
-                    Some(receiver) => receiver.recv().await,
-                    None => pending().await,
-                }
-            } => controller.live_event(event),
-            error = failed_saves.recv() => {
-                if error == Some(controller.epoch) {
-                    controller.storage_error = "Couldn’t save a draft to disk. The text is still in the editor.".into();
-                    true
-                } else { false }
-            },
-            _ = timer.tick() => { controller.tick(); false }
+            changed = controller.advance(&mut failed_saves, &mut timer) => changed,
         };
         if changed {
-            controller.cancel_inaccessible_upload();
-            controller.close_channel_panel_if_moved();
-            controller.reconcile_sidebar_categories();
-            controller.reconcile_draft_panel();
-            controller.reconcile_forward();
-            controller.restore_visible_attachments();
+            controller.reconcile_presentation();
             let view = controller.snapshot();
             if last.as_deref() != Some(&view) {
                 let view = Arc::new(view);
@@ -650,58 +882,163 @@ pub(crate) async fn run(
     }
 }
 
+const OWNER_HANDOFF_WARNING: &str =
+    "Couldn’t confirm workspace handoff. The current workspace is still open.";
+
 impl Controller {
+    fn prepare_owner_handoff(
+        &mut self,
+        handle: &SessionHandle,
+        startup: &local_state::SessionIndex,
+    ) -> OwnerTransferReply {
+        let saved = self.drafts_ready_for_exit_with(|writer| {
+            writer.request_fence().is_some_and(|fence| {
+                matches!(
+                    fence.recv_timeout(Duration::from_millis(100)),
+                    Ok(DraftFence::Saved)
+                )
+            })
+        });
+        let index = open_sessions().and_then(|sessions| sessions.index());
+        if let Ok(index) = &index {
+            if !index.profiles.contains(handle) {
+                // Keep the legacy queue open for sign-in without unlinking the new generation.
+                let _ = self.retire_expired_view();
+                self.error =
+                    "The saved sign-in changed. Sign in again to continue your drafts.".into();
+                return OwnerTransferReply::Retained;
+            }
+            if saved
+                && index.active.as_ref() == Some(handle)
+                && same_startup_selection(startup, index)
+            {
+                self.owner_handoff_warning = false;
+                return OwnerTransferReply::Accepted;
+            }
+        }
+        self.owner_handoff_warning = true;
+        if index.is_err() && saved {
+            OwnerTransferReply::CatalogUnavailable
+        } else {
+            OwnerTransferReply::Retained
+        }
+    }
+
+    async fn advance(
+        &mut self,
+        failed_saves: &mut mpsc::UnboundedReceiver<u64>,
+        timer: &mut tokio::time::Interval,
+    ) -> bool {
+        tokio::select! {
+            result = async { self.logout.as_mut().unwrap().await }, if self.logout.is_some() => {
+                self.complete_logout(result.unwrap_or(false));
+                true
+            }
+            job = self.jobs.join_next(), if !self.jobs.is_empty() => {
+                if let Some(Ok(job)) = job { self.complete(job); }
+                true
+            }
+            event = async {
+                match self.live.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => pending().await,
+                }
+            } => self.live_event(event),
+            error = failed_saves.recv() => {
+                if error == Some(self.epoch) {
+                    self.storage_error =
+                        "Couldn’t save a draft to disk. The text is still in the editor.".into();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ = timer.tick() => {
+                self.tick();
+                false
+            }
+        }
+    }
+
+    fn reconcile_presentation(&mut self) {
+        self.cancel_inaccessible_upload();
+        self.close_channel_panel_if_moved();
+        self.reconcile_sidebar_categories();
+        self.reconcile_draft_panel();
+        self.reconcile_retained_drafts();
+        self.reconcile_forward();
+        if self.foreground {
+            self.restore_visible_attachments();
+        }
+    }
+
     fn command(&mut self, command: Command) {
         match command {
             Command::CheckDrafts(response) => {
                 let _ = response.send(self.drafts_ready_for_exit());
             }
+            Command::RetainedDraft(epoch, intent, action) => {
+                self.retained_draft_action(epoch, intent, action);
+            }
             Command::Forward(action) => self.forward_action(action),
             Command::DraftPanel(epoch, intent, action) => {
                 self.draft_panel_action(epoch, intent, action)
             }
-            Command::Resume if self.logout.is_none() => match load_session() {
-                Ok(Some(saved)) => {
-                    let epoch = self.begin_auth("Restoring session…");
-                    self.jobs.spawn(async move {
-                        Job::Auth(
-                            epoch,
-                            Client::resume_saved(
+            Command::Resume
+                if self.logout.is_none()
+                    && self.client.is_none()
+                    && !self.auth_busy
+                    && !self.resume_attempted
+                    && self.mfa_attempt.is_none() =>
+            {
+                if !self.ready_for_authentication() {
+                    return;
+                }
+                self.resume_attempted = true;
+                match open_sessions().and_then(|sessions| sessions.prepare_resume()) {
+                    Ok(Some(resume)) => {
+                        let epoch = self.begin_auth("Restoring session…");
+                        self.jobs.spawn(async move {
+                            let saved = resume.saved();
+                            let result = Client::resume_saved(
                                 &saved.server,
                                 &saved.token,
                                 &saved.user_id,
                                 saved.login_session,
                             )
-                            .await,
-                            false,
-                            None,
-                        )
-                    });
+                            .await;
+                            Job::Auth(epoch, result, Some(resume), None)
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        self.error =
+                            "Couldn’t read the saved session. You can sign in again.".into()
+                    }
                 }
-                Ok(None) => {}
-                Err(_) => {
-                    self.error = "Couldn’t read the saved session. You can sign in again.".into()
-                }
-            },
+            }
             Command::Login {
                 server,
                 login,
                 secret,
             } if self.client.is_none() && !self.auth_busy && self.mfa_attempt.is_none() => {
-                if !self.finish_sign_out(forget_session) {
+                if !self.ready_for_authentication() {
                     return;
                 }
                 let epoch = self.begin_auth("Signing in…");
+                self.first_manual_add = !self.managed_runtime
+                    && open_sessions()
+                        .and_then(|sessions| sessions.index())
+                        .is_ok_and(|index| Self::empty_startup_catalog(&index));
                 self.jobs.spawn(async move {
-                    let result = Client::login(&server, &login, &secret).await;
-                    let attempt = (!login.is_empty()
-                        && matches!(result, Err(Error::MfaRequired(_))))
-                    .then_some(SignInAttempt {
+                    let (result, attempt) = SignInAttempt {
                         server,
                         login,
                         secret,
-                    });
-                    Job::Auth(epoch, result, true, attempt)
+                    }
+                    .password()
+                    .await;
+                    Job::Auth(epoch, result, None, attempt)
                 });
             }
             Command::Verify(epoch, code) if self.epoch == epoch && !self.auth_busy => {
@@ -712,14 +1049,8 @@ impl Controller {
                 self.error.clear();
                 self.status = "Verifying code…".into();
                 self.jobs.spawn(async move {
-                    let result = Client::login_with_mfa(
-                        &attempt.server,
-                        &attempt.login,
-                        &attempt.secret,
-                        &code,
-                    )
-                    .await;
-                    Job::Auth(epoch, result, true, None)
+                    let result = attempt.verify(&code).await;
+                    Job::Auth(epoch, result, None, None)
                 });
             }
             Command::CancelVerification(epoch)
@@ -860,7 +1191,7 @@ impl Controller {
                 self.tick();
                 self.reconcile();
             }
-            Command::SignOut(epoch) if self.current(epoch) => self.sign_out(forget_session),
+            Command::SignOut(epoch) if self.current(epoch) => self.sign_out(),
             _ => {}
         }
     }
@@ -891,6 +1222,8 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        self.first_manual_add = false;
+        self.retained_review = retained_drafts::ReviewState::default();
         self.forward.close();
         self.posting_access.invalidate();
         self.close_draft_panel();
@@ -900,9 +1233,11 @@ impl Controller {
         self.downloads.cancel_all();
         self.live = None;
         self.client = None;
+        self.session = None;
         self.store = None;
         self.recent_emoji.clear();
         self.writer = None;
+        self.writer_continuity = None;
         self.unwritten_edits.clear();
         self.unreadable_drafts.clear();
         self.storage_failed = false;
@@ -916,6 +1251,9 @@ impl Controller {
         self.open_job = None;
         self.sidebar_target = None;
         self.receipt_job = None;
+        if !self.managed_runtime {
+            self.receipt_drained = None;
+        }
         self.read_order = ReadOrder::default();
         self.view_generation.fetch_add(1, Ordering::AcqRel);
         self.view_ready = None;
@@ -944,25 +1282,48 @@ impl Controller {
         self.error.clear();
         self.read_error.clear();
         self.storage_error.clear();
+        self.owner_handoff_warning = false;
         self.delivery_errors.clear();
     }
 
-    fn sign_out(&mut self, forget: impl FnOnce() -> local_state::Result<()>) {
+    fn sign_out(&mut self) {
         let Some(client) = self.client.take() else {
             return;
         };
-        self.retired = self.store.take();
-        self.clear_saved_session = true;
+        let Some(binding) = self.session.take() else {
+            self.reset();
+            self.error = "Couldn’t confirm the local sign-out.".into();
+            return;
+        };
+        if let Some(writer) = self.writer.take() {
+            writer.discard_without_waiting();
+        }
         self.reset();
-        self.finish_sign_out(forget);
-        if client.is_login_session() {
+        self.retirement = Some(SessionRetirement::SignOut {
+            binding,
+            unlink_confirmed: false,
+        });
+        let removal = self.retry_session_removal();
+        if removal == Some(SessionRemoval::Stale) {
+            self.status = "The local sign-in is no longer current.".into();
+        } else if client.is_login_session() {
+            // The one bounded logout belongs to this explicit action and its
+            // original token. Retrying local cleanup never enqueues it again.
             self.auth_busy = true;
             self.status = "Signing out on the server…".into();
             self.logout = Some(tokio::spawn(async move {
                 client.logout_current_login().await.is_ok()
             }));
-        } else {
+        } else if removal.is_some() {
             self.status = "Local sign-out only. The server token was left unchanged.".into();
+        }
+    }
+
+    async fn await_logout_for_exit(&mut self) {
+        // A quick quit must wait for the bounded request, including when
+        // the local index was unavailable at explicit sign-out.
+        if let Some(job) = self.logout.take() {
+            let _ = job.await;
         }
     }
 
@@ -970,38 +1331,317 @@ impl Controller {
         self.logout = None;
         self.auth_busy = false;
         self.status = if confirmed {
-            "Server confirmed sign-out."
+            if matches!(
+                self.retirement,
+                Some(SessionRetirement::SignOut {
+                    unlink_confirmed: false,
+                    ..
+                })
+            ) {
+                "The server session ended. Local sign-out is still pending."
+            } else {
+                "Server confirmed sign-out."
+            }
         } else {
             "Couldn’t confirm sign-out. The server session may still be active."
         }
         .into();
     }
 
-    fn finish_sign_out(&mut self, forget: impl FnOnce() -> local_state::Result<()>) -> bool {
-        let retained = self
-            .retired
-            .as_mut()
-            .is_some_and(|store| store.erase_account().is_err());
-        if !retained {
-            self.retired = None;
+    fn retry_session_removal(&mut self) -> Option<SessionRemoval> {
+        let Some(retirement) = self.retirement.as_ref() else {
+            return Some(SessionRemoval::Removed);
+        };
+        let explicit = matches!(retirement, SessionRetirement::SignOut { .. });
+        let result = open_sessions().and_then(|sessions| match retirement {
+            SessionRetirement::SignOut { binding, .. } => sessions.sign_out(binding),
+            SessionRetirement::Expired(binding) => sessions
+                .expire(binding)
+                .map(|removed| removed.unwrap_or(SessionRemoval::Removed)),
+            SessionRetirement::RejectedResume(handle) => sessions.expire_saved(handle),
+        });
+        match result {
+            Ok(removal @ (SessionRemoval::Removed | SessionRemoval::Stale)) => {
+                self.retirement = None;
+                Some(removal)
+            }
+            Ok(SessionRemoval::CleanupPending) if !explicit => {
+                // Expiry has already unlinked the exact saved login. Credential
+                // cleanup can be retried by the catalog without blocking login.
+                self.retirement = None;
+                self.error.push_str(" Saved credential cleanup is pending.");
+                Some(SessionRemoval::CleanupPending)
+            }
+            Ok(SessionRemoval::CleanupPending) => {
+                if let Some(SessionRetirement::SignOut {
+                    unlink_confirmed, ..
+                }) = &mut self.retirement
+                {
+                    *unlink_confirmed = true;
+                }
+                self.error =
+                    "Sign-out cleanup failed. Sign in again to retry removing the saved sign-in."
+                        .into();
+                Some(SessionRemoval::CleanupPending)
+            }
+            Err(_) => {
+                self.error = "Couldn’t confirm removal of the saved sign-in. Retry when local storage is available.".into();
+                None
+            }
         }
-        if self.clear_saved_session && forget().is_ok() {
-            self.clear_saved_session = false;
+    }
+
+    fn retire_expired_view(&mut self) -> Option<RuntimeBinding> {
+        let binding = self.session.take();
+        let display = binding
+            .as_ref()
+            .and_then(|_| self.draft_display.expire(self.epoch))
+            .map(|frame| ExpiredDisplay {
+                revisions: frame
+                    .editors()
+                    .map(|(key, shown)| {
+                        let revision = self
+                            .workspace
+                            .drafts
+                            .entries
+                            .get(key)
+                            .map_or(*shown, |draft| draft.edit.max(*shown));
+                        (key.clone(), revision)
+                    })
+                    .collect(),
+                frame,
+            });
+        let writes = ExpiredDraftWrites {
+            continuity: self.writer_continuity.take(),
+            binding: binding.clone(),
+            epoch: self.epoch,
+            store: self.store.take(),
+            writer: self.writer.take(),
+            fence: None,
+            edits: std::mem::take(&mut self.unwritten_edits)
+                .into_iter()
+                .map(|(key, original)| {
+                    let draft = self.workspace.drafts.entries.get(&key).cloned();
+                    (key, (original, draft))
+                })
+                .collect(),
+            display,
+            late: HashMap::new(),
+        };
+        if let Some(writer) = writes.writer.as_ref() {
+            writer.flush();
         }
-        if retained || self.clear_saved_session {
-            self.error = "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential.".into();
-            return false;
+        if writes.writer.is_some() || !writes.edits.is_empty() || writes.display.is_some() {
+            self.expired_draft_writes = Some(writes);
         }
-        true
+        self.reset();
+        self.error = "Your session expired. Sign in again to continue your saved drafts.".into();
+        if self.expired_draft_writes.is_some() {
+            self.error
+                .push_str(" Drafts from the expired session are still being checked.");
+        }
+        binding
     }
 
     fn expired(&mut self) {
-        self.reset();
-        self.error = "Your session expired. Sign in again to continue your saved drafts.".into();
-        if forget_session().is_err() {
-            self.error
-                .push_str(" The saved sign-in could not be removed.");
+        if let Some(binding) = self.retire_expired_view() {
+            self.retirement = Some(SessionRetirement::Expired(binding));
+            self.retry_session_removal();
         }
+    }
+
+    fn empty_startup_catalog(index: &local_state::SessionIndex) -> bool {
+        index.profiles.is_empty() && index.active.is_none() && index.active_revision == 0
+    }
+
+    fn accept_authenticated(&mut self, client: Client, resume: Option<Resume>) {
+        let manual_sign_in = resume.is_none();
+        let first_manual_add = std::mem::take(&mut self.first_manual_add) && manual_sign_in;
+        let Ok(sessions) = open_sessions() else {
+            self.error = "Couldn’t open local sign-in storage.".into();
+            return;
+        };
+        // A catalog that changed during authentication keeps the existing
+        // manual-login route, even if the login itself succeeds.
+        let first_manual_add = first_manual_add
+            && sessions
+                .index()
+                .is_ok_and(|index| Self::empty_startup_catalog(&index));
+        let binding = if let Some(resume) = resume {
+            match sessions.finish_resume(resume, client.server(), &client.me().id) {
+                Ok(Some(binding)) => binding,
+                Ok(None) => {
+                    self.error = "The saved sign-in changed. Sign in again.".into();
+                    return;
+                }
+                Err(_) => {
+                    self.error = "Couldn’t verify the selected saved sign-in.".into();
+                    return;
+                }
+            }
+        } else {
+            let verified = SavedSession {
+                server: client.server().into(),
+                user_id: client.me().id.clone(),
+                token: client.token().into(),
+                login_session: client.is_login_session(),
+            };
+            let binding = match sessions.remember_verified(&verified, None) {
+                Ok(Remember::Remembered(binding) | Remember::SessionOnly(binding)) => binding,
+                Ok(Remember::Uncertain(binding)) => match sessions.resolve(&binding) {
+                    Ok(true) => binding,
+                    Ok(false) => {
+                        self.error =
+                            "The saved sign-in is no longer current. Sign in again.".into();
+                        return;
+                    }
+                    Err(_) => {
+                        self.uncertain_commit = Some(binding);
+                        self.error = "Couldn’t determine whether the sign-in was saved. Retry when local storage is available.".into();
+                        return;
+                    }
+                },
+                Err(local_state::Error::SessionScopeConflict { .. }) => {
+                    self.error = "This account’s saved sign-in changed. Sign in again.".into();
+                    return;
+                }
+                Err(_) => {
+                    self.error = "Couldn’t create a local sign-in binding.".into();
+                    return;
+                }
+            };
+            match sessions
+                .activate(&binding)
+                .or_else(|_| sessions.reconcile_activation(&binding))
+            {
+                Ok(Activation::Selected) => {}
+                Ok(Activation::SessionOnly) => {
+                    self.storage_error =
+                        "Signed in for this session. The sign-in could not be saved.".into();
+                }
+                Ok(Activation::Stale) => {
+                    self.error = "The saved sign-in selection changed. Sign in again.".into();
+                    return;
+                }
+                Err(_) => {
+                    self.uncertain_commit = Some(binding);
+                    self.error = "Couldn’t confirm the local sign-in selection. Retry when local storage is available.".into();
+                    return;
+                }
+            }
+            binding
+        };
+
+        self.install_authenticated(&sessions, client, binding, manual_sign_in);
+        self.first_manual_add = first_manual_add
+            && self.writer.is_some()
+            && self
+                .session
+                .as_ref()
+                .and_then(Binding::remembered_handle)
+                .is_some_and(|handle| {
+                    sessions.index().is_ok_and(|index| {
+                        index.active.as_ref() == Some(handle)
+                            && index.active_revision == 1
+                            && index.profiles.as_slice() == std::slice::from_ref(handle)
+                    })
+                });
+    }
+
+    fn install_authenticated(
+        &mut self,
+        sessions: &Sessions<RuntimeCatalog>,
+        client: Client,
+        binding: RuntimeBinding,
+        manual_sign_in: bool,
+    ) {
+        if !binding.matches_identity(client.server(), &client.me().id) {
+            self.error = "Couldn’t verify the selected saved sign-in.".into();
+            return;
+        }
+        let store = match sessions.open_local_state(&binding) {
+            Ok(Some(store)) => Some(store),
+            Ok(None) => {
+                self.error = "The local sign-in is no longer current. Sign in again.".into();
+                return;
+            }
+            Err(_) if self.managed_runtime => {
+                self.error = "Couldn’t open local drafts for this account.".into();
+                return;
+            }
+            Err(_) => None,
+        };
+        let writer_store = if store.is_some() {
+            match runtime::open_writer_state(sessions, &binding, &client) {
+                Ok(Some(writer_state)) => Some(writer_state),
+                Ok(None) => {
+                    self.error = "The local sign-in is no longer current. Sign in again.".into();
+                    return;
+                }
+                Err(_) if self.managed_runtime => {
+                    self.error = "Couldn’t open local drafts for this account.".into();
+                    return;
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if !self.managed_runtime
+            && !matches!(sessions.remembered_selection_is_current(&binding), Ok(true))
+        {
+            self.error = "Couldn’t confirm the selected saved sign-in. Sign in again.".into();
+            return;
+        }
+
+        let epoch = self.epoch;
+        let errors = self.io_errors.clone();
+        self.writer_continuity = None;
+        self.writer = writer_store.and_then(|(store, continuity)| {
+            let writer = DraftWriter::start(store, move || {
+                let _ = errors.send(epoch);
+            })
+            .ok()?;
+            self.writer_continuity = continuity;
+            Some(writer)
+        });
+        if self.writer.is_none() {
+            if self.managed_runtime {
+                self.error = "Couldn’t start draft storage for this account.".into();
+                return;
+            }
+            if !self.storage_error.is_empty() {
+                self.storage_error.push('\n');
+            }
+            self.storage_error
+                .push_str("Couldn’t start draft storage. Sending is paused for this session.");
+            self.storage_failed = true;
+        }
+        self.recent_emoji = store
+            .as_ref()
+            .and_then(|store| store.recent_emoji().ok())
+            .unwrap_or_default();
+        self.store = store;
+        self.session = Some(binding);
+        self.retained_review.manual_sign_in = manual_sign_in;
+        if !self.managed_runtime {
+            *self.slot.lock().unwrap() = Some((client.clone(), self.epoch));
+        }
+        self.client = Some(client);
+        self.restore_attempts();
+        self.status = "Connecting…".into();
+        if !self.managed_runtime {
+            self.start_account_feed();
+            self.refresh_directory();
+        }
+    }
+
+    fn start_account_feed(&mut self) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        self.live = Some(client.subscribe());
+        self.reconcile();
     }
 
     fn complete(&mut self, job: Job) {
@@ -1011,6 +1651,18 @@ impl Controller {
             Job::History(completion) => self.complete_history(completion),
             Job::SidebarCategories(completion) => self.complete_sidebar_categories(completion),
             Job::DraftPanel(completion) => self.complete_draft_panel(completion),
+            Job::RetainedDraft(epoch, ticket, result) => {
+                self.complete_retained_draft(epoch, ticket, result);
+            }
+            Job::RestoreRetainedDraft(request, before_write, access) => {
+                self.complete_retained_restore(request, before_write, access);
+            }
+            Job::ConfirmRetainedRestore(request, approved) => {
+                self.confirm_retained_restore(request, approved);
+            }
+            Job::UnavailableRetainedDraft(epoch, ticket, result) => {
+                self.complete_unavailable_retained_review(epoch, ticket, result);
+            }
             Job::Channel(completion) => {
                 let joined_upload_room = self
                     .upload_room()
@@ -1023,56 +1675,12 @@ impl Controller {
                     self.stop_room_upload();
                 }
             }
-            Job::Auth(epoch, result, remember, attempt) if self.epoch == epoch => {
+            Job::Auth(epoch, result, resume, attempt) if self.epoch == epoch => {
                 self.auth_busy = false;
                 match result {
                     Ok(client) => {
                         self.mfa_attempt = None;
-                        if remember
-                            && save_session(
-                                client.server(),
-                                &client.me().id,
-                                client.token(),
-                                client.is_login_session(),
-                            )
-                            .is_err()
-                        {
-                            self.storage_error =
-                                "Signed in for this session. The sign-in could not be saved."
-                                    .into();
-                        }
-                        match open_account(client.server(), &client.me().id) {
-                            Ok(store) => {
-                                self.recent_emoji = store.recent_emoji().unwrap_or_default();
-                                self.store = Some(store);
-                                let epoch = self.epoch;
-                                let errors = self.io_errors.clone();
-                                let writer = open_account(client.server(), &client.me().id)
-                                    .ok()
-                                    .and_then(|store| {
-                                        DraftWriter::start(store, move || {
-                                            let _ = errors.send(epoch);
-                                        })
-                                        .ok()
-                                    });
-                                if writer.is_none() {
-                                    self.storage_error = "Couldn’t start draft storage. Sending is paused for this session.".into();
-                                    self.storage_failed = true;
-                                }
-                                self.writer = writer;
-                            }
-                            Err(_) => {
-                                self.storage_error =
-                                    "Drafts can’t be saved on this device for this session.".into()
-                            }
-                        }
-                        self.live = Some(client.subscribe());
-                        *self.slot.lock().unwrap() = Some((client.clone(), self.epoch));
-                        self.client = Some(client);
-                        self.restore_attempts();
-                        self.reconcile();
-                        self.status = "Connecting…".into();
-                        self.refresh_directory();
+                        self.accept_authenticated(client, resume);
                     }
                     Err(error) => {
                         self.status.clear();
@@ -1080,15 +1688,16 @@ impl Controller {
                             self.mfa_attempt = Some(Arc::new(attempt));
                             return;
                         }
-                        if !matches!(
-                            error,
-                            Error::MfaCodeRejected(_) | Error::InvalidInput(_) | Error::Transport
-                        ) && !matches!(status(error), Some(408 | 429 | 500..=599))
-                        {
+                        if !can_retry_mfa(error) {
                             self.mfa_attempt = None;
                         }
-                        if !remember && status(error) == Some(401) {
-                            self.expired();
+                        if let Some(resume) = resume
+                            && error.is_unauthorized()
+                        {
+                            self.retirement =
+                                Some(SessionRetirement::RejectedResume(resume.into_handle()));
+                            self.error = "Your session expired. Sign in again to continue your saved drafts.".into();
+                            self.retry_session_removal();
                         } else {
                             self.error = error.to_string();
                         }
@@ -1136,7 +1745,10 @@ impl Controller {
             Job::Directory(epoch, id, result) if self.current(epoch) && self.directory_id == id => {
                 self.directory_job = None;
                 match result {
-                    Ok(directory) => self.install_directory(directory),
+                    Ok(directory) => {
+                        self.awaiting_foreground_directory = false;
+                        self.install_directory(directory);
+                    }
                     Err(error) if status(error) == Some(401) => self.expired(),
                     Err(error) => {
                         self.read_error = error.to_string();
@@ -1197,16 +1809,20 @@ impl Controller {
                     }
                 }
             }
-            Job::Read(epoch, result) if self.current(epoch) => {
+            Job::Read(epoch, generation, result) if self.current_receipt(epoch, generation) => {
                 self.receipt_job = None;
+                self.receipt_drained = None;
                 match result {
                     Ok(()) => self.invalidate_directory(),
                     Err(error) if status(error) == Some(401) => self.expired(),
                     Err(_) => self.mark_read = None,
                 }
             }
-            Job::Unread(epoch, room, result) if self.current(epoch) => {
+            Job::Unread(epoch, generation, room, result)
+                if self.current_receipt(epoch, generation) =>
+            {
                 self.receipt_job = None;
+                self.receipt_drained = None;
                 match result {
                     Ok(()) => {
                         self.invalidate_directory();
@@ -1286,7 +1902,7 @@ impl Controller {
             Some(LiveEvent::Connected) => {
                 self.downloads.cancel_all();
                 self.posting_access.invalidate();
-                self.membership_revision = self.membership_revision.wrapping_add(1);
+                self.advance_membership_revision();
                 self.post_revision = self.post_revision.wrapping_add(1);
                 self.thread_revision = self.thread_revision.wrapping_add(1);
                 self.live_online = true;
@@ -1311,7 +1927,7 @@ impl Controller {
                 if std::mem::take(&mut self.live_online) {
                     self.downloads.cancel_all();
                     self.posting_access.invalidate();
-                    self.membership_revision = self.membership_revision.wrapping_add(1);
+                    self.advance_membership_revision();
                     self.backfill_view();
                 }
                 true
@@ -1324,7 +1940,7 @@ impl Controller {
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
                 } else {
-                    self.membership_revision = self.membership_revision.wrapping_add(1);
+                    self.advance_membership_revision();
                     self.stop_upload_when_access_changes();
                     self.downloads.cancel_all();
                     self.favorites = None;
@@ -1341,7 +1957,9 @@ impl Controller {
                 if room.is_none() || room == self.workspace.selection.room {
                     self.visible_post_revision = self.post_revision;
                 }
-                if room.is_some() && room == self.workspace.selection.room {
+                if self.workspace.selection.room.is_some()
+                    && (room.is_none() || room == self.workspace.selection.room)
+                {
                     self.invalidate_mutated_view();
                 }
                 true
@@ -1423,10 +2041,12 @@ impl Controller {
             return;
         }
         let now = Instant::now();
-        self.maybe_check_posting(now);
-        self.observe_read_room();
-        self.maybe_mark_unread();
-        self.maybe_mark_read(now);
+        if self.foreground {
+            self.maybe_check_posting(now);
+            self.observe_read_room();
+            self.maybe_mark_unread();
+            self.maybe_mark_read(now);
+        }
         if self.directory_job.is_none() && (self.directory_dirty || now >= self.next_directory) {
             self.refresh_directory();
         }
@@ -1585,7 +2205,7 @@ impl Controller {
     fn retire_missing_teams(&mut self, teams: Vec<Team>, selected: String) {
         self.downloads.cancel_missing_teams(&teams);
         self.directory_job = None;
-        self.membership_revision = self.membership_revision.wrapping_add(1);
+        self.advance_membership_revision();
         self.workspace.teams = teams;
         self.cancel_upload_in_missing_team();
         if self.workspace.selection.team != selected {
@@ -1647,7 +2267,7 @@ impl Controller {
             membership_changed = true;
         }
         if membership_changed {
-            self.membership_revision = self.membership_revision.wrapping_add(1);
+            self.advance_membership_revision();
         }
         let target = self.sidebar_target.take().filter(|target| {
             target.intent == self.intent && navigation_is_current(&self.navigation, target.intent)
@@ -1770,7 +2390,7 @@ impl Controller {
     }
 
     fn refresh_view(&mut self) {
-        if self.history.job.is_some() {
+        if !self.foreground || self.awaiting_foreground_directory || self.history.job.is_some() {
             return;
         }
         self.view_dirty = false;
@@ -1796,11 +2416,13 @@ impl Controller {
         };
         let intent = self.intent;
         let epoch = self.epoch;
+        let require_membership = self.managed_runtime
+            && (selection.root.is_some() || (context.is_none() && window <= HISTORY_PAGE));
         let generation = self.view_generation.load(Ordering::Acquire);
         self.view_revision = self.view_revision.wrapping_add(1);
         let revision = self.view_revision;
         self.view_job = Some(self.jobs.spawn(async move {
-            let (posts, replies) = tokio::join!(
+            let (mut posts, replies) = tokio::join!(
                 async {
                     match context {
                         Some(id) => client.refresh_anchored_timeline(&room, &id).await,
@@ -1818,6 +2440,12 @@ impl Controller {
                     }
                 }
             );
+            if require_membership
+                && posts.is_ok()
+                && let Err(error) = client.require_membership(&room).await
+            {
+                posts = Err(error);
+            }
             Job::View {
                 epoch,
                 intent,
@@ -1934,10 +2562,10 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
+        // Both the live event and a denied history fetch retire old results.
+        self.advance_membership_revision();
         self.downloads.revoke_room(room);
         self.channels.membership_rechecks.remove(room);
-        // Both the live event and a denied history fetch retire old results.
-        self.membership_revision = self.membership_revision.wrapping_add(1);
         let selected = self.workspace.selection.room.as_deref() == Some(room);
         if self.workspace.known_rooms.remove(room) || selected {
             Arc::make_mut(&mut self.denied)
@@ -2007,7 +2635,8 @@ impl Controller {
     }
 
     fn request_unread(&mut self, room: String, post: String) {
-        if self.workspace.selection.room.as_ref() != Some(&room)
+        if !self.foreground
+            || self.workspace.selection.room.as_ref() != Some(&room)
             || !self
                 .workspace
                 .posts
@@ -2028,6 +2657,9 @@ impl Controller {
     }
 
     fn maybe_mark_unread(&mut self) {
+        if !self.foreground {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -2035,8 +2667,17 @@ impl Controller {
             return;
         };
         let epoch = self.epoch;
+        let generation = self.receipt_generation;
+        let (finished, drained) = tokio::sync::oneshot::channel::<()>();
+        self.receipt_drained = Some(drained);
         self.receipt_job = Some(self.jobs.spawn(async move {
-            Job::Unread(epoch, room, client.mark_channel_unread_from(&post).await)
+            let _finished = finished;
+            Job::Unread(
+                epoch,
+                generation,
+                room,
+                client.mark_channel_unread_from(&post).await,
+            )
         }));
     }
 
@@ -2058,7 +2699,8 @@ impl Controller {
         let Some(room) = selection.room.clone() else {
             return;
         };
-        if self.active_context.is_some()
+        if !self.foreground
+            || self.active_context.is_some()
             || self.receipt_needs_refresh
             || !navigation_is_current(&self.navigation, self.intent)
             || self.receipt_job.is_some()
@@ -2084,8 +2726,12 @@ impl Controller {
         let view_generation = self.view_generation.clone();
         let generation = view_generation.load(Ordering::Acquire);
         let intent = self.intent;
+        let receipt_generation = self.receipt_generation;
+        let (finished, drained) = tokio::sync::oneshot::channel::<()>();
         self.mark_read = Some(mark);
+        self.receipt_drained = Some(drained);
         self.receipt_job = Some(self.jobs.spawn(async move {
+            let _finished = finished;
             let ready =
                 visibility.lock().unwrap().as_ref().is_some_and(|view| {
                     view.ready(epoch, intent, &selection, &latest, Instant::now())
@@ -2098,8 +2744,12 @@ impl Controller {
                     "The conversation is no longer visible.",
                 ))
             };
-            Job::Read(epoch, result)
+            Job::Read(epoch, receipt_generation, result)
         }));
+    }
+
+    fn current_receipt(&self, epoch: u64, generation: u64) -> bool {
+        self.foreground && self.current(epoch) && self.receipt_generation == generation
     }
 
     fn is_readable(&self, selection: &Selection, latest: &str, now: Instant) -> bool {
@@ -2343,7 +2993,7 @@ impl Controller {
         if self
             .writer
             .as_ref()
-            .is_some_and(|writer| writer.edit(key.clone(), draft.text.clone()))
+            .is_some_and(|writer| writer.edit(key.clone(), draft.clone()))
         {
             self.unwritten_edits.remove(key);
         } else {
@@ -2361,7 +3011,17 @@ impl Controller {
     // This command follows all editor changes on the same queue. A failed
     // fence retains the batch so the user can fix the disk and try again.
     fn drafts_ready_for_exit(&mut self) -> bool {
-        if self.writer.as_ref().is_some_and(|writer| !writer.fence()) {
+        self.drafts_ready_for_exit_with(DraftWriter::fence)
+    }
+
+    fn drafts_ready_for_exit_with(&mut self, fence: impl FnOnce(&DraftWriter) -> bool) -> bool {
+        if !self.save_expired_drafts() {
+            return false;
+        }
+        if !self.retained_draft_inputs.is_empty() {
+            return false;
+        }
+        if self.writer.as_ref().is_some_and(|writer| !fence(writer)) {
             return false;
         }
         if self.unwritten_edits.is_empty() {
@@ -2370,9 +3030,12 @@ impl Controller {
         // Startup can fail before a writer exists. Only an authenticated
         // session may reopen storage. Retain any existing generation fence.
         if self.store.is_none()
-            && let Some(client) = &self.client
+            && let Some(binding) = self.session.as_ref()
         {
-            self.store = open_account(client.server(), &client.me().id).ok();
+            self.store = open_sessions()
+                .and_then(|sessions| sessions.open_local_state(binding))
+                .ok()
+                .flatten();
         }
         let Some(store) = self.store.as_mut() else {
             return false;
@@ -2390,6 +3053,67 @@ impl Controller {
             !saved
         });
         self.unwritten_edits.is_empty()
+    }
+
+    fn save_expired_drafts(&mut self) -> bool {
+        if let Some(writes) = self.expired_draft_writes.as_mut() {
+            if !writes.receive_display() {
+                return false;
+            }
+            let (mut edits, erased) = match writes.save() {
+                DraftFence::Saved => (HashMap::new(), false),
+                DraftFence::Retry => return false,
+                DraftFence::AccountErased(edits) => (edits, true),
+            };
+            // Final renderer edits remain available for checked recovery in memory.
+            for (key, draft) in &writes.late {
+                if edits
+                    .get(key)
+                    .is_none_or(|accepted| draft.edit > accepted.edit)
+                {
+                    edits.insert(key.clone(), draft.clone());
+                }
+            }
+            if !edits.is_empty() {
+                let Some(binding) = writes.binding.take() else {
+                    return false;
+                };
+                self.retained_draft_inputs.push(RetainedDraftInput {
+                    binding,
+                    continuity: writes.continuity.take(),
+                    epoch: writes.epoch,
+                    edits,
+                });
+            }
+            if erased && let Some(writer) = writes.writer.take() {
+                if self.managed_runtime {
+                    // This fence was terminal and no further edits can enter the writer.
+                    writer.finish(crate::draft_io::ExitMode::DiscardUnwritten);
+                } else {
+                    writer.discard_without_waiting();
+                }
+            }
+        }
+        self.expired_draft_writes = None;
+        true
+    }
+
+    fn ready_for_authentication(&mut self) -> bool {
+        if !self.save_expired_drafts() {
+            self.error = "Couldn’t save a draft from the expired session. Retry after local storage is available.".into();
+            return false;
+        }
+        if let Some(binding) = self.uncertain_commit.as_ref() {
+            match open_sessions().and_then(|sessions| sessions.resolve(binding)) {
+                Ok(_) => self.uncertain_commit = None,
+                Err(_) => {
+                    self.error = "Couldn’t determine whether the previous sign-in was saved. Retry when local storage is available.".into();
+                    return false;
+                }
+            }
+        }
+        self.retry_session_removal();
+        self.retirement.is_none()
     }
 
     fn fence_drafts(&mut self) -> bool {
@@ -2743,7 +3467,15 @@ impl Controller {
         }
     }
 
+    fn advance_membership_revision(&mut self) {
+        let revision = self.membership_revision.wrapping_add(1);
+        self.notification_access.set(revision);
+        self.membership_revision = revision;
+    }
+
     fn snapshot(&self) -> Snapshot {
+        // Detaching advances the visit revision while its client slot is retired.
+        self.notification_access.set(self.membership_revision);
         let view = &self.workspace;
         let selection = &view.selection;
         let account = self.client.as_ref().map(|client| &client.me().username);
@@ -2802,6 +3534,7 @@ impl Controller {
                     .filter_map(|key| self.uploads.notice(key)),
             )
             .chain([&*self.error, &*self.read_error, &*self.storage_error])
+            .chain(self.owner_handoff_warning.then_some(OWNER_HANDOFF_WARNING))
             .filter(|entry| !entry.is_empty())
             .collect();
         let error = messages.join("\n");
@@ -2832,6 +3565,7 @@ impl Controller {
             forward: self.forward_panel(),
             posting: self.posting_restrictions(),
             draft_panel: self.draft_panel(),
+            retained_drafts: self.retained_draft_panel(),
             recent_emoji: self.recent_emoji.clone(),
             epoch: self.epoch,
             intent: self.intent,
@@ -2845,6 +3579,7 @@ impl Controller {
             post_revision: self.post_revision,
             visible_post_revision: self.visible_post_revision,
             membership_revision: self.membership_revision,
+            notification_access: Some(self.notification_access.clone()),
             denied_rooms: Arc::clone(&self.denied),
             post_access_online: self.live_online,
             history_visible: self.active_context.is_none()
@@ -2867,6 +3602,15 @@ impl Controller {
             }
             .into(),
             signed_in: account.is_some(),
+            resumed_remembered: self
+                .session
+                .as_ref()
+                .filter(|_| {
+                    !self.managed_runtime
+                        && (!self.retained_review.manual_sign_in || self.first_manual_add)
+                })
+                .and_then(Binding::remembered_handle)
+                .cloned(),
             busy: self.auth_busy || (view.teams.is_empty() && self.directory_job.is_some()),
             mfa_required: self.mfa_attempt.is_some(),
             account: account.cloned().unwrap_or_default(),
@@ -3243,14 +3987,14 @@ mod tests {
         controller.complete(Job::Auth(
             epoch,
             Err(Error::InvalidInput("Enter a six-digit verification code.")),
-            true,
+            None,
             None,
         ));
         assert!(controller.snapshot().mfa_required);
 
         controller.command(Command::CancelVerification(epoch));
         controller.command(Command::Verify(epoch, "123456".into()));
-        controller.complete(Job::Auth(epoch, Err(Error::Transport), true, None));
+        controller.complete(Job::Auth(epoch, Err(Error::Transport), None, None));
 
         assert!(!controller.snapshot().mfa_required);
         assert!(controller.jobs.is_empty());
@@ -3279,7 +4023,7 @@ mod tests {
                 secret: "fixture-password".into(),
             }));
 
-            controller.complete(Job::Auth(epoch, Err(error), true, None));
+            controller.complete(Job::Auth(epoch, Err(error), None, None));
 
             assert_eq!(controller.snapshot().mfa_required, retryable, "{error:?}");
             assert!(!controller.snapshot().busy);
@@ -3418,3 +4162,8 @@ fn navigation_is_current(navigation: &Navigation, intent: u64) -> bool {
 #[cfg(test)]
 #[path = "controller_send_test.rs"]
 mod send_tests;
+#[cfg(test)]
+pub(crate) use send_tests::credentials::{
+    SharedProfile as ShutdownTestProfile, set_shared_active_if,
+    spawn_with_catalog as spawn_with_test_catalog,
+};

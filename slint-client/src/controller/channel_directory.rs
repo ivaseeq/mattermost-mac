@@ -135,7 +135,7 @@ pub(super) struct State {
     info_editor: Option<InfoEditor>,
     pub(super) membership_rechecks: HashMap<String, MembershipRecheck>,
     membership_recheck_revision: u64,
-    membership_add_checks: HashMap<(String, String), Arc<()>>,
+    membership_add_checks: HashMap<(Option<String>, String), Arc<()>>,
     revision: u64,
     query: String,
     page: usize,
@@ -167,6 +167,12 @@ enum MembershipProbe {
 // Each pending check can then tell that it started before the add.
 #[derive(Clone, Debug)]
 pub(super) struct MembershipAddStamp(Weak<()>);
+
+impl MembershipAddStamp {
+    pub(super) fn is_current(&self) -> bool {
+        self.0.upgrade().is_some()
+    }
+}
 
 impl State {
     fn close(&mut self) {
@@ -899,12 +905,21 @@ impl Controller {
     }
 
     pub(super) fn membership_add_stamp(&mut self, team: &str, room: &str) -> MembershipAddStamp {
+        self.track_membership_add(Some(team), room)
+    }
+
+    /// Retained drafts can identify a room without knowing its current team.
+    pub(super) fn membership_add_stamp_for_room(&mut self, room: &str) -> MembershipAddStamp {
+        self.track_membership_add(None, room)
+    }
+
+    fn track_membership_add(&mut self, team: Option<&str>, room: &str) -> MembershipAddStamp {
         let checks = &mut self.channels.membership_add_checks;
         // Keep entries only while a request or a queued completion holds a stamp.
         checks.retain(|_, token| Arc::weak_count(token) != 0);
         MembershipAddStamp(Arc::downgrade(
             checks
-                .entry((team.to_owned(), room.to_owned()))
+                .entry((team.map(str::to_owned), room.to_owned()))
                 .or_default(),
         ))
     }
@@ -918,9 +933,9 @@ impl Controller {
     }
 
     pub(super) fn recheck_rejoined_room(&mut self, room: String, team: &str) {
-        self.channels
-            .membership_add_checks
-            .remove(&(team.to_owned(), room.clone()));
+        let checks = &mut self.channels.membership_add_checks;
+        checks.remove(&(Some(team.to_owned()), room.clone()));
+        checks.remove(&(None, room.clone()));
         if self
             .denied
             .get(&room)

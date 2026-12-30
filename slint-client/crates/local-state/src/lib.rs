@@ -12,17 +12,22 @@ mod outbox;
 mod session;
 #[cfg(any(target_os = "macos", test))]
 mod window_state;
+mod workspace_view;
 
 pub use appearance::{
     AppearancePreferences, AppearanceStore, Density, Language, MessageSize, Theme,
 };
-pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry};
+pub use draft_index::{DraftAddress, DraftDiscard, DraftListEntry, RetainedDraftRestore};
 pub use drafts::LocalState;
 pub use emoji_history::RECENT_EMOJI_LIMIT;
 pub use outbox::{CompletedSend, ConfirmedSend, PendingSend};
-pub use session::{SavedSession, forget_session, load_session, save_session};
+pub use session::{
+    SavedSession, SessionCatalog, SessionContinuity, SessionHandle, SessionIndex,
+    SessionOnlyHandle, SessionRemoval, forget_session, load_session, save_session,
+};
 #[cfg(any(target_os = "macos", test))]
 pub use window_state::{WindowFrame, WindowStateStore};
+pub use workspace_view::{ViewPosition, WorkspaceView, WorkspaceViewRevision};
 
 use std::{fmt, io};
 
@@ -41,6 +46,17 @@ pub enum Error {
     CredentialStoreUnavailable,
     CredentialStoreAccessFailed,
     InvalidSessionRecord,
+    SessionSignOutRequired,
+    /// A different binding is current. Only an explicit replacement can
+    /// disable resume for the returned remembered handle.
+    SessionScopeConflict {
+        remembered: Option<SessionHandle>,
+    },
+    /// A session was published by rename, but its durability is unknown.
+    /// Reconcile using this exact handle before treating login as session-only.
+    SessionCommitUncertain {
+        handle: SessionHandle,
+    },
 }
 
 impl fmt::Display for Error {
@@ -68,6 +84,15 @@ impl fmt::Display for Error {
             }
             Self::CredentialStoreAccessFailed => {
                 f.write_str("Could not access Postroom's saved session in the credential store.")
+            }
+            Self::SessionScopeConflict { .. } => {
+                f.write_str("This account already has a different local session binding.")
+            }
+            Self::SessionCommitUncertain { .. } => {
+                f.write_str("Postroom could not confirm that the session was saved.")
+            }
+            Self::SessionSignOutRequired => {
+                f.write_str("Sign out through the session catalog to erase this account.")
             }
             Self::InvalidSessionRecord => {
                 f.write_str("Postroom's saved session record is invalid.")

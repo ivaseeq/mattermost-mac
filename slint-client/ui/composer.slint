@@ -308,6 +308,7 @@ export component Composer inherits Rectangle {
                 font-size: 15px;
                 enabled: root.enabled;
                 accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
+                accessible-id: root.reply ? "reply-draft-editor" : "channel-draft-editor";
                 accessible-description: root.address
                     + (root.posting-blocked ? " · " + @tr("Draft only. Sending is unavailable.") : "")
                     + (!root.can-switch-editor ? "" : " · " + (root.reply

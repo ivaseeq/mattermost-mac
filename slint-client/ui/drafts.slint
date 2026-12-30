@@ -1,5 +1,6 @@
 import { Feedback } from "feedback.slint";
 import { Paper } from "theme.slint";
+import { RetainedDrafts } from "retained_drafts.slint";
 import { ActionButton } from "controls.slint";
 import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 
@@ -29,6 +30,7 @@ export global Drafts {
 }
 
 export component DraftsPane inherits Rectangle {
+    callback review-unavailable();
     background: Paper.canvas;
     private property <bool> confirming: Drafts.confirmation != "";
     changed confirming => { focus-entry.running = true; }
@@ -92,6 +94,11 @@ export component DraftsPane inherits Rectangle {
         if !Drafts.busy && Drafts.rows.length == 0 && Drafts.message == "" : Text {
             text: @tr("No available drafts.");
             color: Paper.muted;
+        }
+        if RetainedDrafts.unavailable : ActionButton {
+            text: @tr("Check unavailable retained drafts");
+            enabled: !root.confirming;
+            clicked => { root.review-unavailable(); }
         }
         ListView {
             vertical-stretch: 1;

@@ -1,4 +1,6 @@
+use crate::{Command, Navigation, Sender, Ui, controller::AttachmentScope};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -30,6 +32,42 @@ impl<T> Targets<T> {
             Editor::Reply => self.reply,
         }
         .filter(current)
+    }
+}
+
+struct Binding {
+    state: Ui,
+    commands: Sender,
+    navigation: Navigation,
+    is_current: Box<dyn Fn() -> bool>,
+}
+
+impl Binding {
+    fn confirm(
+        &self,
+        targets: Targets<AttachmentScope>,
+        paths: Vec<PathBuf>,
+        editor: Editor,
+        visible: bool,
+    ) {
+        if !visible || !(self.is_current)() {
+            return;
+        }
+        let state = self.state.lock().unwrap();
+        if state.switching_account || !state.view.post_access_online {
+            return;
+        }
+        let intent = self.navigation.load(Ordering::Acquire);
+        if let Some(scope) = targets.confirm(editor, |scope| scope.matches(&state.view, intent)) {
+            let _ = self.commands.send(Command::PickAttachments(
+                scope,
+                // Use the bounded external-input upload path, as for pasted files.
+                super::AttachmentSelection::Files {
+                    paths,
+                    pasted: true,
+                },
+            ));
+        }
     }
 }
 
@@ -215,6 +253,81 @@ mod tests {
             docked().confirm(Editor::Channel, |scope| *scope == "room-a"),
             Some("room-a"),
         );
+    }
+
+    #[test]
+    fn held_drop_cannot_cross_account_visits_and_a_fresh_drop_uses_b() {
+        use crate::{Snapshot, workspace::Selection};
+        use std::{cell::Cell, rc::Rc, sync::Arc};
+        use tokio::sync::mpsc;
+
+        let current = Rc::new(Cell::new(1));
+        let bind = |visit, server: &str| {
+            let state = Ui::default();
+            state.lock().unwrap().view = Arc::new(Snapshot {
+                signed_in: true,
+                post_access_online: true,
+                server: server.into(),
+                selection: Selection {
+                    team: "same-team".into(),
+                    room: Some("same-room".into()),
+                    root: Some("same-thread".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let (commands, received) = mpsc::unbounded_channel();
+            let current = current.clone();
+            (
+                Binding {
+                    state,
+                    commands,
+                    navigation: Navigation::default(),
+                    is_current: Box::new(move || current.get() == visit),
+                },
+                received,
+            )
+        };
+        let file = fixture("same-file.txt");
+        let normalize = |binding: &Binding| {
+            let mut drop = Gesture::<_, 5>::default();
+            drop.hover(&file, || {
+                let state = binding.state.lock().unwrap();
+                Some(Targets {
+                    channel: None,
+                    reply: AttachmentScope::capture(&state.view, 0, true),
+                })
+            });
+            assert!(drop.dropped(&file));
+            drop.finish().unwrap().unwrap()
+        };
+
+        let (a, mut received_a) = bind(1, "https://a.example.test");
+        let (held_targets, held_paths) = normalize(&a);
+        current.set(2);
+        let (b, mut received_b) = bind(2, "https://b.example.test");
+        let (targets, paths) = normalize(&b);
+        b.confirm(targets, paths, Editor::Reply, true);
+        let Command::PickAttachments(
+            scope,
+            super::super::AttachmentSelection::Files { paths, pasted },
+        ) = received_b.try_recv().unwrap()
+        else {
+            panic!("expected exactly one file selection in B");
+        };
+        assert!(pasted);
+        assert_eq!(paths, [file]);
+        assert!(scope.matches(&b.state.lock().unwrap().view, 0));
+        assert!(!scope.matches(&a.state.lock().unwrap().view, 0));
+
+        // A's original scope still matches its snapshot. The activation fence,
+        // rather than matching room and thread IDs, rejects the late callback.
+        current.set(3);
+        let (_next_a, mut received_next_a) = bind(3, "https://a.example.test");
+        a.confirm(held_targets, held_paths, Editor::Reply, true);
+        assert!(received_a.try_recv().is_err());
+        assert!(received_b.try_recv().is_err());
+        assert!(received_next_a.try_recv().is_err());
     }
 }
 

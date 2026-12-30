@@ -27,6 +27,14 @@ pub struct DraftListEntry {
     pub has_pending_send: bool,
 }
 
+/// Result of an explicit request to restore text to an empty editor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetainedDraftRestore {
+    Restored,
+    DraftOccupied,
+    Stale,
+}
+
 /// Opaque and account-scoped observation for a single discard confirmation.
 pub struct DraftDiscard {
     path: PathBuf,
@@ -56,6 +64,33 @@ struct FileRevision {
 }
 
 impl LocalState {
+    // The catalog lock must remain held through this compare-and-write.
+    pub(crate) fn restore_empty_draft(
+        &self,
+        address: &DraftAddress,
+        text: &str,
+    ) -> Result<RetainedDraftRestore> {
+        let room = &address.room_id;
+        let root = address.root_id.as_deref();
+        validate_address(room, root)?;
+        if text.is_empty() {
+            return Err(Error::InvalidLocalRecord);
+        }
+        let path = self.path(room, root)?;
+        let _lock = match self.lock_active() {
+            Err(Error::AccountErased) => return Ok(RetainedDraftRestore::Stale),
+            result => result?,
+        };
+        let (mut draft, attachments) = self.read_indexed_draft(&path)?;
+        if !draft.draft.is_empty() || !attachments.is_empty() || draft.pending.is_some() {
+            return Ok(RetainedDraftRestore::DraftOccupied);
+        }
+        draft.draft = text.to_owned();
+        self.write_destination(&path, &draft)?;
+        self.index_draft_after_write(room, root, &path);
+        Ok(RetainedDraftRestore::Restored)
+    }
+
     /// List known addresses with readable editor content or a pending send.
     /// Address records are scoped to this account generation. Legacy hash-only
     /// drafts become discoverable when an authorized caller supplies the
