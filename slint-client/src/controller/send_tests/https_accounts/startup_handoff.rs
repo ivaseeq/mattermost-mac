@@ -5,24 +5,35 @@ use crate::{
     wait_for_startup_handoff, watch_startup_handoff_ui,
 };
 use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
-use slint::{ComponentHandle, PhysicalSize};
+use slint::{ComponentHandle, Model, PhysicalSize};
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 #[test]
 #[ignore = "starts an isolated loopback TLS fixture and a headless window"]
 fn ordinary_numeric_https_resume_transfers_to_add() {
+    run_startup("startup-handoff", false);
+}
+
+#[test]
+#[ignore = "starts two isolated loopback TLS installations and a headless window"]
+fn ordinary_https_add_and_switch_isolate_identical_ids() {
+    run_startup("two-installations", true);
+}
+
+fn run_startup(mode: &str, two_installations: bool) {
     let Some(trust) = std::env::var_os("POSTROOM_TEST_TLS_TRUST") else {
-        run_https_fixture("startup-handoff");
+        run_https_fixture(mode);
         return;
     };
     assert_eq!(trust.to_str(), Some("trusted"));
     let server = std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").unwrap();
-    let address = Client::browser_workspace(&server).unwrap();
-    assert_eq!(address.as_str(), server);
-    assert_eq!(address.scheme(), "https");
-    assert_eq!(address.host_str(), Some("127.0.0.1"));
-    assert!(address.port().is_some_and(|port| port >= 1024));
-    assert_eq!(address.path(), "/mattermost");
+    check_installation(&server);
+    let second = two_installations.then(|| {
+        let second = std::env::var("POSTROOM_TEST_HTTPS_SECOND_INSTALLATION").unwrap();
+        check_installation(&second);
+        assert_ne!(second, server);
+        second
+    });
     assert!(!std::env::args_os().any(|arg| arg == "--verify-owner-handoff"));
 
     init_integration_test_with_mock_time();
@@ -34,166 +45,244 @@ fn ordinary_numeric_https_resume_transfers_to_add() {
     let _entered = runtime.enter();
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
-        let result = timeout(WAIT * 4, exercise(&handle, &server)).await;
+        let result = timeout(WAIT * 4, exercise(&handle, &server, second.as_deref())).await;
         slint::quit_event_loop().unwrap();
-        result.expect("ordinary HTTPS Resume did not reach Add");
+        result.expect("ordinary HTTPS account workflow did not complete");
     })
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
 }
 
-async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
+fn check_installation(server: &str) {
+    let address = Client::browser_workspace(server).unwrap();
+    assert_eq!(address.as_str(), server);
+    assert_eq!(address.scheme(), "https");
+    assert_eq!(address.host_str(), Some("127.0.0.1"));
+    assert!(address.port().is_some_and(|port| port >= 1024));
+    assert_eq!(address.path(), "/mattermost");
+}
+
+async fn wait_until(ready: impl Fn() -> bool) {
+    while !ready() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        mock_elapsed_time(Duration::from_millis(32));
+    }
+}
+
+async fn exercise(runtime: &tokio::runtime::Handle, server: &str, second: Option<&str>) {
     const DRAFT: &str = "last accepted HTTPS draft before owner transfer";
+    const LAST_A: &str = "A edit immediately before Add";
+    const DRAFT_B: &str = "B edit in the identically named channel";
     let account = session_handle(1, 1);
+    let b_handle = session_handle(2, 1);
+    let user = if second.is_some() { "shared-user" } else { "a" };
     let profile = SharedProfile::new(vec![(
         account.clone(),
         SavedSession {
             server: server.into(),
-            user_id: "a".into(),
+            user_id: user.into(),
             token: "fixture-a".into(),
             login_session: false,
         },
     )]);
-    profile
-        .scope(async {
-            assert!(FakeCatalog.set_active(&account).unwrap());
-            let index = FakeCatalog.index().unwrap();
-            let state = Ui::default();
-            let ui = Postroom::new().unwrap();
-            ui.window().set_size(PhysicalSize::new(640, 500));
-            ui.show().unwrap();
-            let ports = ForegroundPorts::default();
-            let source = ports.clone();
-            let (commands, requests) = mpsc::unbounded_channel();
-            let (publish, mut views) = mpsc::unbounded_channel::<Arc<Snapshot>>();
-            let owner = WorkspaceOwnership::new(profile.spawn(controller::run(
-                requests,
-                move |view| {
-                    let _ = publish.send(view);
-                },
-                source.slot,
-                source.navigation,
-                source.visibility,
-                source.posting_visibility,
-                source.draft_display,
-                mpsc::channel(1).0,
-            )));
-            login_form::wire_legacy(&ui, &state, &commands);
-            crate::wire_workspace(&ui, runtime, &state, &ports, &commands);
-            let changes = watch_startup_handoff_ui(&ui, &ports.visibility);
-            assert!(commands.send(Command::Resume).is_ok());
-            let view = loop {
-                let view = views.recv().await.expect("legacy HTTPS worker stopped");
-                if startup_handoff_ready(&view, false)
-                    && view.selection.room.as_deref() == Some(ROOM)
-                    && view
-                        .history_address
-                        .as_ref()
-                        .is_some_and(|address| address.room == ROOM)
-                {
-                    break view;
-                }
-            };
-            assert_eq!(view.server, server);
-            assert_eq!(view.resumed_remembered.as_ref(), Some(&account));
-            let epoch = view.epoch;
-            render(&ui, &state, &ports.navigation, &ports.visibility, view);
-            mock_elapsed_time(Duration::from_millis(32));
-
-            // This is the ordinary startup admission branch. It rechecks the
-            // remembered catalog and keeps the exact selection for the transfer.
-            let (_, admission) = wait_for_startup_handoff(
-                &ui.as_weak(),
-                &state,
-                epoch,
-                false,
-                changes,
-                |view| async move { startup_handoff_selection(&view, false).await },
-            )
-            .await
-            .expect("numeric loopback HTTPS must qualify for ordinary handoff");
-            let StartupAdmission::Remembered(confirmed) = &admission else {
-                panic!("ordinary Resume must transfer a remembered owner");
-            };
-            assert_eq!(confirmed.active, index.active);
-            assert_eq!(confirmed.active_revision, index.active_revision);
-
-            let editor_ready = || {
-                ui.get_signed_in()
-                    && !ui.get_busy()
-                    && ui.get_server_address().as_str() == server
-                    && ui.get_account_label().as_str() == "alice"
-                    && ui.get_selected_room().as_str() == ROOM
-                    && ui.get_channel_readable()
-                    && !crate::retained_drafts::editor_writing(&ui, false)
-            };
-            while !editor_ready() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                mock_elapsed_time(Duration::from_millis(32));
+    if let Some(second) = second {
+        profile.allow_second_https_fixture_login(
+            b_handle.clone(),
+            SavedSession {
+                server: second.into(),
+                user_id: user.into(),
+                token: "fixture-b".into(),
+                login_session: true,
+            },
+        );
+    }
+    let run = async {
+        assert!(FakeCatalog.set_active(&account).unwrap());
+        let index = FakeCatalog.index().unwrap();
+        let state = Ui::default();
+        let ui = Postroom::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(640, 500));
+        ui.show().unwrap();
+        let ports = ForegroundPorts::default();
+        let source = ports.clone();
+        let (commands, requests) = mpsc::unbounded_channel();
+        let (publish, mut views) = mpsc::unbounded_channel::<Arc<Snapshot>>();
+        let owner = WorkspaceOwnership::new(profile.spawn(controller::run(
+            requests,
+            move |view| {
+                let _ = publish.send(view);
+            },
+            source.slot,
+            source.navigation,
+            source.visibility,
+            source.posting_visibility,
+            source.draft_display,
+            mpsc::channel(1).0,
+        )));
+        login_form::wire_legacy(&ui, &state, &commands);
+        crate::wire_workspace(&ui, runtime, &state, &ports, &commands);
+        let changes = watch_startup_handoff_ui(&ui, &ports.visibility);
+        assert!(commands.send(Command::Resume).is_ok());
+        let view = loop {
+            let view = views.recv().await.expect("legacy HTTPS worker stopped");
+            if startup_handoff_ready(&view, false)
+                && view.selection.room.as_deref() == Some(ROOM)
+                && view
+                    .history_address
+                    .as_ref()
+                    .is_some_and(|address| address.room == ROOM)
+            {
+                break view;
             }
-            ui.set_draft(DRAFT.into());
-            ui.invoke_change_draft(DRAFT.into(), false);
-            let editor = Destination {
-                room: ROOM.into(),
-                root: None,
-            };
-            assert_eq!(state.lock().unwrap().pending[&editor].text, DRAFT);
+        };
+        assert_eq!(view.server, server);
+        assert_eq!(view.resumed_remembered.as_ref(), Some(&account));
+        let epoch = view.epoch;
+        render(&ui, &state, &ports.navigation, &ports.visibility, view);
+        mock_elapsed_time(Duration::from_millis(32));
+
+        // This is the ordinary startup admission branch. It rechecks the
+        // remembered catalog and keeps the exact selection for the transfer.
+        let (_, admission) = wait_for_startup_handoff(
+            &ui.as_weak(),
+            &state,
+            epoch,
+            false,
+            changes,
+            |view| async move { startup_handoff_selection(&view, false).await },
+        )
+        .await
+        .expect("numeric loopback HTTPS must qualify for ordinary handoff");
+        let StartupAdmission::Remembered(confirmed) = &admission else {
+            panic!("ordinary Resume must transfer a remembered owner");
+        };
+        assert_eq!(confirmed.active, index.active);
+        assert_eq!(confirmed.active_revision, index.active_revision);
+
+        let editor_ready = |expected: &str| {
+            ui.get_signed_in()
+                && !ui.get_busy()
+                && ui.get_server_address().as_str() == expected
+                && ui.get_account_label().as_str() == "alice"
+                && ui.get_selected_team().as_str() == "shared-team"
+                && ui.get_selected_room().as_str() == ROOM
+                && ui.get_channel_readable()
+                && !crate::retained_drafts::editor_writing(&ui, false)
+        };
+        wait_until(|| editor_ready(server)).await;
+        ui.set_draft(DRAFT.into());
+        ui.invoke_change_draft(DRAFT.into(), false);
+        let editor = Destination {
+            room: ROOM.into(),
+            root: None,
+        };
+        assert_eq!(state.lock().unwrap().pending[&editor].text, DRAFT);
+        #[cfg(target_os = "macos")]
+        let file_drop = crate::media::FileDrop::new(&ui, &state, &commands, &ports.navigation);
+        verify_workspace_handoff(
+            &ui,
+            runtime,
+            &owner,
+            &state,
+            &commands,
+            &ports,
+            Rc::new(shutdown::Shutdown::default()),
+            ReaderRoute::default(),
+            epoch,
+            admission,
             #[cfg(target_os = "macos")]
-            let file_drop = crate::media::FileDrop::new(&ui, &state, &commands, &ports.navigation);
-            verify_workspace_handoff(
-                &ui,
-                runtime,
-                &owner,
-                &state,
-                &commands,
-                &ports,
-                Rc::new(shutdown::Shutdown::default()),
-                ReaderRoute::default(),
-                epoch,
-                admission,
-                #[cfg(target_os = "macos")]
-                &file_drop,
-            )
-            .await;
-            assert!(commands.is_closed());
-            assert!(ports.slot.lock().unwrap().is_none());
+            &file_drop,
+        )
+        .await;
+        assert!(commands.is_closed());
+        assert!(ports.slot.lock().unwrap().is_none());
 
-            let controls = ui.global::<Accounts>();
-            // Accounts can verify A before the managed worker has published
-            // its confirmed timeline. Wait for both the offer and the editor.
-            while !controls.get_can_add() || !editor_ready() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                mock_elapsed_time(Duration::from_millis(32));
-            }
-            assert_eq!(ui.get_selected_room().as_str(), ROOM);
-            assert_eq!(ui.get_draft().as_str(), DRAFT);
+        let controls = ui.global::<Accounts>();
+        // Accounts can verify A before the managed worker has published
+        // its confirmed timeline. Wait for both the offer and the editor.
+        wait_until(|| controls.get_can_add() && editor_ready(server)).await;
+        assert_eq!(ui.get_selected_room().as_str(), ROOM);
+        assert_eq!(ui.get_draft().as_str(), DRAFT);
+        let expected_a = if second.is_some() {
+            ui.set_draft(LAST_A.into());
+            ui.invoke_change_draft(LAST_A.into(), false);
+            LAST_A
+        } else {
+            DRAFT
+        };
+        ui.invoke_open_accounts();
+        assert!(ui.get_accounts_open());
+        controls.invoke_add_account();
+        crate::wait_for_add_form(&ui).await;
+        assert!(!ui.get_channel_readable());
+
+        if let Some(second) = second {
+            ui.invoke_login(second.into(), "alice".into(), "fixture-password-b".into());
+            assert!(ui.get_account_add_busy());
+            let switch_to_a = || {
+                controls.get_rows().iter().find(|row| {
+                    row.server.as_str() == server
+                        && !row.active
+                        && row.remembered
+                        && row.state == "online"
+                })
+            };
+            wait_until(|| editor_ready(second) && !controls.get_busy() && switch_to_a().is_some())
+                .await;
+            let added = FakeCatalog.index().unwrap();
+            assert_eq!(added.active.as_ref(), Some(&b_handle));
+            assert_eq!(added.profiles, [account.clone(), b_handle.clone()]);
+            let saved_b = FakeCatalog.load(&b_handle).unwrap().unwrap();
+            assert_eq!(saved_b.server, second);
+            assert_eq!(saved_b.user_id, user);
+            assert!(ui.get_draft().is_empty(), "B must not inherit A's draft");
+
+            ui.set_draft(DRAFT_B.into());
+            ui.invoke_change_draft(DRAFT_B.into(), false);
             ui.invoke_open_accounts();
             assert!(ui.get_accounts_open());
-            controls.invoke_add_account();
-            crate::wait_for_add_form(&ui).await;
-            assert!(!ui.get_channel_readable());
+            let row = switch_to_a().unwrap();
+            assert!(!row.key.is_empty());
+            ui.invoke_close_accounts();
+            controls.invoke_switch_account(row.key);
+            wait_until(|| editor_ready(server)).await;
+            assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));
+            assert_eq!(ui.get_draft().as_str(), expected_a);
+        } else {
             controls.invoke_cancel_add();
             assert!(!ui.get_account_add_open() && ui.get_accounts_open());
             let current = FakeCatalog.index().unwrap();
             assert_eq!(current.active, index.active);
             assert_eq!(current.active_revision, index.active_revision);
             assert_eq!(current.profiles, [account.clone()]);
+        }
 
-            let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
-                panic!("ordinary HTTPS Resume lost its managed writer");
-            };
-            assert!(dispatch.check_drafts().await);
-            let open = || {
-                FakeCatalog
-                    .open_local_state(&account, server, "a")
-                    .unwrap()
-                    .unwrap()
-            };
-            assert_eq!(open().try_draft(ROOM, None).unwrap(), DRAFT);
-            assert!(open().pending_sends().unwrap().is_empty());
-            assert!(dispatch.stop(ExitMode::Save).await);
-            assert_eq!(open().try_draft(ROOM, None).unwrap(), DRAFT);
-            ui.hide().unwrap();
-        })
-        .await;
+        let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
+            panic!("ordinary HTTPS Resume lost its managed writer");
+        };
+        assert!(dispatch.check_drafts().await);
+        let assert_draft = |handle: &SessionHandle, server, expected| {
+            let store = FakeCatalog
+                .open_local_state(handle, server, user)
+                .unwrap()
+                .unwrap();
+            assert_eq!(store.try_draft(ROOM, None).unwrap(), expected);
+            assert!(store.pending_sends().unwrap().is_empty());
+        };
+        assert_draft(&account, server, expected_a);
+        if let Some(second) = second {
+            assert_draft(&b_handle, second, DRAFT_B);
+        }
+        assert!(dispatch.stop(ExitMode::Save).await);
+        assert_draft(&account, server, expected_a);
+        if let Some(second) = second {
+            assert_draft(&b_handle, second, DRAFT_B);
+        }
+        ui.hide().unwrap();
+    };
+    if second.is_some() {
+        profile.scope_two_installation_slint(run).await;
+    } else {
+        profile.scope(run).await;
+    }
 }

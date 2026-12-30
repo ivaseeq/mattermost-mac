@@ -2709,8 +2709,16 @@ pub(super) mod credentials {
         static SHARED_PROFILE: SharedProfile;
     }
 
+    thread_local! {
+        static TLS_SLINT_PROFILE: RefCell<Option<SharedProfile>> = const { RefCell::new(None) };
+    }
+
     impl SharedProfile {
         fn is_loopback(saved: &SavedSession) -> bool {
+            Self::is_loopback_fixture(saved, "POSTROOM_TEST_HTTPS_INSTALLATION")
+        }
+
+        fn is_loopback_fixture(saved: &SavedSession, https_installation: &str) -> bool {
             let url = url::Url::parse(&saved.server).unwrap();
             let fixture = match (url.scheme(), url.host_str()) {
                 ("http", Some("127.0.0.1")) => url.port().is_some(),
@@ -2719,8 +2727,7 @@ pub(super) mod credentials {
                         && url.path() == "/mattermost"
                         && url.query().is_none()
                         && url.fragment().is_none()
-                        && std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").as_deref()
-                            == Ok(saved.server.as_str())
+                        && std::env::var(https_installation).as_deref() == Ok(saved.server.as_str())
                 }
                 _ => false,
             };
@@ -2791,6 +2798,55 @@ pub(super) mod credentials {
             let mut state = self.0.selection.lock().unwrap();
             assert!(state.manual_login.is_none());
             state.manual_login = Some((handle, saved));
+        }
+
+        pub(in crate::controller) fn allow_second_https_fixture_login(
+            &self,
+            handle: SessionHandle,
+            saved: SavedSession,
+        ) {
+            assert!(Self::is_loopback_fixture(
+                &saved,
+                "POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"
+            ));
+            let mut state = self.0.selection.lock().unwrap();
+            let [(_, source)] = state.profiles.entries.as_slice() else {
+                panic!("the two-installation fixture starts with one saved account");
+            };
+            for entry in [source, &saved] {
+                let address = url::Url::parse(&entry.server).unwrap();
+                assert_eq!(address.scheme(), "https");
+                assert_eq!(address.host_str(), Some("127.0.0.1"));
+            }
+            assert_ne!(source.server, saved.server);
+            assert!(state.manual_login.is_none());
+            state.manual_login = Some((handle, saved));
+        }
+
+        /// Slint polls its event listener separately from the scenario future.
+        /// Carry the fixture into jobs that listener starts in the TLS child.
+        pub(in crate::controller) async fn scope_two_installation_slint<T>(
+            &self,
+            work: impl Future<Output = T>,
+        ) -> T {
+            struct ThreadBinding(std::marker::PhantomData<std::rc::Rc<()>>);
+            impl Drop for ThreadBinding {
+                fn drop(&mut self) {
+                    drop(TLS_SLINT_PROFILE.with(|profile| profile.borrow_mut().take()));
+                }
+            }
+
+            assert_eq!(
+                std::env::var("POSTROOM_TEST_TLS_TRUST").as_deref(),
+                Ok("trusted")
+            );
+            TLS_SLINT_PROFILE.with(|profile| {
+                let mut profile = profile.borrow_mut();
+                assert!(profile.is_none());
+                *profile = Some(self.clone());
+            });
+            let _binding = ThreadBinding(std::marker::PhantomData);
+            self.scope(work).await
         }
 
         /// Carry this fixture into a task that reads and verifies remembered accounts.
@@ -2864,9 +2920,13 @@ pub(super) mod credentials {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match SHARED_PROFILE.try_with(Clone::clone) {
-            Ok(profile) => profile.spawn(work),
-            Err(_) => tokio::spawn(work),
+        let profile = SHARED_PROFILE
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(|| TLS_SLINT_PROFILE.with(|profile| profile.borrow().clone()));
+        match profile {
+            Some(profile) => profile.spawn(work),
+            None => tokio::spawn(work),
         }
     }
 

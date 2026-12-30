@@ -1,6 +1,7 @@
 """Run the Postroom HTTPS startup probe in two isolated child processes."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ def certificates(root):
 def run(test_binary, mode="dispatch"):
     requests = []
     b_signed_in = Event()
+    distinct_installations = mode == "two-installations"
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -54,9 +56,11 @@ def run(test_binary, mode="dispatch"):
 
         def do_GET(self):
             authorization = self.headers.get_all("Authorization", [])
-            if authorization == ["Bearer fixture-a"]:
+            installation = self.server.fixture_account
+            if authorization == ["Bearer fixture-a"] and installation in (None, "a"):
                 account = "a"
-            elif authorization == ["Bearer fixture-b"] and b_signed_in.is_set():
+            elif (authorization == ["Bearer fixture-b"] and b_signed_in.is_set()
+                  and installation in (None, "b")):
                 account = "b"
             else:
                 requests.append(("unexpected-authorization", None))
@@ -77,7 +81,8 @@ def run(test_binary, mode="dispatch"):
                 self.send_error(404)
 
         def dispatch_read(self, account):
-            member = {"channel_id": "shared-room", "user_id": account, "roles": "channel_user"}
+            user = identities[account]["id"]
+            member = {"channel_id": "shared-room", "user_id": user, "roles": "channel_user"}
             channel = {"id": "shared-room", "team_id": "shared-team", "type": "O",
                        "name": "shared", "display_name": "Shared", "delete_at": 0}
             routes = {
@@ -86,11 +91,11 @@ def run(test_binary, mode="dispatch"):
                 "users/me/preferences": [],
                 "channels/shared-room": channel,
                 "channels/shared-room/posts": {"order": [], "posts": {}},
-                f"channels/shared-room/members/{account}": member,
-                f"teams/shared-team/members/{account}": {
-                    "team_id": "shared-team", "user_id": account, "roles": "team_user", "delete_at": 0,
+                f"channels/shared-room/members/{user}": member,
+                f"teams/shared-team/members/{user}": {
+                    "team_id": "shared-team", "user_id": user, "roles": "team_user", "delete_at": 0,
                 },
-                f"users/{account}/teams/shared-team/channels/categories": {"order": [], "categories": []},
+                f"users/{user}/teams/shared-team/channels/categories": {"order": [], "categories": []},
             }
             path = self.path.split("?", 1)[0].removeprefix("/mattermost/api/v4/")
             if path == "websocket":
@@ -104,11 +109,13 @@ def run(test_binary, mode="dispatch"):
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
-            if (self.path == "/mattermost/api/v4/users/login"
+            if (self.server.fixture_account in (None, "b")
+                    and self.path == "/mattermost/api/v4/users/login"
                     and not self.headers.get_all("Authorization")
                     and not self.headers.get_all("Cookie") and 0 < length <= 4096
                     and json.loads(self.rfile.read(length)) == {
-                        "login_id": "bob", "password": "fixture-password-b",
+                        "login_id": "alice" if distinct_installations else "bob",
+                        "password": "fixture-password-b",
                     }):
                 requests.append(("login", "b"))
                 if mode == "mfa-cancel":
@@ -131,6 +138,8 @@ def run(test_binary, mode="dispatch"):
             self.wfile.write(data)
 
     identities = {"a": {"id": "a", "username": "alice"}, "b": {"id": "b", "username": "bob"}}
+    if distinct_installations:
+        identities = dict.fromkeys(("a", "b"), {"id": "shared-user", "username": "alice"})
     trusted_requests = [
         ("me", "a"), ("teams", "a"), ("login", "b"), ("me", "b"),
         ("teams", "b"), ("me", "b"), ("me", "a"), ("teams", "a"),
@@ -140,7 +149,8 @@ def run(test_binary, mode="dispatch"):
         certificates(root)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, ExitStack() as peers:
+            server.fixture_account = "a" if distinct_installations else None
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             thread = Thread(target=server.serve_forever)
             thread.start()
@@ -149,6 +159,29 @@ def run(test_binary, mode="dispatch"):
                 env.pop("SSL_CERT_DIR", None)
                 host = "127.0.0.1" if mode != "dispatch" else "localhost"
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{server.server_port}/mattermost"
+                if distinct_installations:
+                    peer = peers.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
+                    peer.fixture_account = "b"
+                    peer.socket = tls.wrap_socket(peer.socket, server_side=True)
+                    worker = Thread(target=peer.serve_forever)
+                    worker.start()
+                    peers.callback(worker.join)
+                    peers.callback(peer.shutdown)
+                    env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://127.0.0.1:{peer.server_port}/mattermost"
+                    env["SSL_CERT_FILE"] = str(root / "trusted.pem")
+                    env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
+                    probe(test_binary, env, "startup_handoff::ordinary_https_add_and_switch_isolate_identical_ids")
+                    if any(kind.startswith("unexpected-") for kind, _ in requests):
+                        raise RuntimeError("request crossed HTTPS installations or used an unexpected route")
+                    logins = [i for i, request in enumerate(requests) if request == ("login", "b")]
+                    if len(logins) != 1 or ("me", "a") not in requests[:logins[0]]:
+                        raise RuntimeError("A must resume before the single login on B")
+                    before, after = requests[:logins[0]], requests[logins[0] + 1:]
+                    if any(account == "b" for _, account in before):
+                        raise RuntimeError("B received a request before its login")
+                    if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(after):
+                        raise RuntimeError("missing account-scoped reads after adding B")
+                    return
                 if mode == "mfa-cancel":
                     env["SSL_CERT_FILE"] = str(root / "trusted.pem")
                     env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
@@ -216,6 +249,6 @@ def probe(test_binary, env, name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test_binary", type=Path)
-    parser.add_argument("--mode", choices=("dispatch", "add", "mfa-cancel", "startup-handoff"), default="dispatch")
+    parser.add_argument("--mode", choices=("dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations"), default="dispatch")
     args = parser.parse_args()
     run(args.test_binary.resolve(strict=True), args.mode)
