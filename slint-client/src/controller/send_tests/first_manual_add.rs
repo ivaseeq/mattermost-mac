@@ -145,6 +145,7 @@ async fn exercise(runtime: tokio::runtime::Handle) {
                 .expect("Accounts must expose Add account after the first login");
             assert_eq!(add.accessible_enabled(), Some(true));
             add.invoke_accessible_default_action();
+            crate::wait_for_add_form(&ui).await;
             assert!(ui.get_account_add_open() && ui.get_signed_in());
             assert!(!ui.get_channel_readable());
             assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));

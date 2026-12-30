@@ -87,7 +87,13 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
                 &a1.ports.navigation,
             );
             login_form::wire_managed(&ui, runtime, dispatch.clone(), list.login.clone());
-            wire_managed_add(&ui, dispatch.clone(), workspace.clone(), list.clone());
+            wire_managed_add(
+                &ui,
+                runtime,
+                dispatch.clone(),
+                workspace.clone(),
+                list.clone(),
+            );
             wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), list.clone());
             let render = |event| {
                 assert!(
@@ -144,6 +150,7 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             write_message(&ui, ORIGINAL);
             open_accounts(&ui);
             account_action(&ui, "Add account");
+            crate::wait_for_add_form(&ui).await;
             assert!(ui.get_account_add_open());
             activate(&ui, "Back to accounts");
             assert!(ui.get_accounts_open() && !ui.get_account_add_open());
@@ -154,6 +161,7 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             );
 
             account_action(&ui, "Add account");
+            crate::wait_for_add_form(&ui).await;
             assert!(ui.get_account_add_open());
             let mut login = b.hold_next_login();
             for input in [b.origin.as_str(), "fixture", "synthetic-password"] {

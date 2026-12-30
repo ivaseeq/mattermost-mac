@@ -481,8 +481,8 @@ fn install_for_key(
     id
 }
 
-#[tokio::test]
-async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
+#[test]
+fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
     use crate::{
         Accounts, AddOffer, ManagedAccounts, ManagedWorkspace, Postroom, UiState,
         notifications::{Alerts, Presenter},
@@ -514,8 +514,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         fn badge(&self, _: u64) {}
     }
 
-    i_slint_backend_testing::init_no_event_loop();
-    timeout(WAIT, async {
+    crate::run_add_ui_test(WAIT, async {
         let mut dispatcher = dispatcher();
         let mut install = |account| {
             let key = AccountKey::new(format!("https://{account}.fixture.invalid"), "same-user");
@@ -540,6 +539,23 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
                         WorkerCommand::Deactivate(_, reply) => {
                             drop(notifications.take().expect("detached visit held no sender"));
                             reply.send(true).unwrap();
+                        }
+                        WorkerCommand::Foreground(
+                            _,
+                            Command::CancelPendingNavigation {
+                                epoch,
+                                intent,
+                                reply,
+                            },
+                        ) => {
+                            reply
+                                .send(Some(crate::Snapshot {
+                                    signed_in: true,
+                                    epoch,
+                                    intent,
+                                    ..Default::default()
+                                }))
+                                .unwrap();
                         }
                         WorkerCommand::CheckDrafts(reply) => reply.send(true).unwrap(),
                         WorkerCommand::Stop(ExitMode::Save, reply) => {
@@ -580,6 +596,10 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             foreground: foreground.clone().into(),
             state: Arc::new(Mutex::new(UiState {
                 adding_account: accounts.login.borrow().add_gate(),
+                view: Arc::new(crate::Snapshot {
+                    signed_in: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
             })),
         };
@@ -599,7 +619,13 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         assert_eq!(alerts.receiver_is_closed_for_test(), Some(false));
         assert!(router.take_notifications(&a1.activation).is_none());
 
-        wire_managed_add(&ui, router.clone(), first.clone(), accounts.clone());
+        wire_managed_add(
+            &ui,
+            &tokio::runtime::Handle::current(),
+            router.clone(),
+            first.clone(),
+            accounts.clone(),
+        );
         accounts.add_offer.replace(Some(AddOffer {
             source: a1.activation.clone(),
             scope: router.exit_scope(Some(&a1.activation)).unwrap(),
@@ -610,6 +636,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         assert!(ui.get_accounts_open());
         let before_add = presenter.clears.get();
         ui.global::<Accounts>().invoke_add_account();
+        crate::wait_for_add_form(&ui).await;
         assert!(ui.get_account_add_open());
         assert_eq!(presenter.clears.get(), before_add + 1);
         ui.global::<Accounts>().invoke_add_account();
@@ -673,9 +700,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         alerts.shutdown();
         assert!(alerts.bound_activation_for_test().is_none());
         ui.hide().unwrap();
-    })
-    .await
-    .expect("notification visit handoff timed out");
+    });
 }
 
 #[tokio::test]

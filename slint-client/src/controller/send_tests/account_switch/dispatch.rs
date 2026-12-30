@@ -160,9 +160,9 @@ async fn background_401_retires_only_a_before_a_b_a_returns() {
     exercise_switch(LateResponse::Unauthorized).await;
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
-async fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
+fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
     use crate::{Accounts, ManagedAccounts, ManagedWorkspace, Postroom, UiState, login_form};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use slint::{ComponentHandle, PhysicalSize};
@@ -173,103 +173,119 @@ async fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
         sync::{Mutex, atomic::Ordering},
     };
 
-    i_slint_backend_testing::init_no_event_loop();
-    let a = Server::start("verified-add-a-token").await;
-    let a_handle = session_handle(1, 1);
-    let profile = SharedProfile::new(vec![(a_handle.clone(), credentials(&a))]);
-    profile
-        .scope(async {
-            let (dispatch, mut events, task) =
-                account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
-                    ForegroundPorts::default()
-                });
-            let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
-            let ui = Postroom::new().unwrap();
-            slint::select_bundled_translation("en").unwrap();
-            ui.window().set_size(PhysicalSize::new(640, 500));
-            ui.show().unwrap();
-            ui.set_signed_in(true);
-            assert!(!ui.global::<Accounts>().get_can_add());
+    crate::run_add_ui_test(WAIT * 3, async {
+        let a = Server::start("verified-add-a-token").await;
+        let a_handle = session_handle(1, 1);
+        let profile = SharedProfile::new(vec![(a_handle.clone(), credentials(&a))]);
+        profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation("en").unwrap();
+                ui.window().set_size(PhysicalSize::new(640, 500));
+                ui.show().unwrap();
+                ui.set_signed_in(true);
+                assert!(!ui.global::<Accounts>().get_can_add());
 
-            let list = Rc::new(ManagedAccounts::default());
-            let gate = list.login.borrow().add_gate();
-            let state = Arc::new(Mutex::new(UiState {
-                adding_account: gate.clone(),
-                pending: HashMap::from([(room(), edit(&view, A_NEWER))]),
-                view,
-                ..Default::default()
-            }));
-            let workspace = Rc::new(RefCell::new(Some(ManagedWorkspace {
-                foreground: a1.clone().into(),
-                state: state.clone(),
-            })));
-            let refresh = list
-                .begin_refresh(
+                let list = Rc::new(ManagedAccounts::default());
+                let gate = list.login.borrow().add_gate();
+                let state = Arc::new(Mutex::new(UiState {
+                    adding_account: gate.clone(),
+                    pending: HashMap::from([(room(), edit(&view, A_NEWER))]),
+                    view,
+                    ..Default::default()
+                }));
+                let workspace = Rc::new(RefCell::new(Some(ManagedWorkspace {
+                    foreground: a1.clone().into(),
+                    state: state.clone(),
+                })));
+                let refresh = list
+                    .begin_refresh(
+                        &ui,
+                        &dispatch,
+                        Some(&workspace.borrow().as_ref().unwrap().foreground),
+                    )
+                    .unwrap();
+                let (refresh, verified) = profile.spawn(refresh.read()).await.unwrap();
+                list.publish_refresh(&ui, &dispatch, refresh, verified);
+
+                login_form::wire_managed(
                     &ui,
-                    &dispatch,
-                    Some(&workspace.borrow().as_ref().unwrap().foreground),
-                )
-                .unwrap();
-            let (refresh, verified) = profile.spawn(refresh.read()).await.unwrap();
-            list.publish_refresh(&ui, &dispatch, refresh, verified);
-
-            login_form::wire_managed(
-                &ui,
-                &tokio::runtime::Handle::current(),
-                dispatch.clone(),
-                list.login.clone(),
-            );
-            crate::wire_managed_add(&ui, dispatch.clone(), workspace, list.clone());
-            let action = |name| {
+                    &tokio::runtime::Handle::current(),
+                    dispatch.clone(),
+                    list.login.clone(),
+                );
+                crate::wire_managed_add(
+                    &ui,
+                    &tokio::runtime::Handle::current(),
+                    dispatch.clone(),
+                    workspace,
+                    list.clone(),
+                );
+                let action = |name| {
+                    mock_elapsed_time(Duration::from_millis(35));
+                    ElementHandle::find_by_accessible_label(&ui, name)
+                        .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+                        .unwrap_or_else(|| panic!("missing account action {name}"))
+                };
+                // Let the initial signed-in transition settle before opening a popup.
                 mock_elapsed_time(Duration::from_millis(35));
-                ElementHandle::find_by_accessible_label(&ui, name)
-                    .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
-                    .unwrap_or_else(|| panic!("missing account action {name}"))
-            };
-            // Let the initial signed-in transition settle before opening a popup.
-            mock_elapsed_time(Duration::from_millis(35));
-            assert!(
-                ui.global::<Accounts>().get_can_add(),
-                "A did not publish an Add offer"
-            );
-            ui.invoke_open_accounts();
-            assert!(ui.get_accounts_open(), "Accounts did not open for A");
-            let add = action("Add account");
-            assert_eq!(add.accessible_enabled(), Some(true));
-            add.invoke_accessible_default_action();
-            assert!(ui.get_account_add_open());
-            assert!(gate.load(Ordering::Acquire));
-            assert!(!ui.get_channel_readable());
-            assert!(!ui.get_notification_thread_readable());
-            assert!(
-                state
-                    .lock()
-                    .unwrap()
-                    .edit("hidden input".into(), false)
-                    .is_none()
-            );
-            ui.invoke_login(
-                "http://localhost:9".into(),
-                "fixture".into(),
-                "synthetic-password".into(),
-            );
-            assert!(!list.login.borrow().has_attempt());
-            assert!(!ui.get_account_add_error().is_empty());
-            action("Back to accounts").invoke_accessible_default_action();
+                assert!(
+                    ui.global::<Accounts>().get_can_add(),
+                    "A did not publish an Add offer"
+                );
+                ui.invoke_open_accounts();
+                assert!(ui.get_accounts_open(), "Accounts did not open for A");
+                let add = action("Add account");
+                assert_eq!(add.accessible_enabled(), Some(true));
+                add.invoke_accessible_default_action();
+                crate::wait_for_add_form(&ui).await;
+                assert!(ui.get_account_add_open());
+                assert!(gate.load(Ordering::Acquire));
+                assert!(!ui.get_channel_readable());
+                assert!(!ui.get_notification_thread_readable());
+                assert!(
+                    state
+                        .lock()
+                        .unwrap()
+                        .edit("hidden input".into(), false)
+                        .is_none()
+                );
+                ui.invoke_login(
+                    "http://localhost:9".into(),
+                    "fixture".into(),
+                    "synthetic-password".into(),
+                );
+                assert!(!list.login.borrow().has_attempt());
+                assert!(!ui.get_account_add_error().is_empty());
+                action("Back to accounts").invoke_accessible_default_action();
 
-            assert!(!ui.get_account_add_open());
-            assert!(ui.get_accounts_open());
-            assert!(!gate.load(Ordering::Acquire));
-            assert!(dispatch.is_foreground(&a1.activation));
-            assert_eq!(FakeCatalog.index().unwrap().active, Some(a_handle));
-            assert_eq!(state.lock().unwrap().pending[&room()].text, A_NEWER);
-            assert!(dispatch.stop(ExitMode::Save).await);
-            assert!(task.await.unwrap().is_none());
-            a.assert_posts(&[]);
-            ui.hide().unwrap();
-        })
-        .await;
-    a.finish().await;
+                assert!(!ui.get_account_add_open());
+                assert!(ui.get_accounts_open());
+                assert!(!gate.load(Ordering::Acquire));
+                assert!(dispatch.is_foreground(&a1.activation));
+                assert_eq!(
+                    FakeCatalog.index().unwrap().active.as_ref(),
+                    Some(&a_handle)
+                );
+                assert_eq!(ui.get_draft().as_str(), A_NEWER);
+                assert!(dispatch.check_drafts().await);
+                assert_eq!(
+                    store(&a_handle, &a).try_draft(SAME_ROOM, None).unwrap(),
+                    A_NEWER
+                );
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                a.assert_posts(&[]);
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish().await;
+    });
 }
 
 #[test]
@@ -381,7 +397,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                     list.publish_refresh(&ui, &dispatch, refresh, verified);
                     let workspace = Rc::new(RefCell::new(Some(active)));
                     login_form::wire_managed(&ui, &handle, dispatch.clone(), list.login.clone());
-                    crate::wire_managed_add(&ui, dispatch.clone(), workspace.clone(), list.clone());
+                    crate::wire_managed_add(&ui, &handle, dispatch.clone(), workspace.clone(), list.clone());
                     wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), list.clone());
 
                     // Rendering A schedules the signed-in handler on the first frame.
@@ -398,6 +414,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                         .expect("Accounts has no Add button");
                     assert_eq!(add.accessible_enabled(), Some(true));
                     add.invoke_accessible_default_action();
+                    crate::wait_for_add_form(&ui).await;
                     assert!(ui.get_account_add_open());
                     assert!(!ui.get_channel_readable());
                     mock_elapsed_time(Duration::from_millis(35));
@@ -483,6 +500,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                     assert!(workspace.borrow().as_ref().unwrap().state.lock().unwrap()
                         .edit(A_NEWER.into(), false).is_some());
                     press("\n");
+                    crate::wait_for_add_form(&ui).await;
                     assert!(ui.get_account_add_open());
                     assert_eq!(focused_label().as_deref(), Some("Server address"));
                     let mut login = b.hold_next_login();

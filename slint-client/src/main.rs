@@ -1382,6 +1382,7 @@ struct ManagedAccounts {
     recover_startup_selection: Cell<bool>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct AddOffer {
     source: account_runtime::Activation,
     scope: account_dispatch::ExitScope,
@@ -1998,13 +1999,63 @@ async fn wire_managed_accounts(
         return false;
     }
     login_form::wire_managed(ui, runtime, dispatch.clone(), accounts.login.clone());
-    wire_managed_add(ui, dispatch.clone(), workspace.clone(), accounts.clone());
+    wire_managed_add(
+        ui,
+        runtime,
+        dispatch.clone(),
+        workspace.clone(),
+        accounts.clone(),
+    );
     wire_managed_switch(ui, dispatch, workspace, accounts);
     true
 }
 
+struct AddOpening(Option<Arc<AtomicBool>>);
+
+impl Drop for AddOpening {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+fn run_add_ui_test(
+    wait: std::time::Duration,
+    test: impl std::future::Future<Output = ()> + 'static,
+) {
+    if !slint_event_loop_test::enter() {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let completed = Rc::new(Cell::new(false));
+    let finished = completed.clone();
+    slint::spawn_local(async move {
+        finished.set(tokio::time::timeout(wait, test).await.is_ok());
+        slint::quit_event_loop().unwrap();
+    })
+    .unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+    assert!(completed.get(), "Add account scenario did not complete");
+}
+
+#[cfg(test)]
+async fn wait_for_add_form(ui: &Postroom) {
+    while !ui.get_account_add_open() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(32));
+    }
+}
+
 fn wire_managed_add(
     ui: &Postroom,
+    runtime: &tokio::runtime::Handle,
     dispatch: account_dispatch::Handle,
     workspace: Rc<RefCell<Option<ManagedWorkspace>>>,
     accounts: Rc<ManagedAccounts>,
@@ -2037,7 +2088,10 @@ fn wire_managed_add(
     let controls = ui.global::<Accounts>();
     controls.on_add_account({
         let window = ui.as_weak();
+        let runtime = runtime.clone();
         let accounts = accounts.clone();
+        let workspace = workspace.clone();
+        let dispatch = dispatch.clone();
         move || {
             let Some(ui) = window.upgrade() else { return };
             let (offer, current) = (accounts.add_offer.borrow(), workspace.borrow());
@@ -2046,75 +2100,146 @@ fn wire_managed_add(
             };
             if !ui.get_accounts_open()
                 || ui.get_account_add_open()
+                || !ui.get_signed_in()
+                || ui.get_checking_drafts()
+                || ui.get_exit_warning_open()
                 || active.foreground.activation != offer.source
                 || active.foreground.remembered.as_ref() != Some(&offer.handle)
                 || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
             {
                 return;
             }
-
-            // The form blocks the workspace command relay during authentication.
-            // Hand off already accepted edits while A still owns this visit.
-            if !active
-                .state
-                .lock()
-                .unwrap()
-                .forward_pending_edits(&dispatch, &offer.source)
-            {
+            let gate = accounts.login.borrow().add_gate();
+            if gate.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let opening = AddOpening(Some(gate));
+            let epoch = {
+                let mut state = active.state.lock().unwrap();
+                // Edit and cancellation use the same A worker queue.
+                if state.switching_account
+                    || !state.view.signed_in
+                    || !state.forward_pending_edits(&dispatch, &offer.source)
+                {
+                    return;
+                }
+                state.view.epoch
+            };
+            let navigation = active.foreground.ports.navigation.clone();
+            let intent = next_navigation(&navigation);
+            active.clear_visibility();
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if !dispatch.foreground(
+                &offer.source,
+                Command::CancelPendingNavigation {
+                    epoch,
+                    intent,
+                    reply,
+                },
+            ) {
                 return;
             }
 
-            let workspace = Rc::downgrade(&workspace);
-            let router = dispatch.clone();
-            let source_handle = offer.handle.clone();
-            let opened = accounts.login.borrow_mut().open_add(
-                &ui,
-                &dispatch,
-                offer.source.clone(),
-                offer.handle.clone(),
-                offer.revision,
-                move |visit, freeze| {
-                    if !router.is_foreground(visit) {
-                        return false;
-                    }
-                    let Some(workspace) = workspace.upgrade() else {
-                        return false;
-                    };
-                    let Ok(workspace) = workspace.try_borrow() else {
-                        return false;
-                    };
-                    let Some(active) = workspace.as_ref().filter(|active| {
-                        &active.foreground.activation == visit
-                            && active.foreground.remembered.as_ref() == Some(&source_handle)
-                    }) else {
-                        return false;
-                    };
-
-                    // A restored worker can start another attempt under its new
-                    // visit. An old failure never unfreezes that new visit.
-                    let mut state = active.state.lock().unwrap();
-                    if !freeze {
-                        state.switching_account = false;
-                        return true;
-                    }
-                    if state.switching_account || !state.view.signed_in {
-                        return false;
-                    }
-                    if !state.forward_pending_edits(&router, visit) {
-                        return false;
-                    }
-                    state.switching_account = true;
-                    true
-                },
-            );
-            if opened {
-                if let Some(alerts) = &accounts.alerts {
-                    alerts.invalidate_before_switch(&ui);
+            let window = window.clone();
+            let offer = offer.clone();
+            let workspace = workspace.clone();
+            let accounts = accounts.clone();
+            let dispatch = dispatch.clone();
+            let result = {
+                let _entered = runtime.enter();
+                tokio::time::timeout(std::time::Duration::from_secs(2), result)
+            };
+            let _ = slint::spawn_local(async move {
+                let mut opening = opening;
+                let Ok(Ok(Some(settled))) = result.await else {
+                    return;
+                };
+                let Some(ui) = window.upgrade() else { return };
+                if !ui.get_accounts_open()
+                    || settled.epoch != epoch
+                    || settled.intent != intent
+                    || !settled.signed_in
+                    || navigation.load(Ordering::Acquire) != intent
+                    || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
+                    || accounts.add_offer.borrow().as_ref() != Some(&offer)
+                {
+                    return;
                 }
-                active.clear_visibility();
-                #[cfg(target_os = "macos")]
-                ui.invoke_cancel_file_drop();
-            }
+                let current = workspace.borrow();
+                let Some(active) = current.as_ref().filter(|active| {
+                    active.foreground.activation == offer.source
+                        && active.foreground.remembered.as_ref() == Some(&offer.handle)
+                }) else {
+                    return;
+                };
+                let is_settled = || {
+                    let state = active.state.lock().unwrap();
+                    state.view.signed_in && state.view.epoch == epoch && state.view.intent == intent
+                };
+                // The normal event stream may have delivered the current frame
+                // while this reply was queued on the UI thread.
+                if !is_settled() {
+                    active.render(&ui, &dispatch, &offer.source, Arc::new(settled));
+                }
+                if !is_settled()
+                    || !ui.get_accounts_open()
+                    || navigation.load(Ordering::Acquire) != intent
+                    || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
+                {
+                    return;
+                }
+
+                let source_workspace = Rc::downgrade(&workspace);
+                let router = dispatch.clone();
+                let source_handle = offer.handle.clone();
+                let opened = accounts.login.borrow_mut().open_add(
+                    &ui,
+                    &dispatch,
+                    offer.source,
+                    offer.handle,
+                    offer.revision,
+                    move |visit, freeze| {
+                        if !router.is_foreground(visit) {
+                            return false;
+                        }
+                        let Some(workspace) = source_workspace.upgrade() else {
+                            return false;
+                        };
+                        let Ok(workspace) = workspace.try_borrow() else {
+                            return false;
+                        };
+                        let Some(active) = workspace.as_ref().filter(|active| {
+                            &active.foreground.activation == visit
+                                && active.foreground.remembered.as_ref() == Some(&source_handle)
+                        }) else {
+                            return false;
+                        };
+                        let mut state = active.state.lock().unwrap();
+                        if !freeze {
+                            state.switching_account = false;
+                            return true;
+                        }
+                        if state.switching_account
+                            || !state.view.signed_in
+                            || !state.forward_pending_edits(&router, visit)
+                        {
+                            return false;
+                        }
+                        state.switching_account = true;
+                        true
+                    },
+                );
+                if opened {
+                    // ManagedForm now owns the gate through completion or cancel.
+                    drop(opening.0.take());
+                    if let Some(alerts) = &accounts.alerts {
+                        alerts.invalidate_before_switch(&ui);
+                    }
+                    active.clear_visibility();
+                    #[cfg(target_os = "macos")]
+                    ui.invoke_cancel_file_drop();
+                }
+            });
         }
     });
     controls.on_cancel_add({
@@ -2257,7 +2382,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let epoch = state.lock().unwrap().view.epoch;
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let epoch = state.view.epoch;
+            drop(state);
             let _ = commands.send(Command::SelectTeam(
                 epoch,
                 next_ui_navigation(&window, &navigation),
@@ -2269,7 +2399,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let displayed = Arc::clone(&state.lock().unwrap().view);
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let displayed = Arc::clone(&state.view);
+            drop(state);
             let _ = commands.send(Command::SelectRoom(
                 displayed.epoch,
                 next_ui_navigation(&window, &navigation),
@@ -2301,7 +2436,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let view = state.lock().unwrap().view.clone();
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let view = state.view.clone();
+            drop(state);
             if let Some(room) = view.selection.room.clone() {
                 let _ = commands.send(Command::OpenThread(
                     view.epoch,
@@ -2316,7 +2456,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move || {
-            let view = state.lock().unwrap().view.clone();
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let view = state.view.clone();
+            drop(state);
             if let Some(root) = view.selection.root.clone() {
                 let _ = commands.send(Command::CloseThread(
                     view.epoch,
