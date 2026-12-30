@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import LocalAuthentication
 import Security
@@ -690,6 +691,17 @@ struct MacOSE2E {
 
         let app = URL(fileURLWithPath: args[1])
         let appBundle = Bundle(url: app)
+        let draftExitCandidate: DraftExitCandidate?
+        if draftExit != nil {
+            let sha256 = try required("MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256")
+            guard let executable = appBundle?.executableURL?.resolvingSymlinksInPath(),
+                  sha256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
+                throw E2EFailure("Draft exit requires an executable and its approved SHA-256.")
+            }
+            draftExitCandidate = DraftExitCandidate(executable: executable, sha256: sha256)
+        } else {
+            draftExitCandidate = nil
+        }
         let notificationPermission = environment["MM_TEST_NOTIFICATION_PERMISSION"]
         let installPhase = environment["MM_TEST_INSTALL_PHASE"]
         let installService = environment["MM_TEST_INSTALL_SERVICE"] ?? ""
@@ -755,6 +767,7 @@ struct MacOSE2E {
             try requireFreshDraftExitProfile()
         }
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        let initialProcess = try draftExitCandidate?.verify(running)
         defer {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
                 let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
@@ -762,7 +775,7 @@ struct MacOSE2E {
                 if ownedForeground { previousApp?.activate() }
             }
         }
-        let ui = PostroomWindow(pid: running.processIdentifier)
+        let ui = PostroomWindow(pid: initialProcess?.pid ?? running.processIdentifier)
 
         let serverNames = ["Server address", "Server URL", "server", "server-address", "Mattermost server"]
         let usernameNames = ["Username", "Email or username", "Username or email", "Login", "login-name", "username"]
@@ -833,10 +846,14 @@ struct MacOSE2E {
         }
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
-        if let draftExit, let postBaseline {
+        if let draftExit {
+            guard let postBaseline, let draftExitCandidate, let initialProcess else {
+                throw E2EFailure("Draft-exit startup evidence is missing.")
+            }
             let author = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_A"))
             try await verifyDraftExit(
                 draftExit, app: app, configuration: configuration, running: running,
+                candidate: draftExitCandidate, initialProcess: initialProcess,
                 scenario: scenario, peer: peer, author: author,
                 controlChannel: try required("MM_TEST_CHANNEL"), searchNames: searchNames,
                 serverNames: serverNames, expectedAuthor: try required("MM_TEST_USER_A"),
@@ -1499,6 +1516,39 @@ struct MacOSE2E {
         }
     }
 
+    private struct DraftExitProcess {
+        let pid: pid_t
+        let sha256: String
+    }
+
+    private struct DraftExitCandidate {
+        let executable: URL
+        let sha256: String
+
+        @MainActor
+        func verify(_ process: NSRunningApplication) throws -> DraftExitProcess {
+            let pid = process.processIdentifier
+            // PROC_PIDPATHINFO_MAXSIZE is not imported into Swift.
+            var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let length = buffer.withUnsafeMutableBytes { bytes in
+                proc_pidpath(pid, bytes.baseAddress, UInt32(bytes.count))
+            }
+            guard pid > 0, !process.isTerminated, length > 0, buffer.contains(0),
+                  let path = buffer.withUnsafeBufferPointer({ $0.baseAddress.flatMap(String.init(validatingCString:)) }) else {
+                throw E2EFailure("Could not verify the running candidate executable.")
+            }
+            let actual = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard actual == executable, let bytes = try? Data(contentsOf: actual, options: .mappedIfSafe) else {
+                throw E2EFailure("The running process did not use the approved candidate executable.")
+            }
+            let measured = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            guard measured == sha256, !process.isTerminated else {
+                throw E2EFailure("The running candidate did not match the approved executable SHA-256.")
+            }
+            return DraftExitProcess(pid: pid, sha256: measured)
+        }
+    }
+
     private struct DraftExitBinding: Decodable, Equatable {
         let account: String
         let generation: String
@@ -1628,16 +1678,12 @@ struct MacOSE2E {
     @MainActor
     private static func verifyDraftExit(
         _ mode: DraftExit, app: URL, configuration: NSWorkspace.OpenConfiguration,
-        running: NSRunningApplication, scenario: Scenario, peer: Peer, author: Peer,
+        running: NSRunningApplication, candidate: DraftExitCandidate, initialProcess: DraftExitProcess,
+        scenario: Scenario, peer: Peer, author: Peer,
         controlChannel: String,
         searchNames: [String], serverNames: [String], expectedAuthor: String, delayControl: Bool,
         postCounter: DraftPostCounter, postBaseline: DraftPostCounter.Snapshot
     ) async throws {
-        guard let executable = Bundle(url: app)?.executableURL?.resolvingSymlinksInPath(),
-              running.executableURL?.resolvingSymlinksInPath() == executable else {
-            throw E2EFailure("The first process did not launch the candidate executable.")
-        }
-        let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
         guard let port = postCounter.base.port, (1024...65535).contains(port) else {
             throw E2EFailure("Invalid draft-exit relay port.")
         }
@@ -1788,6 +1834,8 @@ struct MacOSE2E {
                 let evidence: [String: Any] = [
                     "scenario": mode.rawValue,
                     "outcome": "close_window_gone_process_alive",
+                    "oldPID": initialProcess.pid,
+                    "executableSHA256": initialProcess.sha256,
                     "windowPresent": false,
                     "processTerminated": false,
                     "relaunchAttempted": false,
@@ -1819,14 +1867,13 @@ struct MacOSE2E {
         try requireDraftExitSession(bundleID: Bundle(url: app)?.bundleIdentifier ?? "")
         try requireUnchangedGenerations()
         let relaunched = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
-        defer { relaunched.terminate() }
-        guard relaunched.processIdentifier != running.processIdentifier,
-              relaunched.executableURL?.resolvingSymlinksInPath() == executable,
-              SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe)) == digest else {
+        let restoredProcess = try candidate.verify(relaunched)
+        guard restoredProcess.pid != initialProcess.pid else {
             throw E2EFailure("Draft recovery requires a new process of the same candidate executable.")
         }
+        defer { relaunched.terminate() }
         try requireUnchangedGenerations()
-        let restored = PostroomWindow(pid: relaunched.processIdentifier)
+        let restored = PostroomWindow(pid: restoredProcess.pid)
         let restoredEditor = try await editor(in: restored)
         _ = try await until("the exact draft in the reopened editor", seconds: 12) {
             (restoredEditor.attribute(kAXValueAttribute) as String?) == expected ? true : nil
@@ -1842,9 +1889,10 @@ struct MacOSE2E {
         try await postCounter.verify(postBaseline)
         let evidence: [String: Any] = [
             "scenario": mode.rawValue,
-            "oldPID": running.processIdentifier,
-            "newPID": relaunched.processIdentifier,
-            "executableSHA256": digest.map { String(format: "%02x", $0) }.joined(),
+            "oldPID": initialProcess.pid,
+            "newPID": restoredProcess.pid,
+            "executableSHA256": initialProcess.sha256,
+            "newExecutableSHA256": restoredProcess.sha256,
             "finalEditToExitActionMs": exitActionMs,
             "finalEditToObservedProcessExitMs": exitObservedMs,
             "baselineStillOnDiskBeforeExitAction": baselineBeforeExit,

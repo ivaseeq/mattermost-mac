@@ -22,6 +22,7 @@ class DraftExitRunnerTest(unittest.TestCase):
         self.refusal = self.root / "refuse-preflight"
         self.close_timeout = self.root / "close-timeout"
         self.extra_post = self.root / "extra-post"
+        self.process_evidence_override = self.root / "process-evidence-override"
         self.app = self.root / "Synthetic.app"
         executable = self.app / "Contents" / "MacOS" / "synthetic"
         executable.parent.mkdir(parents=True)
@@ -81,14 +82,22 @@ if Path({str(self.extra_post)!r}).exists():
 delayed = os.environ.get("MM_TEST_DRAFT_EXIT_DELAY_CONTROL") == "1"
 private = os.environ["MM_TEST_TOKEN_A"] + os.environ["HOME"]
 print(private, file=sys.stderr)
-if Path({str(self.close_timeout)!r}).exists():
+digest = {runner.sha256(executable)!r}
+assert os.environ["MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256"] == digest
+process = {{"executableSHA256": digest, "oldPID": 41}}
+close_timeout = Path({str(self.close_timeout)!r}).exists()
+if not close_timeout:
+    process.update(newExecutableSHA256=digest, newPID=42)
+override = Path({str(self.process_evidence_override)!r})
+if override.exists():
+    process.update(json.loads(override.read_text()))
+if close_timeout:
     print(json.dumps({{"scenario": os.environ["MM_TEST_DRAFT_EXIT"],
-                      **{runner.CLOSE_DIAGNOSTIC!r}, "private": private}}))
+                      **{runner.CLOSE_DIAGNOSTIC!r}, **process, "private": private}}))
     sys.exit(3)
 print(json.dumps({{
     "scenario": os.environ["MM_TEST_DRAFT_EXIT"],
-    "executableSHA256": {runner.sha256(executable)!r},
-    "oldPID": 41, "newPID": 42, "peerCheckedChannels": 3,
+    **process, "peerCheckedChannels": 3,
     "finalEditToExitActionMs": 230 if delayed else 18,
     "finalEditToObservedProcessExitMs": 250 if delayed else 32,
     "baselineStillOnDiskBeforeExitAction": not delayed,
@@ -140,6 +149,8 @@ print(json.dumps({{
                 self.assertIs(row["quickExitConfirmed"], True)
                 self.assertEqual((row["oldPID"], row["newPID"]), (41, 42))
                 self.assertEqual(row["driverSHA256"], self.args.expected_driver_sha256)
+                self.assertEqual(row["executableSHA256"], self.args.expected_executable_sha256)
+                self.assertEqual(row["newExecutableSHA256"], self.args.expected_executable_sha256)
                 self.assertEqual(row["upstreamClientMessagePostAttempts"], 0)
         self.assertEqual(self.record.read_text().splitlines(),
                          [event for mode in runner.MODES for event in ("preflight", mode)])
@@ -185,6 +196,10 @@ print(json.dumps({{
         for key, value in runner.CLOSE_DIAGNOSTIC.items():
             self.assertEqual(row[key], value)
         self.assertEqual(row["scenario"], self.args.scenario)
+        self.assertEqual(row["oldPID"], 41)
+        self.assertEqual(row["executableSHA256"], self.args.expected_executable_sha256)
+        self.assertNotIn("newPID", row)
+        self.assertNotIn("newExecutableSHA256", row)
         self.assertIs(row["upstreamPostCheckPassed"], True)
         self.assertNotIn("exactDraftRestored", row)
         self.assertEqual(self.record.read_text().splitlines(), ["preflight", "close-thread"])
@@ -205,3 +220,22 @@ print(json.dumps({{
         self.assertEqual(row["outcome"], "close_window_gone_process_alive")
         self.assertIs(row["upstreamPostCheckPassed"], False)
         self.assertNotIn("upstreamClientMessagePostAttempts", row)
+
+    def test_close_rejects_unconfirmed_process_evidence(self):
+        self.args.scenario = "close-channel"
+        self.close_timeout.touch()
+        for index, override in enumerate((
+            {"executableSHA256": "0" * 64}, {"oldPID": True}, {"oldPID": 0}, {"newPID": 42},
+        )):
+            with self.subTest(override=override):
+                self.args.summary = self.root / f"bad-close-{index}.jsonl"
+                self.process_evidence_override.write_text(json.dumps(override))
+                with self.assertRaisesRegex(runner.RunFailed, "did not identify the approved process"):
+                    self.run_with_stub()
+                self.assertEqual(self.read_evidence(), [])
+
+    def test_success_rejects_wrong_relaunched_executable(self):
+        self.process_evidence_override.write_text(json.dumps({"newExecutableSHA256": "0" * 64}))
+        with self.assertRaisesRegex(runner.RunFailed, "did not match the candidate"):
+            self.run_with_stub()
+        self.assertEqual(self.read_evidence(), [])

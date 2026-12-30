@@ -184,6 +184,7 @@ def driver_environment(directory, upstream, relay, mode, args):
         MM_TEST_URL=f"http://127.0.0.1:{relay}",
         MM_TEST_PEER_URL=f"http://127.0.0.1:{upstream}",
         MM_TEST_DRAFT_EXIT=mode,
+        MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256=args.expected_executable_sha256,
     )
     if args.delayed_control:
         env["MM_TEST_DRAFT_EXIT_DELAY_CONTROL"] = "1"
@@ -217,11 +218,20 @@ def run_driver(args, mode, directory, env):
             for key, value in CLOSE_DIAGNOSTIC.items()
         ):
             raise RunFailed("The native driver did not emit the expected Close diagnostic.")
+        if (
+            proof.get("executableSHA256") != args.expected_executable_sha256
+            or type(proof.get("oldPID")) is not int
+            or proof["oldPID"] <= 0
+            or "newPID" in proof
+            or "newExecutableSHA256" in proof
+        ):
+            raise RunFailed("The Close diagnostic did not identify the approved process.")
         return 3, {
             "scenario": mode,
             "driverSHA256": args.expected_driver_sha256,
             "relaySHA256": RELAY_SHA256,
-            "expectedExecutableSHA256": args.expected_executable_sha256,
+            "executableSHA256": proof["executableSHA256"],
+            "oldPID": proof["oldPID"],
             **CLOSE_DIAGNOSTIC,
         }
     return 0, summarize(proof, args, mode)
@@ -237,6 +247,7 @@ def summarize(proof, args, mode):
                 "peerCheckedChannels")
     if (
         proof.get("executableSHA256") != args.expected_executable_sha256
+        or proof.get("newExecutableSHA256") != args.expected_executable_sha256
         or proof.get("delayedQuitControl") is not args.delayed_control
         or proof.get("quickExitConfirmed") is not (not args.delayed_control)
         or not all(proof.get(key) is True for key in required_true)
@@ -260,7 +271,7 @@ def summarize(proof, args, mode):
         "driverSHA256": args.expected_driver_sha256,
         "relaySHA256": RELAY_SHA256,
         **{key: proof[key] for key in (
-            "executableSHA256", "quickExitConfirmed", "delayedQuitControl",
+            "executableSHA256", "newExecutableSHA256", "quickExitConfirmed", "delayedQuitControl",
             "baselineStillOnDiskBeforeExitAction", *required_true, *counts, *measures,
         )},
     }
