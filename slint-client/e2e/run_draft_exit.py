@@ -1,11 +1,13 @@
 """Run four draft-exit cases on a previously verified app in a disposable ARM64 VM.
 
-Supply the driver built from 81bb928 and the relay file from 17e2d5a.
+Supply the verified driver with --draft-exit-preflight (including Quartz)
+and the relay file from 17e2d5a. Take both expected binary SHA-256 values
+from the verified artifact record. --summary writes one JSON line per
+verified case. Run --delayed-control separately against a fresh fixture.
 Before confirming the environment, verify the disposable Mac console account,
 Accessibility approval for the driver, and absence of Postroom sessions or
-running instances. Use the UID and home from that separate confirmation and
-the executable SHA-256 from the verified artifact record. This runner does
-not install software or grant permissions.
+running instances. Use the UID and home from that separate confirmation.
+This runner does not install software or grant permissions.
 """
 
 import argparse
@@ -29,6 +31,10 @@ import draft_exit_fixture
 
 
 MODES = ("quit-channel", "quit-thread", "close-channel", "close-thread")
+PREFLIGHT_CHECKS = (
+    "consoleSessionPresent", "consoleMatchesProcess", "approvedConsoleMatches",
+    "accessibilityTrusted", "graphicsSessionMatchesConsole", "consoleAndAXReady",
+)
 FIXTURE_ENV = {
     "MM_TEST_USER_A", "MM_TEST_PASSWORD_A", "MM_TEST_TOKEN_A", "MM_TEST_TOKEN_B", "MM_TEST_CHANNEL",
 }
@@ -120,8 +126,44 @@ def loopback_port(value):
     return value
 
 
-def driver_environment(directory, upstream, relay, mode, args):
+def console_environment(args):
     env = {name: os.environ[name] for name in ("PATH", "USER", "LOGNAME", "TMPDIR") if name in os.environ}
+    env.update(
+        HOME=str(args.confirmed_home),
+        MM_TEST_DRAFT_EXIT_UID=str(args.confirmed_uid),
+        MM_TEST_DRAFT_EXIT_HOME=str(args.confirmed_home),
+    )
+    return env
+
+
+def verified_driver(args):
+    if not args.driver.is_file() or not os.access(args.driver, os.X_OK):
+        raise RunFailed("The prebuilt native driver is unavailable.")
+    if sha256(args.driver) != args.expected_driver_sha256:
+        raise RunFailed("The native driver digest differs from the expected SHA-256.")
+
+
+def preflight(args):
+    verify_console(args)
+    verified_driver(args)
+    result = subprocess.run(
+        [args.driver, "--draft-exit-preflight"], env=console_environment(args),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+    )
+    try:
+        proof = json.loads(result.stdout)
+    except ValueError:
+        proof = None
+    if (
+        result.returncode
+        or not isinstance(proof, dict)
+        or not all(proof.get(key) is True for key in PREFLIGHT_CHECKS)
+    ):
+        raise RunFailed("Native preflight did not confirm the approved console, Quartz and Accessibility.")
+
+
+def driver_environment(directory, upstream, relay, mode, args):
+    env = console_environment(args)
     fixture_env = {}
     for line in (directory / "driver-env.sh").read_text(encoding="utf-8").splitlines():
         _, assignment = shlex.split(line)
@@ -132,17 +174,17 @@ def driver_environment(directory, upstream, relay, mode, args):
         raise RunFailed("The fixture did not supply the complete driver environment.")
     env.update(fixture_env)
     env.update(
-        HOME=str(args.confirmed_home),
         MM_TEST_URL=f"http://127.0.0.1:{relay}",
         MM_TEST_PEER_URL=f"http://127.0.0.1:{upstream}",
         MM_TEST_DRAFT_EXIT=mode,
-        MM_TEST_DRAFT_EXIT_UID=str(args.confirmed_uid),
-        MM_TEST_DRAFT_EXIT_HOME=str(args.confirmed_home),
     )
+    if args.delayed_control:
+        env["MM_TEST_DRAFT_EXIT_DELAY_CONTROL"] = "1"
     return env
 
 
 def run_driver(args, mode, directory, env):
+    verified_driver(args)
     command = [args.driver, args.app, directory / "scenario.json", directory / "screenshot.png"]
     try:
         result = subprocess.run(
@@ -162,18 +204,51 @@ def run_driver(args, mode, directory, env):
             break
     else:
         raise RunFailed("The native driver did not emit evidence for this case.")
+    return summarize(proof, args, mode)
+
+
+def summarize(proof, args, mode):
+    counts = {
+        "clientMessagePostAttempts": 0, "peerNewPosts": 0,
+        "relayRejectedPostControlAttempts": 1,
+    }
+    required_true = ("exactDraftOnDiskAfterExit", "exactDraftRestored", "thirdChannelControlDetected")
+    measures = ("oldPID", "newPID", "finalEditToExitActionMs", "finalEditToObservedProcessExitMs",
+                "peerCheckedChannels")
     if (
         proof.get("executableSHA256") != args.expected_executable_sha256
-        or proof.get("quickExitConfirmed") is not True
-        or proof.get("exactDraftOnDiskAfterExit") is not True
-        or proof.get("exactDraftRestored") is not True
-        or proof.get("clientMessagePostAttempts") != 0
-        or proof.get("peerNewPosts") != 0
+        or proof.get("delayedQuitControl") is not args.delayed_control
+        or proof.get("quickExitConfirmed") is not (not args.delayed_control)
+        or not all(proof.get(key) is True for key in required_true)
+        or not all(type(proof.get(key)) is int and proof[key] == value for key, value in counts.items())
+        or not all(type(proof.get(key)) is int and proof[key] >= 0 for key in measures)
     ):
         raise RunFailed("Native driver evidence did not match the candidate or draft-exit criteria.")
+    action = proof["finalEditToExitActionMs"]
+    observed = proof["finalEditToObservedProcessExitMs"]
+    if (
+        min(proof["oldPID"], proof["newPID"]) <= 0
+        or proof["oldPID"] == proof["newPID"]
+        or observed < action
+        or proof["peerCheckedChannels"] < 3
+        or proof.get("baselineStillOnDiskBeforeExitAction") is not (not args.delayed_control)
+        or (not args.delayed_control and (action >= 80 or observed >= 140))
+    ):
+        raise RunFailed("Native driver evidence did not establish the requested exit timing or process change.")
+    return {
+        "scenario": mode,
+        "driverSHA256": args.expected_driver_sha256,
+        "relaySHA256": RELAY_SHA256,
+        "upstreamClientMessagePostAttempts": 0,
+        **{key: proof[key] for key in (
+            "executableSHA256", "quickExitConfirmed", "delayedQuitControl",
+            "baselineStillOnDiskBeforeExitAction", *required_true, *counts, *measures,
+        )},
+    }
 
 
 def run_case(args, mode, root, relay_script):
+    preflight(args)
     directory = root / "fixture"
     relay_ready = root / "relay-port"
     fixture_command = [sys.executable, "-I", FIXTURE_SCRIPT, "serve", directory]
@@ -188,34 +263,44 @@ def run_case(args, mode, root, relay_script):
             env = driver_environment(directory, upstream, relay_port, mode, args)
             verify_console(args)
             verified_executable(args.app, args.expected_executable_sha256)
-            run_driver(args, mode, directory, env)
+            evidence = run_driver(args, mode, directory, env)
             witness = subprocess.run([sys.executable, "-I", FIXTURE_SCRIPT, "check", directory],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, timeout=10)
             if fixture.poll() is not None or relay.poll() is not None or witness.returncode:
                 raise RunFailed("Independent upstream POST evidence failed.")
+    return evidence
 
 
 def run(args):
-    if re.fullmatch(r"[a-fA-F0-9]{64}", args.expected_executable_sha256) is None:
-        raise RunFailed("A 64-digit expected executable SHA-256 is required.")
+    for label, digest in (
+        ("application executable", args.expected_executable_sha256),
+        ("native driver", args.expected_driver_sha256),
+    ):
+        if re.fullmatch(r"[a-fA-F0-9]{64}", digest) is None:
+            raise RunFailed(f"A 64-digit expected {label} SHA-256 is required.")
     args.expected_executable_sha256 = args.expected_executable_sha256.lower()
+    args.expected_driver_sha256 = args.expected_driver_sha256.lower()
     verify_console(args)
     args.app = args.app.resolve(strict=True)
     args.driver = args.driver.resolve(strict=True)
     verified_executable(args.app, args.expected_executable_sha256)
-    if not args.driver.is_file() or not os.access(args.driver, os.X_OK):
-        raise RunFailed("The prebuilt native driver is unavailable.")
+    verified_driver(args)
     relay_bytes = args.relay.read_bytes()
     if hashlib.sha256(relay_bytes).hexdigest() != RELAY_SHA256:
         raise RunFailed("The relay does not match the expected 17e2d5a version.")
-    with tempfile.TemporaryDirectory(prefix="postroom-exit-") as scratch:
+    summary_fd = os.open(args.summary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(summary_fd, "w", encoding="utf-8") as summary, tempfile.TemporaryDirectory(
+        prefix="postroom-exit-",
+    ) as scratch:
         relay_script = Path(scratch) / "loopback_gate.py"
         relay_script.write_bytes(relay_bytes)
-        for mode in MODES:
+        modes = ("quit-channel",) if args.delayed_control else MODES
+        for mode in modes:
             print(f"{mode}: starting", flush=True)
             with tempfile.TemporaryDirectory(prefix=f"{mode}-", dir=scratch) as root:
-                run_case(args, mode, Path(root), relay_script)
+                evidence = run_case(args, mode, Path(root), relay_script)
+            print(json.dumps(evidence, sort_keys=True), file=summary, flush=True)
             print(f"{mode}: native evidence and independent upstream check passed", flush=True)
 
 
@@ -229,6 +314,9 @@ def main():
     parser.add_argument("--driver", type=Path, required=True)
     parser.add_argument("--relay", type=Path, required=True)
     parser.add_argument("--expected-executable-sha256", required=True)
+    parser.add_argument("--expected-driver-sha256", required=True)
+    parser.add_argument("--summary", type=Path, required=True, help="New JSON Lines evidence file.")
+    parser.add_argument("--delayed-control", action="store_true", help="Run the delayed Quit case only.")
     parser.add_argument("--confirm-disposable-arm64-vm", action="store_true", required=True)
     parser.add_argument("--confirmed-uid", type=int, required=True)
     parser.add_argument("--confirmed-home", type=Path, required=True)
