@@ -3962,8 +3962,9 @@ mod tests {
         assert_eq!(focus_label(), "Accounts…");
         press(Key::Return);
         assert!(ui.get_accounts_open());
-        ui.invoke_close_accounts();
-        tick();
+        assert_eq!(focus_label(), "Close accounts");
+        press(Key::Escape);
+        assert!(!ui.get_accounts_open());
         assert_eq!(focus_label(), "Workspace menu");
         ui.set_supports_notifications(false);
         ui.global::<ChannelDirectory>().set_info_available(false);

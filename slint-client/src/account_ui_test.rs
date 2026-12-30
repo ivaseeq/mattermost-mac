@@ -251,7 +251,7 @@ fn account_manager_uses_keys_and_requires_explicit_actions() {
             }
             assert_eq!(focus(), "Accounts…");
             press(Key::Return);
-            // The menu closes before the Accounts timer opens its popup.
+            // The window opens Accounts after the menu is dismissed.
             for _ in 0..8 {
                 if ui.get_accounts_open() && focus() == "Close accounts" {
                     break;
