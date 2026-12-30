@@ -11,7 +11,7 @@ use crate::{
     draft_io::ExitMode,
     shutdown::{ExitCheck, Shutdown},
 };
-use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
+use i_slint_backend_testing::mock_elapsed_time;
 use slint::PhysicalSize;
 use std::{
     cell::{Cell, RefCell},
@@ -29,7 +29,9 @@ const LAST_REPLY: &str = "Last accepted reply edit";
 
 #[test]
 fn restore_thread_conflict_keeps_latest_reply_through_quit_and_reopen() {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

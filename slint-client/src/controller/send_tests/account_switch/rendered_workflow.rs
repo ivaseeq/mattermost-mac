@@ -9,9 +9,7 @@ use crate::{
     Accounts, ManagedAccounts, ManagedWorkspace, Postroom, apply_managed_event, login_form,
     shutdown, wire_managed_add, wire_managed_switch,
 };
-use i_slint_backend_testing::{
-    AccessibleRole, ElementHandle, init_integration_test_with_mock_time, mock_elapsed_time,
-};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use local_state::SavedSession;
 use slint::{
     ComponentHandle, PhysicalSize, SharedString,
@@ -27,7 +25,9 @@ use tokio::time::timeout;
 #[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
 fn rendered_send_survives_account_switch_and_late_ack() {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

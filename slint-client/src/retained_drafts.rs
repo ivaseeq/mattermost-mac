@@ -706,14 +706,16 @@ mod tests {
 
     fn run_restore_handshake(reopen: bool) {
         use futures_util::FutureExt;
-        use i_slint_backend_testing::init_integration_test_with_mock_time;
+
         use std::{
             cell::RefCell,
             panic::{AssertUnwindSafe, resume_unwind},
             rc::Rc,
         };
 
-        init_integration_test_with_mock_time();
+        if !crate::slint_event_loop_test::enter() {
+            return;
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1183,10 +1185,12 @@ mod tests {
 
     fn exercise_delivery(copy: bool, sign_out: bool) {
         use crate::controller::retained_drafts::tests::RetainedDeliveryFixture;
-        use i_slint_backend_testing::init_integration_test_with_mock_time;
+
         use i_slint_core::{platform::Clipboard, with_existing_context};
 
-        init_integration_test_with_mock_time();
+        if !crate::slint_event_loop_test::enter() {
+            return;
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

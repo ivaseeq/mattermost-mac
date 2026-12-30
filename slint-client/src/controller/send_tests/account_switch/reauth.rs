@@ -6,7 +6,7 @@ use crate::{
     Accounts, Command, ManagedAccounts, ManagedWorkspace, Postroom, RetainedDrafts,
     apply_managed_event, login_form, shutdown,
 };
-use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
+use i_slint_backend_testing::mock_elapsed_time;
 use local_state::{PendingSend, SavedSession, SessionRemoval};
 use slint::{ComponentHandle, Model, PhysicalSize, platform::WindowEvent};
 use std::{
@@ -69,7 +69,9 @@ impl ExpiryCleanup {
 }
 
 fn run_workflow(cleanup: ExpiryCleanup) {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

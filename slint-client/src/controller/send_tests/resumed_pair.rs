@@ -462,13 +462,13 @@ async fn check_startup_catalog_recovery(replace_generation: bool) {
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 fn changed_generation_after_detach_recovers_the_draft_through_accounts_switch() {
     use crate::{Accounts, Postroom, ReaderRoute, UiState, shutdown, wire_managed_accounts};
-    use i_slint_backend_testing::{
-        AccessibleRole, ElementHandle, init_integration_test_with_mock_time, mock_elapsed_time,
-    };
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use slint::{ComponentHandle, Model, PhysicalSize, platform::WindowEvent};
     use std::{cell::Cell, rc::Rc, sync::Mutex, time::Duration};
 
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

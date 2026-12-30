@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Postroom, login_form};
-use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
+use i_slint_backend_testing::mock_elapsed_time;
 use slint::{ComponentHandle, PhysicalSize};
 use std::{
     cell::{Cell, RefCell},
@@ -9,7 +9,9 @@ use std::{
 
 #[test]
 fn verified_add_from_another_port_or_base_path_keeps_a_and_never_records_b() {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

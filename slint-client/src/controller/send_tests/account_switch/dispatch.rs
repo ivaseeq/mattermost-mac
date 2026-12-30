@@ -292,9 +292,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
         Accounts, ManagedAccounts, ManagedWorkspace, Postroom, apply_managed_event, login_form,
         shutdown, wire_managed_switch,
     };
-    use i_slint_backend_testing::{
-        AccessibleRole, ElementHandle, init_integration_test_with_mock_time, mock_elapsed_time,
-    };
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use slint::{
         ComponentHandle, PhysicalSize,
         platform::{Key, WindowEvent},
@@ -306,7 +304,9 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
 
     // The form's sign-in task needs Slint's event queue and a separately
     // driven Tokio runtime for the loopback requests and controller workers.
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

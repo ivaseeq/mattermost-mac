@@ -29,6 +29,8 @@ mod room_membership;
 mod shutdown;
 mod sidebar_categories;
 mod sidebar_filter;
+#[cfg(test)]
+mod slint_event_loop_test;
 mod thread_inbox;
 #[cfg(test)]
 mod timeline_focus_test;

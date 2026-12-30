@@ -6,9 +6,7 @@ use crate::{
     login_form, render, shutdown, startup_handoff_selection, verify_workspace_handoff,
     wait_for_startup_handoff, watch_startup_handoff_ui,
 };
-use i_slint_backend_testing::{
-    ElementHandle, init_integration_test_with_mock_time, mock_elapsed_time,
-};
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use local_state::SavedSession;
 use slint::{ComponentHandle, PhysicalSize};
 use std::{rc::Rc, sync::Arc, time::Duration};
@@ -31,7 +29,9 @@ fn saved(server: &Server) -> SavedSession {
 #[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered account form"]
 fn first_manual_login_can_open_add_without_resume() {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

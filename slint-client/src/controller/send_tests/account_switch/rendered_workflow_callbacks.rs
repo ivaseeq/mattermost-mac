@@ -5,7 +5,7 @@ use super::{
     visit, wire_managed_switch,
 };
 use futures_util::FutureExt;
-use i_slint_backend_testing::init_integration_test_with_mock_time;
+
 use slint::{ComponentHandle, Model};
 use std::{
     cell::RefCell,
@@ -17,7 +17,9 @@ use tokio::time::timeout;
 
 #[test]
 fn slint_account_callbacks_preserve_drafts_across_a_b_a_and_late_ack() {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

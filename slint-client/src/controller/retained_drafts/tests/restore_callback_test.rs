@@ -8,7 +8,7 @@ use crate::{
     },
     workspace::Destination,
 };
-use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
+use i_slint_backend_testing::mock_elapsed_time;
 use slint::ComponentHandle;
 use std::{cell::RefCell, io::ErrorKind, rc::Rc, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
@@ -26,7 +26,9 @@ fn restore_callback_preserves_an_edit_accepted_during_access_check() {
 }
 
 fn run(concurrent_edit: bool) {
-    init_integration_test_with_mock_time();
+    if !crate::slint_event_loop_test::enter() {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
