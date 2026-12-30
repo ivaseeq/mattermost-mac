@@ -1353,7 +1353,8 @@ mod tests {
         let server = client.server().to_owned();
         let profile = tempfile::tempdir().unwrap();
         let open = || LocalState::open_at(profile.path(), &server, "viewer").unwrap();
-        open().set_draft("room", None, "old saved draft").unwrap();
+        let mut disk = open();
+        disk.set_draft("room", None, "old saved draft").unwrap();
         let writer = DraftWriter::start(open(), || {}).unwrap();
         let mut controller = Controller {
             client: Some(client),
@@ -1449,16 +1450,32 @@ mod tests {
             );
         }
         drop(commands);
-        assert!(matches!(
-            timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap(),
-            WorkerExit::Stopped(true)
-        ));
-        assert_eq!(
-            open().try_draft("room", None).unwrap(),
-            "last accepted edit"
+        let exit = timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = match &exit {
+            WorkerExit::Stopped(true) => "stopped with save confirmed",
+            WorkerExit::Stopped(false) => "stopped without save confirmation",
+            WorkerExit::DraftsHeld(_) => "drafts held",
+        };
+        // Keep a held writer alive while observing disk. Dropping it can
+        // retry the write. Use the original reader to avoid opening a new generation.
+        let record = disk.try_draft("room", None);
+        let disk_state = match record.as_deref() {
+            Ok("last accepted edit") => "last accepted edit present",
+            Ok("old saved draft") => "initial draft still present",
+            Ok("") => "empty or absent",
+            Ok(_) => "unexpected draft",
+            Err(_) => "draft read failed",
+        };
+        assert!(
+            matches!(&exit, WorkerExit::Stopped(true)),
+            "expected a confirmed stop, got {outcome}; disk: {disk_state}"
+        );
+        assert!(
+            matches!(record.as_deref(), Ok("last accepted edit")),
+            "expected the accepted edit on disk; disk: {disk_state}"
         );
     }
 
