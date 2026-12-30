@@ -1379,7 +1379,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn reply_restore_401_preserves_both_editors_and_the_other_account_outbox() {
-        for next in [None, Some(NextRestoreVisit::OtherAccount), Some(NextRestoreVisit::Replacement)] {
+        for next in [
+            None,
+            Some(NextRestoreVisit::OtherAccount),
+            Some(NextRestoreVisit::Replacement),
+        ] {
             exercise_restore_401(next, Some("root")).await;
         }
     }
@@ -1578,10 +1582,13 @@ pub(crate) mod tests {
             assert!(controller.jobs.is_empty(), "unexpected work after the Restore refusal");
         })).await.unwrap();
         for server in [listener, other_listener] {
-            assert!(matches!(
-                server.into_std().unwrap().accept(),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
-            ), "Restore must not send a message POST to either account");
+            assert!(
+                matches!(
+                    server.into_std().unwrap().accept(),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                ),
+                "Restore must not send a message POST to either account"
+            );
         }
     }
 
