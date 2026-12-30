@@ -1504,6 +1504,24 @@ struct MacOSE2E {
         let generation: String
     }
 
+    private struct DraftExitGenerations {
+        let session: DraftExitBinding
+        let draft: Data
+
+        init?(session: DraftExitBinding, draft: Data?) {
+            guard let draft, let value = String(data: draft, encoding: .utf8), !value.isEmpty,
+                  !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+                return nil
+            }
+            self.session = session
+            self.draft = draft
+        }
+
+        func matches(session: DraftExitBinding, draft: Data?) -> Bool {
+            self.session == session && self.draft == draft
+        }
+    }
+
     private struct DraftExitIndex: Decodable {
         let migrated: Bool
         let profiles: [DraftExitBinding]
@@ -1628,9 +1646,22 @@ struct MacOSE2E {
         let account = draftExitStorageKey("session-account-v2", [installation, user])
         let binding = try requireExactDraftExitBinding(account: account)
         let accountPath = ["drafts-v1", draftExitStorageKey("account", [installation, user])]
-        let generation = try readDraftExitFile(accountPath + [".generation"])
-        guard generation == Data(binding.generation.utf8) else {
-            throw E2EFailure("The draft directory is not bound to the fixture session generation.")
+        let draftGenerationPath = accountPath + [".generation"]
+        // A newly opened draft directory creates its own marker. Remember
+        // both owners from the exact account and verify each against itself.
+        guard let generations = try DraftExitGenerations(
+            session: binding, draft: readDraftExitFile(draftGenerationPath)
+        ) else {
+            throw E2EFailure("The exact fixture draft directory has no valid generation.")
+        }
+
+        func requireUnchangedGenerations() throws {
+            guard try generations.matches(
+                session: requireExactDraftExitBinding(account: account),
+                draft: readDraftExitFile(draftGenerationPath)
+            ) else {
+                throw E2EFailure("The fixture session or draft generation changed during the scenario.")
+            }
         }
 
         func channelHistory() async throws -> [String: Set<String>] {
@@ -1688,10 +1719,7 @@ struct MacOSE2E {
         let address = mode.isThread ? [scenario.channelID, root.id] : [scenario.channelID]
         let draftPath = accountPath + [draftExitStorageKey("draft", address)]
         func draftBytes() throws -> Data? {
-            guard try requireExactDraftExitBinding(account: account) == binding,
-                  try readDraftExitFile(accountPath + [".generation"]) == generation else {
-                throw E2EFailure("The fixture draft owner changed during the scenario.")
-            }
+            try requireUnchangedGenerations()
             return try readDraftExitFile(draftPath)
         }
 
@@ -1789,6 +1817,7 @@ struct MacOSE2E {
         try await postCounter.verify(postBaseline)
 
         try requireDraftExitSession(bundleID: Bundle(url: app)?.bundleIdentifier ?? "")
+        try requireUnchangedGenerations()
         let relaunched = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         defer { relaunched.terminate() }
         guard relaunched.processIdentifier != running.processIdentifier,
@@ -1796,9 +1825,7 @@ struct MacOSE2E {
               SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe)) == digest else {
             throw E2EFailure("Draft recovery requires a new process of the same candidate executable.")
         }
-        guard try requireExactDraftExitBinding(account: account) == binding else {
-            throw E2EFailure("The relaunched process did not keep the fixture session.")
-        }
+        try requireUnchangedGenerations()
         let restored = PostroomWindow(pid: relaunched.processIdentifier)
         let restoredEditor = try await editor(in: restored)
         _ = try await until("the exact draft in the reopened editor", seconds: 12) {
