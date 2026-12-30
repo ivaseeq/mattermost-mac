@@ -1031,9 +1031,10 @@ mod tests {
                 "Черновик ответа из прошлой сессии",
             ),
         ] {
-            slint::select_bundled_translation(language).unwrap();
             for reply in [false, true] {
                 let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation(language)
+                    .expect("Postroom must bundle the selected retained draft language");
                 ui.window().set_size(PhysicalSize::new(640, 500));
                 ui.show().unwrap();
                 ui.window()

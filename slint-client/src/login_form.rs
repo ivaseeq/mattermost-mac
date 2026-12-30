@@ -834,9 +834,10 @@ mod tests {
                 ["Адрес сервера", "Логин или почта", "Пароль"],
             ),
         ] {
-            slint::select_bundled_translation(language).unwrap();
             for adding in [false, true] {
                 let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation(language)
+                    .expect("Postroom must bundle the selected sign-in language");
                 ui.window().set_size(PhysicalSize::new(640, 500));
                 ui.show().unwrap();
                 let frame = || mock_elapsed_time(Duration::from_millis(35));

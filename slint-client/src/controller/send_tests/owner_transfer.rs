@@ -91,9 +91,6 @@ fn quit_waits_for_handoff_when_the_window_drops_its_reply() {
                         |_, _, _| async { panic!("handoff must reuse the authenticated worker") },
                         |_| ForegroundPorts::default(),
                     );
-                    // Detaching the legacy owner can cancel its background HTTP
-                    // work before the later Quit drain begins.
-                    server.begin_worker_retirement();
                     let reply = ownership.transfer(
                         &tokio::runtime::Handle::current(),
                         commands.clone(),
@@ -179,7 +176,6 @@ fn quit_waits_for_handoff_when_the_window_drops_its_reply() {
     // There are no further required HTTP requests in this test.
     assert!(commands.is_closed());
     server.assert_posts(&[]);
-    server.begin_quit_drain();
     // Close asks Slint to return, and no native Destroyed reaches this window.
     ui.invoke_request_quit();
     shutdown.finish_after_event_loop(&ui);
@@ -295,8 +291,6 @@ async fn cancelled_transfer_after_legacy_queue_closes_keeps_the_last_edit() {
                 assert!(dispatch.exit_scope(None) == Some(vacant));
                 assert!(dispatch.reserve_owner(owner.identity.clone()).await.is_none());
                 assert!(!dispatch.stop(ExitMode::Save).await);
-
-                server.begin_quit_drain();
                 assert!(matches!(owner.worker.finish(ExitMode::Save).await, WorkerExit::Stopped(true)));
                 let saved = FakeCatalog
                     .open_local_state(&handle, &server.origin, account_switch::SAME_USER)
@@ -387,7 +381,6 @@ async fn session_only_transfer_keeps_the_legacy_route_and_writer() {
                 ))
                 .is_ok()
         );
-        server.begin_quit_drain();
         assert!(
             commands
                 .send(Command::Shutdown(crate::draft_io::ExitMode::Save))

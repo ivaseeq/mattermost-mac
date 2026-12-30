@@ -111,8 +111,6 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             }
 
             form.borrow_mut().cancel_add(&ui);
-            a.begin_quit_drain();
-            b.begin_quit_drain();
             assert!(dispatch.stop(ExitMode::Save).await);
             assert!(task.await.unwrap().is_none());
             ui.hide().unwrap();

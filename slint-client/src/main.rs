@@ -3712,6 +3712,7 @@ mod tests {
             "Refresh conversations",
             "Notifications…",
             "Appearance…",
+            "Accounts…",
             "Sign out",
             "Change availability for Fixture account",
             "Drafts",
@@ -3723,7 +3724,17 @@ mod tests {
         assert_eq!(focus_label(), "Change availability for Fixture account");
         press(Key::UpArrow);
         assert_eq!(focus_label(), "Sign out");
+        press(Key::UpArrow);
+        assert_eq!(focus_label(), "Accounts…");
+        press(Key::UpArrow);
+        assert_eq!(focus_label(), "Appearance…");
+        press(Key::DownArrow);
+        assert_eq!(focus_label(), "Accounts…");
+        press(Key::Return);
+        assert!(ui.get_accounts_open());
+        assert_eq!(focus_label(), "Close accounts");
         press(Key::Escape);
+        assert!(!ui.get_accounts_open());
         assert_eq!(focus_label(), "Workspace menu");
         ui.set_supports_notifications(false);
         ui.global::<ChannelDirectory>().set_info_available(false);
@@ -3735,6 +3746,10 @@ mod tests {
         press(Key::DownArrow);
         assert_eq!(focus_label(), "Open Mattermost in browser");
         press(Key::DownArrow);
+        assert_eq!(focus_label(), "Appearance…");
+        press(Key::DownArrow);
+        assert_eq!(focus_label(), "Change availability for Fixture account");
+        press(Key::UpArrow);
         assert_eq!(focus_label(), "Appearance…");
         press(Key::UpArrow);
         assert_eq!(focus_label(), "Open Mattermost in browser");
