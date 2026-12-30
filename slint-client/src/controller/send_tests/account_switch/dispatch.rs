@@ -1425,6 +1425,7 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                 let (b1, view) = if same_visit {
                     (source, source_view)
                 } else {
+                    a.begin_worker_retirement();
                     visit(&dispatch, &mut events, Some(&source), &b_handle, &b).await
                 };
                 assert!(dispatch.foreground(
@@ -1467,6 +1468,9 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                     FakeCatalog.index().unwrap().active_revision,
                     index.active_revision
                 );
+                // Deactivation can cancel a connection before it sends its
+                // first HTTP byte. Keep all complete requests in the ledger.
+                b.begin_worker_retirement();
                 release.send(()).unwrap();
 
                 let returned = loop {
@@ -1482,17 +1486,16 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
                 assert_eq!(committed.active, Some(a_handle));
                 assert_eq!(committed.active_revision, index.active_revision + 1);
                 assert!(dispatch.check_drafts().await);
+                a.begin_worker_retirement();
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 let saved = store(&b_handle, &b);
                 assert_eq!(saved.try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
                 assert_eq!(saved.pending_sends().unwrap(), vec![pending]);
-                a.assert_posts(&[]);
-                b.assert_posts(&[]);
             })
             .await;
-        a.finish().await;
-        b.finish().await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
     })
     .await
     .expect("late manual login regression timed out");

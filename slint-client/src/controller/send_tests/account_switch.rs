@@ -76,6 +76,7 @@ struct State {
     next_directory_401: Option<Hold>,
     next_resume_401: Option<Hold>,
     draining_quit: bool,
+    retiring_worker: bool,
 }
 
 pub(super) struct Server {
@@ -175,6 +176,10 @@ impl Server {
         state.draining_quit = true;
     }
 
+    pub(super) fn begin_worker_retirement(&self) {
+        self.state.lock().unwrap().retiring_worker = true;
+    }
+
     async fn stop_and_join(&mut self, drain: bool) {
         let _ = self.stop.take().unwrap().send(drain);
         timeout(WAIT, &mut self.task).await.unwrap().unwrap();
@@ -220,11 +225,12 @@ async fn response(mut socket: TcpStream, status: &str, headers: &str, body: Valu
 }
 
 async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mutex<State>>) {
-    let Some((headers, body)) =
-        read_fixture_request(&mut socket, || state.lock().unwrap().draining_quit)
-            .await
-            .expect("loopback fixture HTTP request")
-    else {
+    let Some((headers, body)) = read_fixture_request(&mut socket, || {
+        let state = state.lock().unwrap();
+        state.draining_quit || state.retiring_worker
+    })
+    .await
+    .expect("loopback fixture HTTP request") else {
         return;
     };
     let mut request = headers.lines().next().unwrap().split_whitespace();
@@ -391,6 +397,26 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
         _ => panic!("unexpected fixture route: {method} {path}"),
     };
     json_reply(socket, json).await;
+}
+
+#[tokio::test]
+async fn worker_retirement_fixture_accepts_a_closed_empty_connection() {
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        let state = Arc::new(Mutex::new(State {
+            retiring_worker: true,
+            ..State::default()
+        }));
+        client.shutdown().await.unwrap();
+        serve(socket, "fixture-token", "fixture", state.clone()).await;
+        assert_eq!(state.lock().unwrap().post_requests, 0);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
