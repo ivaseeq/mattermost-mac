@@ -3,18 +3,27 @@
 [regressions.tsv](regressions.tsv) selects required replays for the macOS Apple
 Silicon candidate. Action IDs point to the [coverage matrix](../slint-client/docs/coverage.md), which
 continues to track feature coverage. References are relative to the repository
-root. Issue links identify reported failures.
+root and point to a prior Postroom fix, check or related observation. Issue
+links identify reported failures.
 The Mattermost Desktop reload report feeds Postroom #4 and the Signal Desktop
 recipient report feeds Postroom #5. The four upstream reports motivate
 scenarios. They do not establish Postroom bugs or provide Postroom passes.
+
+`postroom_status` records what is known in Postroom. `open` means the case
+remains unresolved, `partial` means prior checks covered only part of the
+replay, and `verified` means prior Postroom evidence demonstrates the case
+within the linked scope. `external-analogue` marks a replay prompted by an
+external report without a reproduced Postroom defect. Issue closure upstream
+does not change this field. Every row still requires a receipt on the candidate.
 
 The damaged-outbox replay is an exact test. Run it from `slint-client` using
 `cargo test --locked --bin postroom <selector> -- --exact` and verify that one
 test ran. Packaged replays require the stated observable outcome on the exact
 archive. The two #4 exit routes must pass in each editor. The #5 receipt covers
-both delayed ACK and delayed 401 through the actual Switch UI. The Threads
-reconnect replay requires checking the counter itself. A controller test for
-an obsolete directory response is narrower. See the [native acceptance
+delayed ACK and delayed 401 through the actual Switch UI, explicit
+reauthentication, and sign-out with the other account's draft and pending send
+intact. The Threads reconnect replay checks unread replies and mentions on
+the target and neighboring rows inside Threads. See the [native acceptance
 procedure](../slint-client/e2e/README.md) for executable identity, isolated profiles,
 synthetic server fixtures and independent readback.
 

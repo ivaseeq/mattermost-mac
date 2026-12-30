@@ -18,7 +18,8 @@ sys.path.insert(0, str(COVERAGE_DOCS))
 from validate_coverage import ACTION_FIELDS, SLUG, read_rows, validate_link
 
 REGISTRY = DOCS / "regressions.tsv"
-FIELDS = ("id", "actions", "origins", "reference", "mode", "replay")
+FIELDS = ("id", "actions", "origins", "postroom_status", "reference", "mode", "replay")
+POSTROOM_STATUSES = {"open", "partial", "verified", "external-analogue"}
 ISSUE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -64,6 +65,7 @@ def load_registry():
                 require(ISSUE.fullmatch(origin), f"{key}: invalid GitHub issue link")
                 require(origin not in seen_origins, f"{key}: duplicate issue link {origin}")
                 seen_origins.add(origin)
+        require(row["postroom_status"] in POSTROOM_STATUSES, f"{key}: invalid Postroom status")
         validate_link(os.path.relpath(ROOT / row["reference"], COVERAGE_DOCS))
         require(row["mode"] in ("package", "test"), f"{key}: invalid replay mode")
         require(row["replay"] not in seen_replays, f"{key}: duplicate replay")

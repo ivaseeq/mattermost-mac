@@ -56,6 +56,7 @@ class RegressionTests(unittest.TestCase):
                 (source + source.splitlines()[1] + "\n", "duplicate ID"),
                 (source.replace("#followed-threads", "#missing-heading"), "unknown heading"),
                 (source.replace("F04.catch-up", "F04.missing-action"), "unknown or duplicate action"),
+                (source.replace("\texternal-analogue\t", "\tclosed-upstream\t"), "invalid Postroom status"),
             ):
                 with self.subTest(message=message), patch("validate_regressions.REGISTRY", path):
                     path.write_text(content, encoding="utf-8")
