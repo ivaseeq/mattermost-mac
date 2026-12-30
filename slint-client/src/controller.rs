@@ -181,7 +181,11 @@ pub(crate) enum Command {
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
-    CancelPendingNavigation(u64, u64),
+    CancelPendingNavigation {
+        epoch: u64,
+        intent: u64,
+        reply: tokio::sync::oneshot::Sender<Option<Snapshot>>,
+    },
     VisitHistory(u64, u64, crate::navigation_history::Address, Option<String>),
     MarkUnread(u64, String, String),
     SetFavorite(u64, String, String, bool),
@@ -1104,10 +1108,15 @@ impl Controller {
             Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
                 self.open_original(intent, id, thread)
             }
-            Command::CancelPendingNavigation(epoch, intent)
-                if self.foreground && intent > self.intent =>
-            {
-                self.accept_navigation(epoch, intent);
+            Command::CancelPendingNavigation {
+                epoch,
+                intent,
+                reply,
+            } => {
+                let accepted = self.foreground
+                    && intent > self.intent
+                    && self.accept_navigation(epoch, intent);
+                let _ = reply.send(accepted.then(|| self.snapshot()));
             }
             Command::VisitHistory(epoch, intent, address, anchor) if self.current(epoch) => {
                 self.open_history(intent, address, anchor)

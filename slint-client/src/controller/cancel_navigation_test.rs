@@ -51,8 +51,16 @@ async fn exercise(member_allowed: bool) {
     answer_original(&server, held, &user, true).await;
     let late = controller.jobs.join_next().await.unwrap().unwrap();
     assert!(matches!(&late, Job::Original(_, Ok(_))));
-    controller.command(Command::CancelPendingNavigation(0, 2));
+    let (reply_tx, settled) = tokio::sync::oneshot::channel();
+    controller.command(Command::CancelPendingNavigation {
+        epoch: 0,
+        intent: 2,
+        reply: reply_tx,
+    });
     controller.complete(late);
+    let settled = settled.await.unwrap().unwrap();
+    assert_eq!(settled.intent, 2);
+    assert_eq!(settled.selection, original);
     assert_eq!(controller.intent, 2);
     assert_eq!(controller.workspace.selection, original);
     assert_eq!(controller.view_ready.as_ref(), Some(&original));
@@ -70,6 +78,23 @@ async fn exercise(member_allowed: bool) {
     if member_allowed {
         assert_eq!(controller.workspace.selection.room.as_deref(), Some(TARGET));
         assert_eq!(controller.active_context.as_deref(), Some(POST));
+
+        // If OpenOriginal already won, confirm what actually landed on the
+        // worker so Add and Cancel can display the same route as the controller.
+        controller.navigation.store(4, Ordering::Release);
+        let (reply_tx, settled) = tokio::sync::oneshot::channel();
+        controller.command(Command::CancelPendingNavigation {
+            epoch: 0,
+            intent: 4,
+            reply: reply_tx,
+        });
+        let settled = settled.await.unwrap().unwrap();
+        assert_eq!(settled.intent, 4);
+        assert_eq!(settled.selection.room.as_deref(), Some(TARGET));
+        assert_eq!(
+            settled.history_address.unwrap().context.as_deref(),
+            Some(POST)
+        );
     } else {
         assert_eq!(controller.workspace.selection, original);
         assert_eq!(
