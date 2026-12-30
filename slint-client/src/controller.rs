@@ -684,6 +684,9 @@ struct Controller {
     favorite_pending: bool,
     view_job: Option<AbortHandle>,
     view_revision: u64,
+    view_membership: u64,
+    rebased_view: Option<(u64, u64)>,
+    deferred_view: Option<Box<Job>>,
     history: History,
     next_directory: Instant,
     next_view: Instant,
@@ -774,6 +777,9 @@ impl Default for Controller {
             favorite_pending: false,
             view_job: None,
             view_revision: 0,
+            view_membership: 0,
+            rebased_view: None,
+            deferred_view: None,
             history: History::default(),
             next_directory: Instant::now(),
             next_view: Instant::now(),
@@ -1113,10 +1119,10 @@ impl Controller {
                 intent,
                 reply,
             } => {
-                let accepted = self.foreground
-                    && intent > self.intent
-                    && self.accept_navigation(epoch, intent);
-                let _ = reply.send(accepted.then(|| self.snapshot()));
+                let ready = self.cancel_pending_navigation(epoch, intent)
+                    && self.current(epoch)
+                    && (!self.managed_runtime || self.foreground_ready());
+                let _ = reply.send(ready.then(|| self.snapshot()));
             }
             Command::VisitHistory(epoch, intent, address, anchor) if self.current(epoch) => {
                 self.open_history(intent, address, anchor)
@@ -1218,6 +1224,26 @@ impl Controller {
         self.epoch == epoch && self.client.is_some()
     }
 
+    fn cancel_pending_navigation(&mut self, epoch: u64, intent: u64) -> bool {
+        if !self.foreground || intent <= self.intent {
+            return false;
+        }
+        let deferred = self.deferred_view.take();
+        if !self.accept_navigation(epoch, intent) {
+            self.deferred_view = deferred;
+            return false;
+        }
+        // The channel refresh belongs to the confirmed selection, separately
+        // from the unfinished navigation. Keep its revision and access fences.
+        if self.view_job.is_some() || deferred.is_some() {
+            self.rebased_view = Some((self.view_revision, intent));
+        }
+        if let Some(view) = deferred {
+            self.complete(*view);
+        }
+        true
+    }
+
     fn accept_navigation(&mut self, epoch: u64, intent: u64) -> bool {
         if !self.current(epoch) || self.navigation.load(Ordering::Acquire) != intent {
             return false;
@@ -1228,6 +1254,7 @@ impl Controller {
         self.history_read = None;
         self.sidebar_target = None;
         self.posting_access.invalidate();
+        self.view_dirty |= self.deferred_view.take().is_some();
         self.intent = intent;
         true
     }
@@ -1292,6 +1319,8 @@ impl Controller {
         self.favorite_pending = false;
         self.channels = channel_directory::State::default();
         self.view_job = None;
+        self.rebased_view = None;
+        self.deferred_view = None;
         self.history.reset(None);
         self.directory_dirty = false;
         self.view_dirty = false;
@@ -1790,9 +1819,30 @@ impl Controller {
                 && revision == self.view_revision
                 && self.workspace.selection.matches(&selection) =>
             {
-                self.view_job = None;
-                if navigation_is_current(&self.navigation, intent) {
+                let was_pending = self.view_job.take().is_some();
+                let accepted_intent = self
+                    .rebased_view
+                    .take()
+                    .filter(|(rebased_revision, _)| {
+                        *rebased_revision == revision
+                            && self.view_membership == self.membership_revision
+                    })
+                    .map_or(intent, |(_, rebased_intent)| rebased_intent);
+                if navigation_is_current(&self.navigation, accepted_intent) {
                     self.install_view(selection, posts, replies);
+                } else if was_pending && self.managed_runtime && !self.foreground_ready() {
+                    // The UI can advance the shared intent just before this
+                    // reply wins the worker's select. Hold the refresh until
+                    // cancellation confirms we are keeping this selection.
+                    self.deferred_view = Some(Box::new(Job::View {
+                        epoch,
+                        intent,
+                        generation,
+                        revision,
+                        selection,
+                        posts,
+                        replies,
+                    }));
                 } else {
                     self.view_dirty = true;
                 }
@@ -2052,6 +2102,8 @@ impl Controller {
         // already queued before this transition cannot authorize a read.
         self.view_generation.fetch_add(1, Ordering::AcqRel);
         self.view_ready = None;
+        self.rebased_view = None;
+        self.deferred_view = None;
         *self.visibility.lock().unwrap() = None;
         if let Some(job) = self.view_job.take() {
             job.abort();
@@ -2076,7 +2128,7 @@ impl Controller {
         if self.view_job.is_none()
             && self.history.job.is_none()
             && navigation_is_current(&self.navigation, self.intent)
-            && (self.view_dirty || now >= self.next_view)
+            && (self.view_dirty || self.deferred_view.is_some() || now >= self.next_view)
         {
             self.refresh_view();
         }
@@ -2443,6 +2495,9 @@ impl Controller {
             && (selection.root.is_some() || (context.is_none() && window <= HISTORY_PAGE));
         let generation = self.view_generation.load(Ordering::Acquire);
         self.view_revision = self.view_revision.wrapping_add(1);
+        self.view_membership = self.membership_revision;
+        self.rebased_view = None;
+        self.deferred_view = None;
         let revision = self.view_revision;
         self.view_job = Some(self.jobs.spawn(async move {
             let (mut posts, replies) = tokio::join!(

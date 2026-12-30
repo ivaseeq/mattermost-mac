@@ -105,17 +105,22 @@ async fn exercise(member_allowed: bool) {
     assert_eq!(controller.workspace.drafts.entries[&reply], draft);
 }
 
-async fn accept_original(server: &TcpListener) -> TcpStream {
+pub(super) async fn accept_original(server: &TcpListener) -> TcpStream {
     let (mut stream, _) = server.accept().await.unwrap();
     let (head, _) = send_tests::request_with_headers(&mut stream).await;
     assert!(head.starts_with("GET /chat/api/v4/posts/target-post "));
     stream
 }
 
-async fn answer_original(server: &TcpListener, first: TcpStream, user: &str, member_allowed: bool) {
+pub(super) async fn answer_original(
+    server: &TcpListener,
+    first: TcpStream,
+    user: &str,
+    member_allowed: bool,
+) {
     let room =
         |id| json!({"id": id, "name": id, "display_name": id, "team_id": "alpha", "type": "P"});
-    send_tests::json_reply(
+    reply_json(
         first,
         json!({"id": POST, "channel_id": TARGET, "user_id": user, "message": "target", "create_at": 1}),
     )
@@ -148,6 +153,14 @@ async fn answer_original(server: &TcpListener, first: TcpStream, user: &str, mem
             "/chat/api/v4/users/me/teams/alpha/channels/members" => json!([]),
             _ => panic!("unexpected fixture route {path}"),
         };
-        send_tests::json_reply(stream, body).await;
+        reply_json(stream, body).await;
     }
+}
+
+pub(super) async fn reply_json(mut stream: TcpStream, body: serde_json::Value) {
+    let body = body.to_string();
+    stream.write_all(format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ).as_bytes()).await.unwrap();
 }

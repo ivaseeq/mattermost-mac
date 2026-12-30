@@ -1082,7 +1082,7 @@ impl Controller {
         }
     }
 
-    fn foreground_ready(&self) -> bool {
+    pub(super) fn foreground_ready(&self) -> bool {
         self.foreground
             && !self.awaiting_foreground_directory
             && (self.workspace.selection.room.is_none()
@@ -1122,7 +1122,7 @@ impl Controller {
                 join_writer(writer, ExitMode::DiscardUnwritten).await;
             }
             Command::Refresh(epoch) if self.current(epoch) => self.command(Command::Refresh(epoch)),
-            Command::Edit(..) => self.command(command),
+            Command::Edit(..) | Command::CancelPendingNavigation { .. } => self.command(command),
             _ if self.foreground_ready() => self.command(command),
             _ => {}
         }
@@ -1195,6 +1195,161 @@ mod tests {
         .await
         .unwrap();
         (listener, client.unwrap())
+    }
+
+    #[tokio::test]
+    async fn add_during_reconnect_retires_navigation_without_losing_the_inflight_refresh() {
+        for refresh_first in [false, true] {
+            timeout(
+                Duration::from_secs(8),
+                exercise_add_during_reconnect(refresh_first),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn exercise_add_during_reconnect(refresh_first: bool) {
+        use crate::controller::{
+            cancel_navigation_test::{accept_original, answer_original, reply_json},
+            send_tests::logout_fixture,
+        };
+        use mm_client::LiveEvent;
+        use serde_json::json;
+
+        const ROOM: &str = "source";
+        let (server, client) = logout_fixture(false).await;
+        let (origin, user) = (client.server().to_owned(), client.me().id.clone());
+        let profile = tempfile::tempdir().unwrap();
+        let open = || LocalState::open_at(profile.path(), &origin, &user).unwrap();
+        let mut store = open();
+        store.set_draft(ROOM, None, "previous text").unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let mut controller = Controller {
+            client: Some(client),
+            store: Some(store),
+            writer: Some(writer),
+            managed_runtime: true,
+            live_online: true,
+            connected: true,
+            ..Controller::default()
+        };
+        controller.workspace.selection.team = "alpha".into();
+        controller.workspace.select_room(Some(ROOM.into()));
+        controller.workspace.known_rooms.insert(ROOM.into());
+        controller.workspace.posts = vec![history_post("cached", 1, ROOM)];
+        let source = controller.workspace.selection.clone();
+        let destination = source.destination(false).unwrap();
+        controller.view_ready = Some(source.clone());
+
+        // Complete the HTTP read for an older navigation and hold its job
+        // result until after reconnect and the first Add click.
+        controller.navigation.store(1, Ordering::Release);
+        controller
+            .foreground_command(Command::OpenOriginal(0, 1, "target-post".into(), false))
+            .await;
+        let original = accept_original(&server).await;
+        answer_original(&server, original, &user, true).await;
+        let late = controller.jobs.join_next().await.unwrap().unwrap();
+        assert!(matches!(&late, Job::Original(_, Ok(_))));
+
+        controller.live_event(Some(LiveEvent::Disconnected));
+        assert!(!controller.foreground_ready());
+        controller.refresh_view();
+        let refresh_revision = controller.view_revision;
+        let (mut refresh, _) = server.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut refresh).await;
+        assert!(headers.starts_with("GET /chat/api/v4/channels/source/posts?"));
+
+        let draft = Draft {
+            text: "last input before Add".into(),
+            edit: 1,
+        };
+        controller
+            .foreground_command(Command::Edit(0, destination.clone(), draft.clone()))
+            .await;
+        controller.navigation.store(2, Ordering::Release);
+        let mut refresh = Some(refresh);
+        let mut finish_refresh = async |controller: &mut Controller| {
+            reply_json(
+                refresh.take().unwrap(),
+                json!({
+                    "order": ["backfilled"],
+                    "posts": {"backfilled": {
+                        "id": "backfilled", "channel_id": ROOM, "user_id": user,
+                        "message": "refreshed history", "create_at": 2
+                    }}
+                }),
+            )
+            .await;
+            let (mut membership, _) = server.accept().await.unwrap();
+            let (headers, _) = request_with_headers(&mut membership).await;
+            assert!(
+                headers.starts_with(&format!("GET /chat/api/v4/channels/source/members/{user} "))
+            );
+            reply_json(membership, json!({"channel_id": ROOM, "user_id": user})).await;
+            let job = controller.jobs.join_next().await.unwrap().unwrap();
+            assert!(matches!(&job, Job::View { posts: Ok(_), .. }));
+            job
+        };
+        if refresh_first {
+            let job = finish_refresh(&mut controller).await;
+            controller.complete(job);
+            assert!(!controller.foreground_ready());
+        }
+
+        let (reply, confirmation) = oneshot::channel();
+        controller
+            .foreground_command(Command::CancelPendingNavigation {
+                epoch: 0,
+                intent: 2,
+                reply,
+            })
+            .await;
+        let confirmed = confirmation.await.unwrap();
+        assert_eq!(confirmed.is_some(), refresh_first);
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.intent, 2);
+        if !refresh_first {
+            assert!(
+                visible.selection.room.is_none(),
+                "Add must wait for a ready view"
+            );
+        }
+
+        controller.complete(late);
+        assert_eq!(controller.workspace.selection, source);
+        assert!(controller.open_job.is_none());
+        assert!(controller.active_context.is_none());
+
+        if !refresh_first {
+            let job = finish_refresh(&mut controller).await;
+            controller.complete(job);
+        }
+        assert!(controller.foreground_ready());
+        assert_eq!(controller.view_revision, refresh_revision);
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.intent, 2);
+        assert_eq!(visible.selection, source);
+        assert_eq!(visible.posts[0].id, "backfilled");
+        assert_eq!(visible.draft, draft);
+
+        controller.navigation.store(3, Ordering::Release);
+        let (reply, accepted) = oneshot::channel();
+        controller
+            .foreground_command(Command::CancelPendingNavigation {
+                epoch: 0,
+                intent: 3,
+                reply,
+            })
+            .await;
+        let settled = accepted.await.unwrap().unwrap();
+        assert_eq!(settled.intent, 3);
+        assert_eq!(settled.selection, source);
+        assert_eq!(settled.posts[0].id, "backfilled");
+        assert_eq!(settled.draft, draft);
+        assert!(controller.stop_account(ExitMode::Save).await);
+        assert_eq!(open().try_draft(ROOM, None).unwrap(), draft.text);
     }
 
     fn held(mut controller: Controller) -> Box<HeldWorker> {
