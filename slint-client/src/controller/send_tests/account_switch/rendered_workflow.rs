@@ -284,7 +284,11 @@ fn open_accounts(ui: &Postroom) {
         }
         frame();
     }
-    assert_eq!(focused_label(), "Drafts", "Workspace menu did not take focus");
+    assert_eq!(
+        focused_label(),
+        "Drafts",
+        "Workspace menu did not take focus"
+    );
     // The sign-in surface has another button named Accounts…. Navigate
     // from the actual popup so Return acts on its focused menu item.
     for _ in 0..16 {
