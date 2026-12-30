@@ -48,7 +48,12 @@ def certificates(root):
 def run(test_binary, mode="dispatch"):
     requests = []
     b_signed_in = Event()
-    distinct_installations = mode == "two-installations"
+    two_installation_probes = {
+        "two-installations": "ordinary_https_add_and_switch_isolate_identical_ids",
+        "ordinary-mfa-cancel": "ordinary_https_mfa_cancel_preserves_source_draft",
+        "ordinary-login-error": "ordinary_https_add_login_error_preserves_source_draft",
+    }
+    distinct_installations = mode in two_installation_probes
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -118,8 +123,10 @@ def run(test_binary, mode="dispatch"):
                         "password": "fixture-password-b",
                     }):
                 requests.append(("login", "b"))
-                if mode == "mfa-cancel":
+                if mode in ("mfa-cancel", "ordinary-mfa-cancel"):
                     self.reply({"id": "mfa.validate_token.authenticate.app_error"}, status=401)
+                elif mode == "ordinary-login-error":
+                    self.reply({"id": "api.user.login.invalid_credentials.app_error"}, status=401)
                 else:
                     b_signed_in.set()
                     self.reply(identities["b"], token="fixture-b")
@@ -170,7 +177,7 @@ def run(test_binary, mode="dispatch"):
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://127.0.0.1:{peer.server_port}/mattermost"
                     env["SSL_CERT_FILE"] = str(root / "trusted.pem")
                     env["POSTROOM_TEST_TLS_TRUST"] = "trusted"
-                    probe(test_binary, env, "startup_handoff::ordinary_https_add_and_switch_isolate_identical_ids")
+                    probe(test_binary, env, f"startup_handoff::{two_installation_probes[mode]}")
                     if any(kind.startswith("unexpected-") for kind, _ in requests):
                         raise RuntimeError("request crossed HTTPS installations or used an unexpected route")
                     logins = [i for i, request in enumerate(requests) if request == ("login", "b")]
@@ -179,8 +186,11 @@ def run(test_binary, mode="dispatch"):
                     before, after = requests[:logins[0]], requests[logins[0] + 1:]
                     if any(account == "b" for _, account in before):
                         raise RuntimeError("B received a request before its login")
-                    if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(after):
-                        raise RuntimeError("missing account-scoped reads after adding B")
+                    if mode == "two-installations":
+                        if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(after):
+                            raise RuntimeError("missing account-scoped reads after adding B")
+                    elif any(account == "b" for _, account in after) or b_signed_in.is_set():
+                        raise RuntimeError("B must not obtain a session, read a channel or receive a post")
                     return
                 if mode == "mfa-cancel":
                     env["SSL_CERT_FILE"] = str(root / "trusted.pem")
@@ -249,6 +259,9 @@ def probe(test_binary, env, name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test_binary", type=Path)
-    parser.add_argument("--mode", choices=("dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations"), default="dispatch")
+    parser.add_argument("--mode", default="dispatch", choices=(
+        "dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations",
+        "ordinary-mfa-cancel", "ordinary-login-error",
+    ))
     args = parser.parse_args()
     run(args.test_binary.resolve(strict=True), args.mode)

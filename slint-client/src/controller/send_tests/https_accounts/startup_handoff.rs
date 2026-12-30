@@ -11,16 +11,36 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 #[test]
 #[ignore = "starts an isolated loopback TLS fixture and a headless window"]
 fn ordinary_numeric_https_resume_transfers_to_add() {
-    run_startup("startup-handoff", false);
+    run_startup("startup-handoff", AddOutcome::CancelBeforeLogin);
 }
 
 #[test]
 #[ignore = "starts two isolated loopback TLS installations and a headless window"]
 fn ordinary_https_add_and_switch_isolate_identical_ids() {
-    run_startup("two-installations", true);
+    run_startup("two-installations", AddOutcome::Switch);
 }
 
-fn run_startup(mode: &str, two_installations: bool) {
+#[test]
+#[ignore = "starts two isolated loopback TLS installations and a headless window"]
+fn ordinary_https_mfa_cancel_preserves_source_draft() {
+    run_startup("ordinary-mfa-cancel", AddOutcome::CancelMfa);
+}
+
+#[test]
+#[ignore = "starts two isolated loopback TLS installations and a headless window"]
+fn ordinary_https_add_login_error_preserves_source_draft() {
+    run_startup("ordinary-login-error", AddOutcome::LoginError);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddOutcome {
+    CancelBeforeLogin,
+    Switch,
+    CancelMfa,
+    LoginError,
+}
+
+fn run_startup(mode: &str, outcome: AddOutcome) {
     let Some(trust) = std::env::var_os("POSTROOM_TEST_TLS_TRUST") else {
         run_https_fixture(mode);
         return;
@@ -28,7 +48,7 @@ fn run_startup(mode: &str, two_installations: bool) {
     assert_eq!(trust.to_str(), Some("trusted"));
     let server = std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").unwrap();
     check_installation(&server);
-    let second = two_installations.then(|| {
+    let second = (outcome != AddOutcome::CancelBeforeLogin).then(|| {
         let second = std::env::var("POSTROOM_TEST_HTTPS_SECOND_INSTALLATION").unwrap();
         check_installation(&second);
         assert_ne!(second, server);
@@ -45,7 +65,11 @@ fn run_startup(mode: &str, two_installations: bool) {
     let _entered = runtime.enter();
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
-        let result = timeout(WAIT * 4, exercise(&handle, &server, second.as_deref())).await;
+        let result = timeout(
+            WAIT * 4,
+            exercise(&handle, &server, second.as_deref(), outcome),
+        )
+        .await;
         slint::quit_event_loop().unwrap();
         result.expect("ordinary HTTPS account workflow did not complete");
     })
@@ -69,7 +93,12 @@ async fn wait_until(ready: impl Fn() -> bool) {
     }
 }
 
-async fn exercise(runtime: &tokio::runtime::Handle, server: &str, second: Option<&str>) {
+async fn exercise(
+    runtime: &tokio::runtime::Handle,
+    server: &str,
+    second: Option<&str>,
+    outcome: AddOutcome,
+) {
     const DRAFT: &str = "last accepted HTTPS draft before owner transfer";
     const LAST_A: &str = "A edit immediately before Add";
     const DRAFT_B: &str = "B edit in the identically named channel";
@@ -219,6 +248,9 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str, second: Option
         if let Some(second) = second {
             ui.invoke_login(second.into(), "alice".into(), "fixture-password-b".into());
             assert!(ui.get_account_add_busy());
+        }
+        if outcome == AddOutcome::Switch {
+            let second = second.unwrap();
             let switch_to_a = || {
                 controls.get_rows().iter().find(|row| {
                     row.server.as_str() == server
@@ -249,12 +281,39 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str, second: Option
             assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));
             assert_eq!(ui.get_draft().as_str(), expected_a);
         } else {
-            controls.invoke_cancel_add();
+            match outcome {
+                AddOutcome::CancelMfa => {
+                    wait_until(|| ui.get_account_add_mfa_required() && !ui.get_account_add_busy())
+                        .await;
+                    assert!(ui.get_account_add_open());
+                    assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+                    ui.invoke_cancel_verification();
+                }
+                AddOutcome::LoginError => {
+                    wait_until(|| {
+                        !ui.get_account_add_busy() && !ui.get_account_add_error().is_empty()
+                    })
+                    .await;
+                    assert!(ui.get_account_add_open());
+                    assert!(!ui.get_account_add_mfa_required());
+                    assert!(!ui.get_channel_readable());
+                    assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+                    controls.invoke_cancel_add();
+                }
+                AddOutcome::CancelBeforeLogin => controls.invoke_cancel_add(),
+                AddOutcome::Switch => unreachable!(),
+            }
             assert!(!ui.get_account_add_open() && ui.get_accounts_open());
+            assert!(!ui.get_account_add_mfa_required());
+            assert!(ui.get_account_add_error().is_empty());
             let current = FakeCatalog.index().unwrap();
             assert_eq!(current.active, index.active);
             assert_eq!(current.active_revision, index.active_revision);
             assert_eq!(current.profiles, [account.clone()]);
+            assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+            ui.invoke_close_accounts();
+            wait_until(|| editor_ready(server)).await;
+            assert_eq!(ui.get_draft().as_str(), expected_a);
         }
 
         let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
@@ -270,13 +329,13 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str, second: Option
             assert!(store.pending_sends().unwrap().is_empty());
         };
         assert_draft(&account, server, expected_a);
-        if let Some(second) = second {
-            assert_draft(&b_handle, second, DRAFT_B);
+        if outcome == AddOutcome::Switch {
+            assert_draft(&b_handle, second.unwrap(), DRAFT_B);
         }
         assert!(dispatch.stop(ExitMode::Save).await);
         assert_draft(&account, server, expected_a);
-        if let Some(second) = second {
-            assert_draft(&b_handle, second, DRAFT_B);
+        if outcome == AddOutcome::Switch {
+            assert_draft(&b_handle, second.unwrap(), DRAFT_B);
         }
         ui.hide().unwrap();
     };
