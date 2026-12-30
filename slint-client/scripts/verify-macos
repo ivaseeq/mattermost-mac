@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s [--developer-id TEAM_ID] [--compare OLD.zip] PACKAGE.zip\n' "$0"
+    printf '       %s --legacy-baseline PREVIEW.zip\n' "$0"
+    printf '       %s --developer-id TEAM_ID --legacy-baseline --compare OLD.zip PACKAGE.zip\n' "$0"
+    printf '%s\n' 'In a Developer ID comparison, --legacy-baseline selects the historical layout for OLD.zip only.'
+}
+
+invalid_usage() {
+    usage >&2
+    exit 2
+}
+
+export LC_ALL=C
+profile=current
+team=
+case "${1:-}" in
+    --help) [[ $# == 1 ]] || invalid_usage; usage; exit 0 ;;
+    --legacy-baseline) profile=legacy-preview; shift ;;
+    --developer-id)
+        [[ $# -ge 3 && $2 =~ ^[A-Z0-9]{10}$ ]] || invalid_usage
+        team=$2
+        shift 2
+        if [[ ${1:-} == --legacy-baseline ]]; then
+            shift
+            [[ ${1:-} == --compare ]] || invalid_usage
+            profile=legacy-signed
+        fi
+        ;;
+esac
+if [[ ${1:-} == --compare ]]; then
+    [[ $# == 3 && $2 != -* && $3 != -* && $profile != legacy-preview ]] || invalid_usage
+    shift
+else
+    [[ $# == 1 && $1 != -* ]] || invalid_usage
+fi
+client_dir=$(cd "$(dirname "$0")/.." && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/postroom-verify.XXXXXXXX")
+trap 'rm -r "$scratch"' EXIT
+scratch=$(cd "$scratch" && pwd)
+
+# A subshell keeps the archive's directory local to each verification.
+verify_archive() (
+archive=$(basename "$1")
+profile=$3
+if [[ ! $archive =~ ^Postroom-([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?-macos-arm64\.zip$ ]]; then
+    printf 'Unexpected archive name: %s\n' "$archive" >&2
+    exit 1
+fi
+short_version=${BASH_REMATCH[1]}
+
+cd "$(dirname "$1")"
+awk -v filename="$archive" '
+    NR == 1 && NF == 2 && $2 == filename && length($1) == 64 && $1 !~ /[^a-f0-9]/ { valid = 1 }
+    END { exit !(NR == 1 && valid) }
+' "$archive.sha256"
+shasum -a 256 -c "$archive.sha256"
+# Check paths and types before ditto creates anything. Keep the payload list
+# explicit so local files and extra executables cannot ship in the bundle.
+python3 - "$archive" "$profile" <<'PY'
+from pathlib import PurePosixPath
+import stat
+import sys
+from zipfile import BadZipFile, ZipFile
+
+root = PurePosixPath("Postroom.app/Contents")
+files = {str(root / name) for name in (
+    "Info.plist",
+    "MacOS/postroom",
+    "Resources/LICENSE",
+    "Resources/LicenseRef-Slint-Royalty-free-2.0.md",
+    "Resources/Postroom.icns",
+    "_CodeSignature/CodeResources",
+)}
+emoji = str(root / "Resources/emojis.txt")
+profile = sys.argv[2]
+if profile != "legacy-preview":
+    files.add(emoji)
+if profile == "current":
+    files.add(str(root / "Resources/THIRD-PARTY-NOTICES.txt"))
+allowed_files = files | {emoji}
+directories = {str(parent) + "/" for name in files
+               for parent in PurePosixPath(name).parents if parent.name}
+try:
+    with ZipFile(sys.argv[1]) as package:
+        seen = set()
+        for entry in package.infolist():
+            name = entry.filename
+            is_allowed = (name in directories and stat.S_ISDIR(entry.external_attr >> 16)
+                          or name in allowed_files and stat.S_ISREG(entry.external_attr >> 16))
+            if (not is_allowed or name in seen or name != entry.orig_filename
+                    or entry.flag_bits & 1):
+                raise ValueError("unexpected archive entry")
+            seen.add(name)
+        if not files <= seen:
+            raise ValueError("missing archive entry")
+except (BadZipFile, ValueError):
+    sys.exit("Unexpected macOS archive layout.")
+PY
+unzip -tq "$archive"
+ditto -x -k "$archive" "$2"
+
+app="$2/Postroom.app"
+plist="$app/Contents/Info.plist"
+plutil -lint -s "$plist"
+test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = Postroom
+test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = io.github.ivaseeq.postroom
+test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = postroom
+test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = APPL
+test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$short_version"
+test "$(plutil -extract CFBundleIconFile raw -o - "$plist")" = Postroom.icns
+test -s "$app/Contents/Resources/Postroom.icns"
+cmp -s "$client_dir/../LICENSE" "$app/Contents/Resources/LICENSE"
+cmp -s "$client_dir/licenses/LicenseRef-Slint-Royalty-free-2.0.md" \
+    "$app/Contents/Resources/LicenseRef-Slint-Royalty-free-2.0.md"
+if [[ "$profile" == current ]]; then
+    cmp -s "$client_dir/licenses/emojis.txt" "$app/Contents/Resources/emojis.txt"
+    python3 "$client_dir/scripts/third-party-notices.py" --target aarch64-apple-darwin \
+        --check "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+elif [[ -f "$app/Contents/Resources/emojis.txt" ]]; then
+    historical_emojis=b8a8c2e4eb4f6ff82995f4c3bbbf6bb30071fac46fe3bb38d03560c117c0122e
+    if [[ $(shasum -a 256 "$app/Contents/Resources/emojis.txt" | awk '{ print $1 }') != "$historical_emojis" ]]; then
+        printf '%s\n' 'Historical emojis notice SHA-256 differs.' >&2
+        exit 1
+    fi
+fi
+binary="$app/Contents/MacOS/postroom"
+test -x "$binary"
+test "$(lipo -archs "$binary")" = arm64
+minimum_os=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" { print $2 }')
+test -n "$minimum_os"
+test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = "$minimum_os"
+
+external_links=$(otool -L "$binary" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print $1 }')
+if [[ -n "$external_links" ]]; then
+    printf '%s\n' 'Unexpected non-system dynamic dependency in the macOS executable.' >&2
+    exit 1
+fi
+
+codesign --verify --deep --strict "$app"
+signature=$(codesign -dvvv "$app" 2>&1)
+grep -Fxq 'Identifier=io.github.ivaseeq.postroom' <<< "$signature"
+if [[ -z $team ]]; then
+    grep -Fxq 'Signature=adhoc' <<< "$signature"
+else
+    if grep -Fxq 'Signature=adhoc' <<< "$signature"; then
+        printf 'Ad hoc build rejected. Expected Developer ID Application for team %s.\n' "$team" >&2
+        exit 1
+    fi
+    # Apple TN3127. Pin the application certificate class, issuer and
+    # expected team independently of the app's own designated requirement.
+    requirement='identifier "io.github.ivaseeq.postroom" and anchor apple generic'
+    requirement+=' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+    requirement+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    requirement+=" and certificate leaf[subject.OU] = \"$team\""
+    if ! codesign --verify --strict -R "=$requirement" "$app"; then
+        printf 'Expected Developer ID Application for team %s.\n' "$team" >&2
+        exit 1
+    fi
+    grep -Fxq "TeamIdentifier=$team" <<< "$signature"
+    grep -Eq '^CodeDirectory .*flags=[^(]*\(([^,]+,)*runtime(,|\))' <<< "$signature"
+    grep -Eq '^Timestamp=[[:alnum:]]' <<< "$signature"
+    printf 'Developer ID Application signature verified for %s. Notarization is a separate gate.\n' "$team"
+fi
+printf 'Verified Postroom %s (arm64, deployment target macOS %s)\n' "$short_version" "$minimum_os"
+)
+
+designated_requirement() {
+    local output expression
+    output=$(codesign --display -r- "$1" 2>&1) || return 1
+    # An implicit ad hoc requirement is printed as "# designated => cdhash ...".
+    expression=$(sed -En 's/^(# )?designated => (.+)$/\2/p' <<< "$output")
+    if [[ -z $expression || $expression == *$'\n'* ]]; then
+        printf 'Expected exactly one designated requirement.\n' >&2
+        return 1
+    fi
+    printf '%s\n' "$expression"
+}
+
+if [[ $# == 1 ]]; then
+    verify_archive "$1" "$scratch/package" "$profile"
+    exit 0
+fi
+verify_archive "$1" "$scratch/old" "$profile"
+verify_archive "$2" "$scratch/new" current
+old="$scratch/old/Postroom.app"
+new="$scratch/new/Postroom.app"
+old_dr=$(designated_requirement "$old")
+new_dr=$(designated_requirement "$new")
+failed=0
+for direction in upgrade rollback; do
+    if [[ $direction == upgrade ]]; then
+        target=$new
+        dr=$old_dr
+    else
+        target=$old
+        dr=$new_dr
+    fi
+    if codesign --verify --strict -R "=$dr" "$target"; then
+        printf '%s: designated requirement satisfied\n' "$direction"
+    else
+        printf '%s: designated requirement failed\n' "$direction" >&2
+        failed=1
+    fi
+done
+exit "$failed"

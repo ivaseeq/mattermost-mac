@@ -1,0 +1,437 @@
+import { Feedback } from "feedback.slint";
+import { ListView } from "std-widgets.slint";
+import { Paper } from "theme.slint";
+import { ActionButton, PostalWordmark } from "controls.slint";
+import { RoomRow, TeamRow } from "models.slint";
+import { CategoryHeading, SidebarCategoryPanel } from "sidebar_categories.slint";
+import { ChannelDirectory } from "channel_directory.slint";
+
+component RoomItem inherits Rectangle {
+    in property <RoomRow> room;
+    in property <bool> selected;
+    in property <bool> show-favorite;
+    private property <int> badge-count: root.room.mentions > 0 ? root.room.mentions : root.room.unread;
+    callback clicked();
+
+    height: Paper.room-row-height;
+    border-radius: Paper.pixel-radius;
+    background: root.selected ? Paper.forest-selected
+        : pointer.has-hover ? Paper.forest-raised : Paper.forest;
+    border-color: keys.has-focus ? Paper.forest-focus : transparent;
+    border-width: keys.has-focus ? Paper.focus-width : 0px;
+    forward-focus: keys;
+
+    if root.selected : Image {
+        x: 3px;
+        width: 6px;
+        height: 18px;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("assets/pixel-selection.png");
+        image-rendering: pixelated;
+        colorize: Paper.apricot;
+        accessible-role: none;
+    }
+
+    keys := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.room.name;
+        accessible-description: (root.room.mentions > 0 ? @tr("{n} mention. " | "{n} mentions. " % root.room.mentions) : "")
+            + (root.room.unread > 0 ? @tr("{n} unread. " | "{n} unread. " % root.room.unread) : "") + (root.show-favorite ? @tr("Favorite. ") : "") + root.room.detail;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.selected;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 10px;
+        spacing: 9px;
+        Rectangle {
+            width: 16px;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.room.direct ? @image-url("assets/pixel-direct.png") : @image-url("assets/pixel-room.png");
+                image-rendering: pixelated;
+                colorize: root.selected ? Paper.brand-on-forest : Paper.light-muted;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.room.name;
+            accessible-role: none;
+            color: root.selected || root.room.unread > 0 ? Paper.light : Paper.light-muted;
+            font-size: 14px;
+            font-weight: root.selected || root.room.unread > 0 ? 650 : 450;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.show-favorite : Rectangle {
+            width: 13px;
+            Image {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: 13px;
+                height: 13px;
+                source: @image-url("assets/pixel-star-on.png");
+                image-rendering: pixelated;
+                colorize: Paper.apricot;
+                accessible-role: none;
+            }
+        }
+        if root.badge-count > 0 : Rectangle {
+            width: (root.badge-count > 9 ? 32px : 23px) + (root.room.mentions > 0 ? 10px : 0px);
+            Rectangle {
+                x: 0px;
+                width: parent.width;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Paper.pixel-radius;
+                background: root.room.mentions > 0 ? Paper.apricot : Paper.forest-raised;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: (root.room.mentions > 0 ? "@" : "")
+                        + (root.badge-count > 99 ? "99+" : "\{root.badge-count}");
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: root.room.mentions > 0 ? Paper.badge-ink : Paper.light;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+}
+
+export component WorkspaceSidebar inherits Rectangle {
+    in property <string> account-label;
+    in property <string> team-label;
+    in property <string> status-text;
+    in property <string> selected-room;
+    in property <string> selected-team;
+    in property <[RoomRow]> rooms;
+    in property <bool> can-favorite;
+    in property <bool> selected-favorite;
+    in property <bool> favorite-pending;
+    callback set-favorite(string, bool);
+    in property <bool> has-rooms;
+    in property <[TeamRow]> teams;
+    in property <bool> busy;
+    in property <bool> narrow;
+    in-out property <string> filter;
+    in-out property <bool> unread-only;
+    in-out property <bool> mentions-only;
+    in-out property <bool> activity-only;
+    callback select-room(string);
+    callback select-team(string);
+    callback dismiss();
+
+    private property <bool> categorized: SidebarCategoryPanel.entries.length > 0
+        && root.filter == "" && !root.unread-only && !root.mentions-only && !root.activity-only;
+
+    background: Paper.forest;
+
+    Rectangle {
+        x: parent.width - self.width;
+        width: 1px;
+        height: parent.height;
+        background: Paper.forest-line;
+    }
+
+    VerticalLayout {
+        padding-top: 11px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 8px;
+            Image {
+                source: @image-url("assets/pixel-envelope.png");
+                image-rendering: pixelated;
+                width: 40px;
+                height: 40px;
+                accessible-role: none;
+            }
+            PostalWordmark {
+                width: 98px;
+                height: 40px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.narrow : ActionButton {
+                text: @tr("Close");
+                a11y-label: @tr("Close channels");
+                on-dark: true;
+                clicked => { root.dismiss(); }
+            }
+        }
+
+        if root.teams.length > 1 : Rectangle {
+            height: 34px;
+            ActionButton {
+                width: parent.width;
+                text: root.team-label == "" ? @tr("Select team") : root.team-label;
+                a11y-label: @tr("Switch team");
+                on-dark: true;
+                clicked => { team-switcher.show(); }
+            }
+            team-switcher := PopupWindow {
+                y: 38px;
+                width: parent.width;
+                height: min(264px, root.teams.length * 38px + 8px);
+                Rectangle {
+                    background: Paper.forest;
+                    border-color: Paper.forest-line;
+                    border-width: 1px;
+                    border-radius: 7px;
+                    team-list := ListView {
+                        x: 4px;
+                        y: 4px;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        horizontal-scrollbar-policy: always-off;
+                        for team in root.teams : ActionButton {
+                            width: team-list.visible-width;
+                            height: 38px;
+                            text: team.name;
+                            on-dark: true;
+                            selected: team.id == root.selected-team;
+                            clicked => { root.select-team(team.id); team-switcher.close(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.teams.length <= 1 && root.team-label != "" : HorizontalLayout {
+            padding-left: 4px;
+            Text {
+                text: root.team-label;
+                color: Paper.light-muted;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        Rectangle { height: 1px; background: Paper.forest-line; }
+
+        HorizontalLayout {
+            spacing: 4px;
+            ActionButton {
+                text: @tr("All");
+                a11y-label: @tr("All conversations");
+                on-dark: true;
+                checkable: true;
+                selected: !root.unread-only && !root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; root.mentions-only = false; root.activity-only = false; }
+            }
+            ActionButton {
+                text: @tr("Unread");
+                a11y-label: @tr("Unread conversations");
+                on-dark: true;
+                checkable: true;
+                selected: root.unread-only && !root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
+                horizontal-stretch: 1;
+                clicked => { root.mentions-only = false; root.unread-only = true; root.activity-only = false; }
+            }
+            ActionButton {
+                text: "@";
+                min-width: 32px;
+                a11y-label: @tr("Mentions");
+                on-dark: true;
+                checkable: true;
+                selected: root.mentions-only && !root.activity-only;
+                horizontal-padding: 4px;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; root.mentions-only = true; root.activity-only = false; }
+            }
+            ActionButton {
+                text: @tr("Recent");
+                a11y-label: @tr("Recent activity");
+                on-dark: true;
+                checkable: true;
+                selected: root.activity-only;
+                horizontal-padding: 4px;
+                horizontal-stretch: 1;
+                clicked => { root.unread-only = false; root.mentions-only = false; root.activity-only = true; }
+            }
+        }
+
+        Rectangle {
+            height: 34px;
+            border-radius: Paper.pixel-radius;
+            border-width: channel-search.has-focus ? 2px : 1px;
+            border-color: channel-search.has-focus ? Paper.forest-focus : Paper.forest-field-line;
+            background: Paper.forest-raised;
+            if root.filter == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: @tr("Find a conversation");
+                vertical-alignment: center;
+                font-size: 13px;
+                color: Paper.light-muted;
+                overflow: elide;
+            }
+            channel-search := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text <=> root.filter;
+                single-line: true;
+                vertical-alignment: center;
+                color: Paper.light;
+                selection-background-color: Paper.light-muted;
+                selection-foreground-color: Paper.badge-ink;
+                font-size: 13px;
+                accessible-label: @tr("Channel search");
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Browse");
+                a11y-label: @tr("Browse channels");
+                icon: @image-url("assets/pixel-browse.png");
+                horizontal-padding: 5px;
+                on-dark: true;
+                enabled: root.selected-team != "";
+                horizontal-stretch: 1;
+                clicked => { ChannelDirectory.show("browse"); }
+            }
+            ActionButton {
+                text: root.can-favorite ? @tr("New") : @tr("New message");
+                a11y-label: @tr("New message");
+                icon: @image-url("assets/pixel-compose.png");
+                horizontal-padding: 5px;
+                on-dark: true;
+                horizontal-stretch: 1;
+                clicked => { ChannelDirectory.show("people"); }
+            }
+            if root.can-favorite : ActionButton {
+                text: root.favorite-pending ? @tr("Updating Favorites…")
+                    : root.selected-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
+                icon: root.selected-favorite ? @image-url("assets/pixel-star-on.png") : @image-url("assets/pixel-star.png");
+                icon-only: true;
+                accent: root.selected-favorite;
+                on-dark: true;
+                checkable: true;
+                selected: root.selected-favorite;
+                horizontal-padding: 9px;
+                horizontal-stretch: 0;
+                enabled: !root.favorite-pending;
+                clicked => { root.set-favorite(root.selected-room, !root.selected-favorite); }
+            }
+        }
+
+        if !root.categorized && root.rooms.length == 0 : Text {
+            text: root.has-rooms
+                ? (root.filter != "" ? @tr("No matching conversations.")
+                    : root.activity-only ? @tr("No conversations active in the past seven days.")
+                    : root.mentions-only ? @tr("No conversations with unread mentions.") : @tr("No unread conversations."))
+                : (root.busy ? @tr("Loading conversations…") : @tr("No conversations available."));
+            color: Paper.light-muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        if SidebarCategoryPanel.inline-error != "" : Text {
+            text: Feedback.api(SidebarCategoryPanel.inline-error);
+            color: Paper.apricot;
+            font-size: 12px;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+
+        if root.categorized : groups := ListView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            for entry in SidebarCategoryPanel.entries : VerticalLayout {
+                width: groups.visible-width;
+                if entry.heading : CategoryHeading { entry: entry; }
+                if !entry.heading : RoomItem {
+                    room: entry.room;
+                    show-favorite: entry.room.favorite;
+                    selected: entry.room.id == root.selected-room;
+                    clicked => { root.select-room(entry.room.id); }
+                }
+            }
+        }
+
+        if !root.categorized : list := ListView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            for room[index] in root.rooms : VerticalLayout {
+                width: list.visible-width;
+                if (index == 0 && room.favorite)
+                    || (index > 0 && !room.favorite && root.rooms[index - 1].favorite) : Text {
+                    height: 29px;
+                    text: room.favorite ? @tr("Favorites") : @tr("Other conversations");
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    color: Paper.light-muted;
+                    font-size: 12px;
+                    font-weight: 650;
+                    vertical-alignment: center;
+                }
+                RoomItem {
+                    room: room;
+                    selected: room.id == root.selected-room;
+                    clicked => { root.select-room(room.id); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Paper.forest-line; }
+
+        VerticalLayout {
+            padding-left: 4px;
+            spacing: 4px;
+            if root.account-label != "" : Text {
+                text: root.account-label;
+                color: Paper.light;
+                font-size: 14px;
+                font-weight: 650;
+                overflow: elide;
+            }
+            if root.status-text != "" : HorizontalLayout {
+                spacing: 6px;
+                Image {
+                    source: @image-url("assets/pixel-status.png");
+                    width: 16px;
+                    height: 16px;
+                    image-rendering: pixelated;
+                    colorize: Paper.brand-on-forest;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.status-text;
+                    color: Paper.light-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-live-region: polite;
+                }
+            }
+        }
+    }
+}

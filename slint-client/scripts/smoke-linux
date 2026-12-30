@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Launch the just-built, trusted archive on a temporary X server. Not an installer.
+set -euo pipefail
+if [[ $# != 1 || $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    printf 'On x86-64 Linux, run: %s /path/to/Postroom-*-linux-amd64.tar.gz\n' "$0" >&2
+    exit 1
+fi
+
+archive_dir=$(cd "$(dirname "$1")" && pwd)
+archive=$(basename "$1")
+[[ "$archive" == Postroom-*-linux-amd64.tar.gz ]]
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir -m 700 "$scratch/home" "$scratch/runtime" "$scratch/unpack"
+
+cd "$archive_dir"
+sha256sum --check "$archive.sha256"
+tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$scratch/unpack"
+app="$scratch/unpack/Postroom/postroom"
+test -x "$app"
+ldd "$app" > "$scratch/linked-libraries"
+if grep -Fq 'not found' "$scratch/linked-libraries"; then
+    cat "$scratch/linked-libraries" >&2
+    exit 1
+fi
+
+export HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime"
+export XDG_CONFIG_HOME="$scratch/home/config" XDG_DATA_HOME="$scratch/home/data"
+export XDG_STATE_HOME="$scratch/home/state" XDG_CACHE_HOME="$scratch/home/cache"
+unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+export SLINT_BACKEND=winit-software XDG_SESSION_TYPE=x11
+timeout 30s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' bash -ec '
+    "$1" >"$2" 2>&1 & app_pid=$!
+    trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
+    for ((attempt = 0; attempt < 60; attempt++)); do
+        if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+        if window=$(xwininfo -name Postroom 2>/dev/null) && grep -Fq "Map State: IsViewable" <<<"$window"; then
+            grep -E "Window id:|Map State:" <<<"$window"
+            printf "%s\n" "Postroom X11 window opened on a temporary display"
+            exit 0
+        fi
+        sleep 0.25
+    done
+    cat "$2" >&2
+    exit 1
+' bash "$app" "$scratch/startup.log"

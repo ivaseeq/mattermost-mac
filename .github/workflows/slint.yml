@@ -1,0 +1,139 @@
+name: Postroom desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+  pull_request:
+    paths: ['slint-client/**', 'integration/compose.yaml', 'integration/fixture.py', '.github/workflows/slint.yml', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postroom-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+
+jobs:
+  package:
+    needs: live-linux
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            name: macOS arm64 app bundle
+            artifact: Postroom-macos-arm64
+            files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
+          - os: windows-2025
+            name: Windows x64 portable archive
+            artifact: Postroom-windows-x64
+            files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: Check Rust formatting
+        if: runner.os == 'macOS'
+        working-directory: slint-client
+        run: cargo fmt --all --check
+      - name: Test the workspace
+        working-directory: slint-client
+        run: cargo test --release --locked --workspace
+      - name: Build the release binary
+        working-directory: slint-client
+        run: cargo build --release --locked --bin postroom
+      - name: Package and verify macOS
+        if: runner.os == 'macOS'
+        run: slint-client/scripts/package-macos slint-client/target/release/postroom
+      - name: Package and verify Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
+      - name: Verify headless native-component interactions
+        if: runner.os == 'macOS'
+        working-directory: slint-client
+        env:
+          SLINT_EMIT_DEBUG_INFO: '1'
+        # macOS ignored tests in the application target use Slint's test
+        # backend. Restrict this step to the binary so it cannot run the
+        # credential round-trip or live server tests in the workspace.
+        run: cargo test --release --locked --bin postroom -- --ignored --test-threads=1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  live-linux:
+    name: Disposable Mattermost contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check bundled Russian messages and plural forms
+        run: python3 slint-client/scripts/check-translations.py
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run server contract tests
+        run: slint-client/scripts/test-live
+
+  package-linux:
+    needs: live-linux
+    name: Linux x86-64 portable archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      # Compile against Debian 12 glibc, not the newer runner's libc.
+      image: rust:1.99.1-bookworm@sha256:4715c3ad743951a3cea90e8b432f2a17e0ef5f3f3c3abf75108879e783b396f0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Debian build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends file dbus-daemon libfontconfig1-dev libxkbcommon-dev libwayland-dev
+      - name: Test and build the Linux executable
+        working-directory: slint-client
+        run: |
+          cargo test --release --locked --workspace
+          dbus-run-session -- cargo test --release --locked --offline portal_contract -- --ignored
+          cargo build --release --locked --offline --bin postroom
+      - name: Package and verify Linux
+        run: slint-client/scripts/package-linux slint-client/target/release/postroom
+      - name: Verify extracted app starts on temporary X11
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get install -y --no-install-recommends xvfb x11-utils xauth fonts-dejavu-core libfontconfig1 libx11-6 libx11-xcb1 libxi6 libxcursor1 libxkbcommon-x11-0 libegl1 libgl1
+          slint-client/scripts/smoke-linux slint-client/dist/Postroom-*-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Postroom-linux-amd64
+          path: slint-client/dist/Postroom-*-linux-amd64.tar.gz*
+          if-no-files-found: error

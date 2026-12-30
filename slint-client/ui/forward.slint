@@ -1,0 +1,130 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export struct ForwardRow {
+    id: string,
+    name: string,
+    handle: string,
+}
+
+export component ForwardPane inherits Rectangle {
+    in property <[ForwardRow]> rows;
+    in property <bool> busy;
+    in property <int> issue;
+    callback confirm(string);
+    callback dismiss();
+    private property <int> selected: -1;
+    private property <length> row-height: 44px;
+    changed rows => { root.selected = -1; choices.content-y = 0px; }
+
+    background: Paper.surface;
+    border-width: 1px;
+    border-color: Paper.line;
+    border-radius: Paper.pixel-radius;
+    accessible-role: groupbox;
+    accessible-label: @tr("Forward message link");
+    forward-focus: cancel;
+    init => { cancel.take-focus(); }
+
+    function move-choice(direction: int) {
+        let next = root.selected < 0 && direction < 0 ? root.rows.length - 1
+            : clamp(root.selected + direction, 0, root.rows.length - 1);
+        root.selected = next;
+        let top = next * root.row-height;
+        if top + root.row-height > choices.visible-height - choices.content-y {
+            choices.content-y = min(0px, choices.visible-height - top - root.row-height);
+        } else if top < -choices.content-y {
+            choices.content-y = -top;
+        }
+    }
+
+    keys := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == Key.Escape {
+                if !event.repeat { root.dismiss(); }
+                return accept;
+            }
+            if !root.busy && root.rows.length > 0 && !event.modifiers.shift
+                && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                root.move-choice(event.text == Key.DownArrow ? 1 : -1);
+                proceed.take-focus();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text {
+                text: @tr("Forward message link");
+                color: Paper.ink;
+                font-size: 19px;
+                font-weight: 700;
+                accessible-role: text;
+            }
+            Text {
+                text: @tr("Choose another public channel in this team. Add your comment in its editor, then use Send. Only the link and your comment will be sent.");
+                wrap: word-wrap;
+                color: Paper.ink;
+                font-size: 14px;
+            }
+            Text {
+                text: root.issue == 1 ? @tr("The source or destination is unavailable. Forwarding requires access to both public channels.")
+                    : root.issue == 2 ? @tr("The source or destination changed. Close this panel and open it again from the message.")
+                    : root.issue == 3 ? @tr("That channel already has a draft, attachments, or a pending send. Choose another channel or finish that draft first.")
+                    : root.issue == 4 ? @tr("Draft storage is unavailable. Your drafts have been kept.")
+                    : root.busy ? @tr("Checking access…")
+                    : root.rows.length == 0 ? @tr("No other joined public channels in this team.")
+                    : root.selected < 0 ? @tr("Select a public channel")
+                    : @tr("Selected public channel: {} · #{}", root.rows[root.selected].name, root.rows[root.selected].handle);
+                wrap: word-wrap;
+                color: root.issue != 0 ? Paper.ember : Paper.muted;
+                font-size: 13px;
+                accessible-live-region: polite;
+            }
+            choices := ListView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                for row[index] in root.rows : Rectangle {
+                    height: root.row-height;
+                    ActionButton {
+                        width: parent.width;
+                        height: parent.height - 3px;
+                        menu-item: true;
+                        checkable: true;
+                        text: "#" + row.handle + " · " + row.name;
+                        a11y-label: @tr("{} · #{} · Public channel", row.name, row.handle);
+                        enabled: !root.busy;
+                        quiet: true;
+                        selected: root.selected == index;
+                        clicked => { root.selected = index; proceed.take-focus(); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                cancel := ActionButton {
+                    text: @tr("Cancel");
+                    clicked => { root.dismiss(); }
+                }
+                proceed := ActionButton {
+                    text: @tr("Open editor with link");
+                    accent: true;
+                    enabled: !root.busy && root.selected >= 0 && root.selected < root.rows.length;
+                    clicked => {
+                        if self.enabled {
+                            root.confirm(root.rows[root.selected].id);
+                            cancel.take-focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

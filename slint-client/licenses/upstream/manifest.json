@@ -1,0 +1,225 @@
+{
+  "accesskit-0.25.2": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "f3026222559c7f5f46d8f25cb7404de68eb149f0"
+  },
+  "accesskit_atspi_common-0.21.2": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "accesskit_consumer-0.39.3": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "accesskit_macos-0.27.3": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "accesskit_unix-0.24.2": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "accesskit_windows-0.35.3": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "accesskit_winit-0.34.3": {
+    "files": {
+      "https://github.com/AccessKit/accesskit/blob/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+    },
+    "license": "Apache-2.0",
+    "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+  },
+  "block2-0.5.1": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+    },
+    "license": "MIT",
+    "revision": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2"
+  },
+  "block2-0.6.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "MIT",
+    "revision": "b4167b582b2f75f9a1be75495c41b765344fd03c"
+  },
+  "clipboard-win-5.5.0": {
+    "files": {
+      "https://github.com/DoumanAsh/clipboard-win/blob/a71229f8eab05000491982a0e6b4b3e66b3e0c6c/LICENSE": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+    },
+    "license": "BSL-1.0",
+    "revision": "a71229f8eab05000491982a0e6b4b3e66b3e0c6c"
+  },
+  "const-field-offset-0.2.1": {
+    "files": {
+      "https://github.com/slint-ui/slint/blob/b0fc6a7287a062fefb30133e6aecf0303f76357d/LICENSES/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+      "https://github.com/slint-ui/slint/blob/b0fc6a7287a062fefb30133e6aecf0303f76357d/LICENSES/MIT.txt": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "b0fc6a7287a062fefb30133e6aecf0303f76357d"
+  },
+  "dispatch-0.2.0": {
+    "files": {
+      "https://github.com/SSheldon/rust-dispatch/blob/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/Cargo.toml": "05c60b829931ef7f1f130735843c11f5cf9cc69546eca5fc941d014781c68e31"
+    },
+    "kind": "declaration",
+    "license": "MIT",
+    "revision": "82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748"
+  },
+  "dispatch2-0.3.1": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "8852b424193ca41602281b3d7540d7c8ed51e49a"
+  },
+  "lyon_algorithms-1.0.22": {
+    "files": {
+      "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+      "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "db98d26a1a90076a7a894262dcb51117eef643c8"
+  },
+  "lyon_extra-1.1.0": {
+    "files": {
+      "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+      "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "56219c95c658d4f39de7b190d98e57d5773ba241"
+  },
+  "lyon_geom-1.0.20": {
+    "files": {
+      "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+      "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "db98d26a1a90076a7a894262dcb51117eef643c8"
+  },
+  "lyon_path-1.0.19": {
+    "files": {
+      "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+      "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "56219c95c658d4f39de7b190d98e57d5773ba241"
+  },
+  "objc-sys-0.3.5": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+    },
+    "license": "MIT",
+    "revision": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2"
+  },
+  "objc2-0.5.3": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+    },
+    "license": "MIT",
+    "revision": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438"
+  },
+  "objc2-0.6.5": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "MIT",
+    "revision": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df"
+  },
+  "objc2-app-kit-0.2.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+    },
+    "license": "MIT",
+    "revision": "e282618be4c3a3b9542957e0c8540e9588472ce8"
+  },
+  "objc2-app-kit-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-foundation-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-graphics-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-text-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-encode-4.1.0": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "MIT",
+    "revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7"
+  },
+  "objc2-quartz-core-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-user-notifications-0.3.2": {
+    "files": {
+      "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+    },
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "taffy-0.15.1": {
+    "files": {
+      "https://github.com/DioxusLabs/taffy/blob/0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a/LICENSE": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+    },
+    "license": "MIT",
+    "revision": "0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a"
+  },
+  "vtable-0.5.1": {
+    "files": {
+      "https://github.com/slint-ui/slint/blob/e436f546f71481d786cbc2a74316b1be1ef678c1/LICENSES/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+      "https://github.com/slint-ui/slint/blob/e436f546f71481d786cbc2a74316b1be1ef678c1/LICENSES/MIT.txt": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+    },
+    "license": "MIT OR Apache-2.0",
+    "revision": "e436f546f71481d786cbc2a74316b1be1ef678c1"
+  }
+}

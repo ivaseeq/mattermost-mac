@@ -1,0 +1,209 @@
+import { ListView } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+import { RoomRow } from "models.slint";
+import { Paper } from "theme.slint";
+
+export component QuickSwitch inherits Rectangle {
+    in property <[RoomRow]> rooms;
+    pure callback filter([RoomRow], string) -> [RoomRow];
+    pure callback find-room([RoomRow], string) -> int;
+    callback choose(string);
+    callback dismiss();
+    private property <[RoomRow]> results: root.filter(root.rooms, query.text);
+    private property <int> highlighted;
+    private property <string> highlighted-id;
+
+    background: Paper.scrim;
+    forward-focus: query;
+    init => {
+        root.highlight(0);
+        query.focus();
+    }
+
+    function highlight(index: int) {
+        root.highlighted = index;
+        root.highlighted-id = index < root.results.length ? root.results[index].id : "";
+    }
+
+    // A live reorder can move the selected conversation without changing
+    // the number of results. Resolve the visible ID before a keyboard action.
+    function current-row() -> int {
+        if root.highlighted-id == "" { return -1; }
+        if root.highlighted < root.results.length && root.results[root.highlighted].id == root.highlighted-id {
+            return root.highlighted;
+        }
+        return root.find-room(root.results, root.highlighted-id);
+    }
+
+    function move-highlight(delta: int) {
+        if root.results.length == 0 { return; }
+        let current = root.current-row();
+        root.highlight(clamp(current < 0 ? root.highlighted : current + delta, 0, root.results.length - 1));
+        matches.ensure-row-visible(root.highlighted, ScrollBehavior.instant);
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.shift && !event.modifiers.meta {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(parent.width - 32px, 516px);
+            height: min(parent.height - 32px, 397px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Paper.canvas;
+            border-color: Paper.focus;
+            border-width: 2px;
+            accessible-role: groupbox;
+            accessible-label: @tr("Switch conversation");
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: @tr("Switch conversation");
+                        font-family: Paper.display-face;
+                        font-size: 21px;
+                        font-weight: 700;
+                        color: Paper.ink;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    ActionButton {
+                        text: @tr("Cancel");
+                        horizontal-stretch: 0;
+                        clicked => { root.dismiss(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 38px;
+                    border-width: 2px;
+                    border-color: query.has-focus ? Paper.focus : Paper.field-line;
+                    background: Paper.surface;
+                    if query.text == "" && query.preedit-text == "" : Text {
+                        x: 10px;
+                        height: parent.height;
+                        text: @tr("Find a conversation");
+                        color: Paper.muted;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    query := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        font-size: 14px;
+                        single-line: true;
+                        color: Paper.ink;
+                        vertical-alignment: center;
+                        accessible-label: @tr("Find a conversation");
+                        edited => {
+                            root.highlight(0);
+                            matches.content-y = 0px;
+                        }
+                        key-pressed(event) => {
+                            if event.modifiers.alt || event.modifiers.control || event.modifiers.meta || event.modifiers.shift {
+                                return reject;
+                            }
+                            if self.preedit-text != "" {
+                                // The platform IME gets the key first. Keep any remaining
+                                // confirmation and navigation keys inside the editor.
+                                if event.text == Key.Return || event.text == Key.Escape
+                                    || event.text == Key.UpArrow || event.text == Key.DownArrow
+                                    || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                                    || event.text == Key.Tab || event.text == Key.Backtab {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                root.move-highlight(event.text == Key.UpArrow ? -1 : 1);
+                                return accept;
+                            }
+                            if event.text == Key.Return {
+                                if !event.repeat && root.current-row() >= 0 {
+                                    root.choose(root.highlighted-id);
+                                }
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                }
+
+                if root.results.length == 0 : Text {
+                    text: @tr("No conversations found.");
+                    color: Paper.muted;
+                    accessible-live-region: polite;
+                }
+                matches := ListView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    for room in root.results : Rectangle {
+                        width: matches.visible-width;
+                        height: 42px;
+                        background: room.id == root.highlighted-id ? Paper.forest-selected
+                            : row-pointer.has-hover ? Paper.soft : Paper.surface;
+                        accessible-role: list-item;
+                        accessible-label: room.name;
+                        accessible-description: room.direct ? @tr("Direct or group message") : room.detail;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: room.id == root.highlighted-id;
+                        accessible-action-default => { root.choose(room.id); }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: room.direct ? @tr("DM") : "#";
+                                width: 29px;
+                                font-size: 12px;
+                                color: room.id == root.highlighted-id ? Paper.apricot : Paper.muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: room.name;
+                                color: room.id == root.highlighted-id ? Paper.light : Paper.ink;
+                                font-weight: 650;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if room.detail != "" : Text {
+                                text: room.detail;
+                                max-width: 150px;
+                                color: room.id == root.highlighted-id ? Paper.light-muted : Paper.muted;
+                                font-size: 12px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                        row-pointer := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.choose(room.id); }
+                        }
+                    }
+                }
+                Text {
+                    text: @tr("↑ ↓  Select      Return  Open      Esc  Cancel");
+                    color: Paper.muted;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}

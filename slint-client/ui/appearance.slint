@@ -1,0 +1,174 @@
+import { ActionButton } from "controls.slint";
+import { ShortcutsPane } from "shortcuts.slint";
+import { AppearanceSettings, Paper } from "theme.slint";
+
+component AppearanceChoices inherits VerticalLayout {
+    in property <string> label;
+    in property <string> selected-key;
+    // The repeater model must stay stable while Slint invalidates translated
+    // bindings. Replacing a focused button would also discard its Escape key.
+    in property <[string]> keys;
+    pure callback caption(string) -> string;
+    callback choose(string);
+
+    spacing: 5px;
+    Text {
+        text: root.label;
+        color: Paper.ink;
+        font-size: 13px;
+        font-weight: 650;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        for key in root.keys : ActionButton {
+            text: root.caption(key);
+            a11y-label: root.label + ": " + self.text;
+            selected: key == root.selected-key;
+            checkable: true;
+            enabled: AppearanceSettings.ready;
+            horizontal-stretch: 1;
+            clicked => { root.choose(key); }
+        }
+    }
+}
+
+export component AppearancePane inherits Rectangle {
+    in property <bool> apple-shortcuts;
+    in property <bool> signed-in;
+    in property <bool> shortcuts-open;
+    callback show-shortcuts(bool);
+    callback dismiss();
+    out property <length> content-height: root.shortcuts-open ? 560px : settings-layout.preferred-height;
+
+    changed shortcuts-open => {
+        if root.shortcuts-open { shortcut-page.show-start(); }
+        else { shortcuts-button.take-focus(); }
+    }
+
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: Paper.pixel-radius;
+    accessible-role: groupbox;
+    accessible-label: @tr("Appearance");
+    forward-focus: done;
+
+    // The scrim dismisses the pane. Empty space inside it does not.
+    TouchArea {}
+    settings-layout := VerticalLayout {
+        visible: !root.shortcuts-open;
+        height: self.preferred-height;
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Appearance");
+                font-size: 22px;
+                font-weight: 650;
+                color: Paper.ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            done := ActionButton {
+                text: @tr("Done");
+                a11y-label: @tr("Close Appearance");
+                init => { self.take-focus(); }
+                clicked => { root.dismiss(); }
+            }
+        }
+        AppearanceChoices {
+            label: @tr("Theme");
+            selected-key: AppearanceSettings.theme;
+            keys: ["system", "light", "dark"];
+            caption(key) => {
+                key == "system" ? @tr("System")
+                : key == "light" ? @tr("Light") : @tr("Dark")
+            }
+            choose(key) => { AppearanceSettings.select("theme", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Timeline spacing");
+            selected-key: AppearanceSettings.density;
+            keys: ["comfortable", "compact"];
+            caption(key) => {
+                key == "comfortable" ? @tr("Comfortable") : @tr("Compact")
+            }
+            choose(key) => { AppearanceSettings.select("density", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Message text size");
+            selected-key: AppearanceSettings.message-size;
+            keys: ["small", "default", "large"];
+            caption(key) => {
+                key == "small" ? @tr("Small")
+                : key == "default" ? @tr("Default") : @tr("Large")
+            }
+            choose(key) => { AppearanceSettings.select("message-size", key); }
+        }
+        AppearanceChoices {
+            label: @tr("Language");
+            selected-key: AppearanceSettings.language;
+            keys: ["system", "english", "russian"];
+            caption(key) => {
+                key == "system" ? @tr("System")
+                : key == "english" ? @tr("English") : "Русский"
+            }
+            choose(key) => { AppearanceSettings.select("language", key); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Increase contrast");
+                selected: Paper.high-contrast;
+                checkable: true;
+                enabled: AppearanceSettings.ready;
+                horizontal-stretch: 1;
+                clicked => { AppearanceSettings.select("contrast", Paper.high-contrast ? "off" : "on"); }
+            }
+            ActionButton {
+                text: @tr("Reduce motion");
+                selected: Paper.reduce-motion;
+                checkable: true;
+                enabled: AppearanceSettings.ready;
+                horizontal-stretch: 1;
+                clicked => { AppearanceSettings.select("motion", Paper.reduce-motion ? "off" : "on"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            shortcuts-button := ActionButton {
+                text: @tr("Keyboard shortcuts");
+                horizontal-stretch: 1;
+                clicked => { root.show-shortcuts(true); }
+            }
+            ActionButton {
+                text: @tr("Use system accessibility settings");
+                horizontal-padding: 8px;
+                horizontal-stretch: 1;
+                enabled: AppearanceSettings.ready;
+                quiet: true;
+                clicked => { AppearanceSettings.select("accessibility", "system"); }
+            }
+        }
+        if AppearanceSettings.language-unavailable || AppearanceSettings.load-failed || AppearanceSettings.save-failed : Text {
+            text: AppearanceSettings.language-unavailable ? @tr("This language is unavailable in this build.")
+                : AppearanceSettings.load-failed ? @tr("Could not load saved appearance settings.")
+                : @tr("Could not save appearance settings.");
+            color: Paper.ember;
+            font-size: 13px;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+    }
+
+    shortcut-page := ShortcutsPane {
+        visible: root.shortcuts-open;
+        width: parent.width;
+        height: parent.height;
+        apple-shortcuts: root.apple-shortcuts;
+        signed-in: root.signed-in;
+        go-back => { root.show-shortcuts(false); }
+    }
+}

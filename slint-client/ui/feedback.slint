@@ -1,0 +1,168 @@
+// Translate only the client’s own labels. Never feed message bodies, names,
+// purposes, search terms or other workspace text to this table. Unknown errors
+// pass through so that a diagnostic remains available in either language.
+export global Feedback {
+    public pure function post-time(month: int, day: int, clock: string) -> string {
+        if month == 1 { return @tr("Jan {}, {}", day, clock); }
+        if month == 2 { return @tr("Feb {}, {}", day, clock); }
+        if month == 3 { return @tr("Mar {}, {}", day, clock); }
+        if month == 4 { return @tr("Apr {}, {}", day, clock); }
+        if month == 5 { return @tr("May {}, {}", day, clock); }
+        if month == 6 { return @tr("Jun {}, {}", day, clock); }
+        if month == 7 { return @tr("Jul {}, {}", day, clock); }
+        if month == 8 { return @tr("Aug {}, {}", day, clock); }
+        if month == 9 { return @tr("Sep {}, {}", day, clock); }
+        if month == 10 { return @tr("Oct {}, {}", day, clock); }
+        if month == 11 { return @tr("Nov {}, {}", day, clock); }
+        if month == 12 { return @tr("Dec {}, {}", day, clock); }
+        return clock;
+    }
+
+    public pure function status(value: string) -> string {
+        if value == "Connected" { return @tr("Connected"); }
+        if value == "Connecting…" { return @tr("Connecting…"); }
+        if value == "Reconnecting…" { return @tr("Reconnecting…"); }
+        if value == "Online · checking for updates" { return @tr("Online · checking for updates"); }
+        if value == "Restoring session…" { return @tr("Restoring session…"); }
+        if value == "Signing in…" { return @tr("Signing in…"); }
+        if value == "Verifying code…" { return @tr("Verifying code…"); }
+        if value == "Signing out on the server…" { return @tr("Signing out on the server…"); }
+        if value == "Local sign-out only. The server token was left unchanged." { return @tr("Local sign-out only. The server token was left unchanged."); }
+        if value == "Server confirmed sign-out." { return @tr("Server confirmed sign-out."); }
+        if value == "Couldn’t confirm sign-out. The server session may still be active." { return @tr("Couldn’t confirm sign-out. The server session may still be active."); }
+        if value == "Marked unread for this visit" { return @tr("Marked unread for this visit"); }
+        value
+    }
+
+    public pure function history(value: string) -> string {
+        if value == "Loading older posts…" { return @tr("Loading older posts…"); }
+        if value == "Retry older posts" { return @tr("Retry older posts"); }
+        if value == "Beginning of channel" { return @tr("Beginning of channel"); }
+        if value == "History window full · Search for older posts" { return @tr("History window full · Search for older posts"); }
+        if value == "Load older posts" { return @tr("Load older posts"); }
+        value
+    }
+
+    public pure function threads(value: string) -> string {
+        if value == "Could not load followed threads." { return @tr("Could not load followed threads."); }
+        if value == "No unread replies were reported. Refresh the thread list to check its state." { return @tr("No unread replies were reported. Refresh the thread list to check its state."); }
+        if value == "Thread marked unread." { return @tr("Thread marked unread."); }
+        if value == "Thread marked read." { return @tr("Thread marked read."); }
+        if value == "Replies are read. Mattermost still reports unread mentions." { return @tr("Replies are read. Mattermost still reports unread mentions."); }
+        if value == "Marked earlier replies read. Newer replies remain unread." { return @tr("Marked earlier replies read. Newer replies remain unread."); }
+        if value == "Could not confirm Mark unread." { return @tr("Could not confirm Mark unread."); }
+        if value == "Could not confirm Mark read." { return @tr("Could not confirm Mark read."); }
+        if value == "Could not start the thread receipt request." { return @tr("Could not start the thread receipt request."); }
+        Feedback.api(value)
+    }
+
+    public pure function drafts(value: string) -> string {
+        if value == "Couldn’t save drafts before opening the list." { return @tr("Couldn’t save drafts before opening the list."); }
+        if value == "Couldn’t read saved drafts." { return @tr("Couldn’t read saved drafts."); }
+        if value == "The draft is busy or has changed. Refresh and try again." { return @tr("The draft is busy or has changed. Refresh and try again."); }
+        if value == "This draft changed or has a pending send. Refresh and try again." { return @tr("This draft changed or has a pending send. Refresh and try again."); }
+        if value == "The draft changed. Refresh and try again." { return @tr("The draft changed. Refresh and try again."); }
+        if value == "Draft discarded." { return @tr("Draft discarded."); }
+        if value == "Couldn’t discard this draft. Refresh and check its current state." { return @tr("Couldn’t discard this draft. Refresh and check its current state."); }
+        if value == "Some drafts couldn’t be checked. Refresh to try again." { return @tr("Some drafts couldn’t be checked. Refresh to try again."); }
+        if value == "Couldn’t verify access to this draft. Refresh and try again." { return @tr("Couldn’t verify access to this draft. Refresh and try again."); }
+        if value == "Couldn’t save the current editor before opening the draft." { return @tr("Couldn’t save the current editor before opening the draft."); }
+        if value == "Couldn’t read this draft. Refresh and try again." { return @tr("Couldn’t read this draft. Refresh and try again."); }
+        if value == "This draft is no longer saved. Refresh the list." { return @tr("This draft is no longer saved. Refresh the list."); }
+        if value == "This draft’s team is no longer available." { return @tr("This draft’s team is no longer available."); }
+        if value == "This draft’s conversation is no longer available." { return @tr("This draft’s conversation is no longer available."); }
+        value
+    }
+
+    public pure function error(value: string) -> string {
+        if value == "The search results are no longer available." { return @tr("The search results are no longer available."); }
+        if value == "Couldn’t save a draft to disk. The text is still in the editor." { return @tr("Couldn’t save a draft to disk. The text is still in the editor."); }
+        if value == "Couldn’t read the saved session. You can sign in again." { return @tr("Couldn’t read the saved session. You can sign in again."); }
+        if value == "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential." { return @tr("Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential."); }
+        if value == "Your session expired. Sign in again to continue your saved drafts." { return @tr("Your session expired. Sign in again to continue your saved drafts."); }
+        if value == "Signed in for this session. The sign-in could not be saved." { return @tr("Signed in for this session. The sign-in could not be saved."); }
+        if value == "Couldn’t start draft storage. Sending is paused for this session." { return @tr("Couldn’t start draft storage. Sending is paused for this session."); }
+        if value == "Drafts can’t be saved on this device for this session." { return @tr("Drafts can’t be saved on this device for this session."); }
+        if value == "Access changed while opening the message. Try again." { return @tr("Access changed while opening the message. Try again."); }
+        if value == "This message is no longer available to this account." { return @tr("This message is no longer available to this account."); }
+        if value == "This thread is no longer available." { return @tr("This thread is no longer available."); }
+        if value == "This conversation is no longer available." { return @tr("This conversation is no longer available."); }
+        if value == "This conversation changed. Try again." { return @tr("This conversation changed. Try again."); }
+        if value == "Could not load this conversation. Try again." { return @tr("Could not load this conversation. Try again."); }
+        if value == "An unread update is already queued. Try again in a moment." { return @tr("An unread update is already queued. Try again in a moment."); }
+        if value == "The conversation is no longer visible." { return @tr("The conversation is no longer visible."); }
+        if value == "Join a workspace team to open this conversation." { return @tr("Join a workspace team to open this conversation."); }
+        if value == "Couldn’t read this draft from disk." { return @tr("Couldn’t read this draft from disk."); }
+        if value == "Couldn’t save this draft to disk. The text is still in the editor." { return @tr("Couldn’t save this draft to disk. The text is still in the editor."); }
+        if value == "Draft storage is unavailable. Your message stays in the editor." { return @tr("Draft storage is unavailable. Your message stays in the editor."); }
+        if value == "A local draft or send record couldn’t be read." { return @tr("A local draft or send record couldn’t be read."); }
+        if value == "Couldn’t read pending sends. New messages require working draft storage." { return @tr("Couldn’t read pending sends. New messages require working draft storage."); }
+        if value == "Can’t send until this account’s draft storage is available." { return @tr("Can’t send until this account’s draft storage is available."); }
+        if value == "Couldn’t save the send attempt. The message was kept in the editor." { return @tr("Couldn’t save the send attempt. The message was kept in the editor."); }
+        if value == "The message was sent, but the server omitted an attachment." { return @tr("The message was sent, but the server omitted an attachment."); }
+        if value == "The post may be delivered. Couldn’t confirm the saved attempt." { return @tr("The post may be delivered. Couldn’t confirm the saved attempt."); }
+        if value == "Couldn’t remove the saved send attempt. The draft is still available." { return @tr("Couldn’t remove the saved send attempt. The draft is still available."); }
+        Feedback.upload(value)
+    }
+
+    public pure function api(value: string) -> string {
+        if value == "Enter a Mattermost server address without credentials, query or fragment." { return @tr("Enter a Mattermost server address without credentials, query or fragment."); }
+        if value == "Use HTTPS for remote Mattermost servers." { return @tr("Use HTTPS for remote Mattermost servers."); }
+        if value == "Could not reach the Mattermost server. Check the connection and try again." { return @tr("Could not reach the Mattermost server. Check the connection and try again."); }
+        if value == "The server redirected an API request. Use the final Mattermost server address." { return @tr("The server redirected an API request. Use the final Mattermost server address."); }
+        if value == "Mattermost did not accept the credentials or the session expired." { return @tr("Mattermost did not accept the credentials or the session expired."); }
+        if value == "Mattermost denied access to that operation." { return @tr("Mattermost denied access to that operation."); }
+        if value == "Mattermost could not find that resource." { return @tr("Mattermost could not find that resource."); }
+        if value == "Mattermost is rate limiting requests. Try again shortly." { return @tr("Mattermost is rate limiting requests. Try again shortly."); }
+        if value == "Enter the verification code from your authenticator app." { return @tr("Enter the verification code from your authenticator app."); }
+        if value == "Mattermost could not verify that code. Try a current code." { return @tr("Mattermost could not verify that code. Try a current code."); }
+        if value == "The server did not return a valid Mattermost response." { return @tr("The server did not return a valid Mattermost response."); }
+        if value == "Mattermost did not return an API session token." { return @tr("Mattermost did not return an API session token."); }
+        if value == "Enter your username and password." { return @tr("Enter your username and password."); }
+        if value == "Enter a valid access token." { return @tr("Enter a valid access token."); }
+        if value == "Only HTTP and HTTPS web links can be opened." { return @tr("Only HTTP and HTTPS web links can be opened."); }
+        if value == "Could not open the default browser." { return @tr("Could not open the default browser."); }
+        if value == "Could not open this conversation in the browser." { return @tr("Could not open this conversation in the browser."); }
+        if value == "Could not open your workspace in the browser." { return @tr("Could not open your workspace in the browser."); }
+        value
+    }
+
+    public pure function directory(value: string) -> string {
+        if value == "Open" { return @tr("Open"); }
+        if value == "Join" { return @tr("Join"); }
+        if value == "Channel admin" { return @tr("Channel admin"); }
+        if value == "Guest" { return @tr("Guest"); }
+        if value == "Member" { return @tr("Member"); }
+        if value == "You" { return @tr("You"); }
+        if value == "Manage" { return @tr("Manage"); }
+        if value == "Add" { return @tr("Add"); }
+        if value == "Selected" { return @tr("Selected"); }
+        if value == "Select" { return @tr("Select"); }
+        value
+    }
+
+    public pure function upload(value: string) -> string {
+        if value == "Attachments or delivery are busy. Try again when they finish." { return @tr("Attachments or delivery are busy. Try again when they finish."); }
+        if value == "The conversation changed while checking the attachment. Choose Save again from the original message." { return @tr("The conversation changed while checking the attachment. Choose Save again from the original message."); }
+        if value == "Couldn’t open this draft’s attachment storage." { return @tr("Couldn’t open this draft’s attachment storage."); }
+        if value == "Upload stopped because this conversation is no longer available." { return @tr("Upload stopped because this conversation is no longer available."); }
+        if value == "Upload stopped while conversation access was being rechecked. Choose the remaining files again." { return @tr("Upload stopped while conversation access was being rechecked. Choose the remaining files again."); }
+        if value == "Upload stopped because this thread is no longer available." { return @tr("Upload stopped because this thread is no longer available."); }
+        if value == "Upload stopped because this thread was deleted." { return @tr("Upload stopped because this thread was deleted."); }
+        if value == "Upload stopped because the session ended." { return @tr("Upload stopped because the session ended."); }
+        if value == "Upload stopped because an attachment couldn’t be saved in the draft." { return @tr("Upload stopped because an attachment couldn’t be saved in the draft."); }
+        if value == "Upload stopped because the destination is no longer available." { return @tr("Upload stopped because the destination is no longer available."); }
+        Feedback.api(value)
+    }
+
+    public pure function alerts(value: string) -> string {
+        if value == "Enable alerts" { return @tr("Enable alerts"); }
+        if value == "Off for this sign-in" { return @tr("Off for this sign-in"); }
+        if value == "Requesting permission…" { return @tr("Requesting permission…"); }
+        if value == "Check the macOS permission prompt" { return @tr("Check the macOS permission prompt"); }
+        if value == "Disable alerts" { return @tr("Disable alerts"); }
+        if value == "On for this sign-in" { return @tr("On for this sign-in"); }
+        if value == "Check System Settings → Notifications" { return @tr("Check System Settings → Notifications"); }
+        value
+    }
+}

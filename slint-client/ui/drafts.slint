@@ -1,0 +1,147 @@
+import { Feedback } from "feedback.slint";
+import { Paper } from "theme.slint";
+import { ActionButton } from "controls.slint";
+import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct DraftRow {
+    id: string,
+    title: string,
+    detail: string,
+    pending: bool,
+}
+
+export global Drafts {
+    in-out property <bool> visible;
+    in-out property <bool> busy;
+    in-out property <bool> more;
+    in-out property <string> message;
+    in-out property <string> confirmation;
+    in-out property <string> confirmation-label;
+    in-out property <[DraftRow]> rows;
+    callback show();
+    callback close();
+    callback refresh();
+    callback load-more();
+    callback open(string);
+    callback prepare(string);
+    callback cancel(string);
+    callback confirm(string);
+}
+
+export component DraftsPane inherits Rectangle {
+    background: Paper.canvas;
+    private property <bool> confirming: Drafts.confirmation != "";
+    changed confirming => { focus-entry.running = true; }
+    VerticalBox {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            Text {
+                text: @tr("Drafts");
+                color: Paper.ink;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            ActionButton {
+                text: @tr("Refresh");
+                a11y-label: @tr("Refresh drafts");
+                enabled: !Drafts.busy && !root.confirming;
+                clicked => { Drafts.refresh(); }
+            }
+            close-button := ActionButton {
+                text: @tr("Close");
+                a11y-label: @tr("Close drafts");
+                clicked => { Drafts.close(); }
+            }
+        }
+        if root.confirming : Text {
+            text: @tr("Discard this local draft and its attachments? {}", Drafts.confirmation-label);
+            color: Paper.ink;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            visible: root.confirming;
+            cancel-button := ActionButton {
+                text: @tr("Cancel");
+                clicked => { Drafts.cancel(Drafts.confirmation); }
+            }
+            ActionButton {
+                text: @tr("Discard draft");
+                enabled: !Drafts.busy;
+                clicked => { Drafts.confirm(Drafts.confirmation); }
+            }
+        }
+        if Drafts.busy : Text {
+            text: @tr("Checking draft access…");
+            color: Paper.muted;
+            accessible-live-region: polite;
+        }
+        if Drafts.message != "" : Text {
+            text: Feedback.drafts(Drafts.message);
+            color: Paper.ink;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if !Drafts.busy && Drafts.rows.length == 0 && Drafts.message == "" : Text {
+            text: @tr("No available drafts.");
+            color: Paper.muted;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for row in Drafts.rows : Rectangle {
+                height: 104px;
+                background: Paper.surface;
+                VerticalBox {
+                    padding: 8px;
+                    spacing: 4px;
+                    Text { text: row.title; color: Paper.ink; font-weight: 600; overflow: elide; }
+                    Text {
+                        text: row.pending ? @tr("{} · Delivery unconfirmed", row.detail) : row.detail;
+                        color: Paper.muted;
+                        overflow: elide;
+                    }
+                    HorizontalBox {
+                        padding: 0px;
+                        alignment: start;
+                        spacing: 8px;
+                        ActionButton {
+                            text: @tr("Open");
+                            a11y-label: @tr("Open draft: {} · {}", row.title, row.detail);
+                            quiet: true;
+                            enabled: !Drafts.busy && !root.confirming;
+                            clicked => { Drafts.open(row.id); }
+                        }
+                        ActionButton {
+                            text: @tr("Discard…");
+                            a11y-label: @tr("Discard draft: {} · {}", row.title, row.detail);
+                            quiet: true;
+                            enabled: !Drafts.busy && !root.confirming && !row.pending;
+                            clicked => { Drafts.prepare(row.id); }
+                        }
+                    }
+                }
+            }
+        }
+        if Drafts.more : ActionButton {
+            text: @tr("Load more");
+            enabled: !Drafts.busy && !root.confirming;
+            clicked => { Drafts.load-more(); }
+        }
+    }
+    focus-entry := Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            if root.confirming { cancel-button.take-focus(); }
+            else { close-button.take-focus(); }
+        }
+    }
+}

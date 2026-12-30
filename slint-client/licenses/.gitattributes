@@ -1,0 +1,4 @@
+# Preserve original notice bytes when Git checks out the files on Windows.
+LicenseRef-Slint-Royalty-free-2.0.md -text
+emojis.txt -text
+upstream/texts/*.txt -text

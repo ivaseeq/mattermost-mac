@@ -1,0 +1,43 @@
+import { ActionButton } from "controls.slint";
+
+export struct HistoryRestore {
+    serial: int,
+    editor: string,
+    post: string,
+    anchor: int,
+    cursor: int,
+}
+
+export global NavigationHistory {
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <HistoryRestore> restore;
+    callback step(bool) -> bool;
+    callback shortcut-allowed(bool) -> bool;
+    callback remember-editor(string, int, int);
+}
+
+export component NavigationButtons inherits HorizontalLayout {
+    in property <bool> apple;
+    in property <length> button-height: 34px;
+    callback stepped();
+    spacing: 4px;
+    ActionButton {
+        height: root.button-height;
+        width: 31px;
+        horizontal-padding: 0px;
+        text: "‹";
+        a11y-label: root.apple ? @tr("Go back in history (Command+[)") : @tr("Go back in history (Alt+Left)");
+        enabled: NavigationHistory.can-back;
+        clicked => { if NavigationHistory.step(false) { root.stepped(); } }
+    }
+    ActionButton {
+        height: root.button-height;
+        width: 31px;
+        horizontal-padding: 0px;
+        text: "›";
+        a11y-label: root.apple ? @tr("Go forward in history (Command+])") : @tr("Go forward in history (Alt+Right)");
+        enabled: NavigationHistory.can-forward;
+        clicked => { if NavigationHistory.step(true) { root.stepped(); } }
+    }
+}

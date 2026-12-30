@@ -1,0 +1,111 @@
+import { ActionButton, Field } from "controls.slint";
+import { Paper } from "theme.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+
+export global SearchFilterLabels {
+    public pure function error(code: string) -> string {
+        code == "author" ? @tr("Enter one Mattermost username.")
+            : code == "date" ? @tr("Enter a valid date in YYYY-MM-DD format.")
+            : code == "midnight" ? @tr("This local date has an ambiguous or unavailable midnight.")
+            : code == "operator-conflict" ? @tr("Remove the matching author or date operator from the search field first.")
+            : code == "empty" ? @tr("Enter search text, an author, or a date.")
+            : code == "channel" ? @tr("This conversation is no longer available.")
+            : code == "scope" ? @tr("Open filters again for the active team.")
+            : "";
+    }
+}
+
+export component SearchFiltersPane inherits Rectangle {
+    in property <string> channel-label;
+    in property <bool> channel-available;
+    in-out property <bool> use-channel;
+    in-out property <string> author;
+    in-out property <string> date;
+    in property <string> error-code;
+    callback apply();
+    callback cancel();
+
+    min-height: form.min-height;
+    border-width: 1px;
+    border-color: Paper.line;
+    border-radius: Paper.pixel-radius;
+    background: Paper.canvas;
+
+    form := VerticalBox {
+        padding: 8px;
+        spacing: 6px;
+        Text {
+            text: @tr("Search the active team. Dates use the system time zone.");
+            color: Paper.muted;
+            wrap: word-wrap;
+            font-size: 13px;
+        }
+        if root.channel-available : HorizontalBox {
+            padding: 0px;
+            spacing: 6px;
+            ActionButton {
+                text: @tr("Limit to channel");
+                a11y-label: @tr("Limit loaded results to {}", root.channel-label);
+                selected: root.use-channel;
+                checkable: true;
+                horizontal-padding: 6px;
+                horizontal-stretch: 0;
+                clicked => { root.use-channel = !root.use-channel; }
+            }
+            Text {
+                text: root.channel-label;
+                color: Paper.ink;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.use-channel : Text {
+            text: @tr("The channel filter narrows the loaded pages.");
+            color: Paper.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            author-field := Field {
+                label: @tr("Author");
+                hint: @tr("Username");
+                input-height: 32px;
+                value <=> root.author;
+            }
+            Field {
+                label: @tr("Local date");
+                hint: @tr("YYYY-MM-DD");
+                input-height: 32px;
+                value <=> root.date;
+            }
+        }
+        if root.error-code != "" : Text {
+            text: SearchFilterLabels.error(root.error-code);
+            color: Paper.ember;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        HorizontalBox {
+            padding: 0px;
+            spacing: 6px;
+            alignment: end;
+            ActionButton {
+                text: @tr("Cancel");
+                clicked => { root.cancel(); }
+            }
+            ActionButton {
+                text: @tr("Apply");
+                emphasized: true;
+                clicked => { root.apply(); }
+            }
+        }
+        Timer {
+            interval: 1ms;
+            running: true;
+            triggered => { self.running = false; author-field.take-focus(); }
+        }
+    }
+}

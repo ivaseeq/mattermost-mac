@@ -1,0 +1,339 @@
+import { Feedback } from "feedback.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Field, PostalWordmark } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export component SignInScreen inherits Rectangle {
+    in property <bool> busy;
+    in property <string> error-text;
+    in property <string> status-text;
+    in property <bool> mfa-required;
+    in-out property <string> browser-error;
+    in-out property <string> server-address;
+    private property <bool> wide: root.width >= 880px;
+    private property <bool> short-window: root.height <= 600px;
+    private property <length> form-inset: root.short-window ? 16px : 24px;
+    private property <length> input-height: root.short-window ? 36px : 42px;
+    private property <bool> use-token;
+    callback login(string, string, string);
+    callback verify-code(string);
+    callback cancel-verification();
+    callback open-browser(string);
+    callback open-appearance();
+    private property <string> verification;
+    changed server-address => { root.browser-error = ""; }
+    changed visible => {
+        if root.visible { login-scroll.content-y = 0px; }
+    }
+
+    background: Paper.canvas;
+
+    public function take-focus() {
+        if root.mfa-required { code.take-focus(); }
+        else { server.take-focus(); }
+    }
+    public function take-appearance-focus() { appearance-button.take-focus(); }
+    public function clear-secret() {
+        secret.value = "";
+        root.verification = "";
+        root.browser-error = "";
+    }
+    public function start-over() {
+        root.clear-secret();
+        root.cancel-verification();
+    }
+    changed busy => {
+        if !root.busy && root.mfa-required { code.take-focus(); }
+    }
+
+    changed mfa-required => {
+        login-scroll.content-y = 0px;
+        if root.mfa-required && !root.busy { code.take-focus(); }
+        else if !root.mfa-required && root.visible && !root.busy { secret.take-focus(); }
+    }
+
+    function submit() {
+        if root.busy { return; }
+        if root.mfa-required && root.verification != "" {
+            root.verify-code(root.verification);
+            root.verification = "";
+        } else if !root.mfa-required && server.value != "" && secret.value != ""
+            && (root.use-token || username.value != "") {
+            root.login(server.value, root.use-token ? "" : username.value, secret.value);
+            secret.value = "";
+        }
+    }
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        if root.wide : Rectangle {
+            width: max(346px, root.width * 0.42);
+            background: Paper.forest;
+
+            VerticalLayout {
+                x: 26px;
+                width: parent.width - 52px;
+                y: 44px;
+                height: parent.height - 88px;
+                alignment: center;
+                spacing: 9px;
+
+                PostalWordmark {
+                    height: 28px;
+                }
+                Text {
+                    text: @tr("Mattermost for desktop");
+                    color: Paper.light-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                Image {
+                    source: @image-url("assets/pixel-postal-plate.png");
+                    height: 140px;
+                    image-fit: contain;
+                    image-rendering: pixelated;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        FocusScope {
+            property <bool> scrollable: login-scroll.bottom-offset < 0px;
+            horizontal-stretch: 1;
+            focus-on-tab-navigation: self.scrollable;
+            accessible-role: groupbox;
+            accessible-label: @tr("Sign-in form");
+
+            key-pressed(event) => {
+                if self.scrollable && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift
+                    && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                    let page = max(24px, login-scroll.visible-height - 24px);
+                    let offset = event.text == Key.PageUp ? page : -page;
+                    login-scroll.content-y = clamp(login-scroll.content-y + offset,
+                        login-scroll.bottom-offset, 0px);
+                    return accept;
+                }
+                reject
+            }
+
+            login-scroll := ScrollView {
+                property <length> bottom-offset: self.visible-height - self.content-height;
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, form.preferred-height + 2 * root.form-inset);
+                changed bottom-offset => {
+                    if self.content-y < self.bottom-offset { self.content-y = self.bottom-offset; }
+                }
+
+                form := VerticalLayout {
+                    width: min(384px, max(0px, login-scroll.visible-width - 52px));
+                    x: (login-scroll.visible-width - self.width) / 2;
+                    y: max(root.form-inset, (login-scroll.visible-height - self.preferred-height) / 2);
+                    height: self.preferred-height;
+                    spacing: root.short-window ? 10px : 14px;
+
+                    HorizontalLayout {
+                        height: root.wide ? 34px : 40px;
+                        spacing: 10px;
+                        if !root.wide : Image {
+                            source: @image-url("assets/pixel-envelope.png");
+                            width: 40px;
+                            height: 40px;
+                            image-rendering: pixelated;
+                            accessible-role: none;
+                        }
+                        if !root.wide : PostalWordmark {
+                            ink: Paper.ink;
+                            width: 98px;
+                            height: 40px;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        appearance-button := ActionButton {
+                            text: @tr("Appearance…");
+                            enabled: !root.busy;
+                            clicked => { root.open-appearance(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.mfa-required ? @tr("Verify your sign-in") : @tr("Connect to your workspace");
+                            wrap: word-wrap;
+                            font-size: root.short-window ? 24px : 27px;
+                            font-weight: 650;
+                            color: Paper.ink;
+                        }
+                        Text {
+                            text: root.mfa-required ? @tr("Enter the six-digit code from your authenticator app.")
+                                : @tr("Sign in with your Mattermost account.");
+                            color: Paper.muted;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        if root.mfa-required && server.value != "" : Text {
+                            text: server.value;
+                            color: Paper.muted;
+                            font-size: 13px;
+                            overflow: elide;
+                        }
+                    }
+
+                    if !root.mfa-required : HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        ActionButton {
+                            text: @tr("Password");
+                            selected: !root.use-token;
+                            checkable: true;
+                            enabled: !root.busy && !root.mfa-required;
+                            clicked => {
+                                if root.use-token {
+                                    root.use-token = false;
+                                    secret.value = "";
+                                    username.take-focus();
+                                }
+                            }
+                        }
+                        ActionButton {
+                            text: @tr("Access token");
+                            selected: root.use-token;
+                            checkable: true;
+                            enabled: !root.busy && !root.mfa-required;
+                            clicked => {
+                                if !root.use-token {
+                                    root.use-token = true;
+                                    secret.value = "";
+                                    secret.take-focus();
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        // The editors keep their values across modes. Only the active
+                        // rows and their separators contribute height to the form.
+                        spacing: 0px;
+                        server := Field {
+                            collapsed: root.mfa-required;
+                            input-height: root.input-height;
+                            spacing: 4px;
+                            label: @tr("Server address");
+                            hint: "https://mattermost.example.com";
+                            value <=> root.server-address;
+                            enabled: !root.busy && !root.mfa-required;
+                            accepted => {
+                                if root.use-token { secret.take-focus(); }
+                                else { username.take-focus(); }
+                            }
+                        }
+                        if !root.use-token && !root.mfa-required : Rectangle { height: 8px; }
+                        username := Field {
+                            collapsed: root.use-token || root.mfa-required;
+                            input-height: root.input-height;
+                            spacing: 4px;
+                            label: @tr("Username or email");
+                            enabled: !root.busy && !root.use-token && !root.mfa-required;
+                            accepted => { secret.take-focus(); }
+                        }
+
+                        if !root.mfa-required : Rectangle { height: 8px; }
+                        secret := Field {
+                            collapsed: root.mfa-required;
+                            input-height: root.input-height;
+                            spacing: 4px;
+                            label: root.use-token ? @tr("Personal access token") : @tr("Password");
+                            enabled: !root.busy && !root.mfa-required;
+                            secret: true;
+                            accepted => { root.submit(); }
+                        }
+
+                        code := Field {
+                            collapsed: !root.mfa-required;
+                            input-height: root.input-height;
+                            spacing: 4px;
+                            label: @tr("Verification code");
+                            hint: @tr("6 digits from your authenticator");
+                            enabled: root.mfa-required && !root.busy;
+                            secret: true;
+                            value <=> root.verification;
+                            accepted => { root.submit(); }
+                            init => { if root.mfa-required { self.take-focus(); } }
+                        }
+                    }
+
+                    ActionButton {
+                        text: root.mfa-required ? (root.busy ? @tr("Verifying…") : @tr("Verify and sign in"))
+                            : (root.busy ? @tr("Signing in…") : @tr("Sign in"));
+                        a11y-label: root.mfa-required ? @tr("Verify and sign in") : @tr("Sign in");
+                        height: root.short-window ? 40px : 43px;
+                        emphasized: true;
+                        enabled: !root.busy && (root.mfa-required ? root.verification != "" :
+                            server.value != "" && secret.value != "" && (root.use-token || username.value != ""));
+                        clicked => { root.submit(); }
+                    }
+
+                    if root.mfa-required : ActionButton {
+                        text: @tr("Start over");
+                        enabled: !root.busy;
+                        clicked => { root.start-over(); }
+                    }
+
+                    if root.status-text != "" : Text {
+                        text: root.status-text;
+                        color: Paper.ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        color: Paper.ember;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    if !root.mfa-required : VerticalLayout {
+                        spacing: 7px;
+                        Text {
+                            text: root.use-token
+                                ? @tr("Use a personal access token only if your organization allows it.")
+                                : @tr("Browser SSO does not sign you into Postroom. If your organization requires it, use Mattermost in your browser.");
+                            color: Paper.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        ActionButton {
+                            text: @tr("Open workspace in browser");
+                            enabled: !root.busy && server.value != "";
+                            clicked => { root.open-browser(server.value); }
+                        }
+                        if root.browser-error != "" : Text {
+                            text: Feedback.api(root.browser-error);
+                            color: Paper.ember;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                    }
+                }
+            }
+
+            if self.has-focus : Rectangle {
+                x: 2px;
+                y: 2px;
+                width: parent.width - 4px;
+                height: parent.height - 4px;
+                border-width: 2px;
+                border-color: Paper.focus;
+                border-radius: Paper.pixel-radius;
+            }
+        }
+    }
+}

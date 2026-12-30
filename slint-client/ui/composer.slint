@@ -1,0 +1,797 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+import { DeliveryState } from "models.slint";
+import { FileRow, FileList, AttachFileButton } from "media.slint";
+import { HistoryRestore } from "navigation_history.slint";
+
+export struct UploadProgress {
+    batch: string,
+    filename: string,
+    position: int,
+    total: int,
+}
+
+export struct ComposerToken {
+    marker: string,
+    query: string,
+    start: int,
+    end: int,
+}
+
+export struct ComposerChoice {
+    label: string,
+    detail: string,
+    value: string,
+}
+
+export struct ComposerEdit {
+    start: int,
+    end: int,
+    replacement: string,
+    anchor: int,
+    cursor: int,
+}
+
+export struct ComposerResults {
+    request: int,
+    choices: [ComposerChoice],
+    recent-count: int,
+}
+
+export global ComposerTools {
+    // Slint reports a logical character even for Command/Ctrl combinations.
+    // Translate only shortcut keys. Ordinary input and preedit keep their text.
+    public pure function shortcut-key(text: string) -> string {
+        let key = text.to-lowercase();
+        return key == "л" ? "k" : key == "и" ? "b" : key == "ш" ? "i" : key == "м" ? "v" : key;
+    }
+    pure callback token(string, int, int) -> ComposerToken;
+    pure callback completion(string, ComposerToken, string, bool) -> ComposerEdit;
+    pure callback format(string, int, int, string) -> ComposerEdit;
+    callback replace-selection(string);
+    callback search(string, string, bool, bool) -> int;
+    callback cancel(bool);
+    callback paste-attachments(bool) -> bool;
+    in property <bool> attachment-paste-enabled;
+    callback return-session-changed();
+    callback choose-return-mode(bool);
+    in property <bool> return-mode-ready: true;
+    in property <bool> return-mode-temporary;
+    in property <bool> send-on-return;
+    in property <string> explicit-send-shortcut: "Ctrl+Return";
+    in property <int> access-revision;
+    in property <ComposerResults> channel;
+    in property <ComposerResults> reply;
+}
+
+export component Composer inherits Rectangle {
+    in property <DeliveryState> delivery;
+    in property <string> posting-restriction;
+    callback refresh-posting();
+    private property <bool> posting-blocked: root.posting-restriction != "";
+    in property <string> recipient;
+    private property <string> address: root.reply
+        ? (root.recipient == "" ? @tr("Thread") : @tr("Thread by {}", root.recipient))
+        : root.recipient;
+    in property <string> destination;
+    in property <HistoryRestore> history-restore;
+    callback remember-history-selection(string, int, int);
+    changed history-restore => {
+        if root.history-restore.editor == root.destination && root.destination != ""
+            && root.enabled && !root.composing && !return-menu.is-open {
+            input.focus();
+            if root.history-restore.anchor >= 0 && root.history-restore.cursor >= 0 {
+                input.set-selection-offsets(root.history-restore.anchor, root.history-restore.cursor);
+            }
+        }
+    }
+    callback check-delivery(string);
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    in property <bool> reply;
+    in property <bool> narrow-actions;
+    in property <bool> can-switch-editor;
+    in property <string> paired-thread;
+    in property <{ serial: int, destination: string, thread: string }> focus-request;
+    callback switch-editor();
+    changed focus-request => {
+        // Recheck the pair when Slint delivers the change after the key event.
+        if root.can-switch-editor && root.focus-request.thread == root.paired-thread
+            && root.focus-request.destination == root.destination && !return-menu.is-open {
+            root.focus-selection();
+        }
+    }
+    in property <bool> uploading;
+    in property <UploadProgress> upload-progress;
+    in property <string> cancelled-upload;
+    private property <string> cancel-request;
+    private property <bool> stopped-here: root.cancel-request != ""
+        && root.cancel-request == root.cancelled-upload && !root.uploading;
+    changed upload-progress => {
+        if root.upload-progress.batch != "" && root.upload-progress.batch != root.cancel-request {
+            root.cancel-request = "";
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.stopped-here;
+        triggered => { root.cancel-request = ""; }
+    }
+    in property <[FileRow]> files;
+    callback submit(string);
+    callback edited(string);
+    callback attach();
+    callback remove-file(string);
+    callback cancel-upload(string);
+
+    private property <bool> composing: input.preedit-text != "";
+    private property <bool> formatting;
+    private property <bool> emoji-picker;
+    private property <{ text: string, destination: string, anchor: int, cursor: int }> saved-selection;
+    private property <bool> applying;
+    private property <int> access-revision: ComposerTools.access-revision;
+    changed access-revision => { root.dismiss(); }
+    private property <bool> held-confirmation;
+    private property <bool> held-attachment-paste;
+    private property <ComposerToken> token: root.emoji-picker
+        ? { marker: ":", start: input.anchor-position-byte-offset, end: input.cursor-position-byte-offset }
+        : ComposerTools.token(root.text, input.cursor-position-byte-offset, input.anchor-position-byte-offset);
+    private property <string> lookup-key: root.enabled && input.has-focus && !root.composing
+        && !root.applying && root.token.marker != ""
+        ? root.destination + (root.emoji-picker ? "/picker/" : "/token/")
+            + "\{root.token.marker}\{root.token.query}/\{root.token.start}/\{root.token.end}"
+        : "";
+    private property <string> dismissed-key;
+    private property <string> requested-key;
+    private property <int> request;
+    private property <int> selected;
+    private property <ComposerResults> results: root.reply ? ComposerTools.reply : ComposerTools.channel;
+    private property <bool> suggestions-open: root.lookup-key != ""
+        && root.lookup-key == root.requested-key && root.lookup-key != root.dismissed-key
+        && root.request != 0 && root.request == root.results.request && root.results.choices.length > 0;
+    private property <bool> suggestions-pending: root.lookup-key != "" && root.lookup-key != root.dismissed-key
+        && (root.lookup-key != root.requested-key || (root.request != 0 && root.request != root.results.request));
+    private property <bool> switch-ready: root.can-switch-editor && input.has-focus && !root.composing
+        && !root.suggestions-open && !root.suggestions-pending && !return-menu.is-open;
+
+    changed lookup-key => {
+        root.selected = 0;
+        root.requested-key = root.lookup-key;
+        if root.lookup-key != "" && root.lookup-key != root.dismissed-key {
+            root.request = ComposerTools.search(root.token.marker, root.token.query, root.reply, root.emoji-picker);
+        } else {
+            root.request = 0;
+            ComposerTools.cancel(root.reply);
+        }
+    }
+    changed destination => {
+        root.cancel-request = "";
+        root.dismissed-key = "";
+        root.emoji-picker = false;
+    }
+
+    min-height: compose-layout.min-height;
+    preferred-height: max(92px, compose-layout.min-height);
+    max-height: root.preferred-height;
+    vertical-stretch: 0;
+    background: Paper.surface;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Paper.focus : Paper.field-line;
+    border-radius: 9px;
+    forward-focus: input;
+    z: 1;
+
+    public function take-focus() { input.focus(); }
+
+    function dismiss() {
+        root.dismissed-key = root.lookup-key;
+        root.emoji-picker = false;
+        root.request = 0;
+        ComposerTools.cancel(root.reply);
+    }
+
+    function apply(edit: ComposerEdit) {
+        if !root.enabled || root.composing || edit.replacement == "" { return; }
+        root.applying = true;
+        root.dismiss();
+        input.focus();
+        input.set-selection-offsets(edit.start, edit.end);
+        ComposerTools.replace-selection(edit.replacement);
+        input.set-selection-offsets(edit.anchor, edit.cursor);
+        root.applying = false;
+        root.dismissed-key = root.lookup-key;
+    }
+
+    function choose(index: int) {
+        if root.suggestions-open && index >= 0 && index < root.results.choices.length {
+            root.apply(ComposerTools.completion(root.text, root.token, root.results.choices[index].value, root.emoji-picker));
+        }
+    }
+
+    function remember-selection() {
+        if input.has-focus {
+            root.saved-selection = {
+                text: root.text, destination: root.destination,
+                anchor: input.anchor-position-byte-offset, cursor: input.cursor-position-byte-offset,
+            };
+            root.remember-history-selection(root.destination, input.anchor-position-byte-offset,
+                input.cursor-position-byte-offset);
+        }
+    }
+
+    // TextInput collapses the selection on focus-out, including a Tab or a
+    // click on a toolbar button. Restore only a selection from this draft.
+    function focus-selection() {
+        if input.has-focus { return; }
+        let saved = root.saved-selection;
+        input.focus();
+        if saved.destination == root.destination && saved.text == root.text {
+            input.set-selection-offsets(saved.anchor, saved.cursor);
+        }
+    }
+
+    function format(action: string) {
+        if !root.enabled || root.composing { return; }
+        root.focus-selection();
+        root.apply(ComposerTools.format(root.text, input.cursor-position-byte-offset, input.anchor-position-byte-offset, action));
+    }
+
+    function send() {
+        if !root.enabled || root.delivery.busy || root.composing { return; }
+        root.dismiss();
+        if root.delivery.attempt != "" {
+            root.check-delivery(root.delivery.attempt);
+        } else if !root.posting-blocked && !root.uploading && (root.text != "" || root.files.length > 0) {
+            root.submit(root.text);
+        }
+    }
+
+    compose-layout := VerticalLayout {
+        padding-top: 9px;
+        padding-bottom: 8px;
+        padding-left: 11px;
+        padding-right: 9px;
+        spacing: 5px;
+        if root.posting-blocked : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.posting-restriction == "archived" ? @tr("This channel is archived.")
+                    : root.posting-restriction == "thread" || root.posting-restriction == "burn-on-read"
+                        ? @tr("This thread does not accept replies.")
+                    : @tr("This channel is read-only.");
+                color: Paper.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                accessible-live-region: polite;
+            }
+            ActionButton {
+                text: @tr("Recheck");
+                a11y-label: @tr("Recheck posting access");
+                enabled: root.enabled;
+                quiet: true;
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                height: 30px;
+                clicked => {
+                    root.focus-selection();
+                    root.refresh-posting();
+                }
+            }
+        }
+        editor := ScrollView {
+            vertical-stretch: 1;
+            min-height: 36px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height + 3px);
+
+            if root.text == "" && !root.composing : Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 20px;
+                text: root.posting-blocked ? @tr("Draft only. Sending is unavailable.")
+                    : root.reply ? @tr("Reply to this thread…") : @tr("Write a message…");
+                color: Paper.muted;
+                font-size: 15px;
+                overflow: elide;
+            }
+            input := TextInput {
+                width: editor.visible-width;
+                height: editor.content-height;
+                single-line: false;
+                wrap: word-wrap;
+                color: Paper.ink;
+                font-size: 15px;
+                enabled: root.enabled;
+                accessible-label: root.reply ? @tr("Reply message") : @tr("Message");
+                accessible-description: root.address
+                    + (root.posting-blocked ? " · " + @tr("Draft only. Sending is unavailable.") : "")
+                    + (!root.can-switch-editor ? "" : " · " + (root.reply
+                    ? @tr("F6 or Shift+F6 moves focus to the channel editor")
+                    : @tr("F6 or Shift+F6 moves focus to the thread editor")));
+                selection-background-color: Paper.forest-raised;
+                selection-foreground-color: Paper.light;
+                edited => {
+                    root.emoji-picker = false;
+                    root.edited(root.text);
+                    root.remember-selection();
+                }
+                changed anchor-position-byte-offset => { root.remember-selection(); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.emoji-picker = false;
+                        root.held-confirmation = false;
+                        root.held-attachment-paste = false;
+                    }
+                }
+                key-pressed(event) => {
+                    let attachment-paste = ComposerTools.attachment-paste-enabled && self.has-focus
+                        && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
+                        && !event.modifiers.meta && ComposerTools.shortcut-key(event.text) == "v";
+                    if root.composing {
+                        // The platform receives physical IME keys first. Any key that
+                        // reaches this editor while marked text remains must not route
+                        // to the composer or the window's Escape handler.
+                        if attachment-paste { return accept; }
+                        if event.text == Key.Return || event.text == Key.Tab || event.text == Key.Backtab
+                            || event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow
+                            || event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                            if event.text == Key.Return || event.text == Key.Tab {
+                                root.held-confirmation = true;
+                            }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    if event.text == Key.F6 && root.switch-ready && !event.modifiers.control
+                        && !event.modifiers.alt && !event.modifiers.meta {
+                        if !event.repeat {
+                            root.remember-selection();
+                            root.switch-editor();
+                        }
+                        return accept;
+                    }
+                    if attachment-paste {
+                        if !event.repeat {
+                            root.held-attachment-paste = ComposerTools.paste-attachments(root.reply);
+                        }
+                        return root.held-attachment-paste ? accept : reject;
+                    }
+                    if root.held-confirmation && event.repeat && (event.text == Key.Return || event.text == Key.Tab) {
+                        return accept;
+                    }
+                    let unmodified = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
+                    let explicit-send = event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta;
+                    if event.text == Key.Return && (unmodified || explicit-send) {
+                        if root.suggestions-open {
+                            if !event.repeat {
+                                root.held-confirmation = true;
+                                root.choose(root.selected);
+                            }
+                            return accept;
+                        }
+                        if explicit-send || (ComposerTools.send-on-return
+                            && (!root.posting-blocked || root.delivery.attempt != "")) {
+                            if !event.repeat {
+                                root.held-confirmation = true;
+                                if !root.suggestions-pending { root.send(); }
+                            }
+                            return accept;
+                        }
+                    }
+                    if unmodified {
+                        if event.text == Key.Escape && root.lookup-key != "" && root.lookup-key != root.dismissed-key {
+                            root.dismiss();
+                            return accept;
+                        }
+                        if root.suggestions-open {
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                root.selected = clamp(root.selected + (event.text == Key.UpArrow ? -1 : 1),
+                                    0, root.results.choices.length - 1);
+                                return accept;
+                            }
+                            if event.text == Key.Tab {
+                                if !event.repeat {
+                                    root.held-confirmation = true;
+                                    root.choose(root.selected);
+                                }
+                                return accept;
+                            }
+                        }
+                    }
+                    if explicit-send {
+                        let key = ComposerTools.shortcut-key(event.text);
+                        if key == "b" || key == "i" || key == "k" {
+                            if !event.repeat {
+                                root.format(key == "b" ? "bold" : key == "i" ? "italic" : "link");
+                            }
+                            return accept;
+                        }
+                    }
+                    reject
+                }
+                key-released(event) => {
+                    if ComposerTools.shortcut-key(event.text) == "v" {
+                        root.held-attachment-paste = false;
+                    }
+                    if event.text == Key.Return || event.text == Key.Tab {
+                        root.held-confirmation = false;
+                    }
+                    reject
+                }
+                cursor-position-changed(pos) => {
+                    root.remember-selection();
+                    if pos.y + 19px > editor.visible-height - editor.content-y {
+                        editor.content-y = min(0px, editor.visible-height - pos.y - 19px);
+                    } else if pos.y < -editor.content-y {
+                        editor.content-y = -pos.y;
+                    }
+                }
+            }
+        }
+        if root.files.length > 0 : FileList {
+            files: root.files;
+            removable: true;
+            draft-reply: root.reply;
+            preview-enabled: root.enabled && root.delivery.attempt == "" && !root.delivery.busy;
+            activate(id) => { root.remove-file(id); }
+        }
+        if root.formatting : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                for command in [
+                    { action: "bold", title: @tr("Bold") }, { action: "italic", title: @tr("Italic") },
+                    { action: "strike", title: @tr("Strike") }, { action: "link", title: @tr("Link") },
+                ] : ActionButton {
+                    text: command.title;
+                    height: 27px;
+                    horizontal-padding: 8px;
+                    enabled: root.enabled && !root.composing;
+                    clicked => { root.format(command.action); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                for command in [
+                    { action: "inline-code", title: @tr("Code"), label: @tr("Code") }, { action: "code-block", title: @tr("Code block"), label: @tr("Code block") },
+                    { action: "quote", title: @tr("Quote"), label: @tr("Quote") }, { action: "bullet", title: @tr("List"), label: @tr("List") },
+                    { action: "numbered", title: "1.", label: @tr("Numbered list") },
+                ] : ActionButton {
+                    text: command.title;
+                    a11y-label: command.label == "" ? command.title : command.label;
+                    height: 27px;
+                    horizontal-padding: 8px;
+                    enabled: root.enabled && !root.composing;
+                    clicked => { root.format(command.action); }
+                }
+            }
+        }
+        if root.upload-progress.batch != "" : HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0;
+                text: @tr("Uploading {} of {}: {}", root.upload-progress.position,
+                    root.upload-progress.total, root.upload-progress.filename);
+                color: Paper.muted;
+                font-size: 12px;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-live-region: polite;
+            }
+            ActionButton {
+                text: @tr("Cancel upload");
+                a11y-label: root.reply ? @tr("Cancel reply upload") : @tr("Cancel channel upload");
+                horizontal-padding: 8px;
+                horizontal-stretch: 0;
+                max-width: self.min-width;
+                enabled: root.enabled;
+                clicked => {
+                    root.cancel-request = root.upload-progress.batch;
+                    root.take-focus();
+                    root.cancel-upload(root.cancel-request);
+                }
+            }
+        }
+        if root.stopped-here : Text {
+            text: @tr("Upload stopped");
+            color: Paper.muted;
+            font-size: 12px;
+            accessible-live-region: polite;
+        }
+        if root.uploading && root.upload-progress.batch == "" : Text {
+            text: @tr("Preparing attachments…");
+            color: Paper.muted;
+            font-size: 12px;
+            accessible-live-region: polite;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            AttachFileButton {
+                icon: @image-url("assets/pixel-clip.png");
+                icon-only: true;
+                horizontal-padding: root.narrow-actions ? 6px : 8px;
+                quiet: true;
+                a11y-label: root.reply ? @tr("Attach file to reply") : @tr("Attach file");
+                height: 30px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.uploading && root.files.length < 5;
+                activated => { root.attach(); }
+            }
+            ActionButton {
+                text: "Aa";
+                quiet: !root.formatting;
+                a11y-label: root.formatting ? @tr("Hide Markdown formatting") : @tr("Show Markdown formatting");
+                height: 30px;
+                horizontal-padding: root.narrow-actions ? 6px : 9px;
+                horizontal-stretch: 0;
+                selected: root.formatting;
+                enabled: root.enabled && !root.composing;
+                clicked => { root.formatting = !root.formatting; }
+            }
+            ActionButton {
+                text: @tr("Emoji");
+                icon: @image-url("assets/pixel-smile.png");
+                icon-only: true;
+                quiet: true;
+                a11y-label: @tr("Choose emoji");
+                height: 30px;
+                horizontal-padding: root.narrow-actions ? 6px : 9px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.composing;
+                clicked => {
+                    if root.emoji-picker { root.dismiss(); }
+                    else {
+                        root.dismissed-key = "";
+                        root.emoji-picker = true;
+                    }
+                    root.focus-selection();
+                }
+            }
+            return-button := ActionButton {
+                text: "";
+                a11y-label: ComposerTools.send-on-return
+                    ? @tr("{}, Return sends", root.reply ? @tr("Reply Return behavior") : @tr("Message Return behavior"))
+                    : @tr("{}, Return inserts a new line", root.reply ? @tr("Reply Return behavior") : @tr("Message Return behavior"));
+                height: 30px;
+                min-width: 28px;
+                preferred-width: 28px;
+                max-width: 28px;
+                horizontal-stretch: 0;
+                border-radius: 3px;
+                selected: ComposerTools.send-on-return;
+                enabled: root.enabled && !root.composing && ComposerTools.return-mode-ready;
+                clicked => { return-menu.show(); }
+
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    for block in [
+                        { left: 10, top: 1, across: 2, down: 7 },
+                        { left: 3, top: 7, across: 9, down: 2 },
+                        { left: 5, top: 3, across: 2, down: 2 },
+                        { left: 3, top: 5, across: 2, down: 2 },
+                        { left: 1, top: 7, across: 2, down: 2 },
+                        { left: 3, top: 9, across: 2, down: 2 },
+                        { left: 5, top: 11, across: 2, down: 2 },
+                    ] : Rectangle {
+                        x: block.left * 1px;
+                        y: block.top * 1px;
+                        width: block.across * 1px;
+                        height: block.down * 1px;
+                        background: return-button.enabled ? Paper.ink : Paper.muted;
+                    }
+                }
+
+                return-menu := PopupWindow {
+                    x: -118px;
+                    y: -self.height - 6px;
+                    width: 242px;
+                    height: enter-options.preferred-height;
+                    close-policy: close-on-click-outside;
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Paper.field-line;
+                        background: Paper.surface;
+
+                        FocusScope {
+                            width: parent.width;
+                            height: parent.height;
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    return-menu.close();
+                                    return-button.take-focus();
+                                    return accept;
+                                }
+                                reject
+                            }
+                            enter-options := VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+                                newline-option := ActionButton {
+                                    text: @tr("Return inserts a new line");
+                                    height: 28px;
+                                    checkable: true;
+                                    selected: !ComposerTools.send-on-return;
+                                    init => { if self.selected { self.take-focus(); } }
+                                    vertical-navigation(_) => { send-option.take-focus(); true }
+                                    clicked => {
+                                        ComposerTools.choose-return-mode(false);
+                                        return-menu.close();
+                                        root.focus-selection();
+                                        root.held-confirmation = true;
+                                    }
+                                }
+                                send-option := ActionButton {
+                                    text: @tr("Return sends");
+                                    a11y-label: @tr("Return sends. Shift+Return inserts a new line");
+                                    height: 28px;
+                                    horizontal-padding: 4px;
+                                    checkable: true;
+                                    selected: ComposerTools.send-on-return;
+                                    init => { if self.selected { self.take-focus(); } }
+                                    vertical-navigation(_) => { newline-option.take-focus(); true }
+                                    clicked => {
+                                        ComposerTools.choose-return-mode(true);
+                                        return-menu.close();
+                                        root.focus-selection();
+                                        root.held-confirmation = true;
+                                    }
+                                }
+                                Text {
+                                    text: @tr("Shift+Return for a new line");
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                                Text {
+                                    text: @tr("{} sends after suggestions close", ComposerTools.explicit-send-shortcut);
+                                    wrap: word-wrap;
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                                if ComposerTools.return-mode-temporary : Text {
+                                    text: @tr("Choice applies for this session only");
+                                    font-size: 12px;
+                                    color: Paper.muted;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            destination-hint := Rectangle {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                clip: true;
+                property <bool> has-shortcut-space: self.width >= (root.reply ? 92px : 120px);
+                property <length> key-width: root.switch-ready && self.has-shortcut-space ? 40px : 0px;
+                if destination-hint.key-width > 0px : Text {
+                    width: destination-hint.key-width;
+                    height: parent.height;
+                    text: @tr("F6 ↔");
+                    color: Paper.muted;
+                    accessible-role: none;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.address != "" && destination-hint.width >= 44px : Text {
+                    x: destination-hint.key-width;
+                    width: max(0px, parent.width - self.x - 4px);
+                    height: parent.height;
+                    text: root.reply && self.width < 100px ? @tr("Thread") : root.address;
+                    color: input.has-focus ? Paper.link : Paper.muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                    accessible-role: none;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            ActionButton {
+                text: root.delivery.busy ? @tr("Waiting…")
+                    : root.delivery.attempt != "" ? (root.narrow-actions ? @tr("Check") : @tr("Check delivery"))
+                    : root.reply ? @tr("Send reply") : @tr("Send");
+                a11y-label: root.delivery.busy ? @tr("Waiting for delivery…")
+                    : root.delivery.attempt != "" ? @tr("Check delivery") : self.text;
+                emphasized: true;
+                icon: root.delivery.attempt != "" ? @image-url("assets/pixel-refresh.png") : @image-url("assets/pixel-send.png");
+                horizontal-padding: 10px;
+                height: 30px;
+                horizontal-stretch: 0;
+                enabled: root.enabled && !root.delivery.busy && !root.composing
+                    && (root.delivery.attempt != "" || (!root.posting-blocked && !root.uploading
+                        && (root.text != "" || root.files.length > 0)));
+                clicked => { root.send(); }
+            }
+        }
+    }
+
+    if root.suggestions-open : Rectangle {
+        x: 0px;
+        y: -self.height - 4px;
+        width: min(360px, parent.width);
+        height: rows.preferred-height;
+        background: Paper.surface;
+        border-color: Paper.line;
+        border-width: 1px;
+        border-radius: 8px;
+        accessible-role: list;
+        accessible-label: @tr("Composer suggestions");
+
+        rows := VerticalLayout {
+            padding: 4px;
+            if root.emoji-picker : Text {
+                text: @tr("Type :name to find more emoji");
+                color: Paper.muted;
+                font-size: 12px;
+                height: 24px;
+                vertical-alignment: center;
+            }
+            for choice[index] in root.results.choices : VerticalLayout {
+                if root.emoji-picker && root.results.recent-count > 0
+                    && (index == 0 || index == root.results.recent-count) : Text {
+                    text: index == 0 ? @tr("Recently used") : @tr("More emoji");
+                    color: Paper.muted;
+                    font-size: 12px;
+                    height: 20px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    height: 28px;
+                    border-radius: 5px;
+                    background: root.selected == index || pointer.has-hover ? Paper.soft : transparent;
+                    border-width: root.selected == index ? 1px : 0px;
+                    border-color: Paper.focus;
+                    accessible-role: list-item;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: root.selected == index;
+                    accessible-label: choice.detail == "" ? choice.label : choice.label + ", " + choice.detail;
+                    accessible-action-default => { root.choose(index); }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text {
+                            text: choice.label;
+                            color: Paper.ink;
+                            font-size: 13px;
+                            font-weight: 650;
+                            max-width: root.width * 0.55;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: choice.detail;
+                            color: Paper.muted;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                    pointer := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.choose(index); }
+                    }
+                }
+            }
+        }
+    }
+}
