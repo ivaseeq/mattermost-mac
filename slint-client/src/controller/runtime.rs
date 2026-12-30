@@ -1115,7 +1115,12 @@ impl Controller {
         let Some(pending) = &self.foreground_navigation else {
             return;
         };
-        if !self.current(pending.epoch) || self.navigation.load(Ordering::Acquire) != pending.intent
+        if !self.current(pending.epoch)
+            || self.navigation.load(Ordering::Acquire) != pending.intent
+            || pending.original_source_room.as_ref().is_some_and(|room| {
+                self.workspace.selection.room.as_ref() != Some(room)
+                    || self.denied.contains_key(room)
+            })
         {
             self.foreground_navigation = None;
         } else if self.foreground_ready() {
@@ -1148,11 +1153,19 @@ impl Controller {
             | Command::OpenOriginal(epoch, intent, ..) => {
                 // Keep the latest request, but let the current channel's
                 // refresh finish before using its directory or posts.
+                // Cancellation can apply a held backfill and revoke the
+                // source before the deferred OpenOriginal is installed.
+                let original_source_room = if matches!(&command, Command::OpenOriginal(..)) {
+                    self.workspace.selection.room.clone()
+                } else {
+                    None
+                };
                 if self.cancel_pending_navigation(epoch, intent) && self.current(epoch) {
                     self.foreground_navigation = Some(ForegroundNavigation {
                         epoch,
                         intent,
                         command,
+                        original_source_room,
                     });
                     self.resume_foreground_navigation();
                 }

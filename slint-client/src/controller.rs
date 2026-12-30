@@ -614,6 +614,7 @@ struct ForegroundNavigation {
     epoch: u64,
     intent: u64,
     command: Command,
+    original_source_room: Option<String>,
 }
 
 struct Controller {
@@ -2650,6 +2651,14 @@ impl Controller {
 
     fn revoke_room(&mut self, room: &str) {
         // Both the live event and a denied history fetch retire old results.
+        if self
+            .foreground_navigation
+            .as_ref()
+            .and_then(|pending| pending.original_source_room.as_deref())
+            == Some(room)
+        {
+            self.foreground_navigation = None;
+        }
         self.advance_membership_revision();
         self.downloads.revoke_room(room);
         self.channels.membership_rechecks.remove(room);
