@@ -8,6 +8,8 @@ mod reauth;
 mod recheck_accounts;
 #[path = "rendered_workflow.rs"]
 mod rendered_workflow;
+#[path = "writer_lock.rs"]
+mod writer_lock;
 
 use super::{A_NEWER, B_DRAFT, ORIGINAL, SAME_ROOM, SAME_USER, Server, WAIT, assert_drafts};
 use crate::{
