@@ -555,9 +555,8 @@ export component Postroom inherits Window {
         }
     }
 
-    private property <bool> accounts-entry-enabled: !root.retained-draft-open
+    private property <bool> can-open-accounts: !root.accounts-open && !root.retained-draft-open
         && !root.checking-drafts && !root.exit-warning-open && !root.busy && !root.mfa-required && !root.appearance-open;
-    private property <bool> can-open-accounts: !root.accounts-open && root.accounts-entry-enabled;
 
     public function open-accounts() {
         if root.can-open-accounts {
@@ -786,7 +785,16 @@ export component Postroom inherits Window {
             }
         }
 
-        if root.signed-in && root.workspace-withheld && !root.account-add-open : VerticalLayout {
+        if root.signed-in && root.workspace-withheld && !root.account-add-open : reconnect-panel := VerticalLayout {
+            private property <bool> manager-open: root.accounts-open;
+            private property <bool> restore-accounts-focus;
+            changed manager-open => {
+                if !self.manager-open && self.restore-accounts-focus {
+                    self.restore-accounts-focus = false;
+                    // PopupWindow has finished closing and the opener can take focus again.
+                    if accounts-opener.enabled { accounts-opener.take-focus(); }
+                }
+            }
             padding: 18px;
             spacing: 10px;
             HorizontalLayout {
@@ -798,12 +806,16 @@ export component Postroom inherits Window {
                     horizontal-stretch: 1;
                     accessible-live-region: polite;
                 }
-                ActionButton {
+                accounts-opener := ActionButton {
                     text: @tr("Accounts…");
                     a11y-label: @tr("Accounts");
-                    // PopupWindow restores focus before clearing its is-open flag.
-                    enabled: root.accounts-entry-enabled;
-                    clicked => { root.open-accounts(); }
+                    enabled: root.can-open-accounts;
+                    clicked => {
+                        if root.can-open-accounts {
+                            reconnect-panel.restore-accounts-focus = true;
+                            root.open-accounts();
+                        }
+                    }
                 }
             }
             if root.error-text != "" : Text {

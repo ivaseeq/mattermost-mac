@@ -204,6 +204,16 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
         }
         assert_eq!(focus(), account_row);
         render(reconnect);
+        assert_eq!(focus(), account_row);
+        let panel_focus = focused_item().unwrap();
+        button.invoke_accessible_default_action();
+        mock_elapsed_time(Duration::from_millis(32));
+        assert!(ui.get_accounts_open());
+        assert!(
+            focused_item() == Some(panel_focus),
+            "AX Press moved focus outside Accounts"
+        );
+        assert_eq!(button.accessible_enabled(), Some(false));
         press(Key::Escape);
         assert!(!ui.get_accounts_open());
         assert!(
