@@ -2636,7 +2636,7 @@ pub(super) mod credentials {
     pub(crate) struct SharedProfile(Arc<SharedProfileInner>);
 
     struct SharedProfileInner {
-        directory: tempfile::TempDir,
+        directory: Arc<tempfile::TempDir>,
         selection: Mutex<Selection>,
         temporary: Mutex<Option<(String, String)>>,
         after_index_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -2742,8 +2742,45 @@ pub(super) mod credentials {
                 entries.iter().all(|(_, saved)| Self::is_loopback(saved)),
                 "shared test credentials must address explicit loopback fixtures"
             );
+            Self::with_catalog(Arc::new(tempfile::tempdir().unwrap()), entries, None, 0)
+        }
+
+        // Keep the draft directory but rebuild the fake catalog's mutable state.
+        pub(in crate::controller) fn reopen_catalog(&self) -> Self {
+            let state = self.0.selection.lock().unwrap();
+            assert!(state.profiles.current_known && state.manual_login.is_none());
+            let entries = state
+                .profiles
+                .entries
+                .iter()
+                .map(|(handle, saved)| {
+                    (
+                        handle.clone(),
+                        SavedSession {
+                            server: saved.server.clone(),
+                            user_id: saved.user_id.clone(),
+                            token: saved.token.clone(),
+                            login_session: saved.login_session,
+                        },
+                    )
+                })
+                .collect();
+            Self::with_catalog(
+                self.0.directory.clone(),
+                entries,
+                state.profiles.active.clone(),
+                state.revision,
+            )
+        }
+
+        fn with_catalog(
+            directory: Arc<tempfile::TempDir>,
+            entries: Vec<(SessionHandle, SavedSession)>,
+            active: Option<SessionHandle>,
+            revision: u64,
+        ) -> Self {
             Self(Arc::new(SharedProfileInner {
-                directory: tempfile::tempdir().unwrap(),
+                directory,
                 temporary: Mutex::new(None),
                 after_index_snapshot: Mutex::new(None),
                 unreadable_once: Mutex::new(None),
@@ -2751,12 +2788,12 @@ pub(super) mod credentials {
                 add_rollback_unavailable: Default::default(),
                 selection: Mutex::new(Selection {
                     profiles: SavedProfiles {
-                        active: None,
+                        active,
                         entries,
                         current_known: true,
                         uncertain: None,
                     },
-                    revision: 0,
+                    revision,
                     reauth_index_fault: ReauthIndexFault::default(),
                     manual_login: None,
                     sign_outs: Default::default(),

@@ -1529,6 +1529,156 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
 }
 
 #[tokio::test]
+async fn reopened_dispatcher_restores_selected_account_and_keeps_drafts_isolated() {
+    timeout(WAIT * 6, async {
+        let a = Server::start("dispatcher-reopen-a-token").await;
+        let b = Server::start("dispatcher-reopen-b-token").await;
+        let (a_handle, b_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        let (a_worker, b_worker, address, revision) = profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let view = wait_for_confirmed_history(&mut events, &a1, view).await;
+                let mut ack = a.hold_next_ack();
+                let sent = edit(&view, ORIGINAL);
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Send(view.epoch, room(), sent.clone(), vec![]),
+                ));
+                ack.arrived().await;
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(
+                        view.epoch,
+                        room(),
+                        Draft {
+                            edit: sent.edit + 1,
+                            text: A_NEWER.into()
+                        },
+                    ),
+                ));
+                let _ = snapshot(&mut events, &a1, |view| {
+                    view.draft.text == A_NEWER && !view.channel_delivery.attempt.is_empty()
+                })
+                .await;
+                ack.release();
+                let _ = snapshot(&mut events, &a1, |view| {
+                    view.draft.text == A_NEWER && view.channel_delivery.attempt.is_empty()
+                })
+                .await;
+                a.reveal_acked_post();
+
+                let (b1, view) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
+                let view = wait_for_confirmed_history(&mut events, &b1, view).await;
+                assert!(view.draft.text.is_empty());
+                assert!(dispatch.foreground(
+                    &b1.activation,
+                    Command::Edit(view.epoch, room(), edit(&view, B_DRAFT)),
+                ));
+                let _ = snapshot(&mut events, &b1, |view| view.draft.text == B_DRAFT).await;
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                let index = FakeCatalog.index().unwrap();
+                assert_eq!(index.active.as_ref(), Some(&b_handle));
+                (
+                    a1.activation.worker_id().clone(),
+                    b1.activation.worker_id().clone(),
+                    view.history_address.clone().unwrap(),
+                    index.active_revision,
+                )
+            })
+            .await;
+
+        // Create fresh catalog and dispatcher state. Only the saved account
+        // selection, synthetic credentials and real draft files carry over.
+        let reopened = profile.reopen_catalog();
+        drop(profile);
+        reopened
+            .scope(async {
+                let index = FakeCatalog.index().unwrap();
+                assert_eq!(index.profiles, [a_handle.clone(), b_handle.clone()]);
+                assert_eq!(index.active.as_ref(), Some(&b_handle));
+                assert_eq!(index.active_revision, revision);
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let mut verify = b.hold_next_resume();
+                assert!(
+                    dispatch
+                        .switch(Selection {
+                            target: index.active.clone().unwrap(),
+                            expected: index.active,
+                            revision: index.active_revision,
+                            foreground: None,
+                        })
+                        .is_some()
+                );
+                verify.arrived().await;
+                while let Ok(frame) = events.try_recv() {
+                    assert!(!matches!(
+                        frame,
+                        Event::Foreground(Some(_)) | Event::Snapshot(..)
+                    ));
+                }
+                verify.release();
+                let b2 = loop {
+                    if let Event::Foreground(Some(active)) = event(&mut events).await {
+                        break active;
+                    }
+                };
+                assert_eq!(b2.handle, b_handle);
+                assert_ne!(b2.activation.worker_id(), &b_worker);
+                let view = snapshot(&mut events, &b2, |view| view.history_address.is_some()).await;
+                assert_eq!(view.server, b.origin);
+                assert_eq!(view.history_address.as_ref(), Some(&address));
+                assert_eq!(view.draft.text, B_DRAFT);
+                assert_eq!(FakeCatalog.index().unwrap().active_revision, revision);
+
+                let (a2, view) = visit(&dispatch, &mut events, Some(&b2), &a_handle, &a).await;
+                assert_ne!(a2.activation.worker_id(), &a_worker);
+                let view = wait_for_confirmed_history(&mut events, &a2, view).await;
+                assert_eq!(view.draft.text, A_NEWER);
+                assert!(view.channel_delivery.attempt.is_empty());
+                assert!(view.posts.iter().any(|post| post.body == ORIGINAL));
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                for (handle, server, expected) in
+                    [(&a_handle, &a, A_NEWER), (&b_handle, &b, B_DRAFT)]
+                {
+                    let disk = store(handle, server);
+                    assert_eq!(disk.try_draft(SAME_ROOM, None).unwrap(), expected);
+                    assert!(disk.pending_sends().unwrap().is_empty());
+                }
+            })
+            .await;
+        a.finish_and_assert_posts(&[ORIGINAL]).await;
+        b.finish_and_assert_posts(&[]).await;
+    })
+    .await
+    .expect("dispatcher reopen regression timed out");
+}
+
+async fn wait_for_confirmed_history(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    foreground: &Foreground,
+    view: Arc<Snapshot>,
+) -> Arc<Snapshot> {
+    if view.history_address.is_some() {
+        view
+    } else {
+        snapshot(events, foreground, |view| view.history_address.is_some()).await
+    }
+}
+
+#[tokio::test]
 async fn resumed_owner_handoff_preserves_its_in_flight_send_and_newer_edit() {
     timeout(WAIT * 4, async {
         let server = Server::start("handoff-token").await;
