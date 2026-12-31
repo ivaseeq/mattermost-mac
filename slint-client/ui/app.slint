@@ -555,8 +555,9 @@ export component Postroom inherits Window {
         }
     }
 
-    private property <bool> can-open-accounts: !root.accounts-open && !root.retained-draft-open
+    private property <bool> accounts-entry-enabled: !root.retained-draft-open
         && !root.checking-drafts && !root.exit-warning-open && !root.busy && !root.mfa-required && !root.appearance-open;
+    private property <bool> can-open-accounts: !root.accounts-open && root.accounts-entry-enabled;
 
     public function open-accounts() {
         if root.can-open-accounts {
@@ -800,7 +801,8 @@ export component Postroom inherits Window {
                 ActionButton {
                     text: @tr("Accounts…");
                     a11y-label: @tr("Accounts");
-                    enabled: root.can-open-accounts;
+                    // PopupWindow restores focus before clearing its is-open flag.
+                    enabled: root.accounts-entry-enabled;
                     clicked => { root.open-accounts(); }
                 }
             }

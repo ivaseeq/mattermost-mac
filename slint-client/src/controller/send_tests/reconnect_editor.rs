@@ -99,11 +99,14 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
             crate::render(&ui, &state, &navigation, &visibility, Arc::new(view));
             mock_elapsed_time(Duration::from_millis(32));
         };
-        let focus = || {
+        let focused_item = || {
             WindowInner::from_pub(ui.window())
                 .focus_item
                 .borrow()
                 .upgrade()
+        };
+        let focus = || {
+            focused_item()
                 .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label))
                 .unwrap_or_default()
         };
@@ -187,6 +190,7 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
             press(Key::Tab);
         }
         assert_eq!(focus(), accounts);
+        let opener = focused_item().unwrap();
         press(Key::Return);
         assert!(ui.get_accounts_open());
         assert_eq!(focus(), close);
@@ -202,6 +206,10 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
         render(reconnect);
         press(Key::Escape);
         assert!(!ui.get_accounts_open());
+        assert!(
+            focused_item() == Some(opener),
+            "focus did not return to the opener"
+        );
         assert_eq!(focus(), accounts);
         assert_eq!(ui.get_local_draft().as_str(), "Reply pending");
         press(Key::Tab);
