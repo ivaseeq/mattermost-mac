@@ -1079,7 +1079,32 @@ async fn failed_join_does_not_release_the_account_reservation() {
 
 #[tokio::test]
 async fn discard_preserves_foreground_when_another_worker_already_failed_its_join() {
+    use crate::{
+        draft_io::DraftWriter,
+        workspace::{Destination, Draft},
+    };
+
     let mut dispatcher = dispatcher();
+    let profile = tempfile::tempdir().unwrap();
+    let open = || {
+        local_state::LocalState::open_at(profile.path(), "https://2.fixture.invalid", "same-user")
+            .unwrap()
+    };
+    open().set_draft("room", None, "saved draft").unwrap();
+    let writer = dispatcher
+        .draft_publication
+        .sync_scope(|| DraftWriter::start(open(), || {}).unwrap());
+    let release_editor = writer.pause();
+    assert!(writer.edit(
+        Destination {
+            room: "room".into(),
+            root: None,
+        },
+        Draft {
+            edit: 1,
+            text: "last foreground edit".into(),
+        },
+    ));
     let b = install(&mut dispatcher, 2, None, None);
     dispatcher
         .handoff(&b, handle(2), SwitchTicket::default(), || Ok(Some(())))
@@ -1110,6 +1135,16 @@ async fn discard_preserves_foreground_when_another_worker_already_failed_its_joi
     assert!(!dispatcher.stop_all(ExitMode::DiscardUnwritten).await);
     assert!(route_is_current(&dispatcher.route, &visit));
     assert!(dispatcher.runtime.foreground(&visit).is_some());
+    release_editor.send(()).unwrap();
+    assert!(
+        writer.fence(),
+        "a refused Discard must leave the live writer usable"
+    );
+    assert!(writer.finish(ExitMode::Save));
+    assert_eq!(
+        open().try_draft("room", None).unwrap(),
+        "last foreground edit"
+    );
     assert_eq!(
         dispatcher.runtime.reserve(a_key, Some(generation(1, 2))),
         Err(a)

@@ -1698,16 +1698,20 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
 
     async fn stop_all(&mut self, mode: ExitMode) -> bool {
         let discarding = mode == ExitMode::DiscardUnwritten;
-        if self.owner_reservation.is_some() || (discarding && self.has_unconfirmed_worker()) {
+        if self.owner_reservation.is_some() {
             return false;
         }
+        let mut ready = self.reap_finished_workers().await;
         if discarding {
+            // Finished tasks may still be listed as Running until their join is read.
+            if !ready || self.has_unconfirmed_worker() || !self.pending_add_rollbacks.is_empty() {
+                return false;
+            }
             // Acceptance is the cutoff for every current writer, before any
             // single worker can hold up the serial stop sequence.
             self.draft_publication.revoke();
             self.draft_publication = DraftPublication::default();
         }
-        let mut ready = self.reap_finished_workers().await;
         if mode == ExitMode::Save {
             // Even a failed cleanup for a stopped worker must not skip the
             // draft checks for the other owners.
