@@ -334,6 +334,12 @@ impl Client {
         if address::is_loopback(server) {
             builder = builder.no_proxy();
         }
+        #[cfg(feature = "native-pilot")]
+        {
+            // Pilot origins are plain HTTP on 127.0.0.1. Reqwest would
+            // otherwise read the platform trust store while building.
+            builder = builder.tls_built_in_native_certs(false);
+        }
         builder.build().map_err(|_| Error::Transport)
     }
 

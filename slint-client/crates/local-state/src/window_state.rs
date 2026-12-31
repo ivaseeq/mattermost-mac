@@ -1,4 +1,3 @@
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -36,8 +35,8 @@ pub struct WindowStateStore {
 
 impl WindowStateStore {
     pub fn profile() -> Option<Self> {
-        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")?;
-        Some(Self::at(dirs.data_local_dir()))
+        let root = crate::profile_dir()?;
+        Some(Self::at(&root))
     }
 
     pub fn at(directory: &Path) -> Self {
