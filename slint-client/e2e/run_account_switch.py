@@ -344,7 +344,7 @@ def run(args):
             if offline:
                 output, identity.pid = run_offline_driver(command, env)
                 try:
-                    proof = account_switch_receipt(output, args.expected_executable_sha256)
+                    proof = offline_driver_proof(account_switch_receipt(output, args.expected_executable_sha256))
                 except RUNNER_FAILURES:
                     raise OfflineSwitchFailure("runner_receipt", identity.pid) from None
             else:
@@ -355,11 +355,15 @@ def run(args):
                 if result.returncode:
                     raise RunFailed("The approved native driver did not complete the account-switch scenario.")
                 proof = account_switch_receipt(result.stdout, args.expected_executable_sha256)
-        attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
-        if offline:
-            if not left.outage.evidence():
+        try:
+            attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
+            if offline and not left.outage.evidence():
                 raise RunFailed("The fixture did not confirm both WebSocket outage phases after drain.")
-            proof = offline_driver_proof(proof)
+        except RUNNER_FAILURES:
+            if not offline:
+                raise
+            raise OfflineSwitchFailure("runner_server_evidence", identity.pid) from None
+        if offline:
             proof.update(webSocketCutConfirmed=True, webSocketRestoredWithPong=True)
         proof.update(sourceSHA=args.source_sha, archiveSHA256=args.expected_archive_sha256,
                      driverSHA256=args.expected_driver_sha256, clientMessagePostAttempts=attempts)

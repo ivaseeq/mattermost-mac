@@ -1,5 +1,9 @@
+from contextlib import redirect_stderr
+from io import StringIO
+import json
 import socket
 import subprocess
+import sys
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
@@ -9,7 +13,7 @@ from unittest.mock import patch
 
 from run_account_switch import (
     BRANCH, HERE, HOOK, OFFLINE_DRIVER_STAGES, OfflineSwitchFailure, RunFailed, SwitchServer,
-    installation, offline_driver_diagnostics, post_control, prepare, run_offline_driver,
+    installation, main, offline_driver_diagnostics, post_control, prepare, run_offline_driver,
     snapshot, switch_installations, twin_installations, zero_posts,
 )
 
@@ -177,6 +181,64 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
         with self.assertRaises(OfflineSwitchFailure) as failure:
             run_offline_driver(["driver"], {})
         self.assertEqual(str(failure.exception), "Offline switch failed at cut (verified PID: unavailable).")
+
+    def assert_postflight_failure(self, stage, receipt_updates=None, *, reject_posts=False):
+        sha = "a" * 64
+        receipt = dict(outcome="accountsRestoredAndQuit", pid=42, executableSHA256=sha,
+                       wsCutConfirmed=True, wsRestoreAcknowledged=True, wsRestoredBeforeQuit=True,
+                       exactDraftFilesAfterQuit=[True, True], extra="private fixture detail")
+        receipt.update(receipt_updates or {})
+        stderr = StringIO()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            driver = root / "driver"
+            driver.touch()
+            summary = root / "summary.json"
+            arguments = [
+                "run_account_switch.py", "run", "--archive", str(root / "package.zip"),
+                "--driver", str(driver), "--summary", str(summary),
+                "--confirmed-home", str(root), "--confirmed-uid", "42",
+                "--confirm-disposable-arm64-vm", "--source-sha", "b" * 40,
+                "--expected-archive-sha256", sha, "--expected-executable-sha256", sha,
+                "--expected-driver-sha256", sha,
+            ]
+
+            def execute(command, **_):
+                if command[0] == "/usr/bin/ditto":
+                    (command[-1] / "Postroom.app").mkdir()
+                elif command[1] == "--account-switch":
+                    return subprocess.CompletedProcess(
+                        [], 0, json.dumps(receipt).encode(),
+                        b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\nPOSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
+                        b"POSTROOM_OFFLINE_SWITCH_STAGE=receipt\nprivate stderr\n",
+                    )
+                return subprocess.CompletedProcess([], 0)
+
+            with patch.dict("os.environ", {"POSTROOM_OFFLINE_SWITCH": "1", "GITHUB_ACTIONS": "true",
+                                         "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "macOS",
+                                         "RUNNER_ARCH": "ARM64"}), patch.object(sys, "argv", arguments), \
+                    patch("run_account_switch.os.umask"), patch("run_account_switch.preflight"), \
+                    patch("run_account_switch.verified_executable"), patch("run_account_switch.sha256", return_value=sha), \
+                    patch("run_account_switch.subprocess.run", side_effect=execute), redirect_stderr(stderr):
+                if reject_posts:
+                    with patch("run_account_switch.zero_posts", side_effect=RunFailed("private POST detail")), \
+                            self.assertRaises(SystemExit) as failure:
+                        main()
+                else:
+                    with self.assertRaises(SystemExit) as failure:
+                        main()
+            self.assertEqual(failure.exception.code, 1)
+            self.assertFalse(summary.exists())
+        self.assertEqual(stderr.getvalue(), f"Offline switch failed at {stage} (verified PID: 42).\n")
+
+    def test_incomplete_receipt_after_driver_success_keeps_verified_pid(self):
+        self.assert_postflight_failure("runner_receipt", {"exactDraftFilesAfterQuit": [True, False]})
+
+    def test_server_rejections_after_driver_success_keep_verified_pid(self):
+        with self.subTest("post attempts"):
+            self.assert_postflight_failure("runner_server_evidence", reject_posts=True)
+        with self.subTest("missing Pong"):
+            self.assert_postflight_failure("runner_server_evidence")
 
 
 if __name__ == "__main__":
