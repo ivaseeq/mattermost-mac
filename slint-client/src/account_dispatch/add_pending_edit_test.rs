@@ -8,6 +8,7 @@ use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 fn add_cancel_persists_the_last_edit_accepted_before_the_form() {
     crate::run_add_ui_test(WAIT * 3, async {
         const SERVER: &str = "http://127.0.0.1:8123/";
