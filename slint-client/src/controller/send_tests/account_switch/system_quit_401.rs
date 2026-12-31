@@ -4,12 +4,25 @@ use crate::{
     controller::retained_drafts::{Action, Content, RestoreStatus},
     shutdown::{self, DrainError},
 };
+use slint::ComponentHandle;
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Mutex};
 
 #[test]
 fn system_quit_after_401_hands_off_the_last_edit_without_confirming_exit() {
-    const LAST: &str = "The last edit in the expired editor";
     i_slint_backend_testing::init_no_event_loop();
+    exercise(false);
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered quit dialog"]
+fn dock_quit_waits_for_the_expired_frame_and_allows_keep_editing() {
+    if crate::slint_event_loop_test::enter() {
+        exercise(true);
+    }
+}
+
+fn exercise(interactive: bool) {
+    const LAST: &str = "The last edit in the expired editor";
     let ui = Postroom::new().unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -104,8 +117,24 @@ fn system_quit_after_401_hands_off_the_last_edit_without_confirming_exit() {
         Command::Edit(shown.epoch, room(), last),
     ));
 
-    shutdown.finish_after_event_loop(&ui);
-    assert!(matches!(shutdown.result(), Err(DrainError::Unconfirmed)));
+    if interactive {
+        ui.show().unwrap();
+        slint::select_bundled_translation("en").unwrap();
+        ui.invoke_request_quit();
+        assert!(!ui.get_checking_drafts());
+        assert!(!ui.get_exit_warning_open());
+        ui.invoke_abandon_unsaved_edits();
+        crate::retire_workspace(&ui, &state, &original.ports);
+        shutdown::wire_managed_exit(&shutdown, &ui, None, &dispatch, runtime.handle());
+        assert!(
+            ui.get_checking_drafts(),
+            "Save did not resume after handoff"
+        );
+        keep_editing_after_retry(&ui, &runtime);
+    } else {
+        shutdown.finish_after_event_loop(&ui);
+        assert!(matches!(shutdown.result(), Err(DrainError::Unconfirmed)));
+    }
     assert!(!finished.get());
     assert!(!task.is_finished());
     // Drop the editor's copy. Restore must now obtain the text from the worker.
@@ -202,4 +231,49 @@ fn system_quit_after_401_hands_off_the_last_edit_without_confirming_exit() {
         a.finish_and_assert_posts(&[]).await;
         b.finish_and_assert_posts(&[]).await;
     });
+}
+
+fn keep_editing_after_retry(ui: &Postroom, runtime: &tokio::runtime::Runtime) {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+
+    let completed = Rc::new(Cell::new(false));
+    let result = completed.clone();
+    let window = ui.clone_strong();
+    let _entered = runtime.enter();
+    slint::spawn_local(async move {
+        let run = timeout(WAIT, async {
+            for attempt in 0..2 {
+                while !window.get_exit_warning_open() {
+                    mock_elapsed_time(Duration::from_millis(32));
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                mock_elapsed_time(Duration::from_millis(32));
+                assert!(!window.get_checking_drafts());
+                assert!(window.window().is_visible());
+                let label = if attempt == 0 {
+                    "Try again"
+                } else {
+                    "Keep editing"
+                };
+                ElementHandle::find_by_accessible_label(&window, label)
+                    .find(|element| {
+                        element.accessible_role() == Some(AccessibleRole::Button)
+                            && element.accessible_enabled() == Some(true)
+                    })
+                    .unwrap()
+                    .invoke_accessible_default_action();
+                if attempt == 0 {
+                    assert!(window.get_checking_drafts());
+                }
+            }
+            assert!(!window.get_exit_warning_open());
+            assert!(!window.get_checking_drafts());
+        })
+        .await;
+        result.set(run.is_ok());
+        slint::quit_event_loop().unwrap();
+    })
+    .unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+    assert!(completed.get(), "Quit did not offer Retry and Keep editing");
 }

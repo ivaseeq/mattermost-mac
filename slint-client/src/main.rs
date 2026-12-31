@@ -761,6 +761,8 @@ where
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    shutdown::initialize_application();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -960,6 +962,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(shutdown::DrainError::Join);
         controller.and(appearance)
     });
+    #[cfg(target_os = "macos")]
+    shutdown::bind_dock_quit(&ui);
     let result = ui.run();
     reader.stop();
     #[cfg(target_os = "macos")]
