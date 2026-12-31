@@ -560,7 +560,8 @@ impl ExpiredDraftWrites {
                 let Some(draft) = draft.as_ref().filter(|_| !erased) else {
                     return true;
                 };
-                match store.recover_draft(&key.room, key.root.as_deref(), original, &draft.text) {
+                match store.try_recover_draft(&key.room, key.root.as_deref(), original, &draft.text)
+                {
                     Ok(true) => false,
                     Err(local_state::Error::AccountErased) => {
                         erased = true;

@@ -1436,15 +1436,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn check_drafts_retries_unwritten_edit_after_account_lock_releases() {
-        recover_unwritten_edit_after_lock_contention(ExitMode::Save).await;
+        recover_unwritten_edit_after_lock_contention(ExitMode::Save, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn check_drafts_can_discard_unwritten_edit_while_account_lock_is_held() {
-        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten).await;
+        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten, false).await;
     }
 
-    async fn recover_unwritten_edit_after_lock_contention(mode: ExitMode) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_unwritten_edit_can_retry_or_discard_when_the_account_lock_is_held() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::Save, true).await;
+        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten, true).await;
+    }
+
+    async fn recover_unwritten_edit_after_lock_contention(mode: ExitMode, expire: bool) {
         const OLD: &str = "previous draft on disk";
         const LAST: &str = "last unwritten edit";
         let profile = tempfile::tempdir().unwrap();
@@ -1461,6 +1467,11 @@ mod tests {
         let key = destination();
         assert!(controller.workspace.drafts.edit(&key, edit(LAST, 1)));
         controller.unwritten_edits.insert(key, OLD.into());
+        if expire {
+            controller.expired();
+            assert!(controller.expired_draft_writes.is_some());
+            assert!(controller.unwritten_edits.is_empty());
+        }
 
         let lock = fs::OpenOptions::new()
             .read(true)
