@@ -103,8 +103,13 @@ jobs:
     if: >-
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '8001fc4b19c5433763816ee5673ad972a71f2bf7' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
       github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
       github.repository == 'ivaseeq/mattermost-mac' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
