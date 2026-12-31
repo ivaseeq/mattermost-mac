@@ -72,14 +72,9 @@ async fn https_transport_and_dispatch_preserve_two_drafts_on_one_installation() 
         resumed_remembered: Some(session_handle(1, 1)),
         ..Snapshot::default()
     };
-    // This gate still blocks ordinary HTTPS before reading the catalog.
-    assert!(!startup_handoff_ready(&view, false));
-    assert!(
-        startup_handoff_selection(&view, false)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    // Transport eligibility alone cannot select a saved generation.
+    assert!(startup_handoff_ready(&view, false));
+    assert!(startup_handoff_selection(&view, false).await.is_err());
 
     assert_eq!(a.teams().await.unwrap()[0].id, "team-a");
     let b_login = mm_client::Client::login(&server, "bob", "fixture-password-b")

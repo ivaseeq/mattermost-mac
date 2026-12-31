@@ -107,7 +107,7 @@ fn check_installation(server: &str, dns_host: &str) {
     let address = Client::browser_workspace(server).unwrap();
     assert_eq!(address.as_str(), server);
     assert_eq!(address.scheme(), "https");
-    let host = if std::env::var("POSTROOM_TEST_DNS_HTTPS").as_deref() == Ok("1") {
+    let host = if std::env::var_os("POSTROOM_TEST_DNS_CASE").is_some() {
         dns_host
     } else {
         "127.0.0.1"

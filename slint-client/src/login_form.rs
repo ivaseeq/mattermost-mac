@@ -55,6 +55,7 @@ enum Mode {
     Vacant(Option<AccountKey>),
     Add {
         source: Activation,
+        installation: AddInstallation,
         freeze: Box<FreezeSource>,
     },
 }
@@ -89,10 +90,29 @@ impl AddInstallation {
 }
 
 fn allowed_add_installation(input: &str) -> Option<AddInstallation> {
-    if !isolated_handoff_installation(input) {
-        return None;
-    }
-    AddInstallation::parse(input)
+    let installation = AddInstallation::parse(input)?;
+    (installation.0.scheme() == "https" || numeric_loopback(installation.0.as_str()))
+        .then_some(installation)
+}
+
+pub(super) fn handoff_installation(server: &str) -> bool {
+    allowed_add_installation(server).is_some()
+}
+
+pub(super) fn handoff_pair(first: &str, second: &str) -> bool {
+    let (Some(first), Some(second)) = (
+        allowed_add_installation(first),
+        allowed_add_installation(second),
+    ) else {
+        return false;
+    };
+    (numeric_loopback(first.0.as_str()) && numeric_loopback(second.0.as_str()))
+        || (first.0.scheme() == "https" && second.0.scheme() == "https" && first.0 != second.0)
+}
+
+fn allowed_add_target(source: &AddInstallation, input: &str) -> Option<AddInstallation> {
+    let target = allowed_add_installation(input)?;
+    handoff_pair(source.0.as_str(), target.0.as_str()).then_some(target)
 }
 
 struct Attempt {
@@ -178,12 +198,16 @@ impl ManagedForm {
         if !ui.get_signed_in() || !idle(ui) || self.screen.is_some() {
             return false;
         }
+        let Some(installation) = allowed_add_installation(ui.get_server_address().as_str()) else {
+            return false;
+        };
         self.screen = Some(Screen {
             scope,
             selected: Some(selected),
             revision,
             mode: Mode::Add {
                 source,
+                installation,
                 freeze: Box::new(freeze),
             },
         });
@@ -280,6 +304,15 @@ impl ManagedForm {
             .is_some_and(|screen| matches!(&screen.mode, Mode::Add { .. }))
     }
 
+    fn accepts_login_server(&self, server: &str) -> bool {
+        match self.screen.as_ref().map(|screen| &screen.mode) {
+            Some(Mode::Add { installation, .. }) => {
+                allowed_add_target(installation, server).is_some()
+            }
+            _ => true,
+        }
+    }
+
     pub(super) fn clear(&mut self, ui: &Postroom) {
         self.cancel(ui);
         if let Some(Screen {
@@ -348,7 +381,9 @@ impl ManagedForm {
         }
         let (expected, add_installation) = match &screen.mode {
             Mode::Vacant(account) => (account.clone(), None),
-            Mode::Add { .. } => (None, Some(allowed_add_installation(&server)?)),
+            Mode::Add { installation, .. } => {
+                (None, Some(allowed_add_target(installation, &server)?))
+            }
         };
         let (id, request) = self.auth.begin(expected, server, login, secret);
         let Some(intent) = dispatch.begin_manual_scoped(
@@ -413,37 +448,6 @@ impl ManagedForm {
     }
 }
 
-pub(super) fn isolated_handoff_installation(server: &str) -> bool {
-    #[cfg(test)]
-    if dns_https_fixture_installation(server) {
-        return true;
-    }
-    numeric_loopback(server)
-}
-
-#[cfg(test)]
-pub(super) fn dns_https_fixture_installation(server: &str) -> bool {
-    if std::env::var("POSTROOM_TEST_DNS_HTTPS").as_deref() != Ok("1") {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(server) else {
-        return false;
-    };
-    let key = match url.host_str() {
-        Some("postroom-a.localhost") => "POSTROOM_TEST_HTTPS_INSTALLATION",
-        Some("postroom-b.localhost") => "POSTROOM_TEST_HTTPS_SECOND_INSTALLATION",
-        _ => return false,
-    };
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_some_and(|port| port >= 1024)
-        && url.path() == "/mattermost"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && std::env::var(key).is_ok_and(|value| value == server)
-}
-
 pub(super) fn numeric_loopback(server: &str) -> bool {
     url::Url::parse(server).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
@@ -484,10 +488,11 @@ pub(super) fn wire_managed(
             if !form.borrow().available(&ui) || form.borrow().feedback(&ui).mfa_required() {
                 return;
             }
-            if form.borrow().is_add() && allowed_add_installation(server.as_str()).is_none() {
-                form.borrow()
-                    .feedback(&ui)
-                    .set_error("Enter a numeric loopback server address.".into());
+            if !form.borrow().accepts_login_server(server.as_str()) {
+                form.borrow().feedback(&ui).set_error(
+                    "Enter a different HTTPS installation or an address for the local test pair."
+                        .into(),
+                );
                 return;
             }
             let started =
@@ -574,6 +579,7 @@ fn add_cancellation_form_for_test(
             revision: 1,
             mode: Mode::Add {
                 source,
+                installation: allowed_add_installation("http://127.0.0.1").unwrap(),
                 freeze: Box::new(|_, freeze| {
                     assert!(!freeze);
                     true
@@ -757,13 +763,18 @@ fn execute(
                 }
                 Some((_, Outcome::Verified)) => form.auth.take_verified(&id).and_then(|client| {
                     let frozen = if let Some(Screen {
-                        mode: Mode::Add { source, freeze },
+                        mode:
+                            Mode::Add {
+                                source,
+                                installation: origin,
+                                freeze,
+                            },
                         ..
                     }) = &form.screen
                     {
                         let installation = form.attempt.as_ref()?.add_installation.as_ref()?;
                         if !installation.matches_verified_server(client.server())
-                            || !isolated_handoff_installation(client.server())
+                            || !handoff_pair(origin.0.as_str(), client.server())
                             || !freeze(source, true)
                         {
                             return None;
@@ -959,7 +970,22 @@ mod tests {
         ] {
             assert!(!target.matches_verified_server(different));
         }
-        assert!(allowed_add_installation("https://chat.example.invalid/a").is_none());
+        assert!(allowed_add_installation("https://chat.example.invalid/a").is_some());
+        assert!(handoff_pair(
+            "https://a.example.invalid/a",
+            "https://b.example.invalid/a"
+        ));
+        assert!(!handoff_pair(
+            "https://a.example.invalid/a",
+            "http://127.0.0.1/a"
+        ));
+        assert!(!handoff_pair(
+            "https://a.example.invalid/a",
+            "https://a.example.invalid/a/api/v4/"
+        ));
+        assert!(handoff_pair("http://127.0.0.1/a", "https://127.0.0.1/a"));
+        assert!(allowed_add_installation("http://localhost/a").is_none());
+        assert!(allowed_add_installation("http://chat.example.invalid/a").is_none());
         assert!(allowed_add_installation("http://user@127.0.0.1/a").is_none());
     }
 
@@ -1014,6 +1040,7 @@ mod tests {
                 revision: 1,
                 mode: Mode::Add {
                     source: registry.prepare_activation(&id).unwrap(),
+                    installation: allowed_add_installation("http://127.0.0.1").unwrap(),
                     freeze: Box::new(|_, _| panic!("unsubmitted Add must not freeze A")),
                 },
             }),

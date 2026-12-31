@@ -632,7 +632,7 @@ fn startup_handoff_ready(view: &Snapshot, preview: bool) -> bool {
         && !view.busy
         && (preview
             || (view.resumed_remembered.is_some()
-                && login_form::isolated_handoff_installation(&view.server)))
+                && login_form::handoff_installation(&view.server)))
 }
 
 #[cfg(test)]
@@ -658,8 +658,8 @@ async fn startup_handoff_selection(
         return Ok(Some(StartupAdmission::Preview));
     }
 
-    // Ordinary startup only hands off isolated loopback accounts. Keep the existing
-    // legacy route for other catalogs until managed visibility and alerts are wired.
+    // Keep unsupported catalogs on the existing route. Handoff still requires
+    // the same selected generation and exact confirmed installation.
     #[cfg(not(test))]
     let loaded = tokio::task::spawn_blocking(accounts::startup_rows)
         .await
@@ -673,9 +673,11 @@ async fn startup_handoff_selection(
     if view.resumed_remembered.as_ref() != Some(active) {
         return Ok(None);
     }
-    let supported = match index.profiles.as_slice() {
-        [_] => true,
-        [first, second] => first != second,
+    let supported = match (index.profiles.as_slice(), rows.as_slice()) {
+        ([_], [only]) => login_form::handoff_installation(only.row.server.as_str()),
+        ([first, second], [left, right]) if first != second => {
+            login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
+        }
         _ => false,
     };
     let admitted = supported
@@ -684,9 +686,6 @@ async fn startup_handoff_selection(
             .profiles
             .iter()
             .all(|handle| rows.iter().filter(|row| &row.handle == handle).count() == 1)
-        && rows
-            .iter()
-            .all(|row| login_form::isolated_handoff_installation(row.row.server.as_str()))
         && rows
             .iter()
             .any(|row| &row.handle == active && row.row.server.as_str() == view.server);
@@ -1474,9 +1473,13 @@ impl AccountsRefresh {
             && self.activation.is_none()
             && matches!(index.profiles.as_slice(), [_] | [_, _])
             && rows.len() == index.profiles.len()
-            && rows
-                .iter()
-                .all(|row| login_form::isolated_handoff_installation(row.row.server.as_str()))
+            && match rows.as_slice() {
+                [only] => login_form::handoff_installation(only.row.server.as_str()),
+                [left, right] => {
+                    login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
+                }
+                _ => false,
+            }
             && index.active.as_ref().is_some_and(|handle| {
                 index.profiles.contains(handle) && rows.iter().any(|row| &row.handle == handle)
             });
@@ -1510,7 +1513,7 @@ impl AccountsRefresh {
             && active == only
             && &row.handle == active
             && index.active.as_ref() == Some(active)
-            && login_form::isolated_handoff_installation(row.row.server.as_str())
+            && login_form::handoff_installation(row.row.server.as_str())
         {
             matches!(
                 account_dispatch::verify_remembered(

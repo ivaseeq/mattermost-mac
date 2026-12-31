@@ -394,7 +394,7 @@ def run(test_binary, mode="dispatch"):
                 expire.unlink(missing_ok=True)
                 a_expired.clear()
                 a_renewed.clear()
-                env.update(POSTROOM_TEST_DNS_HTTPS="1", POSTROOM_TEST_DNS_CASE=case,
+                env.update(POSTROOM_TEST_DNS_CASE=case,
                            POSTROOM_TEST_DNS_EXPIRE=str(expire))
             left_tls, right_tls = (dns_contexts[0], dns_contexts[1][case]) if dns else (tls, tls)
             refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None

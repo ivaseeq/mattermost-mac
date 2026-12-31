@@ -74,7 +74,7 @@ pub(crate) fn read_remembered_rows(
     Ok((index, rows))
 }
 
-/// Probe the exact pair before enabling the isolated handoff scenario. The
+/// Probe the exact pair before enabling account switching. The
 /// verification proofs are dropped here. Selection still verifies at click time.
 pub(crate) async fn verify_handoff_pair(
     index: &SessionIndex,
@@ -89,8 +89,7 @@ pub(crate) async fn verify_handoff_pair(
         || index.active.as_ref() != Some(source)
         || ![&left.handle, &right.handle].contains(&first)
         || ![&left.handle, &right.handle].contains(&second)
-        || !loopback_origin(left.row.server.as_str())
-        || !loopback_origin(right.row.server.as_str())
+        || !crate::login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
     {
         return false;
     }
@@ -112,22 +111,6 @@ pub(crate) async fn verify_handoff_pair(
         }
     }
     verified_pair
-}
-
-fn loopback_origin(server: &str) -> bool {
-    #[cfg(test)]
-    if crate::login_form::dns_https_fixture_installation(server) {
-        return true;
-    }
-    let Ok(url) = url::Url::parse(server) else {
-        return false;
-    };
-    matches!(url.scheme(), "http" | "https")
-        && match url.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            _ => false,
-        }
 }
 
 /// One coherent publication from the registry and the workspace owner.
