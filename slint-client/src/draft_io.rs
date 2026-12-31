@@ -235,16 +235,32 @@ impl Batch {
     }
 
     fn flush(&mut self, store: &mut LocalState, discard: &WriterDiscard, mode: WriteMode) -> bool {
+        self.flush_while(store, discard, mode, || true)
+            .unwrap_or(false)
+    }
+
+    fn flush_while(
+        &mut self,
+        store: &mut LocalState,
+        discard: &WriterDiscard,
+        mode: WriteMode,
+        mut can_start: impl FnMut() -> bool,
+    ) -> Option<bool> {
         self.lock_busy = false;
         self.other_failure = false;
         let lock_busy = &mut self.lock_busy;
         let other_failure = &mut self.other_failure;
         let erased = &mut self.erased;
+        let mut interrupted = false;
         self.pending.retain(|key, (first, last)| {
             if discard.revoked() {
                 return false;
             }
-            if *erased {
+            if *erased || interrupted {
+                return true;
+            }
+            if !can_start() {
+                interrupted = true;
                 return true;
             }
             let root = key.root.as_deref();
@@ -259,16 +275,17 @@ impl Batch {
                 // Discard through that owner, so preserve the shutdown drain.
                 WriteMode::FinalSave => store.set_draft(&key.room, root, text).map(|()| true),
             };
-            let result = write(first).and_then(|written| {
-                if written && *first != last.text && permit() {
-                    // This first edit is already durable. A retry of the
-                    // second write must not publish the older text again.
-                    first.clone_from(&last.text);
-                    write(first).map(|_| ())
-                } else {
-                    Ok(())
+            let mut result = write(first);
+            if matches!(result, Ok(true)) && *first != last.text && permit() {
+                // This first edit is already durable. A later write must not
+                // publish the older text again.
+                first.clone_from(&last.text);
+                if !can_start() {
+                    interrupted = true;
+                    return true;
                 }
-            });
+                result = write(first);
+            }
             if matches!(result, Err(Error::AccountErased)) {
                 *erased = true;
             }
@@ -279,7 +296,7 @@ impl Batch {
             }
             result.is_err()
         });
-        self.pending.is_empty()
+        (!interrupted).then_some(self.pending.is_empty())
     }
 
     fn fence(
@@ -287,14 +304,15 @@ impl Batch {
         store: &mut LocalState,
         discard: &WriterDiscard,
         deadline: Option<Instant>,
-    ) -> DraftFence {
+    ) -> Option<DraftFence> {
         #[cfg(test)]
         let mut on_contention = deadline.and_then(|_| self.on_fence_contention.take());
         // The controller's deadline includes time spent in the writer queue.
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return DraftFence::Retry;
+            return None;
         }
-        let mut saved = self.flush(store, discard, WriteMode::Cancellable);
+        let can_start = || deadline.is_none_or(|deadline| Instant::now() < deadline);
+        let mut saved = self.flush_while(store, discard, WriteMode::Cancellable, can_start)?;
         if let Some(deadline) = deadline {
             for _ in 0..FENCE_LOCK_RETRIES {
                 if saved
@@ -309,10 +327,13 @@ impl Batch {
                     action();
                 }
                 thread::sleep(FENCE_LOCK_RETRY_DELAY);
-                if Instant::now() >= deadline || discard.revoked() {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                if discard.revoked() {
                     break;
                 }
-                saved = self.flush(store, discard, WriteMode::Cancellable);
+                saved = self.flush_while(store, discard, WriteMode::Cancellable, can_start)?;
             }
         }
         #[cfg(test)]
@@ -322,7 +343,7 @@ impl Batch {
                 self.lock_busy
             );
         }
-        if discard.revoked() {
+        Some(if discard.revoked() {
             DraftFence::Retry
         } else if saved {
             DraftFence::Saved
@@ -335,7 +356,7 @@ impl Batch {
             )
         } else {
             DraftFence::Retry
-        }
+        })
     }
 
     fn only_lock_contention(&self) -> bool {
@@ -425,9 +446,14 @@ fn write_drafts(
                     let _ = observer.send(saved);
                 }
             }
-            Ok(Work::Fence(ready, deadline)) => {
-                let _ = ready.send(batch.fence(store, discard, deadline));
-                deadline = batch.retry_after_lock();
+            Ok(Work::Fence(ready, fence_deadline)) => {
+                let result = batch.fence(store, discard, fence_deadline);
+                // A fence that runs out of time does not consume the
+                // pending edits' ordinary autosave.
+                if result.is_some() {
+                    deadline = batch.retry_after_lock();
+                }
+                let _ = ready.send(result.unwrap_or(DraftFence::Retry));
             }
             Ok(Work::StopAndSave(ready)) => {
                 let _ = ready.send(batch.finish(store, discard));
@@ -491,7 +517,7 @@ mod tests {
                 &WriterDiscard::default(),
                 Some(Instant::now() + Duration::from_millis(100))
             ),
-            DraftFence::Retry
+            Some(DraftFence::Retry)
         ));
         assert!(batch.lock_busy && batch.other_failure);
         assert!(!batch.only_lock_contention());
@@ -539,6 +565,86 @@ mod tests {
         ));
         assert!(writer.finish(ExitMode::DiscardUnwritten));
         assert_eq!(open().try_draft("room", None).unwrap(), "saved draft");
+    }
+
+    #[test]
+    fn expired_fence_keeps_the_queued_edits_debounce() {
+        const WAIT: Duration = Duration::from_secs(5);
+        let root = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(root.path(), "https://example.invalid", "viewer").unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let resume = writer.pause();
+        let (observe, debounced) = mpsc::channel();
+        assert!(writer.work.send(Work::ObserveDebounce(observe)).is_ok());
+        assert!(writer.edit(
+            Destination {
+                room: "room".into(),
+                root: None
+            },
+            draft("queued before the expired fence", 1),
+        ));
+        let expired = writer.request_fence_until(Instant::now()).unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(expired.recv_timeout(WAIT), Ok(DraftFence::Retry)));
+        assert_eq!(debounced.recv_timeout(WAIT), Ok(true));
+        assert_eq!(
+            open().try_draft("room", None).unwrap(),
+            "queued before the expired fence"
+        );
+    }
+
+    #[test]
+    fn fence_budget_is_checked_before_each_destination_and_each_write() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalState::open_at(root.path(), "https://example.invalid", "viewer").unwrap();
+        let channel = Destination {
+            room: "room".into(),
+            root: None,
+        };
+        let reply = Destination {
+            root: Some("thread".into()),
+            ..channel.clone()
+        };
+        let discard = WriterDiscard::default();
+        let mut batch = Batch::default();
+        batch.insert(channel.clone(), draft("channel", 1));
+        batch.insert(reply.clone(), draft("reply", 2));
+        let mut budget = true;
+        assert_eq!(
+            batch.flush_while(&mut store, &discard, WriteMode::Cancellable, || {
+                std::mem::take(&mut budget)
+            }),
+            None
+        );
+        assert_eq!(batch.pending.len(), 1);
+        for (key, text) in [(&channel, "channel"), (&reply, "reply")] {
+            let expected = if batch.pending.contains_key(key) {
+                ""
+            } else {
+                text
+            };
+            assert_eq!(
+                store.try_draft(&key.room, key.root.as_deref()).unwrap(),
+                expected
+            );
+        }
+        assert!(batch.flush(&mut store, &discard, WriteMode::Cancellable));
+
+        batch.insert(channel.clone(), draft("first edit", 3));
+        batch.insert(channel.clone(), draft("last edit", 4));
+        let mut budget = true;
+        assert_eq!(
+            batch.flush_while(&mut store, &discard, WriteMode::Cancellable, || {
+                std::mem::take(&mut budget)
+            }),
+            None
+        );
+        assert_eq!(store.try_draft("room", None).unwrap(), "first edit");
+        assert_eq!(batch.pending[&channel].0, "last edit");
+        assert!(batch.flush(&mut store, &discard, WriteMode::Cancellable));
+        assert_eq!(store.try_draft("room", None).unwrap(), "last edit");
     }
 
     #[test]
