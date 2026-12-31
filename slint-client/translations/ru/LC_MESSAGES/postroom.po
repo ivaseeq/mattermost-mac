@@ -31,11 +31,29 @@ msgstr "Сначала выбирает подсказку. Если списо�
 msgid "Access changed while opening the message. Try again."
 msgstr "Во время перехода изменился доступ. Попробуйте открыть сообщение ещё раз."
 
+msgid "Access could not be verified. Close and try again."
+msgstr "Не удалось проверить доступ. Закройте окно и попробуйте снова."
+
 msgid "Access token"
 msgstr "Токен доступа"
 
+msgid "Account address"
+msgstr "Адрес учётной записи"
+
+msgid "Accounts"
+msgstr "Учётные записи"
+
+msgid "Accounts…"
+msgstr "Учётные записи…"
+
+msgid "Active account. "
+msgstr "Активная учётная запись. "
+
 msgid "Add"
 msgstr "Добавить"
+
+msgid "Add account"
+msgstr "Добавить учётную запись"
 
 msgid "Add members"
 msgstr "Добавить участников"
@@ -123,6 +141,9 @@ msgstr "Назад"
 
 msgid "Back to Appearance"
 msgstr "Назад к оформлению"
+
+msgid "Back to accounts"
+msgstr "К списку учётных записей"
 
 msgid "Back to availability"
 msgstr "Вернуться к выбору статуса"
@@ -265,6 +286,9 @@ msgstr "Проверьте свободное место на диске и по
 msgid "Check the macOS permission prompt"
 msgstr "Проверьте запрос разрешения в macOS"
 
+msgid "Check unavailable retained drafts"
+msgstr "Проверить недоступные черновики прошлых сессий"
+
 msgid "Checking access…"
 msgstr "Проверяем доступ…"
 
@@ -285,6 +309,9 @@ msgstr "Проверяем статус…"
 
 msgid "Checking draft access…"
 msgstr "Проверяем доступ к черновикам…"
+
+msgid "Checking whether the draft can be restored…"
+msgstr "Проверяем, можно ли восстановить черновик…"
 
 msgid "Checking…"
 msgstr "Проверяем…"
@@ -325,6 +352,9 @@ msgstr "Закрыть"
 msgid "Close Appearance"
 msgstr "Закрыть настройки оформления"
 
+msgid "Close accounts"
+msgstr "Закрыть список учётных записей"
+
 msgid "Close channel categories"
 msgstr "Закрыть категории каналов"
 
@@ -348,6 +378,9 @@ msgstr "Закрыть панель сообщений"
 
 msgid "Close reading mode"
 msgstr "Закрыть режим чтения"
+
+msgid "Close retained draft"
+msgstr "Закрыть черновик из прошлой сессии"
 
 msgid "Close suggestions or the active panel"
 msgstr "Закрыть подсказки или открытую панель"
@@ -379,6 +412,9 @@ msgstr "Подсказки при вводе"
 msgid "Confirm deletion"
 msgstr "Подтвердить удаление"
 
+msgid "Confirm discard"
+msgstr "Да, удалить"
+
 msgid "Confirm leave"
 msgstr "Да, выйти"
 
@@ -387,6 +423,9 @@ msgstr "Подтвердить перенос"
 
 msgid "Confirm removal"
 msgstr "Да, удалить"
+
+msgid "Confirm sign out"
+msgstr "Подтвердить выход"
 
 msgid "Connect to your workspace"
 msgstr "Вход в рабочее пространство"
@@ -400,6 +439,9 @@ msgstr "Подключение…"
 msgid "Conversations"
 msgstr "Чаты"
 
+msgid "Copied to the clipboard."
+msgstr "Текст скопирован в буфер обмена."
+
 msgid "Copy code"
 msgstr "Копировать код"
 
@@ -411,6 +453,9 @@ msgstr "Скопировать ссылку на сообщение"
 
 msgid "Copy message text"
 msgstr "Копировать текст сообщения"
+
+msgid "Copy retained text"
+msgstr "Копировать текст"
 
 msgid "Could not confirm Mark read."
 msgstr "Не удалось подтвердить прочтение."
@@ -429,6 +474,9 @@ msgstr "Не удалось скопировать код"
 
 msgid "Could not copy message text"
 msgstr "Не удалось скопировать текст сообщения"
+
+msgid "Could not identify exactly one unavailable retained draft."
+msgstr "Не удалось однозначно определить один недоступный черновик прошлой сессии."
 
 msgid "Could not load custom status. Reload to try again."
 msgstr "Не удалось загрузить статус. Нажмите «Обновить»."
@@ -457,6 +505,9 @@ msgstr "Не удалось подключиться к Mattermost. Провер
 msgid "Could not read availability. Refresh to try again."
 msgstr "Не удалось получить статус. Нажмите «Обновить»."
 
+msgid "Could not restore the draft. Try again."
+msgstr "Не удалось восстановить черновик. Попробуйте ещё раз."
+
 msgid "Could not save appearance settings."
 msgstr "Не удалось сохранить настройки оформления."
 
@@ -468,6 +519,9 @@ msgstr "Сервер не подтвердил выход. Сессия може
 
 msgid "Couldn’t discard this draft. Refresh and check its current state."
 msgstr "Не удалось удалить черновик. Обновите список и проверьте его состояние."
+
+msgid "Couldn’t finish signing in. Wait a moment, re-enter your password or token, then select Sign in."
+msgstr "Не удалось завершить вход. Подождите, заново введите пароль или токен и нажмите «Войти»."
 
 msgid "Couldn’t open this draft’s attachment storage."
 msgstr "Не удалось открыть хранилище вложений черновика."
@@ -507,6 +561,9 @@ msgstr "Не удалось сохранить черновик на диске.
 
 msgid "Couldn’t start draft storage. Sending is paused for this session."
 msgstr "Не удалось открыть хранилище черновиков. Отправка на время этой сессии приостановлена."
+
+msgid "Couldn’t update saved accounts."
+msgstr "Не удалось обновить сохранённые учётные записи."
 
 msgid "Couldn’t verify access to this draft. Refresh and try again."
 msgstr "Не удалось проверить доступ к черновику. Обновите список."
@@ -624,6 +681,9 @@ msgstr "Варианты отмены отправки"
 
 msgid "Discard this local draft and its attachments? {}"
 msgstr "Удалить черновик вместе с вложениями? {}"
+
+msgid "Discard this retained text? This cannot be undone."
+msgstr "Удалить этот текст? Отменить удаление нельзя."
 
 msgid "Discard…"
 msgstr "Удалить…"
@@ -973,6 +1033,9 @@ msgstr "Загружаем тред…"
 msgid "Loading…"
 msgstr "Загрузка…"
 
+msgid "Local account name"
+msgstr "Локальное имя учётной записи"
+
 msgid "Local date"
 msgstr "Дата"
 
@@ -1147,6 +1210,9 @@ msgstr "Навигация"
 msgid "New"
 msgstr "Создать"
 
+msgid "New account"
+msgstr "Новая учётная запись"
+
 msgid "New channel"
 msgstr "Новый канал"
 
@@ -1158,6 +1224,9 @@ msgstr "Далее"
 
 msgid "Next image"
 msgstr "Следующее изображение"
+
+msgid "No accounts yet."
+msgstr "Учётных записей пока нет."
 
 msgid "No available attachments in these messages."
 msgstr "В этих сообщениях нет доступных вложений."
@@ -1290,6 +1359,9 @@ msgstr "В сети"
 
 msgid "Online · checking for updates"
 msgstr "В сети · проверяем обновления"
+
+msgid "One retained draft is unavailable. You can discard it."
+msgstr "Один черновик прошлой сессии недоступен. Его можно удалить."
 
 msgid "Only HTTP and HTTPS web links can be opened."
 msgstr "Можно открыть только веб-ссылки HTTP и HTTPS."
@@ -1567,8 +1639,26 @@ msgstr "Ответить в треде…"
 msgid "Requesting permission…"
 msgstr "Запрашиваем разрешение…"
 
+msgid "Restore requires an empty editor with no pending changes. Neither draft was changed."
+msgstr "Для восстановления нужен пустой редактор без незавершённых изменений. Ни один черновик не изменён."
+
+msgid "Restore the retained draft to the empty editor."
+msgstr "Восстановите удержанный черновик в пустом редакторе."
+
+msgid "Restore to editor"
+msgstr "Восстановить в редактор"
+
 msgid "Restoring session…"
 msgstr "Восстанавливаем сессию…"
+
+msgid "Retained channel draft"
+msgstr "Черновик сообщения из прошлой сессии"
+
+msgid "Retained draft"
+msgstr "Черновик из прошлой сессии"
+
+msgid "Retained reply draft"
+msgstr "Черновик ответа из прошлой сессии"
 
 msgid "Retry"
 msgstr "Повторить"
@@ -1600,6 +1690,12 @@ msgstr "Enter отправляет"
 msgid "Return sends. Shift+Return inserts a new line"
 msgstr "Enter отправляет, Shift+Enter переносит строку"
 
+msgid "Review retained draft"
+msgstr "Открыть прежний черновик"
+
+msgid "Review retained reply"
+msgstr "Открыть прежний черновик ответа"
+
 msgid "Save"
 msgstr "Сохранить"
 
@@ -1624,6 +1720,9 @@ msgstr "Сохранить файл"
 msgid "Save message"
 msgstr "Сохранить"
 
+msgid "Save name"
+msgstr "Сохранить имя"
+
 msgid "Save selected image"
 msgstr "Сохранить выбранное изображение"
 
@@ -1635,6 +1734,9 @@ msgstr "Сохранённые сообщения"
 
 msgid "Saving category changes…"
 msgstr "Сохраняем категории…"
+
+msgid "Saving the restored draft…"
+msgstr "Сохраняем восстановленный черновик…"
 
 msgid "Saving…"
 msgstr "Сохраняем…"
@@ -1720,8 +1822,17 @@ msgstr "Войти"
 msgid "Sign in with your Mattermost account."
 msgstr "Используйте учётную запись Mattermost."
 
+msgid "Sign in…"
+msgstr "Войти…"
+
 msgid "Sign out"
 msgstr "Выйти"
+
+msgid "Sign out of {}?"
+msgstr "Выйти из учётной записи «{}»?"
+
+msgid "Sign-in expired"
+msgstr "Сеанс истёк"
 
 msgid "Sign-in form"
 msgstr "Форма входа"
@@ -1774,6 +1885,9 @@ msgstr "Текст статуса"
 msgid "Strike"
 msgstr "Зачёркнутый"
 
+msgid "Switch"
+msgstr "Переключиться"
+
 msgid "Switch between the channel and reply editors"
 msgstr "Переключиться между сообщением и ответом"
 
@@ -1809,6 +1923,9 @@ msgstr "Канал изменили на сервере. Нажмите «Отм
 
 msgid "The channel filter narrows the loaded pages."
 msgstr "Фильтр канала применяется только к загруженным результатам."
+
+msgid "The clipboard could not be updated."
+msgstr "Не удалось скопировать текст в буфер обмена."
 
 msgid "The conversation changed while checking the attachment. Choose Save again from the original message."
 msgstr "Пока шла проверка вложения, переписка изменилась. Ещё раз выберите «Сохранить файл» в исходном сообщении."
@@ -1915,6 +2032,9 @@ msgstr "В этом часовом поясе полночь в выбранны
 msgid "This message is no longer available to this account."
 msgstr "Это сообщение больше недоступно для вашей учётной записи."
 
+msgid "This text was held when your session expired."
+msgstr "Этот текст остался после того, как истекла ваша сессия."
+
 msgid "This thread does not accept replies."
 msgstr "Ответы в этом треде закрыты."
 
@@ -1965,6 +2085,9 @@ msgstr "Повторить попытку"
 
 msgid "Type :name to find more emoji"
 msgstr "Введите :имя для поиска эмодзи"
+
+msgid "Unavailable"
+msgstr "Недоступно"
 
 msgid "Unfollow"
 msgstr "Отписаться"

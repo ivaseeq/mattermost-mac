@@ -1,10 +1,22 @@
 use crate::{Error, Result};
 
+mod catalog;
+pub use catalog::{
+    SessionCatalog, SessionContinuity, SessionHandle, SessionIndex, SessionOnlyHandle,
+    SessionRemoval,
+};
+
 pub struct SavedSession {
     pub server: String,
     pub user_id: String,
     pub token: String,
     pub login_session: bool,
+}
+
+fn valid_fields(server: &str, user_id: &str, token: &str) -> bool {
+    [server, user_id, token]
+        .into_iter()
+        .all(|field| !field.trim().is_empty() && !field.chars().any(char::is_control))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -54,12 +66,11 @@ mod native {
 
     impl<S: AsRef<str>> SessionRecord<S> {
         fn valid(&self) -> bool {
-            [&self.server, &self.user_id, &self.token]
-                .iter()
-                .all(|field| {
-                    let field = field.as_ref();
-                    !field.trim().is_empty() && !field.chars().any(char::is_control)
-                })
+            valid_fields(
+                self.server.as_ref(),
+                self.user_id.as_ref(),
+                self.token.as_ref(),
+            )
         }
     }
 
@@ -100,10 +111,10 @@ mod native {
             .map_err(|_| Error::CredentialStoreAccessFailed)?;
         // Obtain a fresh store handle so an unavailable credential service can
         // recover without restarting the app. No process-wide store override.
-        operation(&native_entry(SERVICE)?)
+        operation(&native_entry_for(SERVICE, RESUME)?)
     }
 
-    fn native_entry(service: &str) -> Result<Entry> {
+    fn native_entry_for(service: &str, key: &str) -> Result<Entry> {
         #[cfg(target_os = "macos")]
         let store = apple_native_keyring_store::keychain::Store::new();
         #[cfg(target_os = "linux")]
@@ -119,7 +130,56 @@ mod native {
         #[cfg(not(target_os = "windows"))]
         let modifiers = None;
 
-        store.build(service, RESUME, modifiers).map_err(store_error)
+        store.build(service, key, modifiers).map_err(store_error)
+    }
+
+    pub(super) fn read_v2(key: &str) -> Result<Option<SavedSession>> {
+        load(&native_entry_for(
+            "io.github.ivaseeq.postroom.session.v2",
+            key,
+        )?)
+    }
+
+    pub(super) fn write_v2(key: &str, session: &SavedSession) -> Result<()> {
+        let record = SessionRecord {
+            server: session.server.as_str(),
+            user_id: session.user_id.as_str(),
+            token: session.token.as_str(),
+            login_session: session.login_session,
+        };
+        if !record.valid() {
+            return Err(Error::InvalidSessionRecord);
+        }
+        save(
+            &native_entry_for("io.github.ivaseeq.postroom.session.v2", key)?,
+            &record,
+        )
+    }
+
+    pub(super) fn delete_v2(key: &str) -> Result<()> {
+        forget(&native_entry_for(
+            "io.github.ivaseeq.postroom.session.v2",
+            key,
+        )?)
+    }
+
+    pub(super) fn consume_legacy(expected: &SavedSession) -> Result<bool> {
+        with_resume_entry(|entry| {
+            let Some(saved) = load(entry)? else {
+                // A previous migration may have deleted V1 before publishing V2.
+                return Ok(true);
+            };
+            let token = Zeroizing::new(saved.token);
+            if saved.server != expected.server
+                || saved.user_id != expected.user_id
+                || saved.login_session != expected.login_session
+                || token.as_str() != expected.token
+            {
+                return Ok(false);
+            }
+            forget(entry)?;
+            Ok(true)
+        })
     }
 
     fn save(entry: &Entry, record: &SessionRecord<&str>) -> Result<()> {
@@ -228,7 +288,7 @@ mod native {
                 .and_then(|name| name.to_str())
                 .ok_or(Error::InvalidSessionRecord)?;
             let service = format!("{SERVICE}.test.{suffix}");
-            let create = || native_entry(&service);
+            let create = || native_entry_for(&service, RESUME);
             struct Cleanup(Entry);
             impl Drop for Cleanup {
                 fn drop(&mut self) {

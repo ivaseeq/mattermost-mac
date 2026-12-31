@@ -77,6 +77,9 @@ export global Feedback {
     public pure function error(value: string) -> string {
         if value == "The search results are no longer available." { return @tr("The search results are no longer available."); }
         if value == "Couldn’t save a draft to disk. The text is still in the editor." { return @tr("Couldn’t save a draft to disk. The text is still in the editor."); }
+        if value == "A controller still owns this account’s drafts." {
+            return @tr("Couldn’t finish signing in. Wait a moment, re-enter your password or token, then select Sign in.");
+        }
         if value == "Couldn’t read the saved session. You can sign in again." { return @tr("Couldn’t read the saved session. You can sign in again."); }
         if value == "Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential." { return @tr("Sign-out cleanup failed. Sign in again to retry removing this account’s local data and credential."); }
         if value == "Your session expired. Sign in again to continue your saved drafts." { return @tr("Your session expired. Sign in again to continue your saved drafts."); }

@@ -1,0 +1,196 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton } from "controls.slint";
+import { Paper } from "theme.slint";
+
+export global RetainedDrafts {
+    in property <bool> channel;
+    in property <bool> reply;
+    in property <bool> unavailable;
+    in property <string> scope;
+    in property <bool> reviewing-reply;
+    in property <bool> reviewing-unavailable;
+    in property <string> ticket;
+    in property <bool> retiring;
+    // 0 checks access, 1 has verified text, 2 could not verify access, 3 can discard one unavailable draft.
+    in property <int> phase;
+    in property <string> body;
+    in-out property <bool> preview-pending;
+    in-out property <bool> copy-pending;
+    in-out property <int> copy-status;
+    callback review(bool) -> bool;
+    callback review-unavailable() -> bool;
+    callback finish(bool);
+    callback copy() -> bool;
+    callback load-preview() -> bool;
+
+    // Restore uses only review metadata. The retained text is never a panel payload.
+    in property <bool> restore-mode;
+    in property <bool> can-restore;
+    in property <bool> restore-pending;
+    in property <bool> restore-writing;
+    // 0 is idle, 1 is an editor conflict, 2 is a retryable failure, 3 is unavailable.
+    in property <int> restore-status;
+    in property <string> restored-revision;
+    in property <string> dismissed-restore-scope;
+    in property <string> dismissed-restore-ticket;
+    callback restore() -> bool;
+}
+
+export component RetainedDraftPane inherits Rectangle {
+    callback dismiss(bool);
+    in property <bool> editor-clear;
+    private property <bool> confirming;
+    private property <bool> writing: RetainedDrafts.restore-mode && RetainedDrafts.restore-writing;
+    private property <bool> restore-action: RetainedDrafts.restore-mode && RetainedDrafts.phase == 1
+        && !RetainedDrafts.reviewing-unavailable && !root.confirming;
+    private property <bool> restore-ready: root.restore-action && root.editor-clear && RetainedDrafts.can-restore
+        && RetainedDrafts.restore-status != 3 && !RetainedDrafts.restore-pending && !root.writing;
+    private property <bool> can-discard: RetainedDrafts.phase == 1 || RetainedDrafts.phase == 3;
+    changed can-discard => { if !root.can-discard { root.confirming = false; } }
+    background: Paper.surface;
+    border-color: Paper.line;
+    border-width: 1px;
+    border-radius: Paper.pixel-radius;
+    accessible-role: groupbox;
+    accessible-label: @tr("Retained draft");
+    forward-focus: close;
+    init => { close.take-focus(); }
+
+    public function escape() {
+        if root.writing { return; }
+        if root.confirming {
+            root.confirming = false;
+            discard.take-focus();
+        } else {
+            root.dismiss(false);
+        }
+    }
+
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !event.repeat { root.escape(); }
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let ready = RetainedDrafts.phase == 1;
+                let can-copy = !RetainedDrafts.restore-mode && ready && !root.confirming && RetainedDrafts.body != "";
+                let middle = can-copy || root.restore-ready;
+                let back = event.modifiers.shift || event.text == Key.Backtab;
+                if root.writing { return accept; }
+                if !root.can-discard || RetainedDrafts.restore-pending {
+                    close.take-focus();
+                } else if ((close.has-focus && !back) || (discard.has-focus && back)) && middle {
+                    if root.restore-ready { restore.take-focus(); }
+                    else { copy.take-focus(); }
+                } else if close.has-focus || ((copy.has-focus || restore.has-focus) && !back) {
+                    discard.take-focus();
+                } else {
+                    close.take-focus();
+                }
+                return accept;
+            }
+            if event.text == Key.PageUp || event.text == Key.PageDown {
+                let page = max(24px, document.visible-height - 24px);
+                let delta = event.text == Key.PageUp ? page : -page;
+                document.content-y = clamp(document.content-y + delta,
+                    min(0px, document.visible-height - document.content-height), 0px);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Text {
+                text: RetainedDrafts.reviewing-unavailable ? @tr("Retained draft")
+                    : RetainedDrafts.reviewing-reply ? @tr("Retained reply draft") : @tr("Retained channel draft");
+                color: Paper.ink;
+                font-size: 19px;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.confirming ? @tr("Discard this retained text? This cannot be undone.")
+                    : RetainedDrafts.phase == 0 ? @tr("Checking access…")
+                    : RetainedDrafts.phase == 2 ? (RetainedDrafts.reviewing-unavailable
+                        ? @tr("Could not identify exactly one unavailable retained draft.")
+                        : @tr("Access could not be verified. Close and try again."))
+                    : RetainedDrafts.phase == 3 ? @tr("One retained draft is unavailable. You can discard it.")
+                    : root.writing ? @tr("Saving the restored draft…")
+                    : RetainedDrafts.restore-mode ? (RetainedDrafts.restore-pending ? @tr("Checking whether the draft can be restored…")
+                        : RetainedDrafts.restore-status == 3 ? @tr("Access could not be verified. Close and try again.")
+                        : RetainedDrafts.restore-status == 1 || !root.editor-clear || !RetainedDrafts.can-restore ? @tr("Restore requires an empty editor with no pending changes. Neither draft was changed.")
+                        : RetainedDrafts.restore-status == 2 ? @tr("Could not restore the draft. Try again.")
+                        : @tr("Restore the retained draft to the empty editor."))
+                    : RetainedDrafts.copy-status == 2 ? @tr("The clipboard could not be updated.")
+                    : RetainedDrafts.copy-status == 1 ? @tr("Copied to the clipboard.")
+                    : @tr("This text was held when your session expired.");
+                color: root.confirming || RetainedDrafts.copy-status == 2 ? Paper.ember : Paper.muted;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            document := ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body-text.preferred-height + 12px);
+                body-text := Text {
+                    x: 4px;
+                    y: 6px;
+                    width: max(1px, document.visible-width - 8px);
+                    height: self.preferred-height;
+                    text: RetainedDrafts.restore-mode ? "" : RetainedDrafts.body;
+                    wrap: word-wrap;
+                    color: Paper.ink;
+                    font-size: Paper.message-font-size;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                close := ActionButton {
+                    text: root.confirming ? @tr("Cancel") : @tr("Close");
+                    a11y-label: root.confirming ? self.text : @tr("Close retained draft");
+                    enabled: !root.writing;
+                    clicked => { root.escape(); }
+                }
+                restore := ActionButton {
+                    text: @tr("Restore to editor");
+                    collapsed: !root.restore-action;
+                    enabled: root.restore-ready;
+                    clicked => {
+                        if root.restore-ready { RetainedDrafts.restore(); }
+                    }
+                }
+                copy := ActionButton {
+                    text: @tr("Copy retained text");
+                    collapsed: RetainedDrafts.restore-mode || root.confirming || RetainedDrafts.phase != 1;
+                    enabled: RetainedDrafts.body != "";
+                    clicked => {
+                        if !RetainedDrafts.copy-pending && !RetainedDrafts.copy() { RetainedDrafts.copy-status = 2; }
+                    }
+                }
+                discard := ActionButton {
+                    text: root.confirming ? @tr("Confirm discard") : @tr("Discard…");
+                    collapsed: !root.can-discard;
+                    enabled: !RetainedDrafts.restore-pending && !root.writing;
+                    clicked => {
+                        if root.writing || RetainedDrafts.restore-pending || !root.can-discard { return; }
+                        if root.confirming {
+                            root.confirming = false;
+                            root.dismiss(true);
+                        } else {
+                            root.confirming = true;
+                            close.take-focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

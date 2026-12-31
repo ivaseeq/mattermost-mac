@@ -1,3 +1,10 @@
+#[path = "controller/send_tests/account_switch.rs"]
+mod account_switch;
+#[path = "controller/send_tests/owner_transfer.rs"]
+mod owner_transfer;
+#[path = "controller/send_tests/retained_visibility.rs"]
+mod retained_visibility;
+
 use super::*;
 use serde_json::{Value, json};
 use tokio::{
@@ -16,11 +23,30 @@ async fn request(stream: &mut TcpStream) -> (String, String) {
 }
 
 pub(super) async fn request_with_headers(stream: &mut TcpStream) -> (String, String) {
+    read_fixture_request(stream, || false)
+        .await
+        .expect("fixture HTTP request")
+        .expect("strict fixture requires an HTTP request")
+}
+
+async fn read_fixture_request(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    may_close_empty: impl FnOnce() -> bool,
+) -> std::io::Result<Option<(String, String)>> {
     let mut buffer = Vec::new();
     loop {
         let mut bytes = [0; 1024];
-        let n = stream.read(&mut bytes).await.unwrap();
-        assert_ne!(n, 0);
+        let n = stream.read(&mut bytes).await?;
+        if n == 0 {
+            return if buffer.is_empty() && may_close_empty() {
+                Ok(None)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("fixture HTTP EOF after {} bytes", buffer.len()),
+                ))
+            };
+        }
         buffer.extend_from_slice(&bytes[..n]);
         let Some(end) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
             continue;
@@ -35,12 +61,43 @@ pub(super) async fn request_with_headers(stream: &mut TcpStream) -> (String, Str
             })
             .unwrap_or(0);
         if buffer.len() >= end + 4 + length {
-            return (
+            return Ok(Some((
                 headers.to_owned(),
                 String::from_utf8(buffer[end + 4..end + 4 + length].to_vec()).unwrap(),
-            );
+            )));
         }
     }
+}
+
+#[tokio::test]
+async fn quit_fixture_permits_only_empty_eof_during_drain() {
+    async fn read(input: &[u8], draining: bool) -> std::io::Result<Option<(String, String)>> {
+        let (mut client, mut server) = tokio::io::duplex(128);
+        client.write_all(input).await.unwrap();
+        client.shutdown().await.unwrap();
+        read_fixture_request(&mut server, || draining).await
+    }
+
+    assert!(read(b"", true).await.unwrap().is_none());
+    assert_eq!(
+        read(b"", false).await.unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    for input in [
+        b"GET /".as_slice(),
+        b"GET / HTTP/1.1\r\nHost: loopback\r\n".as_slice(),
+        b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\na".as_slice(),
+    ] {
+        assert_eq!(
+            read(input, true).await.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+    let (_, body) = read(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nab", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body, "ab");
 }
 
 async fn json_reply(mut stream: TcpStream, body: Value) {
@@ -58,6 +115,197 @@ pub(super) async fn finish(controller: &mut Controller) {
         .unwrap()
         .unwrap();
     controller.complete(job);
+}
+
+#[tokio::test]
+async fn manual_add_preserves_the_active_accounts_writer_and_draft() {
+    use crate::account_dispatch::{self, Event, ManualSignIn, Selection as AccountSelection};
+    use crate::controller::{
+        manual_auth::{ManualAuth, Outcome},
+        runtime::ForegroundPorts,
+        session_binding::Catalog,
+    };
+    use crate::draft_io::ExitMode;
+    use account_switch::{A_NEWER, SAME_ROOM, SAME_USER, Server};
+    use credentials::{FakeCatalog, SharedProfile};
+
+    timeout(WAIT * 4, async {
+        let a = Server::start("manual-add-a-token").await;
+        let b = Server::start("manual-add-b-token").await;
+        let (a_handle, b_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let saved = |server: &Server, login_session| SavedSession {
+            server: server.origin.clone(),
+            user_id: SAME_USER.into(),
+            token: server.token.into(),
+            login_session,
+        };
+        let profile = SharedProfile::new(vec![(a_handle.clone(), saved(&a, false))]);
+        profile.allow_manual_login(b_handle.clone(), saved(&b, true));
+
+        profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let wait_for_workspace =
+                    async |events: &mut mpsc::UnboundedReceiver<Event>, server: &Server| {
+                        let mut foreground = None;
+                        loop {
+                            match events.recv().await.unwrap() {
+                                Event::Foreground(visit) => foreground = visit,
+                                Event::Snapshot(activation, view) => {
+                                    if let Some(visit) = &foreground
+                                        && visit.activation == activation
+                                        && view.selection.room.as_deref() == Some(SAME_ROOM)
+                                        && !view.busy
+                                    {
+                                        assert_eq!(view.server, server.origin);
+                                        break (visit.clone(), view);
+                                    }
+                                }
+                                Event::Failed(error) => panic!("account switch failed: {error}"),
+                                _ => {}
+                            }
+                        }
+                    };
+                assert!(
+                    dispatch
+                        .switch(AccountSelection {
+                            target: a_handle.clone(),
+                            expected: None,
+                            revision: FakeCatalog.index().unwrap().active_revision,
+                            foreground: None,
+                        })
+                        .is_some()
+                );
+                let (a1, view) = wait_for_workspace(&mut events, &a).await;
+                assert_eq!(a1.handle, a_handle);
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(
+                        view.epoch,
+                        view.selection.destination(false).unwrap(),
+                        Draft {
+                            edit: view.draft.edit + 1,
+                            text: A_NEWER.into()
+                        },
+                    ),
+                ));
+
+                let index = FakeCatalog.index().unwrap();
+                assert!(
+                    FakeCatalog
+                        .remember_new_for_switch(
+                            &saved(&b, true),
+                            &a_handle,
+                            index.active_revision + 1
+                        )
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+                let login = async |server: &Server| {
+                    let mut auth = ManualAuth::default();
+                    let (attempt, request) = auth.begin(
+                        None,
+                        server.origin.clone(),
+                        "fixture".into(),
+                        "synthetic-password".into(),
+                    );
+                    let scope = dispatch.exit_scope(Some(&a1.activation)).unwrap();
+                    let mut intent = dispatch
+                        .begin_manual_scoped(
+                            scope,
+                            attempt.clone(),
+                            Some(&a1.activation),
+                            Some(a_handle.clone()),
+                            index.active_revision,
+                        )
+                        .unwrap();
+                    assert!(matches!(
+                        auth.complete(request.execute().await),
+                        Some((_, Outcome::Verified))
+                    ));
+                    let client = auth.take_verified(&attempt).unwrap();
+                    dispatch
+                        .submit_manual(&mut intent, &attempt, client)
+                        .unwrap()
+                        .await
+                        .unwrap()
+                };
+
+                let Err(error) = login(&a).await else {
+                    panic!("an active account must reject a second sign-in");
+                };
+                assert_eq!(error, "A controller still owns this account’s drafts.");
+                assert!(dispatch.is_foreground(&a1.activation));
+                let unchanged = FakeCatalog.index().unwrap();
+                assert_eq!(unchanged.profiles, [a_handle.clone()]);
+                assert_eq!(unchanged.active, index.active);
+                assert_eq!(unchanged.active_revision, index.active_revision);
+
+                let Some(ManualSignIn::Remembered(confirmed)) = login(&b).await.unwrap() else {
+                    panic!("a new verified account should be remembered and opened");
+                };
+                let (b1, view) = wait_for_workspace(&mut events, &b).await;
+                assert_eq!(b1.activation, confirmed);
+                assert_eq!(b1.handle, b_handle);
+                assert_eq!(view.draft.text, "");
+                assert!(dispatch.is_foreground(&b1.activation));
+                assert!(!dispatch.is_foreground(&a1.activation));
+                let selected = FakeCatalog.index().unwrap();
+                assert_eq!(selected.profiles, [a_handle.clone(), b_handle.clone()]);
+                assert_eq!(selected.active.as_ref(), Some(&b_handle));
+                assert_eq!(selected.active_revision, index.active_revision + 1);
+                assert!(dispatch.check_drafts().await);
+                let stored_a = FakeCatalog
+                    .open_local_state(&a_handle, &a.origin, SAME_USER)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored_a.try_draft(SAME_ROOM, None).unwrap(), A_NEWER);
+
+                assert!(
+                    dispatch
+                        .switch(AccountSelection {
+                            target: a_handle.clone(),
+                            expected: selected.active,
+                            revision: selected.active_revision,
+                            foreground: Some(b1.activation),
+                        })
+                        .is_some()
+                );
+                let (a2, view) = wait_for_workspace(&mut events, &a).await;
+                assert_eq!(a2.activation.worker_id(), a1.activation.worker_id());
+                assert_ne!(a2.activation, a1.activation);
+                assert_eq!(view.draft.text, A_NEWER);
+                let returned = FakeCatalog.index().unwrap();
+                let mut duplicate = saved(&b, true);
+                duplicate.token = "unused-duplicate-token".into();
+                assert!(matches!(
+                    FakeCatalog.remember_new_for_switch(
+                        &duplicate, &a_handle, returned.active_revision
+                    ),
+                    Err(local_state::Error::SessionScopeConflict { remembered: Some(handle) })
+                        if handle == b_handle
+                ));
+                let after_duplicate = FakeCatalog.index().unwrap();
+                assert_eq!(after_duplicate.profiles, returned.profiles);
+                assert_eq!(after_duplicate.active, returned.active);
+                assert_eq!(after_duplicate.active_revision, returned.active_revision);
+                assert_eq!(FakeCatalog.load(&b_handle).unwrap().unwrap().token, b.token);
+                assert!(dispatch.is_foreground(&a2.activation));
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                a.assert_posts(&[]);
+                b.assert_posts(&[]);
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    })
+    .await
+    .expect("manual Add fixture timed out");
 }
 
 #[tokio::test]
@@ -2017,7 +2265,7 @@ async fn finish_logout(controller: &mut Controller) {
     controller.complete_logout(result);
 }
 
-async fn logout_fixture(password: bool) -> (TcpListener, Client) {
+pub(super) async fn logout_fixture(password: bool) -> (TcpListener, Client) {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/chat", server.local_addr().unwrap());
     let (login, secret, verb) = if password {
@@ -2139,8 +2387,9 @@ async fn quit_can_recover_an_unwritten_draft_when_startup_storage_returns() {
         credentials::PROFILE
             .scope(path.clone(), async {
                 let url = client.server().to_owned();
-                assert!(open_account(&url, USER).is_err());
+                assert!(credentials::open_account(&url, USER).is_err());
                 let mut controller = Controller {
+                    session: Some(credentials::temporary(&client)),
                     client: Some(client),
                     ..Controller::default()
                 };
@@ -2161,7 +2410,7 @@ async fn quit_can_recover_an_unwritten_draft_when_startup_storage_returns() {
                 assert!(!controller.drafts_ready_for_exit());
                 std::fs::remove_file(&path).unwrap();
                 if !unseen.is_empty() {
-                    open_account(&url, USER)
+                    credentials::open_account(&url, USER)
                         .unwrap()
                         .set_draft(ROOM, None, unseen)
                         .unwrap();
@@ -2186,7 +2435,7 @@ async fn quit_can_recover_an_unwritten_draft_when_startup_storage_returns() {
     }
 }
 
-fn logout_locally(client: Client) -> Controller {
+async fn logout_locally(client: Client) -> Controller {
     let temp = tempfile::tempdir().unwrap();
     let url = client.server().to_owned();
     let open = |id| LocalState::open_at(temp.path(), &url, id).unwrap();
@@ -2194,16 +2443,17 @@ fn logout_locally(client: Client) -> Controller {
     store.set_draft(ROOM, None, "remove").unwrap();
     open("other").set_draft(ROOM, None, "retain").unwrap();
     let mut controller = Controller {
+        session: Some(credentials::temporary(&client)),
         client: Some(client),
         store: Some(store),
         ..Controller::default()
     };
-    let mut forgotten = false;
-    controller.sign_out(|| {
-        forgotten = true;
-        Ok(())
-    });
-    assert!(forgotten && !controller.clear_saved_session);
+    credentials::PROFILE
+        .scope(temp.path().to_owned(), async {
+            controller.sign_out();
+        })
+        .await;
+    assert!(controller.retirement.is_none());
     assert!(!controller.snapshot().signed_in);
     assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "");
     assert_eq!(open("other").draft(ROOM, None), "retain");
@@ -2233,7 +2483,7 @@ async fn logout_restored_password_session_only() {
             original.is_login_session()
         )
     );
-    let mut controller = logout_locally(restored.unwrap());
+    let mut controller = logout_locally(restored.unwrap()).await;
     let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
     let (headers, body) = request_with_headers(&mut conn).await;
     assert!(headers.starts_with("POST /chat/api/v4/users/logout "));
@@ -2254,7 +2504,7 @@ async fn logout_restored_password_session_only() {
 async fn logout_offline_does_not_block_cleanup() {
     let (server, client) = logout_fixture(true).await;
     drop(server);
-    let mut controller = logout_locally(client);
+    let mut controller = logout_locally(client).await;
     finish_logout(&mut controller).await;
     assert!(controller.snapshot().status.contains("may still be active"));
     assert!(!controller.snapshot().busy);
@@ -2264,10 +2514,11 @@ async fn logout_offline_does_not_block_cleanup() {
 async fn logout_timeout_preserves_local_failure() {
     let (server, client) = logout_fixture(true).await;
     let mut controller = Controller {
+        session: Some(credentials::temporary(&client)),
         client: Some(client),
         ..Controller::default()
     };
-    controller.sign_out(|| Err(local_state::Error::CredentialStoreUnavailable));
+    controller.sign_out();
     let (_stalled, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
     finish_logout(&mut controller).await;
     assert!(controller.snapshot().error.contains("cleanup failed"));
@@ -2280,7 +2531,7 @@ async fn logout_borrowed_token_never_posts() {
     let (server, client) = logout_fixture(false).await;
     assert!(!client.is_login_session());
     assert!(client.logout_current_login().await.is_err());
-    let controller = logout_locally(client);
+    let controller = logout_locally(client).await;
     assert!(controller.logout.is_none());
     assert!(controller.snapshot().status.contains("left unchanged"));
     assert!(controller.jobs.is_empty());
@@ -2314,7 +2565,7 @@ async fn logout_mismatched_saved_identity_is_rejected() {
 #[tokio::test]
 async fn logout_invalid_acknowledgement_is_unconfirmed() {
     let (server, client) = logout_fixture(true).await;
-    let mut controller = logout_locally(client);
+    let mut controller = logout_locally(client).await;
     let (mut conn, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
     assert!(
         request(&mut conn)
@@ -2330,8 +2581,18 @@ async fn logout_invalid_acknowledgement_is_unconfirmed() {
 // Unit tests must never open a native credential store or a user's draft directory.
 // Keep the fixture local to the task that drives the controller.
 pub(super) mod credentials {
-    use local_state::{Error, LocalState, Result, SavedSession};
-    use std::cell::{Cell, RefCell};
+    use super::{
+        Client, RuntimeBinding,
+        session_binding::{Catalog, Remember, Sessions},
+    };
+    use local_state::{
+        Error, LocalState, Result, SavedSession, SessionHandle, SessionIndex, SessionRemoval,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        future::Future,
+        sync::{Arc, Mutex},
+    };
 
     pub(super) struct Deletion {
         pub(super) available: Cell<bool>,
@@ -2340,39 +2601,1027 @@ pub(super) mod credentials {
 
     pub(super) const NEXT_USER: &str = "next-isolated-user";
 
+    #[derive(Clone)]
+    pub(in crate::controller) struct FixtureContinuity {
+        profile: std::sync::Weak<SharedProfileInner>,
+        account: String,
+        sign_outs: std::collections::HashSet<SessionHandle>,
+    }
+
+    #[derive(Clone)]
+    pub(in crate::controller) struct FixtureRestoreReceipt {
+        handle: SessionHandle,
+        revision: u64,
+        address: local_state::DraftAddress,
+        text: String,
+    }
+
+    pub(super) struct SavedProfiles {
+        pub(super) active: Option<SessionHandle>,
+        pub(super) entries: Vec<(SessionHandle, SavedSession)>,
+        pub(super) current_known: bool,
+        pub(super) uncertain: Option<SessionHandle>,
+    }
+
     tokio::task_local! {
         pub(super) static PROFILE: std::path::PathBuf;
         pub(super) static CALLS: RefCell<Vec<&'static str>>;
         pub(super) static DELETION: Deletion;
+        pub(super) static PROFILES: RefCell<SavedProfiles>;
     }
 
-    pub(crate) fn load_session() -> Result<Option<SavedSession>> {
-        CALLS.with(|calls| calls.borrow_mut().push("read denied"));
-        Err(Error::CredentialStoreAccessFailed)
+    #[derive(Clone)]
+    pub(crate) struct SharedProfile(Arc<SharedProfileInner>);
+
+    struct SharedProfileInner {
+        directory: tempfile::TempDir,
+        selection: Mutex<Selection>,
+        temporary: Mutex<Option<(String, String)>>,
+        after_index_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        unreadable_once: Mutex<Option<SessionHandle>>,
+        restore_error_after_write: std::sync::atomic::AtomicBool,
+        add_rollback_unavailable: std::sync::atomic::AtomicBool,
     }
 
-    pub(crate) fn save_session(_: &str, user: &str, _: &str, login: bool) -> Result<()> {
-        let expected = DELETION.try_with(|_| NEXT_USER).unwrap_or(super::USER);
-        assert_eq!(user, expected);
-        assert!(login);
-        CALLS.with(|calls| calls.borrow_mut().push("write denied"));
-        Err(Error::CredentialStoreAccessFailed)
+    #[derive(Default)]
+    enum ReauthIndexFault {
+        #[default]
+        Disabled,
+        AfterReplacement,
+        NextRead(tokio::task::Id),
+        Observed,
     }
 
-    pub(crate) fn forget_session() -> Result<()> {
-        DELETION.with(|state| {
-            if !state.available.get() {
-                CALLS.with(|calls| calls.borrow_mut().push("delete denied"));
+    struct Selection {
+        profiles: SavedProfiles,
+        reauth_index_fault: ReauthIndexFault,
+        revision: u64,
+        manual_login: Option<(SessionHandle, SavedSession)>,
+        sign_outs: std::collections::HashSet<SessionHandle>,
+    }
+
+    impl Selection {
+        fn select(&mut self, choice: Option<SessionHandle>) {
+            if self.profiles.active != choice {
+                self.profiles.active = choice;
+                self.revision += 1;
+            }
+        }
+
+        fn remember_new_fixture(
+            &mut self,
+            saved: &SavedSession,
+            require_single_profile: bool,
+        ) -> Result<Option<SessionHandle>> {
+            if let Some((handle, _)) = self
+                .profiles
+                .entries
+                .iter()
+                .find(|(_, old)| old.server == saved.server && old.user_id == saved.user_id)
+            {
+                return Err(Error::SessionScopeConflict {
+                    remembered: Some(handle.clone()),
+                });
+            }
+            if require_single_profile && self.profiles.entries.len() != 1 {
+                return Ok(None);
+            }
+            let Some((handle, expected)) = self.manual_login.as_ref() else {
+                return Ok(None);
+            };
+            if saved.server != expected.server
+                || saved.user_id != expected.user_id
+                || saved.token != expected.token
+                || saved.login_session != expected.login_session
+                || self.profiles.entries.iter().any(|(old, _)| old == handle)
+            {
+                return Ok(None);
+            }
+            let (handle, saved) = self.manual_login.take().unwrap();
+            self.profiles.entries.push((handle.clone(), saved));
+            Ok(Some(handle))
+        }
+    }
+
+    tokio::task_local! {
+        static SHARED_PROFILE: SharedProfile;
+    }
+
+    impl SharedProfile {
+        fn is_loopback(saved: &SavedSession) -> bool {
+            let url = url::Url::parse(&saved.server).unwrap();
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && !saved.token.is_empty()
+        }
+
+        pub(crate) fn new(entries: Vec<(SessionHandle, SavedSession)>) -> Self {
+            assert!(
+                entries.iter().all(|(_, saved)| Self::is_loopback(saved)),
+                "shared test credentials must address explicit loopback fixtures"
+            );
+            Self(Arc::new(SharedProfileInner {
+                directory: tempfile::tempdir().unwrap(),
+                temporary: Mutex::new(None),
+                after_index_snapshot: Mutex::new(None),
+                unreadable_once: Mutex::new(None),
+                restore_error_after_write: std::sync::atomic::AtomicBool::new(false),
+                add_rollback_unavailable: Default::default(),
+                selection: Mutex::new(Selection {
+                    profiles: SavedProfiles {
+                        active: None,
+                        entries,
+                        current_known: true,
+                        uncertain: None,
+                    },
+                    revision: 0,
+                    reauth_index_fault: ReauthIndexFault::default(),
+                    manual_login: None,
+                    sign_outs: Default::default(),
+                }),
+            }))
+        }
+
+        pub(crate) fn set_add_rollback_unavailable(&self, unavailable: bool) {
+            self.0
+                .add_rollback_unavailable
+                .store(unavailable, std::sync::atomic::Ordering::Release);
+        }
+
+        pub(super) fn set_index_available(&self, available: bool) {
+            self.0.selection.lock().unwrap().profiles.current_known = available;
+        }
+
+        pub(super) fn fail_next_load(&self, handle: SessionHandle) {
+            assert!(
+                self.0
+                    .unreadable_once
+                    .lock()
+                    .unwrap()
+                    .replace(handle)
+                    .is_none()
+            );
+        }
+
+        pub(crate) async fn scope<T>(&self, work: impl Future<Output = T>) -> T {
+            SHARED_PROFILE.scope(self.clone(), work).await
+        }
+
+        pub(in crate::controller) fn allow_manual_login(
+            &self,
+            handle: SessionHandle,
+            saved: SavedSession,
+        ) {
+            assert!(Self::is_loopback(&saved));
+            let mut state = self.0.selection.lock().unwrap();
+            assert!(state.manual_login.is_none());
+            state.manual_login = Some((handle, saved));
+        }
+
+        /// Carry this fixture into a task that reads and verifies remembered accounts.
+        pub(crate) fn spawn<F>(&self, work: F) -> tokio::task::JoinHandle<F::Output>
+        where
+            F: Future + Send + 'static,
+            F::Output: Send + 'static,
+        {
+            tokio::spawn(SHARED_PROFILE.scope(self.clone(), work))
+        }
+
+        pub(in crate::controller) fn fail_next_restore_after_write(&self) {
+            self.0
+                .restore_error_after_write
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+
+        pub(in crate::controller) fn set_catalog_available(&self, available: bool) {
+            self.0.selection.lock().unwrap().profiles.current_known = available;
+        }
+
+        pub(in crate::controller) fn fail_first_index_after_reauth(&self) {
+            let mut state = self.0.selection.lock().unwrap();
+            assert!(matches!(
+                state.reauth_index_fault,
+                ReauthIndexFault::Disabled
+            ));
+            state.reauth_index_fault = ReauthIndexFault::AfterReplacement;
+        }
+
+        pub(in crate::controller) fn observed_reauth_index_failure(&self) -> bool {
+            matches!(
+                self.0.selection.lock().unwrap().reauth_index_fault,
+                ReauthIndexFault::Observed
+            )
+        }
+
+        pub(in crate::controller) fn after_next_index_snapshot(
+            &self,
+            observe: impl FnOnce() + Send + 'static,
+        ) {
+            assert!(
+                self.0
+                    .after_index_snapshot
+                    .lock()
+                    .unwrap()
+                    .replace(Box::new(observe))
+                    .is_none()
+            );
+        }
+
+        pub(in crate::controller) fn remember_after_expiry(
+            &self,
+            renewed: SessionHandle,
+            saved: SavedSession,
+        ) {
+            assert!(Self::is_loopback(&saved));
+            let mut state = self.0.selection.lock().unwrap();
+            assert!(state.profiles.entries.iter().all(|(handle, entry)| {
+                handle != &renewed
+                    && (entry.server != saved.server || entry.user_id != saved.user_id)
+            }));
+            state.profiles.entries.push((renewed, saved));
+        }
+    }
+
+    /// Use for each dispatcher-owned task that calls the synthetic catalog,
+    /// including the worker loop. Other controller tests keep their old scopes.
+    pub(crate) fn spawn_with_catalog<F>(work: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        match SHARED_PROFILE.try_with(Clone::clone) {
+            Ok(profile) => profile.spawn(work),
+            Err(_) => tokio::spawn(work),
+        }
+    }
+
+    pub(crate) fn set_shared_active_if(
+        target: &SessionHandle,
+        expected: Option<&SessionHandle>,
+        revision: u64,
+    ) -> Option<bool> {
+        SHARED_PROFILE
+            .try_with(|profile| {
+                let mut state = profile.0.selection.lock().unwrap();
+                if state.revision != revision
+                    || state.profiles.active.as_ref() != expected
+                    || !state
+                        .profiles
+                        .entries
+                        .iter()
+                        .any(|(handle, _)| handle == target)
+                {
+                    return false;
+                }
+                state.select(Some(target.clone()));
+                true
+            })
+            .ok()
+    }
+
+    fn with_profiles<T>(read: impl FnOnce(&SavedProfiles, u64) -> T) -> Option<T> {
+        if let Ok(profile) = SHARED_PROFILE.try_with(Clone::clone) {
+            let state = profile.0.selection.lock().unwrap();
+            return Some(read(&state.profiles, state.revision));
+        }
+        PROFILES.try_with(|state| read(&state.borrow(), 0)).ok()
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FakeCatalog;
+
+    impl FakeCatalog {
+        pub(in crate::controller) fn continuity(
+            &self,
+            handle: &SessionHandle,
+        ) -> Result<Option<FixtureContinuity>> {
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let state = profile.0.selection.lock().unwrap();
+                    if !state.profiles.current_known {
+                        return Err(Error::CredentialStoreAccessFailed);
+                    }
+                    Ok(state
+                        .profiles
+                        .entries
+                        .iter()
+                        .any(|(saved, _)| saved == handle)
+                        .then(|| FixtureContinuity {
+                            profile: Arc::downgrade(&profile.0),
+                            account: handle.account_key().into(),
+                            sign_outs: state
+                                .sign_outs
+                                .iter()
+                                .filter(|entry| entry.account_key() == handle.account_key())
+                                .cloned()
+                                .collect(),
+                        }))
+                })
+                .unwrap_or(Ok(None))
+        }
+
+        pub(in crate::controller) fn open_local_state_with_continuity(
+            &self,
+            handle: &SessionHandle,
+            server: &str,
+            user: &str,
+        ) -> Result<Option<(LocalState, Option<FixtureContinuity>)>> {
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let state = profile.0.selection.lock().unwrap();
+                    if !state.profiles.current_known {
+                        return Err(Error::CredentialStoreAccessFailed);
+                    }
+                    if !state.profiles.entries.iter().any(|(current, saved)| {
+                        current == handle && saved.server == server && saved.user_id == user
+                    }) {
+                        return Ok(None);
+                    }
+                    let proof = FixtureContinuity {
+                        profile: Arc::downgrade(&profile.0),
+                        account: handle.account_key().into(),
+                        sign_outs: state
+                            .sign_outs
+                            .iter()
+                            .filter(|entry| entry.account_key() == handle.account_key())
+                            .cloned()
+                            .collect(),
+                    };
+                    Ok(Some((
+                        LocalState::open_at(profile.0.directory.path(), server, user)?,
+                        Some(proof),
+                    )))
+                })
+                .unwrap_or_else(|_| {
+                    self.open_local_state(handle, server, user)
+                        .map(|opened| opened.map(|store| (store, None)))
+                })
+        }
+
+        pub(in crate::controller) fn confirms_continuity(
+            &self,
+            proof: &FixtureContinuity,
+            handle: &SessionHandle,
+        ) -> Result<bool> {
+            Ok(self.continuity(handle)?.is_some_and(|current| {
+                current.profile.ptr_eq(&proof.profile)
+                    && current.account == proof.account
+                    && current.sign_outs == proof.sign_outs
+            }))
+        }
+
+        pub(in crate::controller) fn restore_retained_draft(
+            &self,
+            proof: &FixtureContinuity,
+            handle: &SessionHandle,
+            revision: u64,
+            store: &mut LocalState,
+            address: &local_state::DraftAddress,
+            text: &str,
+        ) -> Result<crate::controller::runtime::RetainedDraftRestore> {
+            use crate::controller::runtime::RetainedDraftRestore;
+            if !self.confirms_continuity(proof, handle)? {
+                return Ok(RetainedDraftRestore::Stale);
+            }
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let state = profile.0.selection.lock().unwrap();
+                    if state.profiles.active.as_ref() != Some(handle) || state.revision != revision
+                    {
+                        return Ok(RetainedDraftRestore::Stale);
+                    }
+                    // The real empty-draft transaction is covered by local-state.
+                    let room = &address.room_id;
+                    let root = address.root_id.as_deref();
+                    let (draft, files, pending) = store.draft_with_pending_send(room, root)?;
+                    if !draft.is_empty() || !files.is_empty() || pending.is_some() {
+                        return Ok(RetainedDraftRestore::DraftOccupied);
+                    }
+                    if !store.recover_draft(room, root, "", text)? {
+                        return Ok(RetainedDraftRestore::DraftOccupied);
+                    }
+                    if profile
+                        .0
+                        .restore_error_after_write
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        return Ok(RetainedDraftRestore::SyncUnconfirmed(
+                            FixtureRestoreReceipt {
+                                handle: handle.clone(),
+                                revision,
+                                address: address.clone(),
+                                text: text.to_owned(),
+                            },
+                        ));
+                    }
+                    Ok(RetainedDraftRestore::Restored)
+                })
+                .unwrap_or(Err(Error::CredentialStoreAccessFailed))
+        }
+
+        pub(in crate::controller) fn confirm_retained_restore(
+            &self,
+            proof: &FixtureContinuity,
+            store: &LocalState,
+            receipt: &FixtureRestoreReceipt,
+        ) -> Result<crate::controller::runtime::RetainedDraftRestore> {
+            use crate::controller::runtime::RetainedDraftRestore;
+            if !self.confirms_continuity(proof, &receipt.handle)? {
+                return Ok(RetainedDraftRestore::Stale);
+            }
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let state = profile.0.selection.lock().unwrap();
+                    if state.profiles.active.as_ref() != Some(&receipt.handle)
+                        || state.revision != receipt.revision
+                    {
+                        return Ok(RetainedDraftRestore::Stale);
+                    }
+                    let (draft, files, pending) = store.draft_with_pending_send(
+                        &receipt.address.room_id,
+                        receipt.address.root_id.as_deref(),
+                    )?;
+                    if draft != receipt.text || !files.is_empty() || pending.is_some() {
+                        return Ok(RetainedDraftRestore::DraftOccupied);
+                    }
+                    if profile
+                        .0
+                        .restore_error_after_write
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        return Ok(RetainedDraftRestore::SyncUnconfirmed(receipt.clone()));
+                    }
+                    Ok(RetainedDraftRestore::Restored)
+                })
+                .unwrap_or(Err(Error::CredentialStoreAccessFailed))
+        }
+
+        pub(in crate::controller) fn forget_unaccepted_add(
+            &self,
+            handle: &SessionHandle,
+            source: &SessionHandle,
+            revision: u64,
+        ) -> Result<SessionRemoval> {
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    if profile
+                        .0
+                        .add_rollback_unavailable
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        return Err(Error::CredentialStoreAccessFailed);
+                    }
+                    let mut state = profile.0.selection.lock().unwrap();
+                    if handle == source
+                        || state.profiles.active.as_ref() != Some(source)
+                        || state.revision != revision
+                    {
+                        return Ok(SessionRemoval::Stale);
+                    }
+                    let Some(position) = state
+                        .profiles
+                        .entries
+                        .iter()
+                        .position(|(current, _)| current == handle)
+                    else {
+                        return Ok(SessionRemoval::Stale);
+                    };
+                    state.profiles.entries.remove(position);
+                    Ok(SessionRemoval::Removed)
+                })
+                .unwrap_or(Err(Error::CredentialStoreAccessFailed))
+        }
+
+        pub(in crate::controller) fn replace_selected_after_reauth(
+            &self,
+            saved: &SavedSession,
+            expected: &SessionHandle,
+            revision: u64,
+        ) -> Result<Option<SessionHandle>> {
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let mut state = profile.0.selection.lock().unwrap();
+                    if state.profiles.active.as_ref() != Some(expected)
+                        || state.revision != revision
+                    {
+                        return Ok(None);
+                    }
+                    let Some(position) =
+                        state.profiles.entries.iter().position(|(handle, entry)| {
+                            handle == expected
+                                && entry.server == saved.server
+                                && entry.user_id == saved.user_id
+                        })
+                    else {
+                        return Ok(None);
+                    };
+                    let Some((replacement, verified)) = &state.manual_login else {
+                        return Ok(None);
+                    };
+                    if verified.server != saved.server
+                        || verified.user_id != saved.user_id
+                        || verified.token != saved.token
+                        || verified.login_session != saved.login_session
+                        || state
+                            .profiles
+                            .entries
+                            .iter()
+                            .any(|(handle, _)| handle == replacement)
+                    {
+                        return Ok(None);
+                    }
+                    let (replacement, verified) = state.manual_login.take().unwrap();
+                    state.profiles.entries[position] = (replacement.clone(), verified);
+                    state.select(Some(replacement.clone()));
+                    if matches!(state.reauth_index_fault, ReauthIndexFault::AfterReplacement) {
+                        state.reauth_index_fault = ReauthIndexFault::NextRead(tokio::task::id());
+                    }
+                    Ok(Some(replacement))
+                })
+                .unwrap_or(Err(Error::CredentialStoreAccessFailed))
+        }
+
+        pub(in crate::controller) fn remember_new_for_switch(
+            &self,
+            saved: &SavedSession,
+            expected: &SessionHandle,
+            revision: u64,
+        ) -> Result<Option<SessionHandle>> {
+            SHARED_PROFILE
+                .try_with(|profile| {
+                    let mut state = profile.0.selection.lock().unwrap();
+                    if state.profiles.active.as_ref() != Some(expected)
+                        || state.revision != revision
+                    {
+                        return Ok(None);
+                    }
+                    if profile
+                        .0
+                        .temporary
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|(server, user)| {
+                            *server == saved.server && *user == saved.user_id
+                        })
+                    {
+                        return Err(Error::SessionScopeConflict { remembered: None });
+                    }
+                    state.remember_new_fixture(saved, true)
+                })
+                .unwrap_or(Ok(None))
+        }
+    }
+
+    impl crate::accounts::Account<SessionHandle> {
+        pub(crate) fn remembered_fixture_rows(
+            require_success: bool,
+        ) -> Result<(SessionIndex, Vec<Self>)> {
+            SHARED_PROFILE
+                .try_with(|_| ())
+                .map_err(|_| Error::CredentialStoreAccessFailed)?;
+            let catalog = FakeCatalog;
+            crate::accounts::read_remembered_rows(
+                || catalog.index(),
+                |handle| catalog.load(handle),
+                require_success,
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn remembered_rows_and_pair_verification_share_the_spawned_fixture() {
+        use super::account_switch::{SAME_USER, Server};
+
+        let a = Server::start("rows-a-token").await;
+        let b = Server::start("rows-b-token").await;
+        let a_handle = super::session_handle(1, 1);
+        let b_handle = super::session_handle(2, 1);
+        let saved = |server: &Server| SavedSession {
+            server: server.origin.clone(),
+            user_id: SAME_USER.into(),
+            token: server.token.into(),
+            login_session: false,
+        };
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), saved(&a)),
+            (b_handle.clone(), saved(&b)),
+        ]);
+        profile
+            .scope(async { assert!(FakeCatalog.set_active(&a_handle).unwrap()) })
+            .await;
+
+        assert!(matches!(
+            crate::accounts::remembered_rows(),
+            Err(Error::CredentialStoreAccessFailed)
+        ));
+        profile
+            .spawn(async move {
+                let (index, mut rows) = crate::accounts::remembered_rows().unwrap();
+                assert_eq!(index.active.as_ref(), Some(&a_handle));
+                assert_eq!(index.profiles, [a_handle.clone(), b_handle]);
+                assert!(crate::accounts::verify_handoff_pair(&index, &mut rows, &a_handle).await);
+                assert!(
+                    rows.iter()
+                        .all(|entry| entry.row.login.as_str() == "fixture")
+                );
+                assert_eq!(
+                    FakeCatalog.index().unwrap().active_revision,
+                    index.active_revision
+                );
+            })
+            .await
+            .unwrap();
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    }
+
+    fn log(call: &'static str) {
+        let _ = CALLS.try_with(|calls| calls.borrow_mut().push(call));
+    }
+
+    pub(in crate::controller) fn verified(client: &Client) -> SavedSession {
+        SavedSession {
+            server: client.server().into(),
+            user_id: client.me().id.clone(),
+            token: client.token().into(),
+            login_session: client.is_login_session(),
+        }
+    }
+
+    pub(super) fn temporary(client: &Client) -> RuntimeBinding {
+        match Sessions::with_catalog(FakeCatalog)
+            .remember_verified(&verified(client), None)
+            .unwrap()
+        {
+            Remember::SessionOnly(binding) => binding,
+            _ => panic!("expected a temporary binding"),
+        }
+    }
+
+    pub(super) fn open_account(server: &str, user: &str) -> Result<LocalState> {
+        if let Ok(result) = SHARED_PROFILE.try_with(|profile| {
+            let allowed = profile
+                .0
+                .selection
+                .lock()
+                .unwrap()
+                .profiles
+                .entries
+                .iter()
+                .any(|(_, saved)| saved.server == server && saved.user_id == user);
+            let temporary = profile.0.temporary.lock().unwrap();
+            if !allowed
+                && !temporary
+                    .as_ref()
+                    .is_some_and(|(address, id)| address == server && id == user)
+            {
                 return Err(Error::CredentialStoreAccessFailed);
             }
-            state.old_entry.set(false);
-            CALLS.with(|calls| calls.borrow_mut().push("deleted old entry"));
-            Ok(())
-        })
+            LocalState::open_at(profile.0.directory.path(), server, user)
+        }) {
+            return result;
+        }
+        PROFILE
+            .try_with(|dir| LocalState::open_at(dir, server, user))
+            .unwrap_or(Err(Error::DataDirectoryUnavailable))
     }
 
-    pub(crate) fn open_account(server: &str, user: &str) -> Result<LocalState> {
-        PROFILE.with(|dir| LocalState::open_at(dir, server, user))
+    impl Catalog for FakeCatalog {
+        type Temporary = (String, String);
+        type Store = LocalState;
+
+        fn migrate_legacy(&self) -> Result<()> {
+            with_profiles(|_, _| ()).ok_or_else(|| {
+                log("read denied");
+                Error::CredentialStoreAccessFailed
+            })
+        }
+
+        fn index(&self) -> Result<SessionIndex> {
+            if SHARED_PROFILE
+                .try_with(|profile| {
+                    let mut state = profile.0.selection.lock().unwrap();
+                    // Reject the replacing dispatcher's next read. An unrelated
+                    // Accounts refresh must not consume this one-shot failure.
+                    if matches!(state.reauth_index_fault, ReauthIndexFault::NextRead(id)
+                    if Some(id) == tokio::task::try_id())
+                    {
+                        state.reauth_index_fault = ReauthIndexFault::Observed;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false)
+            {
+                return Err(Error::DraftIo(std::io::Error::other(
+                    "fixture reauth index read failed",
+                )));
+            }
+            let index = with_profiles(|state, revision| {
+                if !state.current_known {
+                    return Err(Error::DraftIo(std::io::Error::other("fixture unavailable")));
+                }
+                Ok(SessionIndex {
+                    active: state.active.clone(),
+                    active_revision: revision,
+                    profiles: state
+                        .entries
+                        .iter()
+                        .map(|(handle, _)| handle.clone())
+                        .collect(),
+                })
+            })
+            .unwrap_or(Ok(SessionIndex {
+                active: None,
+                active_revision: 0,
+                profiles: vec![],
+            }));
+            // The snapshot is already copied and the selection lock released.
+            if let Ok(Some(observe)) = SHARED_PROFILE
+                .try_with(|profile| profile.0.after_index_snapshot.lock().unwrap().take())
+            {
+                observe();
+            }
+            index
+        }
+
+        fn load(&self, handle: &SessionHandle) -> Result<Option<SavedSession>> {
+            if SHARED_PROFILE
+                .try_with(|profile| {
+                    let mut unreadable = profile.0.unreadable_once.lock().unwrap();
+                    if unreadable.as_ref() != Some(handle) {
+                        return false;
+                    }
+                    unreadable.take();
+                    true
+                })
+                .unwrap_or(false)
+            {
+                return Err(Error::CredentialStoreAccessFailed);
+            }
+            log("resume exact handle");
+            Ok(with_profiles(|state, _| {
+                state
+                    .entries
+                    .iter()
+                    .find(|(candidate, _)| candidate == handle)
+                    .map(|(_, saved)| SavedSession {
+                        server: saved.server.clone(),
+                        user_id: saved.user_id.clone(),
+                        token: saved.token.clone(),
+                        login_session: saved.login_session,
+                    })
+            })
+            .flatten())
+        }
+
+        fn remember_manual_login(&self, saved: &SavedSession) -> Result<Option<SessionHandle>> {
+            if let Ok(remembered) = SHARED_PROFILE.try_with(|profile| {
+                let mut state = profile.0.selection.lock().unwrap();
+                if state.manual_login.is_some() {
+                    state.remember_new_fixture(saved, false)
+                } else {
+                    Ok(None)
+                }
+            }) && !matches!(&remembered, Ok(None))
+            {
+                return remembered;
+            }
+            if let Some(handle) = PROFILES
+                .try_with(|state| {
+                    let mut state = state.borrow_mut();
+                    let handle = state.uncertain.take()?;
+                    state.current_known = false;
+                    Some(handle)
+                })
+                .ok()
+                .flatten()
+            {
+                log("publication uncertain");
+                return Err(Error::SessionCommitUncertain { handle });
+            }
+            log("write denied");
+            Ok(None)
+        }
+
+        fn begin_session_only(
+            &self,
+            server: &str,
+            user: &str,
+            _: Option<&SessionHandle>,
+        ) -> Result<Self::Temporary> {
+            let scope = (server.into(), user.into());
+            if let Ok(result) = SHARED_PROFILE.try_with(|profile| {
+                let selection = profile.0.selection.lock().unwrap();
+                if let Some((handle, _)) = selection
+                    .profiles
+                    .entries
+                    .iter()
+                    .find(|(_, saved)| saved.server == server && saved.user_id == user)
+                {
+                    return Err(Error::SessionScopeConflict {
+                        remembered: Some(handle.clone()),
+                    });
+                }
+                *profile.0.temporary.lock().unwrap() = Some(scope.clone());
+                Ok(())
+            }) {
+                result?;
+            }
+            Ok(scope)
+        }
+
+        fn set_active(&self, handle: &SessionHandle) -> Result<bool> {
+            if let Ok(selected) = SHARED_PROFILE.try_with(|profile| {
+                let mut state = profile.0.selection.lock().unwrap();
+                if !state
+                    .profiles
+                    .entries
+                    .iter()
+                    .any(|(candidate, _)| candidate == handle)
+                {
+                    return false;
+                }
+                state.select(Some(handle.clone()));
+                true
+            }) {
+                return Ok(selected);
+            }
+            Ok(PROFILES
+                .try_with(|state| {
+                    let mut state = state.borrow_mut();
+                    if !state
+                        .entries
+                        .iter()
+                        .any(|(candidate, _)| candidate == handle)
+                    {
+                        return false;
+                    }
+                    state.active = Some(handle.clone());
+                    true
+                })
+                .unwrap_or(false))
+        }
+
+        fn clear_active_if(
+            &self,
+            _: &Self::Temporary,
+            expected: Option<&SessionHandle>,
+            revision: u64,
+        ) -> Result<bool> {
+            if let Ok(cleared) = SHARED_PROFILE.try_with(|profile| {
+                let mut state = profile.0.selection.lock().unwrap();
+                if state.revision != revision || state.profiles.active.as_ref() != expected {
+                    return false;
+                }
+                state.select(None);
+                true
+            }) {
+                return Ok(cleared);
+            }
+            Ok(PROFILES
+                .try_with(|state| {
+                    let mut state = state.borrow_mut();
+                    if state.active.as_ref() != expected {
+                        return false;
+                    }
+                    state.active = None;
+                    true
+                })
+                .unwrap_or(expected.is_none()))
+        }
+
+        fn open_local_state(
+            &self,
+            handle: &SessionHandle,
+            server: &str,
+            user: &str,
+        ) -> Result<Option<Self::Store>> {
+            if !self
+                .load(handle)?
+                .is_some_and(|saved| saved.server == server && saved.user_id == user)
+            {
+                return Ok(None);
+            }
+            open_account(server, user).map(Some)
+        }
+
+        fn open_session_only_local_state(
+            &self,
+            handle: &Self::Temporary,
+            server: &str,
+            user: &str,
+        ) -> Result<Option<Self::Store>> {
+            if handle.0 != server || handle.1 != user {
+                return Ok(None);
+            }
+            open_account(server, user).map(Some)
+        }
+
+        fn forget(&self, handle: &SessionHandle) -> Result<SessionRemoval> {
+            log("forget exact handle");
+            if let Ok(removed) = SHARED_PROFILE.try_with(|profile| {
+                let mut state = profile.0.selection.lock().unwrap();
+                if !state.profiles.current_known {
+                    return Err(Error::CredentialStoreAccessFailed);
+                }
+                let Some(index) = state
+                    .profiles
+                    .entries
+                    .iter()
+                    .position(|(candidate, _)| candidate == handle)
+                else {
+                    return Ok(SessionRemoval::Stale);
+                };
+                state.profiles.entries.remove(index);
+                if state.profiles.active.as_ref() == Some(handle) {
+                    state.select(None);
+                }
+                Ok(SessionRemoval::Removed)
+            }) {
+                return removed;
+            }
+            Ok(PROFILES
+                .try_with(|state| {
+                    let mut state = state.borrow_mut();
+                    let Some(index) = state
+                        .entries
+                        .iter()
+                        .position(|(candidate, _)| candidate == handle)
+                    else {
+                        return SessionRemoval::Stale;
+                    };
+                    state.entries.remove(index);
+                    if state.active.as_ref() == Some(handle) {
+                        state.active = None;
+                    }
+                    SessionRemoval::Removed
+                })
+                .unwrap_or(SessionRemoval::Stale))
+        }
+
+        fn sign_out(
+            &self,
+            handle: &SessionHandle,
+            server: &str,
+            user: &str,
+        ) -> Result<SessionRemoval> {
+            self.index()?;
+            if let Some(mut store) = self.open_local_state(handle, server, user)? {
+                store.erase_account()?;
+                let removed = self.forget(handle)?;
+                if removed == SessionRemoval::Removed {
+                    let _ = SHARED_PROFILE.try_with(|profile| {
+                        profile
+                            .0
+                            .selection
+                            .lock()
+                            .unwrap()
+                            .sign_outs
+                            .insert(handle.clone());
+                    });
+                }
+                Ok(removed)
+            } else {
+                Ok(SessionRemoval::Stale)
+            }
+        }
+
+        fn sign_out_session_only(
+            &self,
+            handle: &Self::Temporary,
+            server: &str,
+            user: &str,
+        ) -> Result<SessionRemoval> {
+            if handle.0 != server || handle.1 != user {
+                return Ok(SessionRemoval::Stale);
+            }
+            if let Ok(mut store) = open_account(server, user) {
+                store.erase_account()?;
+            }
+            let available = DELETION
+                .try_with(|state| {
+                    if state.available.get() {
+                        state.old_entry.set(false);
+                        log("deleted old entry");
+                        true
+                    } else {
+                        log("delete denied");
+                        false
+                    }
+                })
+                .unwrap_or(PROFILE.try_with(|_| ()).is_ok());
+            Ok(if available {
+                SessionRemoval::Removed
+            } else {
+                SessionRemoval::CleanupPending
+            })
+        }
     }
 }
 
@@ -2389,6 +3638,7 @@ async fn sign_out_retries_failed_credential_cleanup_before_accepting_a_new_login
     old.set_draft(ROOM, None, "old draft").unwrap();
     open(NEXT_USER).set_draft(ROOM, None, "next draft").unwrap();
     let mut controller = Controller {
+        session: Some(credentials::temporary(&previous)),
         client: Some(previous.clone()),
         store: Some(old),
         ..Controller::default()
@@ -2409,7 +3659,7 @@ async fn sign_out_retries_failed_credential_cleanup_before_accepting_a_new_login
         let waiting = controller.snapshot();
         assert!(!waiting.signed_in && waiting.posts.is_empty() && waiting.draft.text.is_empty());
         assert!(controller.slot.lock().unwrap().is_none());
-        assert!(controller.clear_saved_session && controller.retired.is_none());
+        assert!(controller.retirement.is_some());
         assert!(DELETION.with(|state| state.old_entry.get()));
 
         let (mut logout, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
@@ -2428,7 +3678,7 @@ async fn sign_out_retries_failed_credential_cleanup_before_accepting_a_new_login
         let blocked = controller.snapshot();
         assert!(!blocked.signed_in && !blocked.busy);
         assert!(blocked.error.contains("cleanup failed"));
-        assert!(controller.jobs.is_empty() && controller.clear_saved_session);
+        assert!(controller.jobs.is_empty() && controller.retirement.is_some());
         assert!(DELETION.with(|state| state.old_entry.get()));
         assert!(
             timeout(Duration::from_millis(100), server.accept())
@@ -2438,7 +3688,7 @@ async fn sign_out_retries_failed_credential_cleanup_before_accepting_a_new_login
 
         DELETION.with(|state| state.available.set(true));
         controller.command(password_login());
-        assert!(!controller.clear_saved_session);
+        assert!(controller.retirement.is_none());
         assert!(!DELETION.with(|state| state.old_entry.get()));
         let (mut login, _) = timeout(WAIT, server.accept()).await.unwrap().unwrap();
         let (headers, body) = request_with_headers(&mut login).await;
@@ -2520,7 +3770,7 @@ async fn denied_resume_then_password_login_restores_both_drafts() {
         assert!(denied.error.contains("sign in again"));
         assert!(denied.draft.text.is_empty() && denied.reply_draft.text.is_empty());
         assert!(controller.jobs.is_empty() && controller.store.is_none());
-        assert!(!controller.clear_saved_session);
+        assert!(controller.retirement.is_none());
         assert_eq!(previous.try_draft(ROOM, None).unwrap(), "Черновик канала");
         assert_eq!(previous.try_draft(ROOM, root).unwrap(), "Thread draft");
         CALLS.with(|calls| assert_eq!(&*calls.borrow(), &["read denied"]));
@@ -3440,5 +4690,1390 @@ async fn clicking_a_visible_room_reselects_its_team_while_a_notification_is_load
             assert_eq!(ui.get_selected_room(), ROOM);
             assert!(controller.error.is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn expiry_retains_held_writes_and_blocks_reauthentication_until_they_are_saved() {
+    use std::fs;
+
+    let profile = tempfile::tempdir().unwrap();
+    let server = "http://127.0.0.1:9/chat";
+    let open = || LocalState::open_at(profile.path(), server, USER).unwrap();
+    let mut store = open();
+    store.set_draft(ROOM, None, "A1 prior draft").unwrap();
+    let pending = PendingSend {
+        pending_id: "held-ack".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "A1 prior draft".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&pending).unwrap();
+    let writer = DraftWriter::start(open(), || {}).unwrap();
+    let pause = writer.pause();
+    let key = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
+    assert!(writer.edit(
+        key,
+        Draft {
+            text: "A1 last queued draft".into(),
+            edit: 1
+        }
+    ));
+
+    let lock = profile.path().join("drafts-v1/.updates.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+
+    let mut controller = Controller {
+        store: Some(store),
+        writer: Some(writer),
+        ..Controller::default()
+    };
+    let unwritten = Destination {
+        room: "second-room".into(),
+        root: None,
+    };
+    controller
+        .unwritten_edits
+        .insert(unwritten.clone(), String::new());
+    controller.workspace.drafts.edit(
+        &unwritten,
+        Draft {
+            text: "A1 last unwritten draft".into(),
+            edit: 1,
+        },
+    );
+    let old_epoch = controller.epoch;
+    controller.expired();
+    assert_ne!(controller.epoch, old_epoch);
+    assert!(!controller.snapshot().signed_in);
+    assert!(!controller.drafts_ready_for_exit());
+    controller.command(Command::Edit(
+        old_epoch,
+        Destination {
+            room: ROOM.into(),
+            root: None,
+        },
+        Draft {
+            text: "late callback".into(),
+            edit: 2,
+        },
+    ));
+    controller.command(Command::Resume);
+    assert!(
+        controller.jobs.is_empty(),
+        "resume must wait for the retired writer"
+    );
+    controller.command(Command::Login {
+        server: server.into(),
+        login: "other".into(),
+        secret: "fixture".into(),
+    });
+    assert!(
+        controller.jobs.is_empty(),
+        "login must wait for the retired writer"
+    );
+
+    pause.send(()).unwrap();
+    // Complete a barrier while I/O is still denied, then let retries use the
+    // same retained writer after storage becomes available.
+    let writer = controller
+        .expired_draft_writes
+        .as_ref()
+        .unwrap()
+        .writer
+        .as_ref()
+        .unwrap();
+    assert!(!writer.fence());
+    fs::remove_dir(&lock).unwrap();
+    assert!(
+        writer.fence(),
+        "the same writer must save after storage recovers"
+    );
+    assert!((0..4).any(|_| controller.drafts_ready_for_exit()));
+    let saved = open();
+    assert_eq!(saved.try_draft(ROOM, None).unwrap(), "A1 last queued draft");
+    assert_eq!(
+        saved.try_draft("second-room", None).unwrap(),
+        "A1 last unwritten draft"
+    );
+    assert_eq!(saved.pending_sends().unwrap(), [pending]);
+}
+
+fn session_handle(account: u8, generation: u8) -> SessionHandle {
+    serde_json::from_value(json!({
+        "account": format!("{account:064x}"),
+        "generation": format!("{generation:064x}"),
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn managed_account_start_defers_network_until_activation() {
+    let (listener, client) = logout_fixture(false).await;
+    let profile = tempfile::tempdir().unwrap();
+    let server = client.server().to_owned();
+    let open = || LocalState::open_at(profile.path(), &server, USER).unwrap();
+    let pending = PendingSend {
+        pending_id: "preserved-at-startup".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "already attempted".into(),
+        file_ids: vec![],
+    };
+    open().record_send(&pending).unwrap();
+
+    credentials::PROFILE
+        .scope(profile.path().to_owned(), async {
+            let binding = credentials::temporary(&client);
+            let sessions = open_sessions().unwrap();
+            let mut controller = Controller {
+                foreground: false,
+                managed_runtime: true,
+                ..Controller::default()
+            };
+            controller.install_authenticated(&sessions, client, binding, false);
+            assert!(controller.client.is_some() && controller.writer.is_some());
+            assert_eq!(controller.workspace.drafts.attempts.len(), 1);
+            assert!(
+                !controller
+                    .workspace
+                    .drafts
+                    .attempts
+                    .values()
+                    .next()
+                    .unwrap()
+                    .checking
+            );
+            assert!(controller.live.is_none());
+            assert!(controller.directory_job.is_none());
+            assert!(
+                controller.jobs.is_empty(),
+                "Ready must not race a startup 401"
+            );
+
+            controller.foreground = true;
+            controller.refresh_directory();
+            let (mut response, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+            assert!(
+                request(&mut response)
+                    .await
+                    .0
+                    .starts_with("GET /chat/api/v4/users/me/teams ")
+            );
+            response
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            drop(response);
+            finish(&mut controller).await;
+            assert!(controller.client.is_none());
+            assert_eq!(open().pending_sends().unwrap(), [pending]);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn expiry_holds_erased_writer_input_outside_the_next_account() {
+    use credentials::{PROFILE, PROFILES, SavedProfiles};
+    use std::{cell::RefCell, fs};
+
+    let (listener, client) = logout_fixture(true).await;
+    let server = client.server().to_owned();
+    let profile = tempfile::tempdir().unwrap();
+    let open = |user| LocalState::open_at(profile.path(), &server, user).unwrap();
+    let mut store = open(USER);
+    store.set_draft(ROOM, None, "A on disk").unwrap();
+    let pending = PendingSend {
+        pending_id: "A-pending".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "A on disk".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&pending).unwrap();
+    let marker = fs::read_dir(profile.path().join("drafts-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join(".generation"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let generation = "b".repeat(64);
+    let old = session_handle(1, 1);
+    let replacement = session_handle(1, 2);
+    let replacement_session = credentials::verified(&client);
+    open("neighbor").set_draft(ROOM, None, "B on disk").unwrap();
+    let state = SavedProfiles {
+        active: Some(old.clone()),
+        entries: vec![(old, credentials::verified(&client))],
+        current_known: true,
+        uncertain: None,
+    };
+
+    PROFILE.scope(profile.path().to_owned(), PROFILES.scope(RefCell::new(state), async {
+        let sessions = open_sessions().unwrap();
+        let resume = sessions.prepare_resume().unwrap().unwrap();
+        let binding = sessions.finish_resume(resume, &server, USER).unwrap().unwrap();
+        let writer = DraftWriter::start(open(USER), || {}).unwrap();
+        let mut controller = Controller {
+            client: Some(client),
+            session: Some(binding),
+            store: Some(store),
+            writer: Some(writer),
+            ..Controller::default()
+        };
+        let pause = controller.writer.as_ref().unwrap().pause();
+        let old_epoch = controller.epoch;
+        let room = Destination { room: ROOM.into(), root: None };
+        let reply = Destination { room: ROOM.into(), root: Some("root".into()) };
+        let queued = Draft { text: "A queued latest".into(), edit: 8 };
+        let unwritten = Draft { text: "A unwritten reply".into(), edit: 9 };
+        for draft in [Draft { text: "A queued earlier".into(), edit: 7 }, queued.clone()] {
+            controller.workspace.drafts.edit(&room, draft);
+            controller.persist_draft(&room);
+        }
+        assert!(!controller.unwritten_edits.contains_key(&room));
+        controller.workspace.drafts.edit(&reply, unwritten.clone());
+        controller.unwritten_edits.insert(reply.clone(), String::new());
+
+        controller.refresh_directory();
+        let (mut response, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        assert!(request(&mut response).await.0.starts_with("GET /chat/api/v4/users/me/teams "));
+        // A second process owns A's existing data before the original request fails.
+        fs::write(&marker, &generation).unwrap();
+        PROFILES.with(|state| {
+            let mut state = state.borrow_mut();
+            state.entries[0] = (replacement.clone(), replacement_session);
+            state.active = Some(replacement.clone());
+        });
+        response.write_all(b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        drop(response);
+        finish(&mut controller).await;
+        assert!(!controller.snapshot().signed_in);
+        assert!(!controller.ready_for_authentication(), "a held writer is not erased evidence");
+        assert!(controller.retained_draft_inputs.is_empty());
+
+        pause.send(()).unwrap();
+        let writer = controller.expired_draft_writes.as_ref().unwrap().writer.as_ref().unwrap();
+        assert!(!writer.fence());
+        controller.command(Command::Login {
+            server: server.clone(),
+            login: "neighbor".into(),
+            secret: "synthetic-password".into(),
+        });
+        let (mut response, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        assert!(request(&mut response).await.0.starts_with("POST /chat/api/v4/users/login "));
+        let body = json!({"id":"neighbor","username":"neighbor"}).to_string();
+        response.write_all(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nToken: neighbor-login\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len(),
+        ).as_bytes()).await.unwrap();
+        drop(response);
+        finish(&mut controller).await;
+        assert_eq!(controller.client.as_ref().unwrap().me().id, "neighbor");
+        assert!(controller.expired_draft_writes.is_none());
+        controller.workspace.selection.room(Some(ROOM.into()));
+        controller.view_ready = Some(controller.workspace.selection.clone());
+        controller.ensure_editors();
+        controller.command(Command::Edit(old_epoch, room.clone(), Draft {
+            text: "late callback".into(),
+            edit: 10,
+        }));
+        assert_eq!(controller.snapshot().draft.text, "B on disk");
+        assert_eq!(controller.snapshot().retained_drafts, retained_drafts::Panel::default());
+        assert!(controller.workspace.drafts.attempts.is_empty());
+        assert!(!controller.drafts_ready_for_exit());
+
+        let retained = controller.retained_draft_inputs.first().unwrap();
+        assert_eq!(retained.epoch, old_epoch);
+        assert_eq!(retained.edits, HashMap::from([(room, queued), (reply, unwritten)]));
+        assert!(sessions.open_local_state(&retained.binding).unwrap().is_none());
+        PROFILES.with(|state| assert_eq!(state.borrow().entries[0].0, replacement));
+        let current_a = open(USER);
+        assert_eq!(current_a.try_draft(ROOM, None).unwrap(), "A on disk");
+        assert_eq!(current_a.try_draft(ROOM, Some("root")).unwrap(), "");
+        assert_eq!(current_a.pending_sends().unwrap(), [pending]);
+        assert_eq!(open("neighbor").try_draft(ROOM, None).unwrap(), "B on disk");
+        assert_eq!(fs::read_to_string(marker).unwrap(), generation);
+    })).await;
+}
+
+#[tokio::test]
+async fn sequential_expiries_preserve_each_account_and_generation() {
+    use retained_drafts::{Action, Content, Panel};
+    use session_binding::Catalog;
+    use std::fs;
+
+    let (listener, a) = logout_fixture(false).await;
+    let server = a.server();
+    let (b, ()) = tokio::join!(
+        Client::resume(server, "neighbor-token"),
+        get_draft_fixture(
+            &listener,
+            "/chat/api/v4/users/me",
+            json!({"id":"neighbor","username":"neighbor"}),
+        ),
+    );
+    let b = b.unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let open = |user: &str| LocalState::open_at(profile.path(), server, user).unwrap();
+    let markers = || {
+        fs::read_dir(profile.path().join("drafts-v1"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join(".generation"))
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>()
+    };
+    open(USER).set_draft(ROOM, None, "A on disk").unwrap();
+    let a_marker = markers().pop().unwrap();
+    open("neighbor").set_draft(ROOM, None, "B on disk").unwrap();
+    let b_marker = markers()
+        .into_iter()
+        .find(|path| path != &a_marker)
+        .unwrap();
+    let room = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
+
+    let remembered = credentials::SharedProfile::new(Vec::new());
+    remembered.scope(async {
+    // Install a verified login through the authentication gate without starting
+    // the live feed. The loopback server handles directory and membership requests.
+    let generation = std::cell::Cell::new(0);
+    let enter = |controller: &mut Controller, client: &Client, manual| {
+        assert!(
+            controller.ready_for_authentication(),
+            "retained edits cannot block sign-in"
+        );
+        controller.reset();
+        generation.set(generation.get() + 1);
+        let account = if client.me().id == USER { 1 } else { 2 };
+        let handle = session_handle(account, generation.get());
+        let index = credentials::FakeCatalog.index().unwrap();
+        if let Some(previous) = index.profiles.iter().find(|previous| previous.account_key() == handle.account_key()) {
+            assert_eq!(credentials::FakeCatalog.forget(previous).unwrap(), SessionRemoval::Removed);
+        }
+        remembered.remember_after_expiry(handle.clone(), credentials::verified(client));
+        let binding = runtime::fixture_remembered_binding(client, &handle);
+        controller.store = Some(open(&client.me().id));
+        controller.writer = Some(DraftWriter::start(open(&client.me().id), || {}).unwrap());
+        controller.writer_continuity = runtime::RetainedContinuity::capture(&binding);
+        controller.session = Some(binding);
+        controller.client = Some(client.clone());
+        controller.retained_review.manual_sign_in = manual;
+        controller.workspace.selection.team = "team".into();
+        controller.workspace.selection.room(Some(ROOM.into()));
+        controller.view_ready = Some(controller.workspace.selection.clone());
+        controller.ensure_editors();
+    };
+
+    let mut controller = Controller::default();
+    for (generation, client, marker, text) in [
+        (1, &a, &a_marker, "A first"),
+        (2, &b, &b_marker, "B first"),
+        (3, &a, &a_marker, "A second"),
+    ] {
+        enter(&mut controller, client, true);
+        if generation == 2 {
+            assert_eq!(controller.snapshot().retained_drafts, Panel::default());
+        }
+        let pause = controller.writer.as_ref().unwrap().pause();
+        controller.workspace.drafts.edit(
+            &room,
+            Draft {
+                text: text.into(),
+                edit: 1,
+            },
+        );
+        controller.persist_draft(&room);
+        controller.refresh_directory();
+        let (mut response, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        assert!(
+            request(&mut response)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/users/me/teams ")
+        );
+        fs::write(marker, format!("{generation:064x}")).unwrap();
+        response
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        drop(response);
+        finish(&mut controller).await;
+        assert_eq!(controller.snapshot().retained_drafts, Panel::default());
+        pause.send(()).unwrap();
+        let writer = controller
+            .expired_draft_writes
+            .as_ref()
+            .unwrap()
+            .writer
+            .as_ref()
+            .unwrap();
+        assert!(!writer.fence());
+        assert!(
+            controller.ready_for_authentication(),
+            "each erased generation must retire"
+        );
+        assert!(!controller.drafts_ready_for_exit());
+    }
+
+    assert_eq!(controller.retained_draft_inputs.len(), 3);
+    enter(&mut controller, &a, false);
+    assert_eq!(controller.snapshot().retained_drafts, Panel::default());
+    enter(&mut controller, &a, true);
+    let mut previous_ticket = None;
+    for (client, expected) in [(&a, "A second"), (&a, "A first"), (&b, "B first")] {
+        if controller.client.as_ref().unwrap().me().id != client.me().id {
+            enter(&mut controller, client, true);
+            previous_ticket = None;
+        }
+        assert!(controller.snapshot().retained_drafts.channel);
+        let (epoch, intent) = (controller.epoch, controller.intent);
+        controller.command(Command::RetainedDraft(
+            epoch,
+            intent,
+            Action::Review(room.clone()),
+        ));
+        assert_eq!(
+            controller
+                .snapshot()
+                .retained_drafts
+                .review
+                .unwrap()
+                .content,
+            Content::Checking,
+        );
+        timeout(WAIT, async {
+            get_draft_fixture(
+                &listener,
+                &format!("/chat/api/v4/channels/{ROOM}"),
+                json!({"id":ROOM,"team_id":"team","type":"P","name":"private","display_name":"Private"}),
+            ).await;
+            get_draft_fixture(
+                &listener,
+                &format!("/chat/api/v4/channels/{ROOM}/members/{}", client.me().id),
+                json!({"channel_id": ROOM, "user_id": client.me().id}),
+            ).await;
+        }).await.unwrap();
+        finish(&mut controller).await;
+        if let Some(ticket) = previous_ticket {
+            controller.command(Command::RetainedDraft(
+                epoch,
+                intent,
+                Action::Discard(ticket),
+            ));
+        }
+        let review = controller.snapshot().retained_drafts.review.unwrap();
+        let Content::Ready(ticket) = review.content else { panic!("expected a preview ticket") };
+        let (reply, mut text) = tokio::sync::oneshot::channel();
+        controller.command(Command::RetainedDraft(epoch, intent, Action::ConsumeText(retained_drafts::TextUse::Preview, ticket, reply)));
+        assert_eq!(text.try_recv().unwrap().unwrap().1, expected);
+        assert!(!controller.drafts_ready_for_exit());
+        controller.command(Command::RetainedDraft(
+            epoch,
+            intent,
+            Action::Discard(review.ticket),
+        ));
+        previous_ticket = Some(review.ticket);
+    }
+    assert!(controller.drafts_ready_for_exit());
+    assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "A on disk");
+    assert_eq!(open("neighbor").try_draft(ROOM, None).unwrap(), "B on disk");
+    }).await;
+}
+
+#[tokio::test]
+async fn expiry_hands_off_the_last_rendered_edit_before_clearing_pending() {
+    use crate::{Postroom, Ui, render, wire_callbacks};
+
+    i_slint_backend_testing::init_no_event_loop();
+    for (stop_before_expiry, already_accepted) in [(false, false), (true, false), (false, true)] {
+        let (listener, client) = logout_fixture(false).await;
+        let profile = tempfile::tempdir().unwrap();
+        let open = || LocalState::open_at(profile.path(), client.server(), USER).unwrap();
+        let mut store = open();
+        store.set_draft(ROOM, None, "A on disk").unwrap();
+        store
+            .set_draft("neighbor", None, "neighbor on disk")
+            .unwrap();
+        let attempt = PendingSend {
+            pending_id: "held-attempt".into(),
+            channel_id: ROOM.into(),
+            root_id: None,
+            body: "A on disk".into(),
+            file_ids: vec![],
+        };
+        store.record_send(&attempt).unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+
+        let ui = Postroom::new().unwrap();
+        let state = Ui::default();
+        let mut controller = Controller {
+            epoch: 5,
+            session: Some(credentials::temporary(&client)),
+            client: Some(client),
+            store: Some(store),
+            writer: Some(writer),
+            draft_display: state.lock().unwrap().draft_display.clone(),
+            ..Controller::default()
+        };
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        wire_callbacks(
+            &ui,
+            &state,
+            &commands,
+            &controller.navigation,
+            &controller.visibility,
+        );
+        let room = Destination {
+            room: ROOM.into(),
+            root: None,
+        };
+        let neighbor = Destination {
+            room: "neighbor".into(),
+            root: None,
+        };
+        controller.workspace.selection.room(Some(ROOM.into()));
+        controller.ensure_editors();
+        let old = Arc::new(controller.snapshot());
+        render(
+            &ui,
+            &state,
+            &controller.navigation,
+            &controller.visibility,
+            Arc::clone(&old),
+        );
+        if already_accepted {
+            controller.edit_local_draft(
+                &room,
+                Draft {
+                    text: "newer accepted edit".into(),
+                    edit: 7,
+                },
+            );
+        }
+        controller.refresh_directory();
+        let (mut delayed, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        assert!(
+            request(&mut delayed)
+                .await
+                .0
+                .starts_with("GET /chat/api/v4/users/me/teams ")
+        );
+
+        if stop_before_expiry {
+            // The native loop can stop while the 401 response is still held.
+            ui.invoke_change_draft("final input".into(), false);
+            let state = state.lock().unwrap();
+            state.draft_display.stop(&state.pending);
+        }
+        delayed
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        drop(delayed);
+        finish(&mut controller).await;
+        assert!(!controller.snapshot().signed_in);
+        if !stop_before_expiry {
+            let (response, saved) = tokio::sync::oneshot::channel();
+            controller.command(Command::CheckDrafts(response));
+            assert!(
+                !saved.await.unwrap(),
+                "quit must wait for the still-visible editor"
+            );
+            assert!(
+                !controller.ready_for_authentication(),
+                "sign-in cannot overtake the handoff"
+            );
+            ui.invoke_change_draft("final input".into(), false);
+            {
+                let mut state = state.lock().unwrap();
+                state.pending.insert(
+                    neighbor.clone(),
+                    Draft {
+                        text: "unrelated pending".into(),
+                        edit: 99,
+                    },
+                );
+            }
+            let mut older_route = (*old).clone();
+            older_route.selection.room(Some("neighbor".into()));
+            render(
+                &ui,
+                &state,
+                &controller.navigation,
+                &controller.visibility,
+                Arc::new(older_route),
+            );
+            assert_eq!(
+                state.lock().unwrap().view.selection.room.as_deref(),
+                Some(ROOM)
+            );
+        }
+
+        let late = state.lock().unwrap().pending[&room].clone();
+        controller.command(receiver.try_recv().unwrap());
+        assert!(
+            controller.workspace.drafts.entries.is_empty(),
+            "ordinary Edit from the expired epoch is stale"
+        );
+        assert!(controller.retained_draft_inputs.is_empty());
+        if !stop_before_expiry {
+            let expired = Arc::new(controller.snapshot());
+            render(
+                &ui,
+                &state,
+                &controller.navigation,
+                &controller.visibility,
+                Arc::clone(&expired),
+            );
+            assert!(state.lock().unwrap().pending.is_empty());
+            state.lock().unwrap().pending.insert(
+                room.clone(),
+                Draft {
+                    text: "replayed handoff".into(),
+                    edit: 100,
+                },
+            );
+            render(
+                &ui,
+                &state,
+                &controller.navigation,
+                &controller.visibility,
+                expired,
+            );
+        }
+
+        assert!(
+            controller
+                .expired_draft_writes
+                .as_ref()
+                .unwrap()
+                .writer
+                .as_ref()
+                .unwrap()
+                .fence()
+        );
+        assert_eq!(controller.drafts_ready_for_exit(), already_accepted);
+        assert!(controller.ready_for_authentication());
+        if already_accepted {
+            assert!(controller.retained_draft_inputs.is_empty());
+        } else {
+            let retained = controller.retained_draft_inputs.first().unwrap();
+            assert_eq!(retained.epoch, old.epoch);
+            assert_eq!(retained.edits, HashMap::from([(room, late)]));
+        }
+        let store = LocalState::open_at(profile.path(), &old.server, USER).unwrap();
+        assert_eq!(
+            store.try_draft(ROOM, None).unwrap(),
+            if already_accepted {
+                "newer accepted edit"
+            } else {
+                "A on disk"
+            },
+        );
+        assert_eq!(
+            store.try_draft("neighbor", None).unwrap(),
+            "neighbor on disk"
+        );
+        assert_eq!(store.pending_sends().unwrap(), [attempt]);
+        assert!(controller.jobs.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn unavailable_retained_discard_targets_only_one_proven_entry_without_metadata() {
+    use retained_drafts::{Action, Content, Panel};
+
+    for (deleted_thread, ambiguous, malformed, confirmation, close_before_completion, rejoin) in [
+        (true, false, false, 404, false, None),
+        (false, false, false, 403, false, None),
+        (false, false, false, 200, false, None),
+        (false, false, false, 503, false, None),
+        (false, false, false, 403, true, None),
+        (true, true, false, 404, false, None),
+        (false, false, true, 403, false, None),
+        (false, false, false, 403, false, Some("private-room")),
+        (true, false, false, 404, false, Some("private-room")),
+        (false, false, false, 403, false, Some("neighbor")),
+    ] {
+        let (listener, client) = logout_fixture(false).await;
+        let inaccessible = Destination {
+            room: "private-room".into(),
+            root: deleted_thread.then(|| "deleted-root".into()),
+        };
+        let neighbor = Destination {
+            room: "neighbor".into(),
+            root: None,
+        };
+        let secret = Draft {
+            text: "retained private text".into(),
+            edit: 4,
+        };
+        let kept = Draft {
+            text: "neighbor retained text".into(),
+            edit: 5,
+        };
+        let handle = session_handle(1, 1);
+        let remembered =
+            credentials::SharedProfile::new(vec![(handle.clone(), credentials::verified(&client))]);
+        remembered.scope(async {
+        let binding = runtime::fixture_remembered_binding(&client, &handle);
+        let mut controller = Controller {
+            epoch: 5,
+            client: Some(client),
+            session: Some(binding.clone()),
+            retained_draft_inputs: vec![
+                RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
+                    continuity: runtime::RetainedContinuity::capture(&binding),
+                    binding: binding.clone(),
+                    epoch: 1,
+                    edits: HashMap::from([(inaccessible.clone(), secret.clone())]),
+                },
+                RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
+                    continuity: runtime::RetainedContinuity::capture(&binding),
+                    binding,
+                    epoch: 3,
+                    edits: HashMap::from([(neighbor.clone(), kept.clone())]),
+                },
+            ],
+            ..Controller::default()
+        };
+        let (epoch, intent) = (controller.epoch, controller.intent);
+        let action = |ctrl: &mut Controller, action| {
+            ctrl.command(Command::RetainedDraft(epoch, intent, action));
+        };
+        action(&mut controller, Action::ReviewUnavailable);
+        assert!(controller.jobs.is_empty());
+        assert_eq!(controller.snapshot().retained_drafts, Panel::default());
+        controller.retained_review.manual_sign_in = true;
+        assert!(controller.snapshot().retained_drafts.unavailable);
+        action(&mut controller, Action::ReviewUnavailable);
+        let pending = controller.snapshot().retained_drafts.review.unwrap();
+        assert_eq!(pending.content, Content::Checking);
+        assert!(pending.destination.is_none());
+        action(&mut controller, Action::Discard(pending.ticket));
+        assert_eq!(controller.retained_draft_inputs.len(), 2);
+
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let (held, checking_request) = tokio::sync::oneshot::channel();
+        let (release, mut released) = tokio::sync::oneshot::channel();
+        let fixture = tokio::spawn(async move {
+            let mut held = Some(held);
+            let mut target_checks = 0;
+            let target_path = if deleted_thread {
+                "/chat/api/v4/posts/deleted-root"
+            } else {
+                "/chat/api/v4/channels/private-room/members/isolated-user"
+            };
+            loop {
+                let (mut stream, _) = tokio::select! {
+                    _ = &mut stopped => break,
+                    connection = listener.accept() => connection.unwrap(),
+                };
+                let (line, _) = request(&mut stream).await;
+                let (method, path) = line.split_once(' ').unwrap();
+                let (path, _) = path.split_once(' ').unwrap();
+                assert_eq!(method, "GET");
+                if path == target_path {
+                    target_checks += 1;
+                    if target_checks == 2 && rejoin.is_some() {
+                        held.take().unwrap().send(()).unwrap();
+                        (&mut released).await.unwrap();
+                    }
+                }
+                match path {
+                    "/chat/api/v4/channels/private-room" | "/chat/api/v4/channels/neighbor" => {
+                        json_reply(
+                            stream,
+                            json!({
+                            "id": if malformed && path.ends_with("/private-room") {
+                                "wrong-room"
+                            } else {
+                                path.rsplit('/').next().unwrap()
+                            },
+                                "team_id": "team",
+                                "type": "P",
+                                "name": "protected-channel-name",
+                                "display_name": "Protected channel name",
+                            }),
+                        )
+                        .await;
+                    }
+                    "/chat/api/v4/posts/deleted-root" if deleted_thread => {
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    }
+                    "/chat/api/v4/channels/private-room/members/isolated-user"
+                        if !deleted_thread =>
+                    {
+                        if target_checks == 2 && confirmation == 200 {
+                            json_reply(stream, json!({"channel_id":"private-room","user_id":USER}))
+                                .await;
+                        } else {
+                            let status = if target_checks == 2 && confirmation == 503 {
+                                "503 Service Unavailable"
+                            } else {
+                                "403 Forbidden"
+                            };
+                            stream.write_all(format!(
+                                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            ).as_bytes()).await.unwrap();
+                        }
+                    }
+                    "/chat/api/v4/channels/neighbor/members/isolated-user" if ambiguous => {
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    }
+                    "/chat/api/v4/channels/neighbor/members/isolated-user" => {
+                        json_reply(stream, json!({"channel_id":"neighbor","user_id":USER})).await;
+                    }
+                    _ => panic!("unexpected request: {line}"),
+                }
+            }
+        });
+        finish(&mut controller).await;
+        let view = controller.snapshot().retained_drafts.review.unwrap();
+        assert_eq!(view.ticket, pending.ticket);
+        assert!(view.destination.is_none());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        action(
+            &mut controller,
+            Action::RequestCopy(view.ticket, tx),
+        );
+        assert!(matches!(rx.try_recv(), Ok(None)));
+        if ambiguous || malformed {
+            assert_eq!(view.content, Content::Unavailable);
+            action(&mut controller, Action::Discard(view.ticket));
+            assert_eq!(controller.retained_draft_inputs.len(), 2);
+            assert_eq!(
+                controller.retained_draft_inputs[0].edits[&inaccessible],
+                secret
+            );
+        } else {
+            assert_eq!(view.content, Content::DiscardUnavailable);
+            controller.command(Command::RetainedDraft(
+                epoch - 1,
+                intent,
+                Action::Discard(view.ticket),
+            ));
+            assert_eq!(controller.retained_draft_inputs.len(), 2);
+            action(&mut controller, Action::Discard(view.ticket));
+            let checking = controller.snapshot().retained_drafts.review.unwrap();
+            assert_eq!(checking.content, Content::Checking);
+            assert!(checking.destination.is_none());
+            assert_eq!(
+                controller.retained_draft_inputs[0].edits[&inaccessible],
+                secret
+            );
+            if let Some(room) = rejoin {
+                timeout(WAIT, checking_request).await.unwrap().unwrap();
+                let membership = controller.membership_revision;
+                controller.live_event(Some(LiveEvent::MembershipAdded {
+                    room: room.into(),
+                    team: "team".into(),
+                }));
+                assert_eq!(controller.membership_revision, membership);
+                release.send(()).unwrap();
+            }
+            let completed = timeout(WAIT, controller.jobs.join_next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if close_before_completion {
+                action(&mut controller, Action::Close(checking.ticket));
+            }
+            controller.complete(completed);
+            assert!(controller.snapshot().retained_drafts.review.is_none());
+            if !close_before_completion
+                && rejoin != Some(inaccessible.room.as_str())
+                && matches!(confirmation, 403 | 404)
+            {
+                assert_eq!(controller.retained_draft_inputs.len(), 1);
+            } else {
+                assert_eq!(controller.retained_draft_inputs.len(), 2);
+                assert_eq!(
+                    controller.retained_draft_inputs[0].edits[&inaccessible],
+                    secret
+                );
+            }
+        }
+        stop.send(()).unwrap();
+        timeout(WAIT, fixture).await.unwrap().unwrap();
+        assert_eq!(
+            controller.retained_draft_inputs.last().unwrap().edits,
+            HashMap::from([(neighbor, kept)])
+        );
+        assert!(!controller.drafts_ready_for_exit());
+        }).await;
+    }
+}
+
+#[tokio::test]
+async fn retained_input_requires_current_manual_sign_in_and_exact_live_access() {
+    use retained_drafts::{Action, Content, Panel};
+
+    let (listener, client) = logout_fixture(false).await;
+    let profile = tempfile::tempdir().unwrap();
+    let mut store = LocalState::open_at(profile.path(), client.server(), USER).unwrap();
+    let room = Destination {
+        room: ROOM.into(),
+        root: None,
+    };
+    let neighbor = Destination {
+        room: "neighbor".into(),
+        root: None,
+    };
+    let kept = Draft {
+        text: "A from the retired writer".into(),
+        edit: 8,
+    };
+    let current = Draft {
+        text: "A edited after reauthentication".into(),
+        edit: 12,
+    };
+    store.set_draft(ROOM, None, &current.text).unwrap();
+    let pending = PendingSend {
+        pending_id: "held-attempt".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "previous send".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&pending).unwrap();
+    let handle = session_handle(1, 1);
+    let remembered =
+        credentials::SharedProfile::new(vec![(handle.clone(), credentials::verified(&client))]);
+    remembered
+        .scope(async {
+            let binding = runtime::fixture_remembered_binding(&client, &handle);
+            let writer_store = LocalState::open_at(profile.path(), client.server(), USER).unwrap();
+            let writer = DraftWriter::start(writer_store, || {}).unwrap();
+            let mut controller = Controller {
+                epoch: 2,
+                session: Some(binding.clone()),
+                client: Some(client),
+                store: Some(store),
+                writer: Some(writer),
+                retained_draft_inputs: vec![RetainedDraftInput {
+                    restore_receipts: HashMap::new(),
+                    continuity: runtime::RetainedContinuity::capture(&binding),
+                    binding,
+                    epoch: 0,
+                    edits: HashMap::from([
+                        (room.clone(), kept.clone()),
+                        (neighbor.clone(), kept.clone()),
+                    ]),
+                }],
+                ..Controller::default()
+            };
+            const TEAM: &str = "team";
+            controller.workspace.selection.team = TEAM.into();
+            controller.workspace.selection.room(Some(ROOM.into()));
+            controller.view_ready = Some(controller.workspace.selection.clone());
+            controller.workspace.drafts.edit(&room, current.clone());
+            controller.restore_attempts();
+            let action = |ctrl: &mut Controller, action| {
+                ctrl.command(Command::RetainedDraft(ctrl.epoch, ctrl.intent, action));
+            };
+            action(&mut controller, Action::Review(room.clone()));
+            assert!(
+                controller.jobs.is_empty(),
+                "automatic resume cannot review retained input"
+            );
+            assert_eq!(controller.snapshot().retained_drafts, Panel::default());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            controller.command(Command::CheckDrafts(tx));
+            assert!(!rx.await.unwrap());
+
+            controller.retained_review.manual_sign_in = true;
+            action(&mut controller, Action::Review(neighbor.clone()));
+            assert!(
+                controller.jobs.is_empty(),
+                "an unselected room cannot be reviewed"
+            );
+            for (http_status, superseded, revoke) in [
+                (403, false, false),
+                (200, true, false),
+                (200, false, true),
+                (200, false, false),
+            ] {
+                action(&mut controller, Action::Review(room.clone()));
+                let checking = controller.snapshot().retained_drafts.review.unwrap();
+                assert_eq!(checking.content, Content::Checking);
+                controller.complete(Job::RetainedDraft(1, checking.ticket, Ok(true)));
+                assert_eq!(
+                    controller
+                        .snapshot()
+                        .retained_drafts
+                        .review
+                        .unwrap()
+                        .content,
+                    Content::Checking
+                );
+                action(&mut controller, Action::Discard(checking.ticket));
+                assert_eq!(
+                    controller
+                        .retained_draft_inputs
+                        .first()
+                        .unwrap()
+                        .edits
+                        .len(),
+                    2
+                );
+
+                timeout(WAIT, get_draft_fixture(
+            &listener,
+            &format!("/chat/api/v4/channels/{ROOM}"),
+            json!({"id":ROOM,"team_id":TEAM,"type":"P","name":"private","display_name":"Private"}),
+        )).await.unwrap();
+                let (mut membership, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+                assert_eq!(
+                    request(&mut membership).await.0,
+                    format!("GET /chat/api/v4/channels/{ROOM}/members/{USER} HTTP/1.1")
+                );
+                if superseded {
+                    controller.navigation.fetch_add(1, Ordering::AcqRel);
+                    assert!(controller.snapshot().retained_drafts.review.is_none());
+                    controller.workspace.selection.room(Some("neighbor".into()));
+                    controller.workspace.selection.room(Some(ROOM.into()));
+                    controller.view_ready = Some(controller.workspace.selection.clone());
+                    controller.intent = controller.navigation.load(Ordering::Acquire);
+                }
+                if http_status == 200 {
+                    json_reply(membership, json!({"channel_id": ROOM, "user_id": USER})).await;
+                } else {
+                    membership
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+                }
+                finish(&mut controller).await;
+                let review = controller.snapshot().retained_drafts.review;
+                if superseded {
+                    assert!(review.is_none());
+                } else if http_status == 403 {
+                    assert_eq!(review.unwrap().content, Content::Unavailable);
+                } else {
+                    let ready = review.unwrap();
+                    let Content::Ready(ticket) = ready.content else {
+                        panic!("expected a preview ticket")
+                    };
+                    let (reply, mut text) = tokio::sync::oneshot::channel();
+                    action(
+                        &mut controller,
+                        Action::ConsumeText(retained_drafts::TextUse::Preview, ticket, reply),
+                    );
+                    assert_eq!(text.try_recv().unwrap().unwrap().1, kept.text);
+                    if revoke {
+                        controller.membership_revision += 1;
+                        assert!(controller.snapshot().retained_drafts.review.is_none());
+                        action(&mut controller, Action::Discard(ready.ticket));
+                        assert!(
+                            controller
+                                .retained_draft_inputs
+                                .first()
+                                .unwrap()
+                                .edits
+                                .contains_key(&room)
+                        );
+                    }
+                }
+            }
+
+            let ready = controller.snapshot().retained_drafts.review.unwrap();
+            assert_eq!(controller.snapshot().draft, current);
+            assert!(!controller.drafts_ready_for_exit());
+            action(&mut controller, Action::Discard(ready.ticket));
+            assert!(!controller.snapshot().retained_drafts.channel);
+            assert!(
+                controller
+                    .retained_draft_inputs
+                    .first()
+                    .unwrap()
+                    .edits
+                    .contains_key(&neighbor)
+            );
+            assert!(!controller.drafts_ready_for_exit());
+            let store = controller.store.as_ref().unwrap();
+            assert_eq!(store.try_draft(ROOM, None).unwrap(), current.text);
+            assert_eq!(store.pending_sends().unwrap(), [pending]);
+            assert!(controller.jobs.is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rejected_resume_never_retires_a_replacement_or_resumes_the_neighbor() {
+    use credentials::{CALLS, PROFILES, SavedProfiles};
+    use std::cell::RefCell;
+
+    let (listener, client) = logout_fixture(true).await;
+    let profile = tempfile::tempdir().unwrap();
+    let mut store = LocalState::open_at(profile.path(), client.server(), USER).unwrap();
+    store.set_draft(ROOM, None, "A kept draft").unwrap();
+    let pending = PendingSend {
+        pending_id: "held-attempt".into(),
+        channel_id: ROOM.into(),
+        root_id: None,
+        body: "A sent body".into(),
+        file_ids: vec![],
+    };
+    store.record_send(&pending).unwrap();
+    let old = session_handle(1, 1);
+    let replacement = session_handle(1, 2);
+    let neighbor = session_handle(2, 1);
+    let saved = |user: &str| SavedSession {
+        server: client.server().into(),
+        user_id: user.into(),
+        token: format!("fixture-{user}"),
+        login_session: true,
+    };
+    let mut controller = Controller::default();
+
+    PROFILES.scope(RefCell::new(SavedProfiles {
+        active: Some(old.clone()),
+        entries: vec![(old, saved(USER)), (neighbor.clone(), saved("neighbor"))],
+        current_known: true,
+        uncertain: None,
+    }), CALLS.scope(Default::default(), async {
+        controller.command(Command::Resume);
+        let (mut response, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        let (headers, _) = request_with_headers(&mut response).await;
+        assert!(headers.starts_with("GET /chat/api/v4/users/me "));
+        assert!(headers.lines().any(|line| line.eq_ignore_ascii_case(
+            &format!("Authorization: Bearer fixture-{USER}")
+        )));
+
+        // Replace A1 and select B while that same network request is held.
+        PROFILES.with(|state| {
+            let mut state = state.borrow_mut();
+            state.entries[0] = (replacement.clone(), saved(USER));
+            state.active = Some(neighbor.clone());
+        });
+        response.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        drop(response);
+        finish(&mut controller).await;
+        assert!(!controller.snapshot().signed_in);
+        assert!(controller.snapshot().error.contains("expired"));
+        controller.command(Command::Resume);
+        assert!(controller.jobs.is_empty(), "a rejected resume may not fall through to B");
+
+        PROFILES.with(|state| {
+            let state = state.borrow();
+            assert_eq!(state.active.as_ref(), Some(&neighbor));
+            assert_eq!(state.entries[0].0, replacement);
+            assert_eq!(state.entries[1].0, neighbor);
+        });
+        CALLS.with(|calls| assert_eq!(&*calls.borrow(), &["resume exact handle", "forget exact handle"]));
+        assert_eq!(store.try_draft(ROOM, None).unwrap(), "A kept draft");
+        assert_eq!(store.pending_sends().unwrap(), [pending]);
+    })).await;
+}
+
+#[tokio::test]
+async fn uncertain_publication_preserves_the_candidate_without_exposing_a_worker() {
+    use credentials::{CALLS, PROFILES, SavedProfiles};
+    use std::cell::RefCell;
+
+    let (_server, client) = logout_fixture(true).await;
+    let candidate = session_handle(1, 2);
+    let neighbor = session_handle(2, 1);
+    let previous = SavedSession {
+        server: client.server().into(),
+        user_id: "neighbor".into(),
+        token: "neighbor-fixture".into(),
+        login_session: true,
+    };
+    let remembered = credentials::verified(&client);
+    let mut controller = Controller::default();
+    PROFILES
+        .scope(
+            RefCell::new(SavedProfiles {
+                active: Some(neighbor.clone()),
+                entries: vec![
+                    (candidate.clone(), remembered),
+                    (neighbor.clone(), previous),
+                ],
+                current_known: true,
+                uncertain: Some(candidate),
+            }),
+            CALLS.scope(Default::default(), async {
+                controller.accept_authenticated(client, None);
+                assert!(controller.uncertain_commit.is_some());
+                assert!(!controller.snapshot().signed_in);
+                assert!(controller.store.is_none() && controller.writer.is_none());
+                assert!(controller.snapshot().error.contains("determine whether"));
+                assert!(!controller.ready_for_authentication());
+
+                PROFILES.with(|state| state.borrow_mut().current_known = true);
+                assert!(controller.ready_for_authentication());
+                assert!(controller.uncertain_commit.is_none());
+                assert!(!controller.snapshot().signed_in);
+                PROFILES.with(|state| assert_eq!(state.borrow().active.as_ref(), Some(&neighbor)));
+                CALLS.with(|calls| assert_eq!(&*calls.borrow(), &["publication uncertain"]));
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn explicit_logout_survives_pre_unlink_failure_and_quit() {
+    use credentials::{FakeCatalog, PROFILE, PROFILES, SavedProfiles};
+    use std::cell::RefCell;
+
+    for (password, quit_before_retry) in [(true, false), (true, true), (false, false)] {
+        let (listener, client) = logout_fixture(password).await;
+        let temp = tempfile::tempdir().unwrap();
+        let server = client.server().to_owned();
+        let a = session_handle(1, 1);
+        let b = session_handle(2, 1);
+        let b_saved = SavedSession {
+            server: server.clone(),
+            user_id: "neighbor".into(),
+            token: "neighbor-fixture".into(),
+            login_session: true,
+        };
+        let open = |user| LocalState::open_at(temp.path(), &server, user).unwrap();
+        open(USER)
+            .set_draft(ROOM, None, "A kept until unlink")
+            .unwrap();
+        open("neighbor").set_draft(ROOM, None, "B remains").unwrap();
+        let state = SavedProfiles {
+            active: Some(a.clone()),
+            entries: vec![
+                (a.clone(), credentials::verified(&client)),
+                (b.clone(), b_saved),
+            ],
+            current_known: true,
+            uncertain: None,
+        };
+
+        PROFILE
+            .scope(
+                temp.path().to_owned(),
+                PROFILES.scope(RefCell::new(state), async {
+                    let sessions = Sessions::with_catalog(FakeCatalog);
+                    let resume = sessions.prepare_resume().unwrap().unwrap();
+                    let binding = sessions
+                        .finish_resume(resume, &server, USER)
+                        .unwrap()
+                        .unwrap();
+                    let mut controller = Controller {
+                        session: Some(binding),
+                        client: Some(client),
+                        store: Some(open(USER)),
+                        ..Controller::default()
+                    };
+                    // Fail before removing A from the index. The test can observe
+                    // the actual fake index while the catalog API reports a failure.
+                    PROFILES.with(|state| state.borrow_mut().current_known = false);
+                    controller.sign_out();
+                    assert!(!controller.snapshot().signed_in);
+                    assert!(
+                        controller
+                            .snapshot()
+                            .error
+                            .contains("Couldn’t confirm removal")
+                    );
+                    assert!(matches!(
+                        controller.retirement,
+                        Some(SessionRetirement::SignOut {
+                            unlink_confirmed: false,
+                            ..
+                        })
+                    ));
+                    PROFILES.with(|state| assert_eq!(state.borrow().active.as_ref(), Some(&a)));
+                    assert_eq!(
+                        open(USER).try_draft(ROOM, None).unwrap(),
+                        "A kept until unlink"
+                    );
+
+                    if password {
+                        let serve = async {
+                            let (mut socket, _) =
+                                timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+                            let (headers, _) = request_with_headers(&mut socket).await;
+                            assert!(headers.starts_with("POST /chat/api/v4/users/logout "));
+                            assert!(headers.lines().any(|line| {
+                                line.eq_ignore_ascii_case("Authorization: Bearer login-session")
+                            }));
+                            json_reply(socket, json!({"status":"OK"})).await;
+                        };
+                        if quit_before_retry {
+                            {
+                                let mut closing =
+                                    std::pin::pin!(controller.await_logout_for_exit());
+                                std::future::poll_fn(|cx| {
+                                    assert!(
+                                        std::future::Future::poll(closing.as_mut(), cx)
+                                            .is_pending()
+                                    );
+                                    std::task::Poll::Ready(())
+                                })
+                                .await;
+                                tokio::join!(serve, closing);
+                            }
+                            assert!(controller.retirement.is_some());
+                            PROFILES.with(|state| {
+                                let state = state.borrow();
+                                assert_eq!(state.active.as_ref(), Some(&a));
+                                assert_eq!(state.entries.len(), 2);
+                            });
+                        } else {
+                            tokio::join!(serve, finish_logout(&mut controller));
+                            assert_eq!(
+                                controller.snapshot().status,
+                                "The server session ended. Local sign-out is still pending."
+                            );
+                            assert!(
+                                controller
+                                    .snapshot()
+                                    .error
+                                    .contains("Couldn’t confirm removal")
+                            );
+                        }
+                    }
+
+                    assert!(controller.logout.is_none());
+                    if !quit_before_retry {
+                        PROFILES.with(|state| state.borrow_mut().current_known = true);
+                        assert!(controller.ready_for_authentication());
+                        assert!(controller.retirement.is_none());
+                        assert!(
+                            controller.logout.is_none(),
+                            "local retry cannot schedule another POST"
+                        );
+                        PROFILES.with(|state| {
+                            let state = state.borrow();
+                            assert!(state.active.is_none());
+                            assert_eq!(state.entries.len(), 1);
+                            assert_eq!(state.entries[0].0, b);
+                        });
+                        assert_eq!(open(USER).try_draft(ROOM, None).unwrap(), "");
+                    }
+                    assert_eq!(open("neighbor").try_draft(ROOM, None).unwrap(), "B remains");
+                    assert!(
+                        timeout(Duration::from_millis(100), listener.accept())
+                            .await
+                            .is_err()
+                    );
+                }),
+            )
+            .await;
     }
 }

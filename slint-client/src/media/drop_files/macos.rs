@@ -1,5 +1,5 @@
-use super::{Editor, Gesture, Rejection, Targets};
-use crate::{Command, Navigation, Postroom, Sender, Snapshot, Ui, controller::AttachmentScope};
+use super::{Binding, Editor, Gesture, Rejection, Targets};
+use crate::{Navigation, Postroom, Sender, Snapshot, Ui, controller::AttachmentScope};
 use block2::RcBlock;
 use i_slint_core::window::WindowInner;
 use objc2::{MainThreadMarker, rc::Retained};
@@ -23,13 +23,15 @@ use std::{
 
 type DropTargets = Targets<AttachmentScope>;
 
-pub(crate) struct FileDrop(Rc<Driver>);
+#[derive(Clone)]
+pub(crate) struct FileDrop {
+    ui: slint::Weak<Postroom>,
+    active: Rc<RefCell<Option<Rc<Driver>>>>,
+}
 
 struct Driver {
     ui: slint::Weak<Postroom>,
-    state: Ui,
-    commands: Sender,
-    navigation: Navigation,
+    binding: Binding,
     gesture: RefCell<Gesture<DropTargets, { mm_client::MAX_POST_FILES }>>,
     serial: Cell<u64>,
     pending: RefCell<Option<Pending>>,
@@ -49,26 +51,60 @@ impl FileDrop {
         commands: &Sender,
         navigation: &Navigation,
     ) -> Self {
-        let driver = Rc::new(Driver {
+        let drop = Self {
             ui: ui.as_weak(),
-            state: state.clone(),
-            commands: commands.clone(),
-            navigation: navigation.clone(),
+            active: Rc::default(),
+        };
+        let weak = Rc::downgrade(&drop.active);
+        ui.on_cancel_file_drop(move || {
+            if let Some(active) = weak.upgrade() {
+                let driver = active.borrow().clone();
+                if let Some(driver) = driver {
+                    driver.cancel();
+                }
+            }
+        });
+        drop.bind_foreground(state, commands, navigation, || true);
+        drop
+    }
+
+    /// Bind one window visit. A managed owner must supply the dispatcher
+    /// predicate for this exact activation, including when a worker is reused.
+    pub(crate) fn bind_foreground(
+        &self,
+        state: &Ui,
+        commands: &Sender,
+        navigation: &Navigation,
+        is_current: impl Fn() -> bool + 'static,
+    ) {
+        self.unbind();
+        self.active.replace(Some(Rc::new(Driver {
+            ui: self.ui.clone(),
+            binding: Binding {
+                state: state.clone(),
+                commands: commands.clone(),
+                navigation: navigation.clone(),
+                is_current: Box::new(is_current),
+            },
             gesture: RefCell::default(),
             serial: Cell::default(),
             pending: RefCell::default(),
-        });
-        let weak = Rc::downgrade(&driver);
-        ui.on_cancel_file_drop(move || {
-            if let Some(driver) = weak.upgrade() {
-                driver.cancel();
-            }
-        });
-        Self(driver)
+        })));
+    }
+
+    /// Close the outgoing sheet and discard its file paths before clearing
+    /// the workspace. Its timer and completion only hold weak references.
+    pub(crate) fn unbind(&self) {
+        let old = self.active.borrow_mut().take();
+        if let Some(old) = old {
+            old.cancel();
+        }
     }
 
     pub(crate) fn event(&self, event: &WindowEvent) {
-        let driver = &self.0;
+        let Some(driver) = self.active.borrow().clone() else {
+            return;
+        };
         match event {
             WindowEvent::HoveredFile(path) => {
                 driver.gesture.borrow_mut().hover(path, || driver.capture());
@@ -77,7 +113,7 @@ impl FileDrop {
                 if driver.gesture.borrow_mut().dropped(path) {
                     // Winit queues the full drop in AppKit's performDragOperation.
                     // Finish outside the window event filter, after the batch.
-                    let weak = Rc::downgrade(driver);
+                    let weak = Rc::downgrade(&driver);
                     Timer::single_shot(Duration::ZERO, move || {
                         if let Some(driver) = weak.upgrade() {
                             driver.present();
@@ -98,12 +134,12 @@ impl Driver {
     fn capture(&self) -> Option<DropTargets> {
         let ui = self.ui.upgrade()?;
         self.sheet_parent(&ui)?;
-        let state = self.state.lock().unwrap();
+        let state = self.binding.state.lock().unwrap();
         let view = &state.view;
-        if !view.post_access_online {
+        if state.switching_account || !view.post_access_online {
             return None;
         }
-        let intent = self.navigation.load(Ordering::Acquire);
+        let intent = self.binding.navigation.load(Ordering::Acquire);
         let capture = |editor| {
             editor_visible(&ui, editor)
                 .then(|| AttachmentScope::capture(view, intent, matches!(editor, Editor::Reply)))
@@ -117,7 +153,7 @@ impl Driver {
     }
 
     fn sheet_parent(&self, ui: &Postroom) -> Option<Retained<NSWindow>> {
-        if self.pending.borrow().is_some() || !unobstructed(ui) {
+        if !(self.binding.is_current)() || self.pending.borrow().is_some() || !unobstructed(ui) {
             return None;
         }
         let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
@@ -152,7 +188,10 @@ impl Driver {
                 return;
             }
         };
-        let state = self.state.lock().unwrap();
+        let state = self.binding.state.lock().unwrap();
+        if state.switching_account {
+            return;
+        }
         let view = &state.view;
         targets.channel = targets
             .channel
@@ -244,7 +283,7 @@ impl Driver {
     ) -> bool {
         view.post_access_online
             && editor_visible(ui, editor)
-            && scope.matches(view, self.navigation.load(Ordering::Acquire))
+            && scope.matches(view, self.binding.navigation.load(Ordering::Acquire))
     }
 
     fn complete(&self, serial: u64, editor: Option<Editor>) {
@@ -260,22 +299,12 @@ impl Driver {
         let (Some(editor), Some(ui)) = (editor, self.ui.upgrade()) else {
             return;
         };
-        if !unobstructed(&ui) {
-            return;
-        }
-        let state = self.state.lock().unwrap();
-        if let Some(scope) = pending.targets.confirm(editor, |scope| {
-            self.current(&ui, &state.view, editor, scope)
-        }) {
-            let _ = self.commands.send(Command::PickAttachments(
-                scope,
-                // Use the bounded external-input upload path, as for pasted files.
-                super::super::AttachmentSelection::Files {
-                    paths: pending.paths,
-                    pasted: true,
-                },
-            ));
-        }
+        self.binding.confirm(
+            pending.targets,
+            pending.paths,
+            editor,
+            unobstructed(&ui) && editor_visible(&ui, editor),
+        );
     }
 
     fn cancel(&self) {

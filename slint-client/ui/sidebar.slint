@@ -2,6 +2,7 @@ import { Feedback } from "feedback.slint";
 import { ListView } from "std-widgets.slint";
 import { Paper } from "theme.slint";
 import { ActionButton, PostalWordmark } from "controls.slint";
+import { Accounts, AccountTabs } from "accounts.slint";
 import { RoomRow, TeamRow } from "models.slint";
 import { CategoryHeading, SidebarCategoryPanel } from "sidebar_categories.slint";
 import { ChannelDirectory } from "channel_directory.slint";
@@ -139,6 +140,7 @@ export component WorkspaceSidebar inherits Rectangle {
     callback select-room(string);
     callback select-team(string);
     callback dismiss();
+    callback open-accounts();
 
     private property <bool> categorized: SidebarCategoryPanel.entries.length > 0
         && root.filter == "" && !root.unread-only && !root.mentions-only && !root.activity-only;
@@ -180,6 +182,10 @@ export component WorkspaceSidebar inherits Rectangle {
                 on-dark: true;
                 clicked => { root.dismiss(); }
             }
+        }
+
+        if Accounts.rows.length > 1 : AccountTabs {
+            manage => { root.open-accounts(); }
         }
 
         if root.teams.length > 1 : Rectangle {

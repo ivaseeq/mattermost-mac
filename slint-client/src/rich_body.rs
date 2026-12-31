@@ -88,7 +88,7 @@ fn copy_current_message(
     shown && copy_to_clipboard(plain_text(blocks).as_str())
 }
 
-fn copy_to_clipboard(text: &str) -> bool {
+pub(crate) fn copy_to_clipboard(text: &str) -> bool {
     !text.is_empty()
         && with_existing_context(|context| {
             let platform = context.platform();

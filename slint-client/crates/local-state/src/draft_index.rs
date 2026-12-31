@@ -1,12 +1,14 @@
 use crate::{
-    Error, LocalState, Result,
+    Error, LocalState, Result, SessionHandle,
     drafts::{DestinationState, attachment_path, persist_file, storage_key, sync_directory},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    fmt,
     fs::{self, File, Metadata},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 use tempfile::NamedTempFile;
@@ -26,6 +28,49 @@ pub struct DraftListEntry {
     pub address: DraftAddress,
     pub has_pending_send: bool,
 }
+
+/// Result of an explicit request to restore text to an empty editor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RetainedDraftRestore {
+    Restored,
+    DraftOccupied,
+    Stale,
+    SyncUnconfirmed(RetainedRestoreReceipt),
+}
+
+/// Identifies the published file whose directory sync has yet to be confirmed.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RetainedRestoreReceipt {
+    pub(crate) handle: SessionHandle,
+    pub(crate) active_revision: u64,
+    pub(crate) catalog_root: PathBuf,
+    address: DraftAddress,
+    generation: String,
+    published: PublishedDraft,
+    content_digest: String,
+}
+
+impl fmt::Debug for RetainedRestoreReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RetainedRestoreReceipt")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct PublishedDraft {
+    // Keep the renamed file open so its identity cannot be reused after unlink.
+    file: Arc<File>,
+    version: FileRevision,
+}
+
+impl PartialEq for PublishedDraft {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.file, &other.file)
+    }
+}
+
+impl Eq for PublishedDraft {}
 
 /// Opaque and account-scoped observation for a single discard confirmation.
 pub struct DraftDiscard {
@@ -47,7 +92,7 @@ struct DraftRevision {
     attachments: Option<FileRevision>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct FileRevision {
     modified: SystemTime,
     created: Option<SystemTime>,
@@ -55,7 +100,114 @@ struct FileRevision {
     identity: (u64, u64, i64, i64),
 }
 
+impl FileRevision {
+    fn matches_published_restore(&self, before_rename: &Self) -> bool {
+        #[cfg(unix)]
+        // Rename can update ctime. The open descriptor keeps the inode alive.
+        return (self.identity.0, self.identity.1)
+            == (before_rename.identity.0, before_rename.identity.1)
+            && self.modified == before_rename.modified;
+        #[cfg(not(unix))]
+        {
+            let _ = before_rename;
+            false
+        }
+    }
+}
+
 impl LocalState {
+    // The catalog lock must remain held through this compare-and-write.
+    pub(crate) fn restore_empty_draft(
+        &self,
+        handle: &SessionHandle,
+        active_revision: u64,
+        catalog_root: &Path,
+        address: &DraftAddress,
+        text: &str,
+    ) -> Result<RetainedDraftRestore> {
+        let room = &address.room_id;
+        let root = address.root_id.as_deref();
+        validate_address(room, root)?;
+        if text.is_empty() {
+            return Err(Error::InvalidLocalRecord);
+        }
+        let path = self.path(room, root)?;
+        let _lock = match self.lock_active() {
+            Err(Error::AccountErased) => return Ok(RetainedDraftRestore::Stale),
+            result => result?,
+        };
+        let (draft, attachments) = self.read_indexed_draft(&path)?;
+        if !draft.draft.is_empty() || !attachments.is_empty() || draft.pending.is_some() {
+            return Ok(RetainedDraftRestore::DraftOccupied);
+        }
+        // With no pending send this is the ordinary plain-text draft format.
+        let mut pending = NamedTempFile::new_in(&self.directory)?;
+        pending.write_all(text.as_bytes())?;
+        pending.as_file().sync_all()?;
+        // Only Unix can fail the directory sync. Capture the identity before
+        // publication so a failed metadata read leaves the editor unchanged.
+        let version = if cfg!(unix) {
+            Some(restore_version_before_publish(
+                pending.as_file(),
+                &self.directory,
+            )?)
+        } else {
+            None
+        };
+        let published = pending.persist(&path).map_err(|error| error.error)?;
+        if let Err(error) = sync_directory(&self.directory) {
+            return Ok(RetainedDraftRestore::SyncUnconfirmed(
+                RetainedRestoreReceipt {
+                    handle: handle.clone(),
+                    active_revision,
+                    catalog_root: catalog_root.to_owned(),
+                    address: address.clone(),
+                    generation: self.generation.clone(),
+                    published: PublishedDraft {
+                        file: Arc::new(published),
+                        version: version.ok_or(error)?,
+                    },
+                    content_digest: storage_key("retained-restore-v1", [text]),
+                },
+            ));
+        }
+        self.index_draft_after_write(room, root, &path);
+        Ok(RetainedDraftRestore::Restored)
+    }
+
+    pub(crate) fn confirm_empty_draft_restore(
+        &self,
+        receipt: &RetainedRestoreReceipt,
+    ) -> Result<RetainedDraftRestore> {
+        if self.generation != receipt.generation {
+            return Ok(RetainedDraftRestore::Stale);
+        }
+        let _lock = match self.lock_active() {
+            Err(Error::AccountErased) => return Ok(RetainedDraftRestore::Stale),
+            result => result?,
+        };
+        let room = &receipt.address.room_id;
+        let root = receipt.address.root_id.as_deref();
+        let path = self.path(room, root)?;
+        if !file_revision(&path)?
+            .is_some_and(|version| version.matches_published_restore(&receipt.published.version))
+        {
+            return Ok(RetainedDraftRestore::DraftOccupied);
+        }
+        let (draft, attachments) = self.read_indexed_draft(&path)?;
+        if draft.pending.is_some()
+            || !attachments.is_empty()
+            || storage_key("retained-restore-v1", [draft.draft.as_str()]) != receipt.content_digest
+        {
+            return Ok(RetainedDraftRestore::DraftOccupied);
+        }
+        if sync_directory(&self.directory).is_err() {
+            return Ok(RetainedDraftRestore::SyncUnconfirmed(receipt.clone()));
+        }
+        self.index_draft_after_write(room, root, &path);
+        Ok(RetainedDraftRestore::Restored)
+    }
+
     /// List known addresses with readable editor content or a pending send.
     /// Address records are scoped to this account generation. Legacy hash-only
     /// drafts become discoverable when an authorized caller supplies the
@@ -286,9 +438,13 @@ fn file_revision(path: &Path) -> Result<Option<FileRevision>> {
     let Some(metadata) = regular_file(path)? else {
         return Ok(None);
     };
+    metadata_revision(metadata).map(Some)
+}
+
+fn metadata_revision(metadata: Metadata) -> Result<FileRevision> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    Ok(Some(FileRevision {
+    Ok(FileRevision {
         modified: metadata.modified()?,
         created: metadata.created().ok(),
         #[cfg(unix)]
@@ -298,7 +454,24 @@ fn file_revision(path: &Path) -> Result<Option<FileRevision>> {
             metadata.ctime(),
             metadata.ctime_nsec(),
         ),
-    }))
+    })
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(crate) static FAIL_NEXT_RESTORE_IDENTITY_READ: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn restore_version_before_publish(file: &File, _directory: &Path) -> Result<FileRevision> {
+    #[cfg(all(test, unix))]
+    if FAIL_NEXT_RESTORE_IDENTITY_READ.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        failure.as_deref() == Some(_directory) && failure.take().is_some()
+    }) {
+        return Err(io::Error::other("fixture restore identity read failed").into());
+    }
+    metadata_revision(file.metadata()?)
 }
 
 #[cfg(test)]

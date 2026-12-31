@@ -1,6 +1,7 @@
 import { Feedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 import { ActionButton, Field, PostalWordmark } from "controls.slint";
+import { Accounts } from "accounts.slint";
 import { Paper } from "theme.slint";
 
 export component SignInScreen inherits Rectangle {
@@ -8,6 +9,7 @@ export component SignInScreen inherits Rectangle {
     in property <string> error-text;
     in property <string> status-text;
     in property <bool> mfa-required;
+    in property <bool> adding-account;
     in-out property <string> browser-error;
     in-out property <string> server-address;
     private property <bool> wide: root.width >= 880px;
@@ -20,7 +22,15 @@ export component SignInScreen inherits Rectangle {
     callback cancel-verification();
     callback open-browser(string);
     callback open-appearance();
+    callback open-accounts();
     private property <string> verification;
+    private property <string> verification-digits: root.verification.replace-all(" ", "");
+    private property <bool> valid-verification: root.verification-digits.character-count == 6
+        && root.verification-digits.replace-all("0", "").replace-all("1", "").replace-all("2", "")
+            .replace-all("3", "").replace-all("4", "").replace-all("5", "")
+            .replace-all("6", "").replace-all("7", "").replace-all("8", "").replace-all("9", "") == ""
+        // The entire code must occur as one run, so spaces inside it are invalid.
+        && root.verification.replace-all(root.verification-digits, "").replace-all(" ", "") == "";
     changed server-address => { root.browser-error = ""; }
     changed visible => {
         if root.visible { login-scroll.content-y = 0px; }
@@ -38,24 +48,30 @@ export component SignInScreen inherits Rectangle {
         root.verification = "";
         root.browser-error = "";
     }
+    public function reset-add-form() {
+        root.clear-secret();
+        root.server-address = "";
+        username.value = "";
+        root.use-token = false;
+    }
     public function start-over() {
         root.clear-secret();
         root.cancel-verification();
     }
     changed busy => {
-        if !root.busy && root.mfa-required { code.take-focus(); }
+        if root.visible && !root.busy && root.mfa-required { code.take-focus(); }
     }
 
     changed mfa-required => {
         login-scroll.content-y = 0px;
-        if root.mfa-required && !root.busy { code.take-focus(); }
+        if root.visible && root.mfa-required && !root.busy { code.take-focus(); }
         else if !root.mfa-required && root.visible && !root.busy { secret.take-focus(); }
     }
 
     function submit() {
         if root.busy { return; }
-        if root.mfa-required && root.verification != "" {
-            root.verify-code(root.verification);
+        if root.mfa-required && root.valid-verification {
+            root.verify-code(root.verification-digits);
             root.verification = "";
         } else if !root.mfa-required && server.value != "" && secret.value != ""
             && (root.use-token || username.value != "") {
@@ -107,6 +123,15 @@ export component SignInScreen inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Sign-in form");
 
+            capture-key-pressed(event) => {
+                // While a field has focus, let its input method handle Escape.
+                if root.adding-account && back-to-accounts.has-focus && event.text == Key.Escape {
+                    if !event.repeat { Accounts.cancel-add(); }
+                    return accept;
+                }
+                reject
+            }
+
             key-pressed(event) => {
                 if self.scrollable && !event.modifiers.control && !event.modifiers.alt
                     && !event.modifiers.meta && !event.modifiers.shift
@@ -156,15 +181,22 @@ export component SignInScreen inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         appearance-button := ActionButton {
                             text: @tr("Appearance…");
+                            collapsed: root.adding-account;
                             enabled: !root.busy;
                             clicked => { root.open-appearance(); }
+                        }
+                        back-to-accounts := ActionButton {
+                            text: @tr("Back to accounts");
+                            collapsed: !root.adding-account;
+                            clicked => { Accounts.cancel-add(); }
                         }
                     }
 
                     VerticalLayout {
                         spacing: 4px;
                         Text {
-                            text: root.mfa-required ? @tr("Verify your sign-in") : @tr("Connect to your workspace");
+                            text: root.mfa-required ? @tr("Verify your sign-in")
+                                : root.adding-account ? @tr("Add account") : @tr("Connect to your workspace");
                             wrap: word-wrap;
                             font-size: root.short-window ? 24px : 27px;
                             font-weight: 650;
@@ -264,7 +296,7 @@ export component SignInScreen inherits Rectangle {
                             secret: true;
                             value <=> root.verification;
                             accepted => { root.submit(); }
-                            init => { if root.mfa-required { self.take-focus(); } }
+                            init => { if root.visible && root.mfa-required { self.take-focus(); } }
                         }
                     }
 
@@ -274,7 +306,7 @@ export component SignInScreen inherits Rectangle {
                         a11y-label: root.mfa-required ? @tr("Verify and sign in") : @tr("Sign in");
                         height: root.short-window ? 40px : 43px;
                         emphasized: true;
-                        enabled: !root.busy && (root.mfa-required ? root.verification != "" :
+                        enabled: !root.busy && (root.mfa-required ? root.valid-verification :
                             server.value != "" && secret.value != "" && (root.use-token || username.value != ""));
                         clicked => { root.submit(); }
                     }
@@ -283,6 +315,19 @@ export component SignInScreen inherits Rectangle {
                         text: @tr("Start over");
                         enabled: !root.busy;
                         clicked => { root.start-over(); }
+                    }
+
+                    if !root.adding-account && !root.mfa-required && (Accounts.rows.length > 0 || Accounts.adding) : ActionButton {
+                        text: Accounts.adding ? @tr("Back to accounts") : @tr("Accounts…");
+                        enabled: !root.busy && !Accounts.busy;
+                        clicked => {
+                            if Accounts.adding {
+                                Accounts.cancel-add();
+                                if root.visible && !Accounts.adding && Accounts.rows.length > 0 {
+                                    root.open-accounts();
+                                }
+                            } else { root.open-accounts(); }
+                        }
                     }
 
                     if root.status-text != "" : Text {
@@ -300,7 +345,7 @@ export component SignInScreen inherits Rectangle {
                         accessible-live-region: polite;
                     }
 
-                    if !root.mfa-required : VerticalLayout {
+                    if !root.mfa-required && !root.adding-account : VerticalLayout {
                         spacing: 7px;
                         Text {
                             text: root.use-token

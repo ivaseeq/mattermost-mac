@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result,
+    Error, Result, SessionHandle,
     outbox::{PendingSend, RecordedSend},
 };
 use directories::ProjectDirs;
@@ -12,11 +12,18 @@ use std::{
 };
 use tempfile::{Builder as TempBuilder, NamedTempFile};
 
+pub(crate) enum SessionFenceFailure {
+    KeepFenced,
+    RestorePrevious,
+}
+
 pub struct LocalState {
     pub(crate) directory: PathBuf,
     drafts_root: PathBuf,
     account: String,
     pub(crate) generation: String,
+    catalog_owned: bool,
+    remembered_session: Option<SessionHandle>,
 }
 
 impl LocalState {
@@ -54,6 +61,8 @@ impl LocalState {
             drafts_root,
             account,
             generation,
+            catalog_owned: false,
+            remembered_session: None,
         })
     }
 
@@ -100,7 +109,121 @@ impl LocalState {
             drafts_root,
             account,
             generation,
+            catalog_owned: false,
+            remembered_session: None,
         })
+    }
+
+    pub(crate) fn open_for_session(base: &Path, server: &str, user_id: &str) -> Result<Self> {
+        let mut state = Self::open_at(base, server, user_id)?;
+        state.catalog_owned = true;
+        Ok(state)
+    }
+
+    pub(crate) fn open_for_remembered_session(
+        base: &Path,
+        handle: &SessionHandle,
+        server: &str,
+        user_id: &str,
+    ) -> Result<Self> {
+        let mut state = Self::open_for_session(base, server, user_id)?;
+        state.remembered_session = Some(handle.clone());
+        Ok(state)
+    }
+
+    pub(crate) fn is_remembered_session_at(
+        &self,
+        base: &Path,
+        handle: &SessionHandle,
+    ) -> Result<bool> {
+        Ok(self.remembered_session.as_ref() == Some(handle)
+            && self.drafts_root.canonicalize()? == base.join("drafts-v1").canonicalize()?)
+    }
+
+    // Called under the catalog lock before publishing a replacement. A new
+    // owner invalidates old writers without changing their draft/outbox files.
+    pub(crate) fn bind_existing_session(
+        base: &Path,
+        server: &str,
+        user_id: &str,
+        owner: &str,
+    ) -> Result<()> {
+        let root = base.join("drafts-v1");
+        if !root.try_exists()? {
+            return Ok(());
+        }
+        let _lock = lock_storage(&root)?;
+        let directory = root.join(storage_key("account", [server, user_id]));
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => bind_generation(&directory, owner),
+            Ok(_) => Err(Error::InvalidLocalRecord),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    // Hold the catalog and draft locks through publication. Only an exact
+    // selected-account reauthentication may restore the previous writer on
+    // failure before rename. Sync after rename cannot roll back the fence.
+    pub(crate) fn publish_with_session_fence(
+        base: &Path,
+        server: &str,
+        user_id: &str,
+        owner: &str,
+        on_failure: SessionFenceFailure,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let root = base.join("drafts-v1");
+        if !root.try_exists()? {
+            return publish();
+        }
+        let _lock = lock_storage(&root)?;
+        let directory = root.join(storage_key("account", [server, user_id]));
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(Error::InvalidLocalRecord),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return publish(),
+            Err(err) => return Err(err.into()),
+        }
+        if matches!(on_failure, SessionFenceFailure::KeepFenced) {
+            bind_generation(&directory, owner)?;
+            return publish();
+        }
+        let marker = directory.join(GENERATION_FILE);
+        let previous = match fs::read_to_string(&marker) {
+            Ok(generation) if generation == owner => {
+                sync_directory(&directory)?;
+                return publish();
+            }
+            Ok(generation) if valid_generation(&generation) => {
+                // Prepare the rollback before changing the marker. In
+                // particular, it needs no new file allocation after ENOSPC.
+                let mut rollback = NamedTempFile::new_in(&directory)?;
+                rollback.write_all(generation.as_bytes())?;
+                rollback.as_file().sync_all()?;
+                Some(rollback)
+            }
+            Ok(_) => return Err(Error::InvalidLocalRecord),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        let mut next = NamedTempFile::new_in(&directory)?;
+        next.write_all(owner.as_bytes())?;
+        persist_file(next, &marker)?;
+        let result = sync_directory(&directory).and_then(|()| publish());
+        if result.is_err() {
+            if let Some(rollback) = previous {
+                rollback.persist(&marker).map_err(|error| error.error)?;
+            } else {
+                match fs::remove_file(&marker) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            sync_directory(&directory)?;
+        }
+        result
     }
 
     /// Compatibility convenience accessor. Use [Self::try_draft] to surface a
@@ -250,8 +373,12 @@ impl LocalState {
 
     /// Erase the selected account's drafts and unconfirmed sends on explicit
     /// sign-out. A reopened scope gets a fresh generation, so late tasks using
-    /// an old handle cannot recreate or erase its data.
+    /// an old handle cannot recreate or erase its data. For a handle opened
+    /// through the session catalog, use the catalog's sign_out operation.
     pub fn erase_account(&mut self) -> Result<()> {
+        if self.catalog_owned {
+            return Err(Error::SessionSignOutRequired);
+        }
         let _lock = lock_storage(&self.drafts_root)?;
         let erased = erased_path(&self.drafts_root, &self.account);
         match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
@@ -273,6 +400,20 @@ impl LocalState {
         }
         remove_directory(&erased)?;
         sync_directory(&self.drafts_root)
+    }
+
+    pub(crate) fn capture_erasure(base: &Path, server: &str, user_id: &str) -> DraftErasure {
+        let account = storage_key("account", [server, user_id]);
+        let root = base.join("drafts-v1");
+        let generation = lock_storage(&root).ok().and_then(|_lock| {
+            fs::read_to_string(root.join(&account).join(GENERATION_FILE))
+                .ok()
+                .filter(|value| valid_generation(value))
+        });
+        DraftErasure {
+            account,
+            generation,
+        }
     }
 
     pub(crate) fn path(&self, room: &str, root: Option<&str>) -> Result<PathBuf> {
@@ -348,9 +489,58 @@ impl LocalState {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DraftErasure {
+    account: String,
+    generation: Option<String>,
+}
+
+fn valid_generation(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(char::is_control)
+}
+
+impl DraftErasure {
+    pub(crate) fn valid(&self) -> bool {
+        self.account.len() == 64
+            && self.account.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && self.generation.as_deref().is_none_or(valid_generation)
+    }
+
+    pub(crate) fn complete(&self, base: &Path) -> Result<()> {
+        let drafts_root = base.join("drafts-v1");
+        if !drafts_root.try_exists()? {
+            return Ok(());
+        }
+        // The catalog journals ownership before unlinking. Every later
+        // catalog open/remember for this account must finish this journal
+        // under the same lock, including when the marker was unreadable.
+        let _lock = lock_storage(&drafts_root)?;
+        let directory = drafts_root.join(&self.account);
+        let erased = erased_path(&drafts_root, &self.account);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                if let Some(expected) = &self.generation
+                    && let Ok(current) = fs::read_to_string(directory.join(GENERATION_FILE))
+                    && valid_generation(&current)
+                    && &current != expected
+                {
+                    return Ok(());
+                }
+                fs::rename(&directory, &erased)?;
+            }
+            Ok(_) => return Err(Error::InvalidLocalRecord),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        sync_directory(&drafts_root)?;
+        remove_directory(&erased)?;
+        sync_directory(&drafts_root)
+    }
+}
+
 // This lock stays outside account directories so the same lock coordinates
 // any active reader, read-modify-write operation, and explicit erasure.
-fn lock_storage(root: &Path) -> Result<File> {
+pub(crate) fn lock_storage(root: &Path) -> Result<File> {
     let mut options = File::options();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -365,6 +555,21 @@ fn lock_storage(root: &Path) -> Result<File> {
 
 const GENERATION_FILE: &str = ".generation";
 const COMPOSER_ENTER_FILE: &str = ".composer-enter-v1";
+
+fn bind_generation(directory: &Path, owner: &str) -> Result<()> {
+    let marker = directory.join(GENERATION_FILE);
+    match fs::read_to_string(&marker) {
+        Ok(existing) if existing == owner => return sync_directory(directory),
+        Ok(existing) if valid_generation(&existing) => {}
+        Ok(_) => return Err(Error::InvalidLocalRecord),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let mut pending = NamedTempFile::new_in(directory)?;
+    pending.write_all(owner.as_bytes())?;
+    persist_file(pending, &marker)?;
+    sync_directory(directory)
+}
 
 fn open_generation(directory: &Path) -> Result<String> {
     let marker = directory.join(GENERATION_FILE);
@@ -408,7 +613,20 @@ fn remove_directory(path: &Path) -> Result<()> {
     }
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(crate) static FAIL_NEXT_DIRECTORY_SYNC: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn sync_directory(_directory: &Path) -> Result<()> {
+    #[cfg(all(test, unix))]
+    if FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        failure.as_deref() == Some(_directory) && failure.take().is_some()
+    }) {
+        return Err(io::Error::other("fixture draft directory sync failed after rename").into());
+    }
     #[cfg(unix)]
     File::open(_directory)?.sync_all()?;
     Ok(())
@@ -461,7 +679,7 @@ pub(crate) fn storage_key<'a>(
         .collect()
 }
 
-fn create_private_dir(path: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
