@@ -1,6 +1,7 @@
 """Run the native two-installation account switch in a fresh ARM64 test VM."""
 
 import argparse
+from collections import Counter
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ import tempfile
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
-from draft_exit_fixture import Fixture, Handler
+from draft_exit_fixture import CompleteRequestHandler, Fixture
 from offline_switch import WebSocketOutage, serve_websocket
 from run_draft_exit import RunFailed, console_environment, preflight, sha256, verified_executable
 
@@ -50,7 +51,7 @@ def twin_installations():
     return a, b
 
 
-class SwitchHandler(Handler):
+class SwitchHandler(CompleteRequestHandler):
     def setup(self):
         if self.server.outage is not None:
             self.rbufsize = 0
@@ -61,11 +62,19 @@ class SwitchHandler(Handler):
 
     def check_origin(self):
         values = self.headers.get_all("Authorization", [])
-        fixture = self.server.fixture
-        if values and values != [f"Bearer {fixture.token_a}"]:
-            self.server.invalid = True
-        if self.command == "POST" and urlsplit(self.path).path == "/api/v4/users/login" and values:
-            self.server.invalid = True
+        if values and (not self.outage_authorized()
+                       or (self.command == "POST" and urlsplit(self.path).path == "/api/v4/users/login")):
+            self.server.observe_connection("invalidOriginRequests")
+
+    def reply(self, status, data, token=None):
+        try:
+            super().reply(status, data, token)
+        except (BrokenPipeError, ConnectionResetError):
+            if (not self.server.track_post_headers or self.command != "GET" or not self.outage_authorized()
+                    or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                    or self.headers.get_all("Transfer-Encoding", [])):
+                raise
+            self.server.observe_connection("cancelledClientGetResponses")
 
     def do_GET(self):
         self.check_origin()
@@ -99,28 +108,34 @@ class SwitchHandler(Handler):
         super().do_POST()
 
     def log_error(self, *_):
-        self.server.invalid = True
+        self.server.observe_connection("httpParseOrTimeouts")
 
 
 class SwitchServer(ThreadingHTTPServer):
     daemon_threads = False
+    observation_errors = ("invalidOriginRequests", "partialRequestLines", "incompleteRequestHeaders",
+                          "httpParseOrTimeouts", "handlerErrors", "webSocketProtocolErrors")
 
     def __init__(self, fixture, offline=False, *, track_post_headers=False):
         self.fixture = fixture
-        self.invalid = False
         self.outage = WebSocketOutage() if offline else None
         self.track_post_headers = offline or track_post_headers
         self.post_header_attempts = 0
-        self.post_header_lock = Lock()
+        self.connections = Counter()
+        self.observation_lock = Lock()
         self.drained = False
         super().__init__(("127.0.0.1", 0), SwitchHandler)
 
     def observe_post_headers(self):
-        with self.post_header_lock:
+        with self.observation_lock:
             self.post_header_attempts += 1
 
+    def observe_connection(self, name):
+        with self.observation_lock:
+            self.connections[name] += 1
+
     def handle_error(self, *_):
-        self.invalid = True
+        self.observe_connection("handlerErrors")
 
     def drain(self):
         # The verified app has exited. Include completed TCP connections still
@@ -168,11 +183,32 @@ def snapshot(server):
     return fixture.stats(), deepcopy(fixture.posts)
 
 
+def post_checks(server, baseline):
+    previous_stats, previous_posts = baseline
+    stats, posts = snapshot(server)
+    with server.observation_lock:
+        checks = {
+            "listenerDrained": server.drained,
+            "postHeaderAttempts": server.post_header_attempts,
+            "postAttempts": stats["attempts"], "anonymousPostAttempts": stats["anonymous"],
+            "acceptedControlPosts": stats["controls"], "unexpectedPostAttempts": stats["unexpected"],
+            "baselineCanaryValid": (previous_stats["attempts"] == 1 and previous_stats["anonymous"] == 1
+                                    and previous_stats["unexpected"] == 0),
+            "postStatsUnchanged": stats == previous_stats,
+            "postHistoryUnchanged": posts == previous_posts,
+            **{name: server.connections[name] for name in (*server.observation_errors,
+                                                          "cancelledClientGetResponses")},
+        }
+    checks["zeroClientPostsConfirmed"] = (
+        (not server.track_post_headers or (checks["listenerDrained"] and checks["postHeaderAttempts"] == 1))
+        and not any(checks[name] for name in server.observation_errors)
+        and checks["baselineCanaryValid"] and checks["postStatsUnchanged"] and checks["postHistoryUnchanged"]
+    )
+    return checks
+
+
 def zero_posts(server, baseline):
-    previous, _ = baseline
-    if (server.track_post_headers and (not server.drained or server.post_header_attempts != 1)
-            or server.invalid or previous["attempts"] != 1 or previous["anonymous"] != 1
-            or previous["unexpected"] != 0 or snapshot(server) != baseline):
+    if not post_checks(server, baseline)["zeroClientPostsConfirmed"]:
         raise RunFailed("Unexpected request, changed post history or incomplete observation.")
     return 0
 
@@ -193,18 +229,20 @@ RUNNER_FAILURES = (RunFailed, OSError, ValueError, RuntimeError, TypeError, KeyE
 
 
 class OfflineSwitchFailure(RunFailed):
-    def __init__(self, stage, pid=None, *, timed_out=False):
+    def __init__(self, stage, pid=None, *, timed_out=False, checks=None):
         self.stage = stage
         self.pid = pid
         self.timed_out = timed_out
         self.drain_failed = False
+        self.checks = checks
         super().__init__()
 
     def __str__(self):
         outcome = "timed out" if self.timed_out else "failed"
         pid = self.pid if self.pid is not None else "unavailable"
         drain = " Server drain also failed." if self.drain_failed else ""
-        return f"Offline switch {outcome} at {self.stage} (verified PID: {pid}).{drain}"
+        evidence = f" Fixture checks: {json.dumps(self.checks, sort_keys=True)}." if self.checks else ""
+        return f"Offline switch {outcome} at {self.stage} (verified PID: {pid}).{drain}{evidence}"
 
 
 def offline_driver_diagnostics(stderr):
@@ -357,16 +395,20 @@ def run(args):
                 if result.returncode:
                     raise RunFailed("The approved native driver did not complete the account-switch scenario.")
                 proof = account_switch_receipt(result.stdout, args.expected_executable_sha256)
-        try:
-            attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
-            if offline and not left.outage.evidence():
-                raise RunFailed("The fixture did not confirm both WebSocket outage phases after drain.")
-        except RUNNER_FAILURES:
-            if not offline:
-                raise
-            raise OfflineSwitchFailure("runner_server_evidence", identity.pid) from None
         if offline:
+            try:
+                checks = {name: post_checks(server, baseline)
+                          for name, server, baseline in zip(("A", "B"), (left, right), baselines)}
+                checks["webSocketA"] = left.outage.evidence_checks()
+            except RUNNER_FAILURES:
+                raise OfflineSwitchFailure("runner_server_evidence", identity.pid) from None
+            if (not all(checks[name]["zeroClientPostsConfirmed"] for name in ("A", "B"))
+                    or not all(checks["webSocketA"].values())):
+                raise OfflineSwitchFailure("runner_server_evidence", identity.pid, checks=checks)
             proof.update(webSocketCutConfirmed=True, webSocketRestoredWithPong=True)
+            attempts = [0, 0]
+        else:
+            attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
         proof.update(sourceSHA=args.source_sha, archiveSHA256=args.expected_archive_sha256,
                      driverSHA256=args.expected_driver_sha256, clientMessagePostAttempts=attempts)
         with args.summary.open("x", encoding="utf-8") as output:

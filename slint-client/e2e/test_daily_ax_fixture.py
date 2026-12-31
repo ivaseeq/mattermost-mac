@@ -5,7 +5,8 @@ from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
-from daily_ax_fixture import DailyEvidenceError, DailyServer, Handler
+from daily_ax_fixture import DailyEvidenceError, DailyServer
+from draft_exit_fixture import Handler
 from run_daily_ax import validate_receipt
 from run_draft_exit import RunFailed
 

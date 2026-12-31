@@ -10,10 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from run_account_switch import (
     BRANCH, HERE, HOOK, OFFLINE_DRIVER_STAGES, OfflineSwitchFailure, RunFailed, SwitchServer,
-    installation, main, offline_driver_diagnostics, post_control, prepare, run_offline_driver,
+    installation, main, offline_driver_diagnostics, post_checks, post_control, prepare, run_offline_driver,
     snapshot, switch_installations, twin_installations, zero_posts,
 )
 
@@ -90,6 +91,19 @@ class AccountSwitchFixtureTests(unittest.TestCase):
 
 
 class OfflineSwitchDiagnosticTests(unittest.TestCase):
+    def test_history_change_is_visible_with_unchanged_post_counters(self):
+        _, fixture = twin_installations()
+        with installation(fixture, track_post_headers=True) as server:
+            post_control(server)
+            baseline = snapshot(server)
+            with fixture.lock:
+                fixture.posts[fixture.root]["message"] = "Changed synthetic history"
+        checks = post_checks(server, baseline)
+        self.assertTrue(checks["listenerDrained"])
+        self.assertTrue(checks["postStatsUnchanged"])
+        self.assertFalse(checks["postHistoryUnchanged"])
+        self.assertFalse(checks["zeroClientPostsConfirmed"])
+
     def test_b_counts_a_post_before_reading_its_body_and_rejects_it_after_drain(self):
         _, fixture = twin_installations()
         observed = Event()
@@ -204,10 +218,18 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
                 "--expected-driver-sha256", sha,
             ]
 
-            def execute(command, **_):
+            def execute(command, **options):
                 if command[0] == "/usr/bin/ditto":
                     (command[-1] / "Postroom.app").mkdir()
                 elif command[1] == "--account-switch":
+                    if reject_posts:
+                        target = urlsplit(options["env"]["MM_TEST_SWITCH_B"])
+                        connection = HTTPConnection(target.hostname, target.port, timeout=2)
+                        try:
+                            connection.request("POST", "/api/v4/posts", b"{}")
+                            self.assertEqual(connection.getresponse().status, 403)
+                        finally:
+                            connection.close()
                     return subprocess.CompletedProcess(
                         [], 0, json.dumps(receipt).encode(),
                         b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\nPOSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
@@ -220,17 +242,29 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
                                          "RUNNER_ARCH": "ARM64"}), patch.object(sys, "argv", arguments), \
                     patch("run_account_switch.os.umask"), patch("run_account_switch.preflight"), \
                     patch("run_account_switch.verified_executable"), patch("run_account_switch.sha256", return_value=sha), \
-                    patch("run_account_switch.subprocess.run", side_effect=execute), redirect_stderr(stderr):
-                if reject_posts:
-                    with patch("run_account_switch.zero_posts", side_effect=RunFailed("private POST detail")), \
-                            self.assertRaises(SystemExit) as failure:
-                        main()
-                else:
-                    with self.assertRaises(SystemExit) as failure:
-                        main()
+                    patch("run_account_switch.subprocess.run", side_effect=execute), redirect_stderr(stderr), \
+                    self.assertRaises(SystemExit) as failure:
+                main()
             self.assertEqual(failure.exception.code, 1)
             self.assertFalse(summary.exists())
-        self.assertEqual(stderr.getvalue(), f"Offline switch failed at {stage} (verified PID: 42).\n")
+        header = f"Offline switch failed at {stage} (verified PID: 42)."
+        if stage == "runner_server_evidence":
+            line = stderr.getvalue()
+            self.assertTrue(line.startswith(header + " Fixture checks: "))
+            self.assertNotIn("private", line)
+            checks = json.loads(line.removeprefix(header + " Fixture checks: ").removesuffix(".\n"))
+            self.assertEqual(set(checks), {"A", "B", "webSocketA"})
+            for name in ("A", "B"):
+                self.assertTrue(checks[name]["listenerDrained"])
+                self.assertTrue(checks[name]["postHistoryUnchanged"])
+                self.assertTrue(all(type(value) in (bool, int) for value in checks[name].values()))
+            self.assertTrue(checks["A"]["zeroClientPostsConfirmed"])
+            self.assertEqual(checks["B"]["zeroClientPostsConfirmed"], not reject_posts)
+            self.assertEqual(checks["B"]["postHeaderAttempts"], 2 if reject_posts else 1)
+            self.assertEqual(checks["B"]["unexpectedPostAttempts"], int(reject_posts))
+            self.assertFalse(checks["webSocketA"]["restoredSocketPong"])
+        else:
+            self.assertEqual(stderr.getvalue(), header + "\n")
 
     def test_incomplete_receipt_after_driver_success_keeps_verified_pid(self):
         self.assert_postflight_failure("runner_receipt", {"exactDraftFilesAfterQuit": [True, False]})

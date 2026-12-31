@@ -77,9 +77,13 @@ class WebSocketOutage:
                     pass
 
     def evidence(self):
+        return all(self.evidence_checks().values())
+
+    def evidence_checks(self):
         with self.changed:
-            return (self.stopping and not self.sockets and self.cut_complete
-                    and self.phase == "restored" and self.restored_pong)
+            return {"stopping": self.stopping, "allSocketsClosed": not self.sockets,
+                    "liveSocketCut": self.cut_complete, "restoreAcknowledged": self.phase == "restored",
+                    "restoredSocketPong": self.restored_pong}
 
 
 def read_exact(reader, size):
@@ -154,7 +158,7 @@ def serve_websocket(handler, outage, token):
         # The peer, cut, or drain may close the transport.
         pass
     except ValueError:
-        handler.server.invalid = True
+        handler.server.observe_connection("webSocketProtocolErrors")
     finally:
         try:
             connection.shutdown(SHUT_RDWR)

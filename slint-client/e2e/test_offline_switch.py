@@ -1,11 +1,15 @@
 import json
 from contextlib import contextmanager
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 import socket
 import time
 import unittest
+from unittest.mock import patch
 
-from run_account_switch import RunFailed, installation, offline_driver_proof, post_control, snapshot, twin_installations, zero_posts
+from draft_exit_fixture import Handler
+from run_account_switch import (
+    RunFailed, installation, offline_driver_proof, post_checks, post_control, snapshot, twin_installations, zero_posts,
+)
 
 
 def request(server, path, method="GET"):
@@ -114,8 +118,34 @@ class OfflineSwitchFixtureTest(unittest.TestCase):
                 self.assertFalse(request(left, "/__switch/status")[1]["restoredWebSocket"])
                 client_frame(connection, 10, challenge)
                 wait_live(left, "restoredWebSocket")
+            for server, error in ((left, BrokenPipeError), (right, ConnectionResetError)):
+                with patch.object(Handler, "reply", side_effect=error("synthetic disconnect")):
+                    with self.assertRaises(RemoteDisconnected):
+                        request(server, "/api/v4/users/me/channels")
         self.assertTrue(left.outage.evidence())
         self.assertEqual([zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)], [0, 0])
+        self.assertEqual([post_checks(server, baseline)["cancelledClientGetResponses"]
+                          for server, baseline in zip((left, right), baselines)], [1, 1])
+
+    def test_incomplete_or_body_bearing_get_cannot_clear_post_observation(self):
+        _, b = twin_installations()
+        with installation(b, track_post_headers=True) as server:
+            post_control(server)
+            baseline = snapshot(server)
+            with patch.object(Handler, "reply", side_effect=BrokenPipeError("synthetic disconnect")) as reply:
+                for headers_end in ("", "Content-Length: 1\r\n\r\n"):
+                    with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as client:
+                        client.sendall(("GET /api/v4/users/me HTTP/1.1\r\n"
+                                        f"Authorization: Bearer {b.token_a}\r\n" + headers_end).encode())
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(client.recv(256), b"")
+                self.assertEqual(reply.call_count, 1)
+        checks = post_checks(server, baseline)
+        self.assertTrue(checks["listenerDrained"])
+        self.assertEqual(checks["incompleteRequestHeaders"], 1)
+        self.assertEqual(checks["handlerErrors"], 1)
+        self.assertEqual(checks["cancelledClientGetResponses"], 0)
+        self.assertFalse(checks["zeroClientPostsConfirmed"])
 
     def test_restore_control_alone_is_not_recovery_evidence(self):
         a, _ = twin_installations()

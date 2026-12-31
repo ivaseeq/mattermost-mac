@@ -11,7 +11,7 @@ from threading import Event
 import time
 from urllib.parse import urlsplit
 
-from draft_exit_fixture import Fixture, Handler, fixture_id
+from draft_exit_fixture import CompleteRequestHandler, Fixture, fixture_id
 from seed import CHANNEL_AUTHOR_POST, CHANNEL_PEER_POST
 
 
@@ -103,38 +103,8 @@ class DailyFixture(Fixture):
             return {"order": list(posts), "posts": posts}
 
 
-class HeaderReader:
-    def __init__(self, stream):
-        self.stream = stream
-        self.terminated = False
-
-    def readline(self, limit):
-        line = self.stream.readline(limit)
-        self.terminated = line in (b"\r\n", b"\n")
-        return line
-
-
-class DailyHandler(Handler):
+class DailyHandler(CompleteRequestHandler):
     rbufsize = 0
-
-    def parse_request(self):
-        if not self.raw_requestline.endswith(b"\n"):
-            self.server.observe_connection("partialRequestLines")
-            self.close_connection = True
-            return False
-        stream = self.rfile
-        headers = HeaderReader(stream)
-        # http.client.parse_headers also stops at EOF, which is not a blank line.
-        self.rfile = headers
-        try:
-            parsed = super().parse_request()
-        finally:
-            self.rfile = stream
-        if parsed and not headers.terminated:
-            self.server.observe_connection("incompleteRequestHeaders")
-            self.close_connection = True
-            return False
-        return parsed
 
     def log_error(self, *_):
         self.server.observe_connection("httpParseOrTimeouts")
