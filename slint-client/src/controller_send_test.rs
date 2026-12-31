@@ -2710,7 +2710,7 @@ pub(super) mod credentials {
     }
 
     thread_local! {
-        static TLS_SLINT_PROFILE: RefCell<Option<SharedProfile>> = const { RefCell::new(None) };
+        static SLINT_CALLBACK_PROFILE: RefCell<Option<SharedProfile>> = const { RefCell::new(None) };
     }
 
     impl SharedProfile {
@@ -2866,24 +2866,37 @@ pub(super) mod credentials {
             &self,
             work: impl Future<Output = T>,
         ) -> T {
-            struct ThreadBinding(std::marker::PhantomData<std::rc::Rc<()>>);
-            impl Drop for ThreadBinding {
-                fn drop(&mut self) {
-                    drop(TLS_SLINT_PROFILE.with(|profile| profile.borrow_mut().take()));
-                }
-            }
-
             assert_eq!(
                 std::env::var("POSTROOM_TEST_TLS_TRUST").as_deref(),
                 Ok("trusted")
             );
-            TLS_SLINT_PROFILE.with(|profile| {
+            let _binding = self.bind_slint_callbacks();
+            self.scope(work).await
+        }
+
+        pub(in crate::controller) fn bind_first_loopback_login_slint(&self) -> impl Drop {
+            {
+                let selection = self.0.selection.lock().unwrap();
+                assert!(selection.profiles.entries.is_empty());
+                let (_, expected) = selection.manual_login.as_ref().unwrap();
+                assert!(expected.server.starts_with("http://") && Self::is_loopback(expected));
+            }
+            self.bind_slint_callbacks()
+        }
+
+        fn bind_slint_callbacks(&self) -> impl Drop {
+            struct ThreadBinding(std::marker::PhantomData<std::rc::Rc<()>>);
+            impl Drop for ThreadBinding {
+                fn drop(&mut self) {
+                    drop(SLINT_CALLBACK_PROFILE.with(|profile| profile.borrow_mut().take()));
+                }
+            }
+            SLINT_CALLBACK_PROFILE.with(|profile| {
                 let mut profile = profile.borrow_mut();
                 assert!(profile.is_none());
                 *profile = Some(self.clone());
             });
-            let _binding = ThreadBinding(std::marker::PhantomData);
-            self.scope(work).await
+            ThreadBinding(std::marker::PhantomData)
         }
 
         /// Carry this fixture into a task that reads and verifies remembered accounts.
@@ -2960,7 +2973,7 @@ pub(super) mod credentials {
         let profile = SHARED_PROFILE
             .try_with(Clone::clone)
             .ok()
-            .or_else(|| TLS_SLINT_PROFILE.with(|profile| profile.borrow().clone()));
+            .or_else(|| SLINT_CALLBACK_PROFILE.with(|profile| profile.borrow().clone()));
         match profile {
             Some(profile) => profile.spawn(work),
             None => tokio::spawn(work),

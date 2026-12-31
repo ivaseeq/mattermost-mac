@@ -145,6 +145,9 @@ async fn exercise(
     let b_handle = session_handle(2, 1);
     let profile = SharedProfile::new(Vec::new());
     profile.allow_manual_login(account.clone(), saved(&server));
+    let _callback_profile = second
+        .as_ref()
+        .map(|_| profile.bind_first_loopback_login_slint());
 
     profile
         .scope(async {
@@ -264,6 +267,14 @@ async fn exercise(
                     "synthetic-password".into(),
                 );
                 login.arrived().await;
+                assert!(ui.get_account_add_open() && ui.get_account_add_busy());
+                assert!(!ui.get_channel_readable());
+                assert_eq!(ui.get_server_address().as_str(), server.origin);
+                let held = FakeCatalog.index().unwrap();
+                assert_eq!(held.active.as_ref(), Some(&account));
+                assert_eq!(held.profiles.as_slice(), std::slice::from_ref(&account));
+                assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+                ui.invoke_change_draft("edit from the hidden A editor".into(), false);
                 login.release();
                 let controls = ui.global::<Accounts>();
                 while !editor_ready(&ui, &b.origin) || controls.get_busy() {
