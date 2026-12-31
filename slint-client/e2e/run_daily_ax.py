@@ -15,6 +15,7 @@ from run_draft_exit import RunFailed, console_environment, preflight, verified_e
 
 
 DAILY_STAGE_PREFIX = b"POSTROOM_DAILY_STAGE="
+DAILY_PID_RECORD = re.compile(rb"POSTROOM_DAILY_VERIFIED_PID=([1-9][0-9]{0,9})")
 # Raw values of MacOSE2E.DailyStage. No other driver content is reported.
 DAILY_DRIVER_STAGES = frozenset({
     b"setup", b"fixture", b"package", b"profile", b"launch", b"identity", b"login", b"workspace",
@@ -28,26 +29,39 @@ class DailyFailure(RunFailed):
     pass
 
 
-def driver_stage(stderr):
+def driver_diagnostics(stderr):
+    stage = "runner_driver_unreported"
+    pids = set()
     if isinstance(stderr, bytes):
         complete, ending, _ = stderr.rpartition(b"\n")
         if ending:
-            for line in reversed(complete.split(b"\n")):
+            for line in complete.split(b"\n"):
                 marker = line.removesuffix(b"\r")
-                stage = marker.removeprefix(DAILY_STAGE_PREFIX)
-                if marker.startswith(DAILY_STAGE_PREFIX) and stage in DAILY_DRIVER_STAGES:
-                    return stage.decode("ascii")
-    return "runner_driver_unreported"
+                if marker.startswith(DAILY_STAGE_PREFIX):
+                    value = marker.removeprefix(DAILY_STAGE_PREFIX)
+                    if value in DAILY_DRIVER_STAGES:
+                        stage = value.decode("ascii")
+                elif stage == "identity":
+                    match = DAILY_PID_RECORD.fullmatch(marker)
+                    if match and (pid := int(match[1])) < 2**31:
+                        pids.add(pid)
+    return stage, next(iter(pids)) if len(pids) == 1 else None
+
+
+def diagnostic_failure(stage, pid=None, *, timed_out=False):
+    outcome = "timed out" if timed_out else "failed"
+    identity = f"verified PID: {pid}" if pid is not None else "verified PID: unavailable"
+    return DailyFailure(f"Daily AX {outcome} at {stage} ({identity}).")
 
 
 @contextmanager
-def failure_phase(stage):
+def failure_phase(stage, pid=None):
     try:
         yield
     except DailyFailure:
         raise
     except (RunFailed, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        raise DailyFailure(f"Daily AX failed at {stage}.") from None
+        raise diagnostic_failure(stage, pid) from None
 
 
 def run_driver(command, env):
@@ -55,12 +69,13 @@ def run_driver(command, env):
         result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=180, check=False)
     except subprocess.TimeoutExpired as error:
-        raise DailyFailure(f"Daily AX timed out at {driver_stage(error.stderr)}.") from None
+        raise diagnostic_failure(*driver_diagnostics(error.stderr), timed_out=True) from None
     except (OSError, ValueError, subprocess.SubprocessError):
-        raise DailyFailure("Daily AX failed at runner_driver_launch.") from None
+        raise diagnostic_failure("runner_driver_launch") from None
+    stage, pid = driver_diagnostics(result.stderr)
     if result.returncode:
-        raise DailyFailure(f"Daily AX failed at {driver_stage(result.stderr)}.")
-    return result.stdout
+        raise diagnostic_failure(stage, pid)
+    return result.stdout, pid
 
 
 def validate_receipt(proof, executable_sha):
@@ -98,6 +113,7 @@ def run(args):
         except RuntimeError:
             server.server_close()
             raise
+        pid = None
         try:
             fixture = server.fixture
             scenario.write_text(json.dumps(fixture.scenario()), encoding="utf-8")
@@ -110,17 +126,17 @@ def run(args):
                 "MM_TEST_DAILY_ARM_TOKEN": fixture.arm_token,
                 "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
             }
-            output = run_driver([args.driver, app, scenario, "--daily-ax-only"], env)
-            with failure_phase("runner_receipt"):
+            output, pid = run_driver([args.driver, app, scenario, "--daily-ax-only"], env)
+            with failure_phase("runner_receipt", pid):
                 proof = validate_receipt(json.loads(output), args.expected_executable_sha256)
         finally:
-            with failure_phase("runner_server_drain"):
+            with failure_phase("runner_server_drain", pid):
                 server.shutdown()
                 worker.join()
                 server.drain()
-        with failure_phase("runner_server_evidence"):
+        with failure_phase("runner_server_evidence", pid):
             proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
-        with failure_phase("runner_summary"), args.summary.open("x", encoding="utf-8") as file:
+        with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as file:
             json.dump(proof, file, sort_keys=True)
             file.write("\n")
 
@@ -140,7 +156,7 @@ def main():
     except RunFailed as error:
         parser.exit(1, f"{error}\n")
     except (OSError, ValueError, subprocess.SubprocessError):
-        parser.exit(1, "Could not complete the daily AX smoke or its independent server checks.\n")
+        parser.exit(1, f"{diagnostic_failure('runner_unreported')}\n")
 
 
 if __name__ == "__main__":

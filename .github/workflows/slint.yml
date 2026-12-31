@@ -498,13 +498,13 @@ jobs:
 
   daily-ax-e2e:
     needs: [draft-exit-e2e, account-switch-e2e]
-    # Run the daily AX case on one fresh VM after the Quit diagnostic.
+    # Run one diagnostic daily AX case on a fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'e64a978d861331c20cee45f696a36df1b3f3bcfb' &&
+      github.event.before == '02729f21ac7c7831d1ae15f768af6963f6a08aa5' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -537,6 +537,7 @@ jobs:
       - *checkout_native_harness
       - *verify_native_package
       - name: Run one daily AX case on the verified ZIP
+        id: daily_ax
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -550,7 +551,7 @@ jobs:
           [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
           if ! swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Daily AX failed at driver_build.'
+            echo 'Daily AX failed at driver_build (verified PID: unavailable).' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
@@ -560,7 +561,7 @@ jobs:
             --expected-driver-sha256 "$driver_sha" \
             --summary "$scratch/daily-ax.json" --confirm-disposable-arm64-vm \
             --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/daily-ax-run.log"
-          jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
             select(length == 1) | .[0] |
             select(.scenario == "daily-ax-only" and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
@@ -586,12 +587,19 @@ jobs:
                 exactReplyRoot, peerReplyEventEmitted, clientReadReplyFromREST, replyVisibleInThread, signedOut
               }
             }
-          ' "$scratch/daily-ax.json" > "$scratch/verified-daily-ax.json"
+          ' "$scratch/daily-ax.json" >"$scratch/verified-daily-ax.json" 2>/dev/null; then
+            echo 'Daily AX failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
           {
             printf '%s\n' '### Daily AX send and peer reply evidence' '```json'
             jq . "$scratch/verified-daily-ax.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a preparation failure
+        if: failure() && steps.daily_ax.outcome == 'skipped'
+        run: |
+          echo 'Daily AX failed at workflow_preparation (verified PID: unavailable).' >&2
 
   offline-switch-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e]

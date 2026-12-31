@@ -959,6 +959,9 @@ struct MacOSE2E {
         if draftExit != nil { draftExitStage = "process_identity" }
         let initialProcess = try draftExitCandidate?.verify(running)
         if let initialProcess {
+            if dailyAXOnly {
+                FileHandle.standardError.write(Data("POSTROOM_DAILY_VERIFIED_PID=\(initialProcess.pid)\n".utf8))
+            }
             draftExitOldProcess = initialProcess
             draftExitStage = "sign_in"
         }
