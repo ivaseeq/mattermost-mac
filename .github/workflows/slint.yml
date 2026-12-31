@@ -119,16 +119,16 @@ jobs:
       matrix:
         case: [quit-channel, quit-thread, close-channel, close-thread, delayed-control]
     env:
-      PACKAGE_RUN: ''
-      PACKAGE_ATTEMPT: ''
-      PACKAGE_JOB: ''
-      PACKAGE_ARTIFACT: ''
-      PACKAGE_BASE: ''
-      PACKAGE_HEAD: ''
-      PACKAGE_MERGE: ''
-      PACKAGE_ARTIFACT_SHA256: ''
-      PACKAGE_ZIP_SHA256: ''
-      PACKAGE_EXECUTABLE_SHA256: ''
+      PACKAGE_RUN: '52866659654'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '163662907407'
+      PACKAGE_ARTIFACT: '18290623607'
+      PACKAGE_BASE: 'ebbcd213fe4f8f55bf41b90e6ba5809ce4cd4543'
+      PACKAGE_HEAD: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_MERGE: '2954bf5cd87745630a9db4a6d271f68687ecb227'
+      PACKAGE_ARTIFACT_SHA256: '21c51ca452d09469781a7c3ffe7d0e5d92351654b4bc1b3586bb799db7474147'
+      PACKAGE_ZIP_SHA256: '38a511cc34a60b79b0173050e07649aa438590b1387c23a3353c3cf9a609c43f'
+      PACKAGE_EXECUTABLE_SHA256: '47ad66edf91c769e3ac8308e876d9750b7ace4b440d0fe7bfdfe8c55c6874cc4'
     steps:
       - name: Confirm the fresh VM console before checkout
         shell: bash
