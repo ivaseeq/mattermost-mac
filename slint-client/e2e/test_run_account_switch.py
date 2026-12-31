@@ -125,12 +125,13 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
         stderr = (b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=123\n"
                   b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\r\n"
                   b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a_focus\n"
                   b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a\n"
                   b"prefix POSTROOM_OFFLINE_SWITCH_STAGE=quit_wait\n"
                   b"POSTROOM_OFFLINE_SWITCH_STAGE=private content\n"
                   b"POSTROOM_OFFLINE_SWITCH_STAGE=\xff\n"
                   b"POSTROOM_OFFLINE_SWITCH_STAGE=receipt")
-        self.assertEqual(offline_driver_diagnostics(stderr), ("offline_edit_a", 42))
+        self.assertEqual(offline_driver_diagnostics(stderr), ("offline_edit_a_focus", 42))
         identity = b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\n"
         for invalid in (
             b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=2147483648\n",
@@ -146,7 +147,7 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
             ["driver", "private path"], 180, output=b"private stdout",
             stderr=(b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\n"
                     b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
-                    b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a\n"
+                    b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a_readback\n"
                     b"private stderr\nPOSTROOM_OFFLINE_SWITCH_STAGE=quit_wait"),
         )
         with self.assertRaises(OfflineSwitchFailure) as failure:
@@ -155,7 +156,7 @@ class OfflineSwitchDiagnosticTests(unittest.TestCase):
                 run_offline_driver(["driver"], {})
         self.assertEqual(
             str(failure.exception),
-            "Offline switch timed out at offline_edit_a (verified PID: 42). Server drain also failed.",
+            "Offline switch timed out at offline_edit_a_readback (verified PID: 42). Server drain also failed.",
         )
         self.assertEqual(execute.call_args.kwargs["stderr"], subprocess.PIPE)
 

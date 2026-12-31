@@ -182,7 +182,9 @@ OFFLINE_PID_RECORD = re.compile(rb"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=([1-9][0
 OFFLINE_DRIVER_STAGES = frozenset({
     b"setup", b"fresh_profile", b"launch", b"identity",
     b"login_a", b"editor_a", b"baseline_a", b"open_add", b"login_b", b"editor_b", b"baseline_b",
-    b"prepare_a", b"initial_pong", b"cut", b"offline_edit_a", b"switch_b", b"editor_b_offline", b"edit_b",
+    b"prepare_a", b"initial_pong", b"cut",
+    b"offline_edit_a_find", b"offline_edit_a_focus", b"offline_edit_a_write", b"offline_edit_a_readback",
+    b"switch_b", b"editor_b_offline", b"edit_b",
     b"restore", b"return_a", b"returned_a_editor", b"restored_pong",
     b"pre_quit_identity", b"quit_action", b"quit_wait", b"disk_readback", b"receipt",
 })

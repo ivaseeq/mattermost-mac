@@ -250,8 +250,51 @@ extension MacOSE2E {
             }
             diagnostics.mark(.cut)
             _ = try await Task.detached { try requestSwitchFixture(.cut, port: portA, token: token) }.value
-            diagnostics.mark(.offline_edit_a)
-            try await fill(currentA, latest)
+            func currentOfflineEditor() throws -> AXUIElement? {
+                try checkForeground()
+                guard try pair(active: accountA, after: rememberedB.revision, source: rememberedB.binding) == beforeCut else {
+                    throw E2EFailure("The exact active account changed after the WebSocket cut.")
+                }
+                var editors: [AXUIElement] = []
+                _ = ui.find {
+                    if ($0.attribute(kAXIdentifierAttribute) as String?) == "channel-draft-editor" { editors.append($0) }
+                    return false
+                }
+                guard let editor = editors.first else { return nil }
+                var owner: pid_t = 0
+                guard editors.count == 1, editor.isInput,
+                      AXUIElementGetPid(editor, &owner) == .success, owner == process.pid,
+                      let help: String = editor.attribute(kAXHelpAttribute),
+                      help.components(separatedBy: " · ").first == scenario.channel else {
+                    throw E2EFailure("The current editor no longer identifies the exact source channel.")
+                }
+                guard ui.find({ $0.displays(scenario.sent) }) != nil else { return nil }
+                return editor
+            }
+
+            diagnostics.mark(.offline_edit_a_find)
+            let offlineEditor = try await until("the current source editor after the cut", seconds: 5) {
+                try currentOfflineEditor()
+            }
+            guard (offlineEditor.attribute(kAXValueAttribute) as String?) == initial else {
+                throw E2EFailure("The current source editor did not retain its baseline.")
+            }
+            diagnostics.mark(.offline_edit_a_focus)
+            try await ui.focus(offlineEditor)
+            diagnostics.mark(.offline_edit_a_write)
+            guard let target = try currentOfflineEditor(), CFEqual(target, offlineEditor), ui.isFocused(target),
+                  (target.attribute(kAXValueAttribute) as String?) == initial,
+                  AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, latest as CFString) == .success else {
+                throw E2EFailure("The verified offline editor did not accept the edit.")
+            }
+            diagnostics.mark(.offline_edit_a_readback)
+            _ = try await until("the exact edit in the same offline editor", seconds: 5) {
+                guard let target = try currentOfflineEditor(), CFEqual(target, offlineEditor), ui.isFocused(target),
+                      let value: String = target.attribute(kAXValueAttribute), value == initial || value == latest else {
+                    throw E2EFailure("The verified offline editor changed during readback.")
+                }
+                return value == latest ? true : nil
+            }
             diagnostics.mark(.switch_b)
             try await selectAccount(b)
             diagnostics.mark(.editor_b_offline)
@@ -326,7 +369,9 @@ private struct OfflineSwitchDiagnostics {
     enum Stage: String, CaseIterable {
         case setup, fresh_profile, launch, identity
         case login_a, editor_a, baseline_a, open_add, login_b, editor_b, baseline_b
-        case prepare_a, initial_pong, cut, offline_edit_a, switch_b, editor_b_offline, edit_b
+        case prepare_a, initial_pong, cut
+        case offline_edit_a_find, offline_edit_a_focus, offline_edit_a_write, offline_edit_a_readback
+        case switch_b, editor_b_offline, edit_b
         case restore, return_a, returned_a_editor, restored_pong
         case pre_quit_identity, quit_action, quit_wait, disk_readback, receipt
     }

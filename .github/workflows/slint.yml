@@ -603,14 +603,14 @@ jobs:
 
   offline-switch-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e]
-    # Use one fresh VM for the outage diagnostic after the daily AX check.
+    # Use one fresh VM for the offline editor diagnostic after the daily AX check.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'c1678fe5b09a780135bf8832f48935e27cf5b305' &&
+      github.event.before == '861364712129c9272aca50bce00449fffe830692' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
