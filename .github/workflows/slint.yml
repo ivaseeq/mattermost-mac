@@ -603,14 +603,14 @@ jobs:
 
   offline-switch-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e]
-    # Use one fresh VM for the outage smoke after the daily AX case.
+    # Use one fresh VM for the outage diagnostic after the daily AX check.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '8a944e0473133ff16f83f028b1f5b560ee88b5b6' &&
+      github.event.before == 'c1678fe5b09a780135bf8832f48935e27cf5b305' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -643,6 +643,7 @@ jobs:
       - *checkout_native_harness
       - *verify_native_package
       - name: Run the WebSocket outage switch on the verified ZIP
+        id: offline_switch
         shell: bash
         env:
           POSTROOM_OFFLINE_SWITCH: '1'
@@ -658,9 +659,9 @@ jobs:
           packages=("$scratch"/Postroom-*-macos-arm64.zip)
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_account_switch.py prepare "$scratch/driver.swift" ||
+          if ! python3 -EB slint-client/e2e/run_account_switch.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
             ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Account switch failed at driver_build.'
+            echo 'Offline switch failed at driver_build (verified PID: unavailable).' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
@@ -670,7 +671,7 @@ jobs:
             --driver "$driver" --expected-driver-sha256 "$driver_sha" \
             --summary "$scratch/switch.json" --confirm-disposable-arm64-vm \
             --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/offline-switch-run.log"
-          jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
             select(length == 1) | .[0] |
             select(.outcome == "accountsRestoredAndQuit" and
               .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
@@ -695,12 +696,19 @@ jobs:
                     clientMessagePostAttempts
                   }
             }
-          ' "$scratch/switch.json" > "$scratch/verified-switch.json"
+          ' "$scratch/switch.json" >"$scratch/verified-switch.json" 2>/dev/null; then
+            echo 'Offline switch failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
           {
             printf '%s\n' '### Account switch after WebSocket loss' '```json'
             jq . "$scratch/verified-switch.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report an offline preparation failure
+        if: failure() && steps.offline_switch.outcome == 'skipped'
+        run: |
+          echo 'Offline switch failed at workflow_preparation (verified PID: unavailable).' >&2
 
   live-linux:
     if: >-

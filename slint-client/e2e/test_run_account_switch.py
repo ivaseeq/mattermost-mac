@@ -1,12 +1,16 @@
 import socket
+import subprocess
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 from run_account_switch import (
-    BRANCH, HERE, HOOK, RunFailed, SwitchServer, installation, post_control, prepare, snapshot,
-    twin_installations, zero_posts,
+    BRANCH, HERE, HOOK, OFFLINE_DRIVER_STAGES, OfflineSwitchFailure, RunFailed, SwitchServer,
+    installation, offline_driver_diagnostics, post_control, prepare, run_offline_driver,
+    snapshot, switch_installations, twin_installations, zero_posts,
 )
 
 
@@ -79,6 +83,100 @@ class AccountSwitchFixtureTests(unittest.TestCase):
         self.assertEqual(b.stats()["attempts"], 2)
         with self.assertRaises(RunFailed):
             zero_posts(right, baselines[1])
+
+
+class OfflineSwitchDiagnosticTests(unittest.TestCase):
+    def test_b_counts_a_post_before_reading_its_body_and_rejects_it_after_drain(self):
+        _, fixture = twin_installations()
+        observed = Event()
+        with installation(fixture, track_post_headers=True) as server:
+            post_control(server)
+            baseline = snapshot(server)
+            with self.assertRaises(RunFailed):
+                zero_posts(server, baseline)
+            original = server.observe_post_headers
+
+            def observe_headers():
+                original()
+                observed.set()
+
+            with patch.object(server, "observe_post_headers", side_effect=observe_headers):
+                with socket.create_connection(("127.0.0.1", server.server_port), timeout=2) as client:
+                    client.sendall(b"POST /api/v4/posts HTTP/1.0\r\nContent-Length: 2\r\n\r\n")
+                    self.assertTrue(observed.wait(2))
+                    self.assertEqual(server.post_header_attempts, 2)
+                    self.assertEqual(fixture.stats()["attempts"], 1)
+                    client.shutdown(socket.SHUT_WR)
+        self.assertTrue(server.drained)
+        self.assertEqual(fixture.stats()["attempts"], 2)
+        with self.assertRaises(RunFailed):
+            zero_posts(server, baseline)
+
+    def test_only_complete_allowlisted_markers_and_a_verified_pid_are_reported(self):
+        for stage in OFFLINE_DRIVER_STAGES:
+            self.assertEqual(
+                offline_driver_diagnostics(b"POSTROOM_OFFLINE_SWITCH_STAGE=" + stage + b"\n"),
+                (stage.decode("ascii"), None),
+            )
+        stderr = (b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=123\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\r\n"
+                  b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a\n"
+                  b"prefix POSTROOM_OFFLINE_SWITCH_STAGE=quit_wait\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=private content\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=\xff\n"
+                  b"POSTROOM_OFFLINE_SWITCH_STAGE=receipt")
+        self.assertEqual(offline_driver_diagnostics(stderr), ("offline_edit_a", 42))
+        identity = b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\n"
+        for invalid in (
+            b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=2147483648\n",
+            b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42 path\n",
+            b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42",
+            b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\nPOSTROOM_OFFLINE_SWITCH_VERIFIED_PID=43\n",
+        ):
+            self.assertEqual(offline_driver_diagnostics(identity + invalid), ("identity", None))
+
+    @patch("run_account_switch.subprocess.run")
+    def test_timeout_remains_primary_even_if_installation_drain_fails(self, execute):
+        execute.side_effect = subprocess.TimeoutExpired(
+            ["driver", "private path"], 180, output=b"private stdout",
+            stderr=(b"POSTROOM_OFFLINE_SWITCH_STAGE=identity\n"
+                    b"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=42\n"
+                    b"POSTROOM_OFFLINE_SWITCH_STAGE=offline_edit_a\n"
+                    b"private stderr\nPOSTROOM_OFFLINE_SWITCH_STAGE=quit_wait"),
+        )
+        with self.assertRaises(OfflineSwitchFailure) as failure:
+            with switch_installations(True) as (stack, _):
+                stack.callback(self.fail_drain)
+                run_offline_driver(["driver"], {})
+        self.assertEqual(
+            str(failure.exception),
+            "Offline switch timed out at offline_edit_a (verified PID: 42). Server drain also failed.",
+        )
+        self.assertEqual(execute.call_args.kwargs["stderr"], subprocess.PIPE)
+
+    @staticmethod
+    def fail_drain():
+        raise OSError("private drain detail")
+
+    def test_drain_failure_alone_reports_its_own_stage(self):
+        with self.assertRaises(OfflineSwitchFailure) as failure:
+            with switch_installations(True) as (stack, identity):
+                identity.pid = 42
+                stack.callback(self.fail_drain)
+        self.assertEqual(
+            str(failure.exception), "Offline switch failed at runner_server_drain (verified PID: 42).",
+        )
+
+    @patch("run_account_switch.subprocess.run")
+    def test_nonzero_driver_cannot_use_stdout_as_a_diagnostic(self, execute):
+        execute.return_value = subprocess.CompletedProcess(
+            [], 1, b"POSTROOM_OFFLINE_SWITCH_STAGE=receipt\n",
+            b"POSTROOM_OFFLINE_SWITCH_STAGE=cut\nprivate stderr",
+        )
+        with self.assertRaises(OfflineSwitchFailure) as failure:
+            run_offline_driver(["driver"], {})
+        self.assertEqual(str(failure.exception), "Offline switch failed at cut (verified PID: unavailable).")
 
 
 if __name__ == "__main__":

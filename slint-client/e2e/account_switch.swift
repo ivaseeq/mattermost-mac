@@ -3,6 +3,19 @@ extension MacOSE2E {
     @MainActor
     private static func runAccountSwitch(_ app: URL, scenarioPath: String) async throws {
         let env = ProcessInfo.processInfo.environment
+        let diagnostics = OfflineSwitchDiagnostics(enabled: env["POSTROOM_OFFLINE_SWITCH"] == "1")
+        do {
+            try await performAccountSwitch(app, scenarioPath: scenarioPath, env: env, diagnostics: diagnostics)
+        } catch where diagnostics.enabled {
+            throw E2EFailure("Offline account switch failed.")
+        }
+    }
+
+    @MainActor
+    private static func performAccountSwitch(
+        _ app: URL, scenarioPath: String, env: [String: String], diagnostics: OfflineSwitchDiagnostics
+    ) async throws {
+        diagnostics.mark(.setup)
         func required(_ key: String) throws -> String {
             guard let value = env[key], !value.isEmpty else {
                 throw E2EFailure("Missing account-switch fixture configuration.")
@@ -32,11 +45,12 @@ extension MacOSE2E {
         let candidate = DraftExitCandidate(executable: executable, sha256: digest)
         let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: scenarioPath)))
         let user = try required("MM_TEST_SWITCH_USER_ID")
-        let offlineToken = try env["POSTROOM_OFFLINE_SWITCH"] == "1" ? required("MM_TEST_SWITCH_TOKEN_A") : nil
+        let offlineToken = try diagnostics.enabled ? required("MM_TEST_SWITCH_TOKEN_A") : nil
         guard offlineToken.map(validSwitchToken) ?? true, [user, scenario.channelID].allSatisfy({
             $0.range(of: "^[a-f0-9]{26}$", options: .regularExpression) != nil
         }) else { throw E2EFailure("Invalid fixture identity.") }
 
+        diagnostics.mark(.fresh_profile)
         try requireDraftExitSession(bundleID: bundle?.bundleIdentifier ?? "")
         guard try draftExitPath([], directory: true) == nil else {
             throw E2EFailure("The stock smoke requires an unused Postroom application-data directory.")
@@ -46,8 +60,11 @@ extension MacOSE2E {
         configuration.activates = true
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
+        diagnostics.mark(.launch)
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        diagnostics.mark(.identity)
         let process = try candidate.verify(running)
+        diagnostics.verifiedPID(process.pid)
         defer { if !running.isTerminated { running.terminate() } }
         let ui = PostroomWindow(pid: process.pid)
         let login = try required("MM_TEST_SWITCH_LOGIN")
@@ -179,7 +196,9 @@ extension MacOSE2E {
             })
         }
 
+        diagnostics.mark(.login_a)
         try await signIn(a, password: required("MM_TEST_SWITCH_PASSWORD_A"))
+        diagnostics.mark(.editor_a)
         let editorA = try await editor(marker: scenario.sent)
         let rememberedA = try requireExactDraftExitSelection(account: accountA)
         guard rememberedA.revision == 1 else {
@@ -188,13 +207,17 @@ extension MacOSE2E {
         let initial = "Synthetic A baseline " + UUID().uuidString
         let latest = initial + " final"
         let draftB = "Synthetic B " + UUID().uuidString
+        diagnostics.mark(.baseline_a)
         try await fill(editorA, initial)
         _ = try await until("baseline A draft on disk") {
             try readDraftExitFile(draftPath(a)) == Data(initial.utf8) ? true : nil
         }
         if offlineToken == nil { try await fill(editorA, latest) }
+        diagnostics.mark(.open_add)
         try await openAdd()
+        diagnostics.mark(.login_b)
         try await signIn(b, password: required("MM_TEST_SWITCH_PASSWORD_B"), adding: true)
+        diagnostics.mark(.editor_b)
         let editorB = try await editor(marker: scenario.reply)
         let rememberedB = try pair(active: accountB, after: rememberedA.revision, source: rememberedA.binding)
         guard (editorB.attribute(kAXValueAttribute) as String?) == "" else {
@@ -203,12 +226,14 @@ extension MacOSE2E {
         var beforeReturn = rememberedB
         var offlineGenerations: [Data] = []
         if let token = offlineToken {
+            diagnostics.mark(.baseline_b)
             let baselineB = "Synthetic B baseline " + UUID().uuidString
             try await fill(editorB, baselineB)
             _ = try await until("baseline B draft on disk") {
                 try readDraftExitFile(draftPath(b)) == Data(baselineB.utf8) ? true : nil
             }
             offlineGenerations = try [draftGeneration(a), draftGeneration(b)]
+            diagnostics.mark(.prepare_a)
             try await selectAccount(a)
             let currentA = try await editor(marker: scenario.sent)
             let beforeCut = try pair(active: accountA, after: rememberedB.revision, source: rememberedB.binding)
@@ -217,27 +242,36 @@ extension MacOSE2E {
                 throw E2EFailure("The source draft was not ready before the offline switch.")
             }
             try checkForeground()
+            diagnostics.mark(.initial_pong)
             _ = try await until("A's authenticated WebSocket Pong", pollMs: 200) {
                 try checkForeground()
                 let ready = try await Task.detached { try switchStatus(port: portA, token: token) }.value
                 return ready.liveWebSocket ? true : nil
             }
+            diagnostics.mark(.cut)
             _ = try await Task.detached { try requestSwitchFixture(.cut, port: portA, token: token) }.value
+            diagnostics.mark(.offline_edit_a)
             try await fill(currentA, latest)
+            diagnostics.mark(.switch_b)
             try await selectAccount(b)
+            diagnostics.mark(.editor_b_offline)
             let currentB = try await editor(marker: scenario.reply)
             beforeReturn = try pair(active: accountB, after: beforeCut.revision, source: beforeCut.binding)
             guard beforeReturn.binding == rememberedB.binding,
                   (currentB.attribute(kAXValueAttribute) as String?) == baselineB else {
                 throw E2EFailure("The target draft did not match its baseline after switching offline.")
             }
+            diagnostics.mark(.edit_b)
             try await fill(currentB, draftB)
             try checkForeground()
+            diagnostics.mark(.restore)
             _ = try await Task.detached { try requestSwitchFixture(.restore, port: portA, token: token) }.value
         } else {
             try await fill(editorB, draftB)
         }
+        diagnostics.mark(.return_a)
         try await selectAccount(a)
+        diagnostics.mark(.returned_a_editor)
         let returned = try await editor(marker: scenario.sent)
         let selectedA = try pair(active: accountA, after: beforeReturn.revision, source: rememberedB.binding)
         guard selectedA.binding == rememberedA.binding else {
@@ -247,17 +281,22 @@ extension MacOSE2E {
             throw E2EFailure("Returning to A did not restore the last edit.")
         }
         if let token = offlineToken {
+            diagnostics.mark(.restored_pong)
             _ = try await until("A's new authenticated WebSocket Pong after restore", seconds: 25, pollMs: 200) {
                 try checkForeground()
                 let ready = try await Task.detached { try switchStatus(port: portA, token: token) }.value
                 return ready.restoredWebSocket ? true : nil
             }
         }
+        diagnostics.mark(.pre_quit_identity)
         guard try candidate.verify(running).pid == process.pid else {
             throw E2EFailure("The account switch changed the verified process.")
         }
+        diagnostics.mark(.quit_action)
         try ui.key(12, flags: .maskCommand)
+        diagnostics.mark(.quit_wait)
         _ = try await until("verified process quits") { running.isTerminated ? true : nil }
+        diagnostics.mark(.disk_readback)
         guard try readDraftExitFile(draftPath(a)) == Data(latest.utf8),
               try readDraftExitFile(draftPath(b)) == Data(draftB.utf8) else {
             throw E2EFailure("The two exact draft files did not survive Quit.")
@@ -276,8 +315,32 @@ extension MacOSE2E {
             proof["wsRestoredBeforeQuit"] = true
             proof["exactDraftFilesAfterQuit"] = [true, true]
         }
+        diagnostics.mark(.receipt)
         let json = try JSONSerialization.data(withJSONObject: proof, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
+    }
+}
+
+
+private struct OfflineSwitchDiagnostics {
+    enum Stage: String, CaseIterable {
+        case setup, fresh_profile, launch, identity
+        case login_a, editor_a, baseline_a, open_add, login_b, editor_b, baseline_b
+        case prepare_a, initial_pong, cut, offline_edit_a, switch_b, editor_b_offline, edit_b
+        case restore, return_a, returned_a_editor, restored_pong
+        case pre_quit_identity, quit_action, quit_wait, disk_readback, receipt
+    }
+
+    let enabled: Bool
+
+    func mark(_ stage: Stage) {
+        guard enabled else { return }
+        FileHandle.standardError.write(Data("POSTROOM_OFFLINE_SWITCH_STAGE=\(stage.rawValue)\n".utf8))
+    }
+
+    func verifiedPID(_ pid: pid_t) {
+        guard enabled, pid > 0 else { return }
+        FileHandle.standardError.write(Data("POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=\(pid)\n".utf8))
     }
 }
 

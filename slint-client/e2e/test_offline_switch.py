@@ -85,7 +85,7 @@ class OfflineSwitchFixtureTest(unittest.TestCase):
 
     def test_cut_rejects_reconnect_preserves_rest_and_restore_requires_new_pong(self):
         a, b = twin_installations()
-        with installation(a, offline=True) as left, installation(b) as right:
+        with installation(a, offline=True) as left, installation(b, track_post_headers=True) as right:
             for server in (left, right):
                 post_control(server)
             baselines = [snapshot(server) for server in (left, right)]

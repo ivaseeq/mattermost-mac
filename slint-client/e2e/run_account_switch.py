@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
+from dataclasses import dataclass
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import urlsplit
 
 from draft_exit_fixture import Fixture, Handler
@@ -78,6 +79,8 @@ class SwitchHandler(Handler):
         super().do_GET()
 
     def do_POST(self):
+        if self.server.track_post_headers and urlsplit(self.path).path == "/api/v4/posts":
+            self.server.observe_post_headers()
         self.check_origin()
         outage = self.server.outage
         if outage is not None and self.path in ("/__switch/cut", "/__switch/restore"):
@@ -102,11 +105,19 @@ class SwitchHandler(Handler):
 class SwitchServer(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, fixture, offline=False):
+    def __init__(self, fixture, offline=False, *, track_post_headers=False):
         self.fixture = fixture
         self.invalid = False
         self.outage = WebSocketOutage() if offline else None
+        self.track_post_headers = offline or track_post_headers
+        self.post_header_attempts = 0
+        self.post_header_lock = Lock()
+        self.drained = False
         super().__init__(("127.0.0.1", 0), SwitchHandler)
+
+    def observe_post_headers(self):
+        with self.post_header_lock:
+            self.post_header_attempts += 1
 
     def handle_error(self, *_):
         self.invalid = True
@@ -124,11 +135,12 @@ class SwitchServer(ThreadingHTTPServer):
                 break
             self.process_request(request, address)
         self.server_close()
+        self.drained = True
 
 
 @contextmanager
-def installation(fixture, offline=False):
-    server = SwitchServer(fixture, offline)
+def installation(fixture, offline=False, *, track_post_headers=False):
+    server = SwitchServer(fixture, offline, track_post_headers=track_post_headers)
     worker = Thread(target=server.serve_forever)
     worker.start()
     try:
@@ -158,10 +170,113 @@ def snapshot(server):
 
 def zero_posts(server, baseline):
     previous, _ = baseline
-    if (server.invalid or previous["attempts"] != 1 or previous["anonymous"] != 1
+    if (server.track_post_headers and (not server.drained or server.post_header_attempts != 1)
+            or server.invalid or previous["attempts"] != 1 or previous["anonymous"] != 1
             or previous["unexpected"] != 0 or snapshot(server) != baseline):
         raise RunFailed("Unexpected request, changed post history or incomplete observation.")
     return 0
+
+
+OFFLINE_STAGE_PREFIX = b"POSTROOM_OFFLINE_SWITCH_STAGE="
+OFFLINE_PID_RECORD = re.compile(rb"POSTROOM_OFFLINE_SWITCH_VERIFIED_PID=([1-9][0-9]{0,9})")
+OFFLINE_DRIVER_STAGES = frozenset({
+    b"setup", b"fresh_profile", b"launch", b"identity",
+    b"login_a", b"editor_a", b"baseline_a", b"open_add", b"login_b", b"editor_b", b"baseline_b",
+    b"prepare_a", b"initial_pong", b"cut", b"offline_edit_a", b"switch_b", b"editor_b_offline", b"edit_b",
+    b"restore", b"return_a", b"returned_a_editor", b"restored_pong",
+    b"pre_quit_identity", b"quit_action", b"quit_wait", b"disk_readback", b"receipt",
+})
+RUNNER_FAILURES = (RunFailed, OSError, ValueError, RuntimeError, TypeError, KeyError,
+                   AttributeError, subprocess.SubprocessError)
+
+
+class OfflineSwitchFailure(RunFailed):
+    def __init__(self, stage, pid=None, *, timed_out=False):
+        self.stage = stage
+        self.pid = pid
+        self.timed_out = timed_out
+        self.drain_failed = False
+        super().__init__()
+
+    def __str__(self):
+        outcome = "timed out" if self.timed_out else "failed"
+        pid = self.pid if self.pid is not None else "unavailable"
+        drain = " Server drain also failed." if self.drain_failed else ""
+        return f"Offline switch {outcome} at {self.stage} (verified PID: {pid}).{drain}"
+
+
+def offline_driver_diagnostics(stderr):
+    stage = "runner_driver_unreported"
+    pids = set()
+    if isinstance(stderr, bytes):
+        complete, ending, _ = stderr.rpartition(b"\n")
+        if ending:
+            for line in complete.split(b"\n"):
+                marker = line.removesuffix(b"\r")
+                if marker.startswith(OFFLINE_STAGE_PREFIX):
+                    value = marker.removeprefix(OFFLINE_STAGE_PREFIX)
+                    if value in OFFLINE_DRIVER_STAGES:
+                        stage = value.decode("ascii")
+                elif stage == "identity":
+                    match = OFFLINE_PID_RECORD.fullmatch(marker)
+                    if match and (pid := int(match[1])) < 2**31:
+                        pids.add(pid)
+    return stage, next(iter(pids)) if len(pids) == 1 else None
+
+
+@dataclass
+class OfflineProcess:
+    pid: int | None = None
+
+
+@contextmanager
+def switch_installations(offline):
+    if not offline:
+        with ExitStack() as stack:
+            yield stack, None
+        return
+
+    stack = ExitStack()
+    identity = OfflineProcess()
+    try:
+        yield stack, identity
+    except BaseException as primary:
+        try:
+            stack.close()
+        except RUNNER_FAILURES:
+            if isinstance(primary, OfflineSwitchFailure):
+                primary.drain_failed = True
+        raise
+    else:
+        try:
+            stack.close()
+        except RUNNER_FAILURES:
+            raise OfflineSwitchFailure("runner_server_drain", identity.pid) from None
+
+
+def run_offline_driver(command, env):
+    try:
+        result = subprocess.run(
+            command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=180,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise OfflineSwitchFailure(*offline_driver_diagnostics(error.stderr), timed_out=True) from None
+    except RUNNER_FAILURES:
+        raise OfflineSwitchFailure("runner_driver_launch") from None
+    stage, pid = offline_driver_diagnostics(result.stderr)
+    if result.returncode:
+        raise OfflineSwitchFailure(stage, pid)
+    return result.stdout, pid
+
+
+def account_switch_receipt(output, expected):
+    proof = json.loads(output)
+    if (proof.get("outcome") != "accountsRestoredAndQuit"
+            or proof.get("executableSHA256") != expected
+            or type(proof.get("pid")) is not int or proof["pid"] <= 0):
+        raise RunFailed("The driver returned no matching process and draft evidence.")
+    return proof
 
 
 def offline_driver_proof(proof):
@@ -206,9 +321,9 @@ def run(args):
         scenario.update(sent=a.posts[a.root]["message"], reply=b.posts[b.root]["message"])
         path = scratch / "scenario.json"
         path.write_text(json.dumps(scenario))
-        with ExitStack() as stack:
+        with switch_installations(offline) as (stack, identity):
             left = stack.enter_context(installation(a, offline))
-            right = stack.enter_context(installation(b))
+            right = stack.enter_context(installation(b, track_post_headers=offline))
             for server in (left, right):
                 post_control(server)
             baselines = [snapshot(server) for server in (left, right)]
@@ -225,17 +340,21 @@ def run(args):
             )
             if offline:
                 env.update(POSTROOM_OFFLINE_SWITCH="1", MM_TEST_SWITCH_TOKEN_A=a.token_a)
-            result = subprocess.run(
-                [args.driver, "--account-switch", app, path], env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180,
-            )
-            if result.returncode:
-                raise RunFailed("The approved native driver did not complete the account-switch scenario.")
-            proof = json.loads(result.stdout)
-            if (proof.get("outcome") != "accountsRestoredAndQuit"
-                    or proof.get("executableSHA256") != args.expected_executable_sha256
-                    or type(proof.get("pid")) is not int or proof["pid"] <= 0):
-                raise RunFailed("The driver returned no matching process and draft evidence.")
+            command = [args.driver, "--account-switch", app, path]
+            if offline:
+                output, identity.pid = run_offline_driver(command, env)
+                try:
+                    proof = account_switch_receipt(output, args.expected_executable_sha256)
+                except RUNNER_FAILURES:
+                    raise OfflineSwitchFailure("runner_receipt", identity.pid) from None
+            else:
+                result = subprocess.run(
+                    command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=180,
+                )
+                if result.returncode:
+                    raise RunFailed("The approved native driver did not complete the account-switch scenario.")
+                proof = account_switch_receipt(result.stdout, args.expected_executable_sha256)
         attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
         if offline:
             if not left.outage.evidence():
