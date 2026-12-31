@@ -660,6 +660,28 @@ struct MacOSE2E {
         var isThread: Bool { self == .quitThread || self == .closeThread }
     }
 
+    private enum DailyStage: String {
+        case setup, fixture, package, profile, launch, identity, login, workspace
+        case channelSearch = "channel_search"
+        case channelHistory = "channel_history"
+        case returnProbe = "return_probe"
+        case prepareSend = "prepare_send"
+        case arm, send
+        case rootReadback = "root_readback"
+        case threadOpener = "thread_opener"
+        case threadPanel = "thread_panel"
+        case peerReply = "peer_reply"
+        case replyVisible = "reply_visible"
+        case serverReadback = "server_readback"
+        case signOut = "sign_out"
+        case quit, complete
+    }
+
+    private static func dailyStage(_ stage: DailyStage) {
+        guard CommandLine.arguments.last == "--daily-ax-only" else { return }
+        FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(stage.rawValue)\n".utf8))
+    }
+
     @MainActor private static var draftExitStage = "driver_setup"
     @MainActor private static var draftExitOldProcess: DraftExitProcess?
     @MainActor private static var draftExitNewProcess: DraftExitProcess?
@@ -668,10 +690,10 @@ struct MacOSE2E {
 
     @MainActor
     static func main() async {
+        dailyStage(.setup)
         do { try await run() }
         catch {
             if CommandLine.arguments.last == "--daily-ax-only" {
-                FileHandle.standardError.write(Data("AX-only channel send check failed.\n".utf8))
                 exit(1)
             }
             let code = (error as? E2EFailure)?.exitCode ?? 1
@@ -808,6 +830,7 @@ struct MacOSE2E {
         } else {
             peerBase = base
         }
+        dailyStage(.fixture)
         let postCounter = DraftPostCounter(base: base)
         let peer = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_B"))
         let dailyActors: (author: String, peer: String)?
@@ -836,6 +859,7 @@ struct MacOSE2E {
         }
         _ = try await peer.posts(in: scenario.channelID)
 
+        dailyStage(.package)
         let app = URL(fileURLWithPath: args[1])
         let appBundle = Bundle(url: app)
         let draftExitCandidate: DraftExitCandidate?
@@ -895,6 +919,7 @@ struct MacOSE2E {
             try requireDraftExitSession(bundleID: bundleID)
             try requireFreshDraftExitProfile()
         } else if dailyAXOnly {
+            dailyStage(.profile)
             try requireDraftExitSession(bundleID: bundleID)
             try requireFreshDraftExitProfile()
         } else {
@@ -928,7 +953,9 @@ struct MacOSE2E {
             try requireFreshDraftExitProfile()
             draftExitStage = "launch"
         }
+        dailyStage(.launch)
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        dailyStage(.identity)
         if draftExit != nil { draftExitStage = "process_identity" }
         let initialProcess = try draftExitCandidate?.verify(running)
         if let initialProcess {
@@ -960,6 +987,7 @@ struct MacOSE2E {
                 $0.displays("Enter a Mattermost server address without credentials, query or fragment.")
             }
         }
+        dailyStage(.login)
         try await ui.fill(ui.input(serverNames), base.absoluteString)
         if tokenOnly {
             try ui.click(await ui.action(["Access token"]))
@@ -1011,6 +1039,7 @@ struct MacOSE2E {
             try await ui.fill(retryCode, verification, secret: true)
             try ui.click(await ui.action(["Verify and sign in"]))
         }
+        dailyStage(.workspace)
         let search = try await ui.input(searchNames)
         let loginToSearchMs = milliseconds(since: loginStarted)
         if let draftExit {
@@ -1327,6 +1356,7 @@ struct MacOSE2E {
             return
         }
 
+        dailyStage(.channelSearch)
         let layoutOnly = environment["MM_TEST_LAYOUT_ONLY"] == "1"
         if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly
             && environment["MM_TEST_CORE_ONLY"] != "1" { _ = try await ui.roomAction(scenario.alternate) }
@@ -1337,6 +1367,7 @@ struct MacOSE2E {
             }
         }
         try ui.click(await ui.roomAction(scenario.channel))
+        dailyStage(.channelHistory)
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
         }
@@ -1541,6 +1572,7 @@ struct MacOSE2E {
             print("Follow, explicit read with focus, live unread refresh, exact original thread and Unfollow passed.")
             return
         }
+        dailyStage(.returnProbe)
         let composer = try await ui.input(composerNames)
         try await ui.fill(composer, dailyReturnProbe ?? scenario.sent)
         if dailyReturnProbe != nil {
@@ -1562,10 +1594,13 @@ struct MacOSE2E {
         }) else {
             throw E2EFailure("Plain Return sent the channel draft.")
         }
+        dailyStage(.prepareSend)
         try await ui.fill(composer, scenario.sent)
         let send = try await ui.action(["Send message", "Send"])
         if let armToken = dailyArmToken {
+            dailyStage(.arm)
             try await peer.armDailySend(token: armToken)
+            dailyStage(.send)
             var owner: pid_t = 0
             guard AXUIElementGetPid(send, &owner) == .success, owner == ui.pid,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == owner else {
@@ -1575,6 +1610,7 @@ struct MacOSE2E {
         } else {
             try ui.pointerClick(send)
         }
+        dailyStage(.rootReadback)
         let root = try await until("the peer to read the UI-created post") {
             try await peer.posts(in: scenario.channelID).first { $0.message == scenario.sent }
         }
@@ -1586,6 +1622,7 @@ struct MacOSE2E {
                   root.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
                 throw E2EFailure("The channel post did not identify the exact author and channel.")
             }
+            dailyStage(.threadOpener)
             let opener = try await until("the thread opener in the exact sent post") {
                 guard let row = ui.find({
                     ($0.attribute(kAXIdentifierAttribute) as String?) == "post-" + root.id
@@ -1596,9 +1633,11 @@ struct MacOSE2E {
                 throw E2EFailure("A thread was already open before activating the exact sent post.")
             }
             try ui.click(opener)
+            dailyStage(.threadPanel)
             _ = try await until("the exact root preview and reply editor in the opened panel") {
                 ui.dailyThreadPanel(rootText: scenario.sent)
             }
+            dailyStage(.peerReply)
             let before = try await peer.threadPosts(root: root.id)
             guard !before.contains(where: { $0.message == scenario.reply }) else {
                 throw E2EFailure("The unique peer reply exists before the peer sends it.")
@@ -1610,10 +1649,12 @@ struct MacOSE2E {
                   answer.root_id == root.id, answer.message == scenario.reply else {
                 throw E2EFailure("The new reply did not identify the exact peer and root.")
             }
+            dailyStage(.replyVisible)
             _ = try await until("the exact peer reply in the open thread list") {
                 ui.showsDailyReply(scenario.reply, id: answer.id, rootText: scenario.sent)
                     ? true : nil
             }
+            dailyStage(.serverReadback)
             guard try await peer.posts(in: scenario.channelID).filter({ $0.message == scenario.sent }).map(\.id) == [root.id],
                   try await peer.threadPosts(root: root.id).filter({
                       $0.message == scenario.reply && $0.channel_id == scenario.channelID && $0.root_id == root.id
@@ -1622,10 +1663,12 @@ struct MacOSE2E {
                   try candidate.verify(running).pid == initialProcess.pid else {
                 throw E2EFailure("The approved process did not complete the exact channel send and peer reply.")
             }
+            dailyStage(.signOut)
             try await signOut(ui: ui, running: running, serverNames: serverNames, draftExit: true)
             guard try candidate.verify(running).pid == initialProcess.pid else {
                 throw E2EFailure("The signed-out process is not the verified candidate.")
             }
+            dailyStage(.quit)
             try ui.key(12, flags: .maskCommand) // Command-Q to the verified PID.
             _ = try await until("the verified daily AX process to exit", seconds: 15) {
                 running.isTerminated ? true : nil
@@ -1638,6 +1681,7 @@ struct MacOSE2E {
             ]
             let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
             print(String(decoding: json, as: UTF8.self))
+            dailyStage(.complete)
             return
         }
         let opener = try await ui.threadAction(for: scenario.sent, id: root.id)

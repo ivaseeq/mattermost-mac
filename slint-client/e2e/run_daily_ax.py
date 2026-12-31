@@ -1,6 +1,7 @@
 """Run one native AX send/reply smoke on an already approved hosted ARM64 VM."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,55 @@ from threading import Thread
 
 from daily_ax_fixture import DailyServer
 from run_draft_exit import RunFailed, console_environment, preflight, verified_executable
+
+
+DAILY_STAGE_PREFIX = b"POSTROOM_DAILY_STAGE="
+# Raw values of MacOSE2E.DailyStage. No other driver content is reported.
+DAILY_DRIVER_STAGES = frozenset({
+    b"setup", b"fixture", b"package", b"profile", b"launch", b"identity", b"login", b"workspace",
+    b"channel_search", b"channel_history", b"return_probe", b"prepare_send", b"arm", b"send",
+    b"root_readback", b"thread_opener", b"thread_panel", b"peer_reply", b"reply_visible",
+    b"server_readback", b"sign_out", b"quit", b"complete",
+})
+
+
+class DailyFailure(RunFailed):
+    pass
+
+
+def driver_stage(stderr):
+    if isinstance(stderr, bytes):
+        complete, ending, _ = stderr.rpartition(b"\n")
+        if ending:
+            for line in reversed(complete.split(b"\n")):
+                marker = line.removesuffix(b"\r")
+                stage = marker.removeprefix(DAILY_STAGE_PREFIX)
+                if marker.startswith(DAILY_STAGE_PREFIX) and stage in DAILY_DRIVER_STAGES:
+                    return stage.decode("ascii")
+    return "runner_driver_unreported"
+
+
+@contextmanager
+def failure_phase(stage):
+    try:
+        yield
+    except DailyFailure:
+        raise
+    except (RunFailed, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise DailyFailure(f"Daily AX failed at {stage}.") from None
+
+
+def run_driver(command, env):
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=180, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise DailyFailure(f"Daily AX timed out at {driver_stage(error.stderr)}.") from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise DailyFailure("Daily AX failed at runner_driver_launch.") from None
+    if result.returncode:
+        raise DailyFailure(f"Daily AX failed at {driver_stage(result.stderr)}.")
+    return result.stdout
 
 
 def validate_receipt(proof, executable_sha):
@@ -28,21 +78,26 @@ def validate_receipt(proof, executable_sha):
 def run(args):
     hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
               "RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64"}
-    if any(os.environ.get(key) != value for key, value in hosted.items()):
-        raise RunFailed("Use the disposable GitHub-hosted macOS ARM64 job.")
-    for digest in (args.expected_executable_sha256, args.expected_driver_sha256):
-        if not re.fullmatch(r"[a-f0-9]{64}", digest):
-            raise RunFailed("Expected approved lowercase SHA-256 digests.")
-    args.driver = args.driver.resolve(strict=True)
-    app = args.app.resolve(strict=True)
-    # The caller independently verifies the ZIP provenance on this fresh VM.
-    preflight(args)
-    verified_executable(app, args.expected_executable_sha256)
-    with tempfile.TemporaryDirectory(prefix="postroom-daily-ax-") as directory:
+    with failure_phase("runner_preflight"):
+        if any(os.environ.get(key) != value for key, value in hosted.items()):
+            raise RunFailed("Use the disposable GitHub-hosted macOS ARM64 job.")
+        for digest in (args.expected_executable_sha256, args.expected_driver_sha256):
+            if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise RunFailed("Expected approved lowercase SHA-256 digests.")
+        args.driver = args.driver.resolve(strict=True)
+        app = args.app.resolve(strict=True)
+        # The caller independently verifies the ZIP provenance on this fresh VM.
+        preflight(args)
+        verified_executable(app, args.expected_executable_sha256)
+    with failure_phase("runner_fixture"), tempfile.TemporaryDirectory(prefix="postroom-daily-ax-") as directory:
         scenario = Path(directory) / "scenario.json"
         server = DailyServer()
         worker = Thread(target=server.serve_forever)
-        worker.start()
+        try:
+            worker.start()
+        except RuntimeError:
+            server.server_close()
+            raise
         try:
             fixture = server.fixture
             scenario.write_text(json.dumps(fixture.scenario()), encoding="utf-8")
@@ -55,16 +110,17 @@ def run(args):
                 "MM_TEST_DAILY_ARM_TOKEN": fixture.arm_token,
                 "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
             }
-            result = subprocess.run([args.driver, app, scenario, "--daily-ax-only"], env=env,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, timeout=180, check=True)
-            proof = validate_receipt(json.loads(result.stdout), args.expected_executable_sha256)
+            output = run_driver([args.driver, app, scenario, "--daily-ax-only"], env)
+            with failure_phase("runner_receipt"):
+                proof = validate_receipt(json.loads(output), args.expected_executable_sha256)
         finally:
-            server.shutdown()
-            worker.join()
-            server.drain()
-        proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
-        with args.summary.open("x", encoding="utf-8") as file:
+            with failure_phase("runner_server_drain"):
+                server.shutdown()
+                worker.join()
+                server.drain()
+        with failure_phase("runner_server_evidence"):
+            proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
+        with failure_phase("runner_summary"), args.summary.open("x", encoding="utf-8") as file:
             json.dump(proof, file, sort_keys=True)
             file.write("\n")
 
