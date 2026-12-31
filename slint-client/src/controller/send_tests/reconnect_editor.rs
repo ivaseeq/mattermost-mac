@@ -1,9 +1,9 @@
 use super::super::{
-    Command, Controller, Error, Job, LiveEvent, Team,
+    Command, Controller, Error, Job, LiveEvent, Navigation, Snapshot, Team, Visibility,
     send_tests::{ROOM, USER, WAIT, credentials, finish, json_reply, request, sending_controller},
 };
-use crate::workspace::Destination;
-use crate::{PostRow, Postroom, Ui};
+use crate::workspace::{Destination, Draft, Selection};
+use crate::{AccountRow, Accounts, PostRow, Postroom, Ui};
 use futures_util::{SinkExt, StreamExt};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use local_state::LocalState;
@@ -62,6 +62,174 @@ async fn reconnect_local_editor_401_retires_frame_with_last_pending_input() {
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
 async fn reconnect_local_editor_403_retires_frame_and_preserves_accepted_input() {
     run(true, Some(403)).await;
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+fn reconnect_accounts_escape_preserves_both_pending_editors() {
+    use i_slint_backend_testing::mock_elapsed_time;
+    use i_slint_core::{accessibility::AccessibleStringProperty, window::WindowInner};
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    for (language, accounts, close, reply_label) in [
+        ("en", "Accounts", "Close accounts", "Reply message"),
+        (
+            "ru",
+            "Учётные записи",
+            "Закрыть список учётных записей",
+            "Ответ в треде",
+        ),
+    ] {
+        slint::select_bundled_translation("en").unwrap();
+        let ui = Postroom::new().unwrap();
+        let wide = PhysicalSize::new(1180, 740);
+        let compact = PhysicalSize::new(640, 500);
+        ui.window().set_size(wide);
+        ui.show().unwrap();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let state = Ui::default();
+        let navigation = Navigation::default();
+        let visibility = Visibility::default();
+        let (commands, mut edits) = mpsc::unbounded_channel();
+        crate::wire_callbacks(&ui, &state, &commands, &navigation, &visibility);
+        let render = |view| {
+            crate::render(&ui, &state, &navigation, &visibility, Arc::new(view));
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        let focus = || {
+            WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label))
+                .unwrap_or_default()
+        };
+        let press = |key: Key| {
+            let text: slint::SharedString = key.into();
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+            mock_elapsed_time(Duration::from_millis(32));
+        };
+        let original = Snapshot {
+            epoch: 5,
+            signed_in: true,
+            post_access_online: true,
+            selection: Selection {
+                team: "team".into(),
+                room: Some(ROOM.into()),
+                root: Some("root".into()),
+                ..Selection::default()
+            },
+            draft: Draft {
+                text: "Channel saved".into(),
+                edit: 1,
+            },
+            reply_draft: Draft {
+                text: "Reply saved".into(),
+                edit: 2,
+            },
+            ..Snapshot::default()
+        };
+        let channel = original.selection.destination(false).unwrap();
+        let reply = original.selection.destination(true).unwrap();
+        render(original.clone());
+        find_editor(&ui)
+            .unwrap()
+            .set_accessible_value("Channel pending");
+        find_compose_editor(&ui, true)
+            .unwrap()
+            .set_accessible_value("Reply pending");
+        let pending = state.lock().unwrap().pending.clone();
+        assert_eq!(pending[&channel].text, "Channel pending");
+        assert_eq!(pending[&reply].text, "Reply pending");
+
+        slint::select_bundled_translation(language).unwrap();
+        ui.window().set_size(compact);
+        assert_eq!(ui.window().size(), compact);
+        let account_row = "Fixture · @fixture · http://127.0.0.1:32123/";
+        ui.global::<Accounts>()
+            .set_rows(ModelRc::new(VecModel::from(vec![AccountRow {
+                key: "a".into(),
+                label: "Fixture".into(),
+                login: "fixture".into(),
+                server: "http://127.0.0.1:32123/".into(),
+                remembered: true,
+                active: true,
+                ..AccountRow::default()
+            }])));
+        let reconnect = Snapshot {
+            epoch: original.epoch,
+            signed_in: true,
+            status: "Reconnecting…".into(),
+            error: Error::Transport.to_string(),
+            workspace_withheld: true,
+            local_editor: Some((reply.clone(), original.reply_draft.clone())),
+            ..Snapshot::default()
+        };
+        render(reconnect.clone());
+        let button = ElementHandle::find_by_accessible_label(&ui, accounts)
+            .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+            .expect("localized reconnect Accounts button");
+        let point = button.absolute_position();
+        let size = button.size();
+        assert!(point.x >= 0. && point.y >= 0. && size.width > 0. && size.height > 0.);
+        assert!(point.x + size.width <= 640. && point.y + size.height <= 500.);
+        assert_eq!(focus(), reply_label);
+        for _ in 0..8 {
+            if focus() == accounts {
+                break;
+            }
+            press(Key::Tab);
+        }
+        assert_eq!(focus(), accounts);
+        press(Key::Return);
+        assert!(ui.get_accounts_open());
+        assert_eq!(focus(), close);
+        for _ in 0..8 {
+            if focus() == account_row {
+                break;
+            }
+            press(Key::Tab);
+            assert_ne!(focus(), accounts);
+            assert_ne!(focus(), reply_label);
+        }
+        assert_eq!(focus(), account_row);
+        render(reconnect);
+        press(Key::Escape);
+        assert!(!ui.get_accounts_open());
+        assert_eq!(focus(), accounts);
+        assert_eq!(ui.get_local_draft().as_str(), "Reply pending");
+        press(Key::Tab);
+        assert_eq!(focus(), reply_label);
+        assert!(!ui.get_channel_readable());
+        assert!(!ui.get_notification_thread_readable());
+        assert_eq!(state.lock().unwrap().pending, pending);
+
+        slint::select_bundled_translation("en").unwrap();
+        ui.window().set_size(wide);
+        render(original.clone());
+        assert_eq!(ui.get_draft().as_str(), "Channel pending");
+        assert_eq!(ui.get_reply_draft().as_str(), "Reply pending");
+        let state = state.lock().unwrap();
+        assert_eq!(state.view.selection, original.selection);
+        assert_eq!(state.view.epoch, original.epoch);
+        assert_eq!(state.pending, pending);
+        for target in [channel, reply] {
+            let Command::Edit(epoch, key, draft) = edits.try_recv().unwrap() else {
+                panic!("unexpected command from Accounts cancellation");
+            };
+            assert_eq!(epoch, original.epoch);
+            assert_eq!(key, target);
+            assert_eq!(draft, pending[&target]);
+        }
+        assert!(edits.try_recv().is_err());
+        drop(state);
+        ui.hide().unwrap();
+    }
 }
 
 #[tokio::test]
