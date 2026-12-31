@@ -329,7 +329,8 @@ impl LocalState {
     /// Replace only the editable draft. An attempted send keeps its original
     /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
-        self.update_draft(room, root, None, text).map(|_| ())
+        self.update_draft(room, root, None, text, Self::lock_active)
+            .map(|_| ())
     }
 
     /// Recover edits made without a working writer. Compare under the same
@@ -341,7 +342,22 @@ impl LocalState {
         original: &str,
         text: &str,
     ) -> Result<bool> {
-        self.update_draft(room, root, Some(original), text)
+        self.update_draft(room, root, Some(original), text, Self::lock_active)
+    }
+
+    /// Recover against the original draft without waiting for another lock holder.
+    pub fn try_recover_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        original: &str,
+        text: &str,
+    ) -> Result<bool> {
+        self.update_draft(room, root, Some(original), text, |state| {
+            let lock = open_storage_lock(&state.drafts_root)?;
+            lock.try_lock().map_err(io::Error::from)?;
+            state.check_generation(lock)
+        })
     }
 
     fn update_draft(
@@ -350,9 +366,10 @@ impl LocalState {
         root: Option<&str>,
         expected: Option<&str>,
         text: &str,
+        lock: impl FnOnce(&Self) -> Result<File>,
     ) -> Result<bool> {
         let path = self.path(room, root)?;
-        let _lock = self.lock_active()?;
+        let _lock = lock(self)?;
         let mut state = self.read_destination(&path)?;
         if state.draft == text {
             return Ok(true);
@@ -430,7 +447,10 @@ impl LocalState {
     }
 
     pub(crate) fn lock_active(&self) -> Result<File> {
-        let lock = lock_storage(&self.drafts_root)?;
+        self.check_generation(lock_storage(&self.drafts_root)?)
+    }
+
+    fn check_generation(&self, lock: File) -> Result<File> {
         match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
             Ok(generation) if generation == self.generation => Ok(lock),
             Ok(_) => Err(Error::AccountErased),
@@ -541,6 +561,12 @@ impl DraftErasure {
 // This lock stays outside account directories so the same lock coordinates
 // any active reader, read-modify-write operation, and explicit erasure.
 pub(crate) fn lock_storage(root: &Path) -> Result<File> {
+    let lock = open_storage_lock(root)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_storage_lock(root: &Path) -> Result<File> {
     let mut options = File::options();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -548,9 +574,7 @@ pub(crate) fn lock_storage(root: &Path) -> Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let lock = options.open(root.join(".updates.lock"))?;
-    lock.lock()?;
-    Ok(lock)
+    Ok(options.open(root.join(".updates.lock"))?)
 }
 
 const GENERATION_FILE: &str = ".generation";
@@ -745,6 +769,43 @@ mod tests {
         let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
         assert!(editor.set_send_on_return(true).is_err());
         assert!(!fresh.send_on_return().unwrap());
+    }
+
+    #[test]
+    fn try_recovery_respects_a_held_lock_and_compares_before_writing() {
+        let base = tempdir().unwrap();
+        let open =
+            || LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        let mut editor = open();
+        let mut peer = open();
+        peer.set_draft("room", None, "original").unwrap();
+        let lock = lock_storage(&peer.drafts_root).unwrap();
+        assert!(matches!(
+            editor.try_recover_draft("room", None, "original", "retained"),
+            Err(Error::DraftIo(error)) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+        drop(lock);
+        assert_eq!(peer.try_draft("room", None).unwrap(), "original");
+        peer.set_draft("room", None, "newer").unwrap();
+        assert!(
+            !editor
+                .try_recover_draft("room", None, "original", "retained")
+                .unwrap()
+        );
+        assert_eq!(peer.try_draft("room", None).unwrap(), "newer");
+        assert!(
+            editor
+                .try_recover_draft("room", None, "newer", "retained")
+                .unwrap()
+        );
+        assert_eq!(peer.try_draft("room", None).unwrap(), "retained");
+        peer.erase_account().unwrap();
+        let fresh = open();
+        assert!(matches!(
+            editor.try_recover_draft("room", None, "", "stale"),
+            Err(Error::AccountErased)
+        ));
+        assert_eq!(fresh.try_draft("room", None).unwrap(), "");
     }
 
     #[test]

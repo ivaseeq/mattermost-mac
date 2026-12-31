@@ -1434,6 +1434,75 @@ mod tests {
         })
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_drafts_retries_unwritten_edit_after_account_lock_releases() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::Save).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_drafts_can_discard_unwritten_edit_while_account_lock_is_held() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten).await;
+    }
+
+    async fn recover_unwritten_edit_after_lock_contention(mode: ExitMode) {
+        const OLD: &str = "previous draft on disk";
+        const LAST: &str = "last unwritten edit";
+        let profile = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(profile.path(), "https://example.invalid", "viewer").unwrap();
+        let mut disk = open();
+        disk.set_draft("room", None, OLD).unwrap();
+        let mut controller = Controller {
+            foreground: false,
+            managed_runtime: true,
+            store: Some(open()),
+            ..Controller::default()
+        };
+        let key = destination();
+        assert!(controller.workspace.drafts.edit(&key, edit(LAST, 1)));
+        controller.unwritten_edits.insert(key, OLD.into());
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(profile.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let Worker { commands, task } = held(controller).resume(|_: &u64| false, |_| {});
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::CheckDrafts(reply)).is_ok());
+        assert!(
+            !timeout(Duration::from_secs(5), result)
+                .await
+                .expect("CheckDrafts waited for the held lock")
+                .unwrap()
+        );
+
+        if mode == ExitMode::Save {
+            lock.unlock().unwrap();
+            assert_eq!(disk.try_draft("room", None).unwrap(), OLD);
+        }
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::Stop(mode, reply)).is_ok());
+        assert!(
+            timeout(Duration::from_secs(5), result)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert!(matches!(
+            timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            WorkerExit::Stopped(true)
+        ));
+        // Discard must finish before release, leaving no actor to write later.
+        drop(lock);
+        let expected = if mode == ExitMode::Save { LAST } else { OLD };
+        assert_eq!(disk.try_draft("room", None).unwrap(), expected);
+    }
+
     #[tokio::test]
     async fn stale_owner_adoption_reports_refusal_and_retains_the_original_writer() {
         use crate::account_dispatch::{self, OwnerAdoptionError};

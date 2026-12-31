@@ -3167,7 +3167,7 @@ impl Controller {
                 return true;
             };
             let saved = store
-                .recover_draft(&key.room, key.root.as_deref(), original, &current.text)
+                .try_recover_draft(&key.room, key.root.as_deref(), original, &current.text)
                 .unwrap_or(false);
             if saved {
                 self.unreadable_drafts.remove(key);
