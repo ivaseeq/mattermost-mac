@@ -587,12 +587,32 @@ struct MacOSE2E {
         var isThread: Bool { self == .quitThread || self == .closeThread }
     }
 
+    @MainActor private static var draftExitStage = "driver_setup"
+    @MainActor private static var draftExitOldProcess: DraftExitProcess?
+    @MainActor private static var draftExitNewProcess: DraftExitProcess?
+
     @MainActor
     static func main() async {
         do { try await run() }
         catch {
+            let code = (error as? E2EFailure)?.exitCode ?? 1
+            if code == 1, let rawMode = ProcessInfo.processInfo.environment["MM_TEST_DRAFT_EXIT"],
+               let mode = DraftExit(rawValue: rawMode) {
+                var evidence: [String: Any] = ["scenario": mode.rawValue, "failureStage": draftExitStage]
+                if let process = draftExitOldProcess {
+                    evidence["oldPID"] = process.pid
+                    evidence["executableSHA256"] = process.sha256
+                }
+                if let process = draftExitNewProcess {
+                    evidence["newPID"] = process.pid
+                    evidence["newExecutableSHA256"] = process.sha256
+                }
+                if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]) {
+                    print(String(decoding: data, as: UTF8.self))
+                }
+            }
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-            exit((error as? E2EFailure)?.exitCode ?? 1)
+            exit(code)
         }
     }
 
@@ -736,6 +756,7 @@ struct MacOSE2E {
             }
         }
         if draftExit != nil {
+            draftExitStage = "fresh_profile"
             try requireDraftExitSession(bundleID: bundleID)
             try requireFreshDraftExitProfile()
         } else {
@@ -754,6 +775,7 @@ struct MacOSE2E {
         let previousApp = NSWorkspace.shared.frontmostApplication
         let postBaseline: DraftPostCounter.Snapshot?
         if draftExit != nil {
+            draftExitStage = "relay_control"
             guard base.scheme == "http", base.host == "127.0.0.1",
                   base.port != peerBase.port else {
                 throw E2EFailure("Draft exit requires an HTTP loopback relay separate from peer readback.")
@@ -763,11 +785,18 @@ struct MacOSE2E {
             postBaseline = nil
         }
         if draftExit != nil {
+            draftExitStage = "fresh_profile"
             try requireDraftExitSession(bundleID: bundleID)
             try requireFreshDraftExitProfile()
+            draftExitStage = "launch"
         }
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        if draftExit != nil { draftExitStage = "process_identity" }
         let initialProcess = try draftExitCandidate?.verify(running)
+        if let initialProcess {
+            draftExitOldProcess = initialProcess
+            draftExitStage = "sign_in"
+        }
         defer {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
                 let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
@@ -1684,6 +1713,7 @@ struct MacOSE2E {
         searchNames: [String], serverNames: [String], expectedAuthor: String, delayControl: Bool,
         postCounter: DraftPostCounter, postBaseline: DraftPostCounter.Snapshot
     ) async throws {
+        draftExitStage = "draft_binding"
         guard let port = postCounter.base.port, (1024...65535).contains(port) else {
             throw E2EFailure("Invalid draft-exit relay port.")
         }
@@ -1727,6 +1757,7 @@ struct MacOSE2E {
             return history
         }
 
+        draftExitStage = "fixture_history"
         let beforeControl = try await channelHistory()
         try await peer.send(in: controlChannel, text: "Synthetic draft-exit readback control")
         let baseline = try await channelHistory()
@@ -1769,6 +1800,7 @@ struct MacOSE2E {
             return try readDraftExitFile(draftPath)
         }
 
+        draftExitStage = "open_editor"
         let ui = PostroomWindow(pid: running.processIdentifier)
         let input = try await editor(in: ui)
         guard (input.attribute(kAXValueAttribute) as String?) == "",
@@ -1787,6 +1819,7 @@ struct MacOSE2E {
             }
             closeTarget = (window, button)
         }
+        draftExitStage = "baseline_write"
         try await ui.fill(input, initial)
         let initialBytes = Data(initial.utf8)
         _ = try await until("the baseline at the exact draft address", seconds: 10) {
@@ -1796,6 +1829,7 @@ struct MacOSE2E {
             let windows: [AXUIElement]? = ui.application.attribute(kAXWindowsAttribute)
             return windows?.contains { CFEqual($0, target.window) } == true
         } ?? false
+        draftExitStage = "final_edit"
         let finalBytes = Data(expected.utf8)
         let editStarted = ContinuousClock.now
         guard AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, expected as CFString) == .success,
@@ -1807,16 +1841,19 @@ struct MacOSE2E {
                 try draftBytes() == finalBytes ? true : nil
             }
         }
+        draftExitStage = "before_exit"
         let baselineBeforeExit = try draftBytes() == initialBytes
         if !delayControl && (!baselineBeforeExit || milliseconds(since: editStarted) >= 80) {
             throw E2EFailure("Quick exit unverified: could not dispatch while only the baseline was on disk within 80 ms.")
         }
+        draftExitStage = "exit_action"
         if let closeTarget {
             try ui.click(closeTarget.button)
         } else {
             try ui.key(12, flags: .maskCommand) // Command-Q
         }
         let exitActionMs = milliseconds(since: editStarted)
+        draftExitStage = "exit_wait"
         let exitObservedMs: Int64
         do {
             exitObservedMs = try await until("the original process to exit after \(mode.rawValue)", seconds: 15, pollMs: 5) {
@@ -1851,6 +1888,7 @@ struct MacOSE2E {
         }
         // The candidate's first background write is scheduled after 160 ms.
         // Keep a margin and require observed process exit, even for queued keys.
+        draftExitStage = "exit_timing"
         let quickExitConfirmed = baselineBeforeExit && exitActionMs < 80 && exitObservedMs < 140
         if delayControl && quickExitConfirmed {
             throw E2EFailure("The delayed Quit control incorrectly qualified as a quick exit.")
@@ -1858,12 +1896,14 @@ struct MacOSE2E {
         if !delayControl && !quickExitConfirmed {
             throw E2EFailure("Quick exit unverified: the process was not observed to exit within the pre-write timing budget.")
         }
+        draftExitStage = "post_exit_readback"
         guard try draftBytes() == finalBytes else {
             throw E2EFailure("Draft recovery unverified: the last edit did not match the file after exit and before relaunch.")
         }
         try await verifyHistory()
         try await postCounter.verify(postBaseline)
 
+        draftExitStage = "relaunch"
         try requireDraftExitSession(bundleID: Bundle(url: app)?.bundleIdentifier ?? "")
         try requireUnchangedGenerations()
         let relaunched = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
@@ -1871,6 +1911,8 @@ struct MacOSE2E {
         guard restoredProcess.pid != initialProcess.pid else {
             throw E2EFailure("Draft recovery requires a new process of the same candidate executable.")
         }
+        draftExitNewProcess = restoredProcess
+        draftExitStage = "reopened_readback"
         defer { relaunched.terminate() }
         try requireUnchangedGenerations()
         let restored = PostroomWindow(pid: restoredProcess.pid)
@@ -1882,6 +1924,7 @@ struct MacOSE2E {
             throw E2EFailure("The exact draft record did not survive the new process.")
         }
         try await verifyHistory()
+        draftExitStage = "sign_out"
         try await signOut(ui: restored, running: relaunched, serverNames: serverNames, draftExit: true)
         guard try draftExitPath(accountPath, directory: true) == nil else {
             throw E2EFailure("The synthetic draft directory remained after sign-out.")

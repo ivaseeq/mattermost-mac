@@ -42,6 +42,12 @@ PREFLIGHT_CHECKS = (
     "consoleSessionPresent", "consoleMatchesProcess", "approvedConsoleMatches",
     "accessibilityTrusted", "graphicsSessionMatchesConsole", "consoleAndAXReady",
 )
+DRIVER_FAILURE_STAGES = (
+    "driver_setup", "fresh_profile", "relay_control", "launch", "process_identity",
+    "sign_in", "draft_binding", "fixture_history", "open_editor", "baseline_write",
+    "final_edit", "before_exit", "exit_action", "exit_wait", "exit_timing",
+    "post_exit_readback", "relaunch", "reopened_readback", "sign_out",
+)
 FIXTURE_ENV = {
     "MM_TEST_USER_A", "MM_TEST_PASSWORD_A", "MM_TEST_TOKEN_A", "MM_TEST_TOKEN_B", "MM_TEST_CHANNEL",
 }
@@ -191,6 +197,30 @@ def driver_environment(directory, upstream, relay, mode, args):
     return env
 
 
+def driver_failure(output, mode, expected_sha):
+    line = output.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+    if not line or len(line) > 512:
+        return None
+    try:
+        proof = json.loads(line)
+    except (ValueError, UnicodeError):
+        return None
+    if (not isinstance(proof, dict) or proof.get("scenario") != mode
+            or proof.get("failureStage") not in DRIVER_FAILURE_STAGES):
+        return None
+    report = {"scenario": mode, "failureStage": proof["failureStage"]}
+    for pid_key, hash_key in (("oldPID", "executableSHA256"), ("newPID", "newExecutableSHA256")):
+        if pid_key not in proof and hash_key not in proof:
+            continue
+        pid = proof.get(pid_key)
+        if type(pid) is not int or not 0 < pid < 2**31 or proof.get(hash_key) != expected_sha:
+            return None
+        report.update({pid_key: pid, hash_key: expected_sha})
+    if "newPID" in report and ("oldPID" not in report or report["newPID"] == report["oldPID"]):
+        return None
+    return report
+
+
 def run_driver(args, mode, directory, env):
     verified_driver(args)
     command = [args.driver, args.app, directory / "scenario.json", directory / "screenshot.png"]
@@ -202,6 +232,10 @@ def run_driver(args, mode, directory, env):
     except subprocess.TimeoutExpired:
         raise RunFailed("The native driver timed out. Check the disposable VM before retrying.") from None
     if result.returncode not in (0, 3):
+        if result.returncode == 1:
+            failure = driver_failure(result.stdout, mode, args.expected_executable_sha256)
+            if failure is not None:
+                print(json.dumps({"outcome": "draft_exit_failure", **failure}), flush=True)
         raise RunFailed(f"The native driver exited with status {result.returncode}.")
     for line in reversed(result.stdout.splitlines()):
         try:

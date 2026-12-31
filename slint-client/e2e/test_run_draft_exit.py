@@ -239,3 +239,27 @@ print(json.dumps({{
         with self.assertRaisesRegex(runner.RunFailed, "did not match the candidate"):
             self.run_with_stub()
         self.assertEqual(self.read_evidence(), [])
+
+    def test_driver_failure_reports_only_validated_stage_and_process(self):
+        mode = "close-thread"
+        sha = self.args.expected_executable_sha256
+        record = {"scenario": mode, "failureStage": "exit_wait", "oldPID": 41,
+                  "executableSHA256": sha, "private": "/private/fixture"}
+        output = json.dumps(record).encode() + b"\n"
+        result = SimpleNamespace(returncode=1, stdout=output)
+        log = io.StringIO()
+        with patch.object(runner.subprocess, "run", return_value=result), contextlib.redirect_stdout(log):
+            with self.assertRaisesRegex(runner.RunFailed, "driver exited with status 1"):
+                runner.run_driver(self.args, mode, self.root, {})
+        self.assertEqual(json.loads(log.getvalue()),
+                         {"outcome": "draft_exit_failure", "scenario": mode, "failureStage": "exit_wait",
+                          "oldPID": 41, "executableSHA256": sha})
+        for invalid in (
+            {**record, "failureStage": "/private/fixture"},
+            {**record, "oldPID": True},
+            {**record, "executableSHA256": "0" * 64},
+            {**record, "newPID": 41, "newExecutableSHA256": sha},
+            {**record, "scenario": "quit-thread"},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(runner.driver_failure(json.dumps(invalid).encode(), mode, sha))

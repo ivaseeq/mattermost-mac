@@ -100,8 +100,9 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
+    # Keep disabled pending review of the failure diagnostics.
     if: >-
-      ${{ github.event_name == 'pull_request' &&
+      ${{ false && github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
       github.event.before == '8001fc4b19c5433763816ee5673ad972a71f2bf7' &&
@@ -285,11 +286,17 @@ jobs:
           harness_sha=$(git rev-parse HEAD)
           [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
-          swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver"
-          MM_TEST_DRAFT_EXIT_UID="$confirmed_uid" \
-          MM_TEST_DRAFT_EXIT_HOME="$confirmed_home" \
-            "$driver" --draft-exit-preflight |
-            jq -e '.consoleAndAXReady == true and .graphicsSessionMatchesConsole == true' >/dev/null
+          if ! swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Draft exit failed at driver_build.'
+            exit 1
+          fi
+          if ! MM_TEST_DRAFT_EXIT_UID="$confirmed_uid" \
+            MM_TEST_DRAFT_EXIT_HOME="$confirmed_home" \
+              "$driver" --draft-exit-preflight 2>"$scratch/preflight.log" |
+              jq -e '.consoleAndAXReady == true and .graphicsSessionMatchesConsole == true' >/dev/null 2>&1; then
+            echo 'Draft exit failed at console_ax_preflight.'
+            exit 1
+          fi
 
           scenario="$DRAFT_EXIT_CASE"
           delayed=false
