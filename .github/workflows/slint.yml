@@ -371,6 +371,11 @@ jobs:
                       "upstreamClientMessagePostAttempts"
                     ] | index($key) != null) and
                     (.value | type == "number" or type == "boolean")
+                    or (.key as $key | [
+                      "finalEditToEditorConfirmedMs", "finalEditToDiskCheckedMs",
+                      "finalEditToBeforeExitActionMs"
+                    ] | index($key) != null) and
+                    (.value | type == "number" and . >= 0 and . == floor)
                   ))
                 }
               ' "$scratch/evidence.jsonl" > "$scratch/verified-evidence.json"

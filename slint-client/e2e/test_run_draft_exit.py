@@ -263,6 +263,32 @@ sys.exit(4 if timing_failure else 0)
         self.assertIs(row["ordinaryRecoveryConfirmed"], False)
         self.assertNotIn("upstreamClientMessagePostAttempts", row)
 
+    def test_exit_milestones_are_diagnostic_only(self):
+        sha = self.args.expected_executable_sha256
+        mode = "quit-channel"
+        editor, disk, before_action = runner.EXIT_MILESTONE_KEYS
+        marks = {editor: 3, disk: 8, before_action: 12}
+        proof = {
+            "executableSHA256": sha, "newExecutableSHA256": sha, "oldPID": 41, "newPID": 42,
+            "delayedQuitControl": False, "baselineStillOnDiskBeforeExitAction": True,
+            "quickExitConfirmed": False, "finalEditToExitActionMs": 80,
+            "finalEditToObservedProcessExitMs": 140, "exactDraftOnDiskAfterExit": True,
+            "exactDraftRestored": True, "thirdChannelControlDetected": True,
+            "clientMessagePostAttempts": 0, "peerNewPosts": 0,
+            "relayRejectedPostControlAttempts": 1, "peerCheckedChannels": 3,
+        }
+        late = runner.summarize({**proof, **marks}, self.args, mode, status=4)
+        self.assertEqual({key: late[key] for key in marks}, marks)
+        for invalid in ({**marks, before_action: 81}, {**marks, editor: True},
+                        {disk: 8}, {**marks, before_action: 7}):
+            late = runner.summarize({**proof, **invalid}, self.args, mode, status=4)
+            self.assertTrue(set(marks).isdisjoint(late))
+        with self.assertRaises(runner.RunFailed):
+            runner.summarize({**proof, **marks, "quickExitConfirmed": True}, self.args, mode)
+
+        partial = {"scenario": mode, "failureStage": "before_exit", editor: 3, disk: 8}
+        self.assertEqual(runner.driver_failure(json.dumps(partial).encode(), mode, sha), partial)
+
     def test_driver_failure_reports_only_validated_stage_and_process(self):
         mode = "close-thread"
         sha = self.args.expected_executable_sha256

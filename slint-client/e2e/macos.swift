@@ -591,6 +591,7 @@ struct MacOSE2E {
     @MainActor private static var draftExitOldProcess: DraftExitProcess?
     @MainActor private static var draftExitNewProcess: DraftExitProcess?
     @MainActor private static var draftExitTiming: (action: Int64, observed: Int64, baseline: Bool)?
+    @MainActor private static var draftExitMilestones: [String: Int64] = [:]
 
     @MainActor
     static func main() async {
@@ -613,6 +614,7 @@ struct MacOSE2E {
                     evidence["finalEditToObservedProcessExitMs"] = timing.observed
                     evidence["baselineStillOnDiskBeforeExitAction"] = timing.baseline
                 }
+                for (key, value) in draftExitMilestones { evidence[key] = value }
                 if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]) {
                     print(String(decoding: data, as: UTF8.self))
                 }
@@ -1842,6 +1844,22 @@ struct MacOSE2E {
               (input.attribute(kAXValueAttribute) as String?) == expected else {
             throw E2EFailure("Quick exit unverified: the final edit was not observed in the editor.")
         }
+        let editorConfirmedAt = ContinuousClock.now
+        var diskCheckedAt: ContinuousClock.Instant?
+        var beforeActionAt: ContinuousClock.Instant?
+        func milestones() -> [String: Int64] {
+            let samples = [
+                ("finalEditToEditorConfirmedMs", Optional(editorConfirmedAt)),
+                ("finalEditToDiskCheckedMs", diskCheckedAt),
+                ("finalEditToBeforeExitActionMs", beforeActionAt),
+            ]
+            return Dictionary(uniqueKeysWithValues: samples.compactMap { key, instant in
+                guard let instant else { return nil }
+                let elapsed = editStarted.duration(to: instant).components
+                return (key, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+            })
+        }
+        defer { draftExitMilestones = milestones() }
         if delayControl {
             _ = try await until("the final draft on disk before the delayed Quit control", seconds: 10) {
                 try draftBytes() == finalBytes ? true : nil
@@ -1849,10 +1867,12 @@ struct MacOSE2E {
         }
         draftExitStage = "before_exit"
         let baselineBeforeExit = try draftBytes() == initialBytes
+        diskCheckedAt = .now
         if !delayControl && (!baselineBeforeExit || milliseconds(since: editStarted) >= 80) {
             throw E2EFailure("Quick exit unverified: could not dispatch while only the baseline was on disk within 80 ms.")
         }
         draftExitStage = "exit_action"
+        beforeActionAt = .now
         if let closeTarget {
             try ui.click(closeTarget.button)
         } else {
@@ -1874,7 +1894,7 @@ struct MacOSE2E {
             let windowState = listed.map { $0 ? "present" : "absent" } ?? "unknown"
             let processState = running.isTerminated ? "exited after timeout" : "still running"
             if listed == false && !running.isTerminated {
-                let evidence: [String: Any] = [
+                var evidence: [String: Any] = [
                     "scenario": mode.rawValue,
                     "outcome": "close_window_gone_process_alive",
                     "oldPID": initialProcess.pid,
@@ -1883,6 +1903,7 @@ struct MacOSE2E {
                     "processTerminated": false,
                     "relaunchAttempted": false,
                 ]
+                for (key, value) in milestones() { evidence[key] = value }
                 let json = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])
                 print(String(decoding: json, as: UTF8.self))
                 throw E2EFailure("Close removed the fixture window while its process remained alive.", exitCode: 3)
@@ -1934,7 +1955,7 @@ struct MacOSE2E {
             throw E2EFailure("The synthetic draft directory remained after sign-out.")
         }
         try await postCounter.verify(postBaseline)
-        let evidence: [String: Any] = [
+        var evidence: [String: Any] = [
             "scenario": mode.rawValue,
             "oldPID": initialProcess.pid,
             "newPID": restoredProcess.pid,
@@ -1953,6 +1974,7 @@ struct MacOSE2E {
             "relayRejectedPostControlAttempts": postBaseline.attempts,
             "clientMessagePostAttempts": 0
         ]
+        for (key, value) in milestones() { evidence[key] = value }
         let json = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
         if !delayControl && !quickExitConfirmed {

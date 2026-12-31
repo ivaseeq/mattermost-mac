@@ -49,6 +49,9 @@ DRIVER_FAILURE_STAGES = (
     "final_edit", "before_exit", "exit_action", "exit_wait", "exit_timing",
     "post_exit_readback", "relaunch", "reopened_readback", "sign_out",
 )
+EXIT_MILESTONE_KEYS = (
+    "finalEditToEditorConfirmedMs", "finalEditToDiskCheckedMs", "finalEditToBeforeExitActionMs",
+)
 FIXTURE_ENV = {
     "MM_TEST_USER_A", "MM_TEST_PASSWORD_A", "MM_TEST_TOKEN_A", "MM_TEST_TOKEN_B", "MM_TEST_CHANNEL",
 }
@@ -198,9 +201,28 @@ def driver_environment(directory, upstream, relay, mode, args):
     return env
 
 
+def exit_milestones(proof):
+    observed = {}
+    previous = 0
+    gap = False
+    end = proof.get("finalEditToExitActionMs", 2**31 - 1)
+    if type(end) is not int:
+        return {}
+    for key in EXIT_MILESTONE_KEYS:
+        if key not in proof:
+            gap = True
+            continue
+        value = proof[key]
+        if gap or type(value) is not int or not previous <= value <= min(end, 2**31 - 1):
+            return {}
+        observed[key] = value
+        previous = value
+    return observed
+
+
 def driver_failure(output, mode, expected_sha):
     line = output.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
-    if not line or len(line) > 512:
+    if not line or len(line) > 640:
         return None
     try:
         proof = json.loads(line)
@@ -226,6 +248,7 @@ def driver_failure(output, mode, expected_sha):
                 or not 0 <= action <= observed < 2**31 or type(baseline) is not bool):
             return None
         report.update(zip(timing_keys, (action, observed, baseline)))
+    report.update(exit_milestones(proof))
     return report
 
 
@@ -275,6 +298,7 @@ def run_driver(args, mode, directory, env):
             "executableSHA256": proof["executableSHA256"],
             "oldPID": proof["oldPID"],
             **CLOSE_DIAGNOSTIC,
+            **exit_milestones(proof),
         }
     return result.returncode, summarize(proof, args, mode, result.returncode)
 
@@ -315,6 +339,7 @@ def summarize(proof, args, mode, status=0):
         "scenario": mode,
         "driverSHA256": args.expected_driver_sha256,
         "relaySHA256": RELAY_SHA256,
+        **exit_milestones(proof),
         **{key: proof[key] for key in (
             "executableSHA256", "newExecutableSHA256", "quickExitConfirmed", "delayedQuitControl",
             "baselineStillOnDiskBeforeExitAction", *required_true, *counts, *measures,
