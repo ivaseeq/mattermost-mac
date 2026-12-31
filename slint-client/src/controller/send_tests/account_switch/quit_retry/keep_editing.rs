@@ -22,6 +22,7 @@ use std::{
 use tokio::{sync::oneshot, time::timeout};
 
 #[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered quit dialog"]
 fn keep_editing_after_partial_quit_reopens_stopped_and_retiring_accounts() {
     if !crate::slint_event_loop_test::enter() {
         return;

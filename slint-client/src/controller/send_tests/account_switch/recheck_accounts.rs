@@ -210,7 +210,7 @@ fn accounts_recheck_recovers_an_unavailable_remembered_account() {
                         .iter()
                         .find(|row| row.server.as_str() == c.origin)
                 };
-                let button = |label| {
+                let button = |label: &str| {
                     ElementHandle::find_by_accessible_label(&ui, label)
                         .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
                         .expect("missing Accounts button")
@@ -221,7 +221,8 @@ fn accounts_recheck_recovers_an_unavailable_remembered_account() {
                     format!("{} · @{} · {}", row.label, row.login, row.server)
                 };
                 let select_c = || {
-                    button(row_label().as_str()).invoke_accessible_default_action();
+                    let label = row_label();
+                    button(&label).invoke_accessible_default_action();
                     frame();
                 };
 

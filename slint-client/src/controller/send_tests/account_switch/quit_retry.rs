@@ -18,11 +18,13 @@ use std::{
 use tokio::{sync::oneshot, time::timeout};
 
 #[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered quit dialog"]
 fn quit_retry_keeps_a_when_a_refuses_stop_after_checking_drafts() {
     exercise_quit_retry(false);
 }
 
 #[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered quit dialog"]
 fn quit_retry_keeps_a_when_background_b_refuses_stop_after_checking_drafts() {
     exercise_quit_retry(true);
 }
