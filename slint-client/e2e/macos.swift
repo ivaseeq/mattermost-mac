@@ -1591,11 +1591,16 @@ struct MacOSE2E {
         let generation: String
     }
 
+    private struct DraftExitSelection: Equatable {
+        let binding: DraftExitBinding
+        let revision: UInt64
+    }
+
     private struct DraftExitGenerations {
-        let session: DraftExitBinding
+        let session: DraftExitSelection
         let draft: Data
 
-        init?(session: DraftExitBinding, draft: Data?) {
+        init?(session: DraftExitSelection, draft: Data?) {
             guard let draft, let value = String(data: draft, encoding: .utf8), !value.isEmpty,
                   !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
                 return nil
@@ -1604,7 +1609,7 @@ struct MacOSE2E {
             self.draft = draft
         }
 
-        func matches(session: DraftExitBinding, draft: Data?) -> Bool {
+        func matches(session: DraftExitSelection, draft: Data?) -> Bool {
             self.session == session && self.draft == draft
         }
     }
@@ -1613,6 +1618,7 @@ struct MacOSE2E {
         let migrated: Bool
         let profiles: [DraftExitBinding]
         let active: DraftExitBinding?
+        let active_revision: UInt64
         let retired: [DraftExitBinding]
         let session_only: [DraftExitBinding]
     }
@@ -1698,18 +1704,19 @@ struct MacOSE2E {
         }
     }
 
-    private static func requireExactDraftExitBinding(account: String) throws -> DraftExitBinding {
+    private static func requireExactDraftExitSelection(account: String) throws -> DraftExitSelection {
         guard let data = try readDraftExitFile(["sessions-v2", "index.json"]),
               let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let index = try? JSONDecoder().decode(DraftExitIndex.self, from: data),
               let active = index.active, active.account == account,
+              index.active_revision > 0,
               active.generation.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
               index.migrated, index.profiles == [active], index.retired.isEmpty, index.session_only.isEmpty,
               (fields["removed"] as? [Any])?.isEmpty == true,
               ["selection_clear", "staged", "legacy_cleanup"].allSatisfy({ fields[$0] is NSNull }) else {
             throw E2EFailure("The V2 catalog does not contain only the exact synthetic session.")
         }
-        return active
+        return DraftExitSelection(binding: active, revision: index.active_revision)
     }
 
     @MainActor
@@ -1728,20 +1735,20 @@ struct MacOSE2E {
         let installation = "http://127.0.0.1:\(port)/"
         let user = try await author.verifiedUserID(username: expectedAuthor)
         let account = draftExitStorageKey("session-account-v2", [installation, user])
-        let binding = try requireExactDraftExitBinding(account: account)
+        let selection = try requireExactDraftExitSelection(account: account)
         let accountPath = ["drafts-v1", draftExitStorageKey("account", [installation, user])]
         let draftGenerationPath = accountPath + [".generation"]
         // A newly opened draft directory creates its own marker. Remember
         // both owners from the exact account and verify each against itself.
         guard let generations = try DraftExitGenerations(
-            session: binding, draft: readDraftExitFile(draftGenerationPath)
+            session: selection, draft: readDraftExitFile(draftGenerationPath)
         ) else {
             throw E2EFailure("The exact fixture draft directory has no valid generation.")
         }
 
         func requireUnchangedGenerations() throws {
             guard try generations.matches(
-                session: requireExactDraftExitBinding(account: account),
+                session: requireExactDraftExitSelection(account: account),
                 draft: readDraftExitFile(draftGenerationPath)
             ) else {
                 throw E2EFailure("The fixture session or draft generation changed during the scenario.")
@@ -1788,6 +1795,11 @@ struct MacOSE2E {
             }
         }
 
+        let editorIdentifier = mode.isThread ? "reply-draft-editor" : "channel-draft-editor"
+        func isDraftEditor(_ item: AXUIElement) -> Bool {
+            item.isInput && (item.attribute(kAXIdentifierAttribute) as String?) == editorIdentifier
+        }
+
         func editor(in ui: PostroomWindow) async throws -> AXUIElement {
             try await ui.fill(ui.input(searchNames), scenario.search)
             try ui.click(await ui.roomAction(scenario.channel))
@@ -1795,9 +1807,16 @@ struct MacOSE2E {
             if mode.isThread {
                 try ui.click(await ui.threadAction(for: root.message, id: root.id))
             }
-            let identifier = mode.isThread ? "reply-draft-editor" : "channel-draft-editor"
-            return try await ui.wait("the exact draft editor") {
-                $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == identifier
+            return try await ui.wait("the exact draft editor", isDraftEditor)
+        }
+
+        func requireForegroundEditor(_ editor: AXUIElement, in ui: PostroomWindow, value: String) throws {
+            var editorPID: pid_t = 0
+            guard AXUIElementGetPid(editor, &editorPID) == .success, editorPID == ui.pid,
+                  let current = ui.find(isDraftEditor), CFEqual(editor, current),
+                  (editor.attribute(kAXValueAttribute) as String?) == value,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == ui.pid else {
+                throw E2EFailure("The approved foreground process does not own the expected draft editor.")
             }
         }
 
@@ -1838,6 +1857,8 @@ struct MacOSE2E {
             return windows?.contains { CFEqual($0, target.window) } == true
         } ?? false
         draftExitStage = "final_edit"
+        try requireUnchangedGenerations()
+        try requireForegroundEditor(input, in: ui, value: initial)
         let finalBytes = Data(expected.utf8)
         let editStarted = ContinuousClock.now
         guard AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, expected as CFString) == .success,
@@ -1945,6 +1966,7 @@ struct MacOSE2E {
         _ = try await until("the exact draft in the reopened editor", seconds: 12) {
             (restoredEditor.attribute(kAXValueAttribute) as String?) == expected ? true : nil
         }
+        try requireForegroundEditor(restoredEditor, in: restored, value: expected)
         guard try draftBytes() == finalBytes else {
             throw E2EFailure("The exact draft record did not survive the new process.")
         }

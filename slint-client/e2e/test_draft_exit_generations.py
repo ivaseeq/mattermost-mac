@@ -15,7 +15,7 @@ class DraftExitGenerationsTest(unittest.TestCase):
     def test_independent_generations_and_replacements(self):
         source = Path(__file__).with_name("macos.swift").read_text(encoding="utf-8")
         declarations = []
-        for name in ("DraftExitBinding", "DraftExitGenerations"):
+        for name in ("DraftExitBinding", "DraftExitSelection", "DraftExitGenerations"):
             declaration = re.search(
                 rf"^    private struct {name}\b.*?^    }}", source, re.MULTILINE | re.DOTALL,
             )
@@ -23,16 +23,21 @@ class DraftExitGenerationsTest(unittest.TestCase):
             declarations.append(textwrap.dedent(declaration[0]))
         checks = r"""
 let account = String(repeating: "1", count: 64)
-let first = DraftExitBinding(account: account, generation: String(repeating: "a", count: 64))
-let replacement = DraftExitBinding(account: account, generation: String(repeating: "b", count: 64))
-let neighbor = DraftExitBinding(account: String(repeating: "2", count: 64), generation: first.generation)
+let binding = DraftExitBinding(account: account, generation: String(repeating: "a", count: 64))
+let first = DraftExitSelection(binding: binding, revision: 1)
+let reselected = DraftExitSelection(binding: binding, revision: 3)
+let replacement = DraftExitSelection(
+    binding: DraftExitBinding(account: account, generation: String(repeating: "b", count: 64)), revision: 1)
+let neighbor = DraftExitSelection(
+    binding: DraftExitBinding(account: String(repeating: "2", count: 64), generation: binding.generation), revision: 1)
 let draft = Data(".generation-0123456789ABCDEFGHIJKLMN".utf8)
 let newDraft = Data(".generation-ABCDEFGHIJKLMNOPQRSTUVWX".utf8)
-precondition(draft != Data(first.generation.utf8))
+precondition(draft != Data(binding.generation.utf8))
 guard let saved = DraftExitGenerations(session: first, draft: draft) else {
     fatalError("The exact profile has two valid independent generations")
 }
 precondition(saved.matches(session: first, draft: draft))
+precondition(!saved.matches(session: reselected, draft: draft))
 precondition(!saved.matches(session: replacement, draft: draft))
 precondition(!saved.matches(session: first, draft: newDraft))
 precondition(!saved.matches(session: neighbor, draft: draft))
