@@ -105,7 +105,7 @@ jobs:
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'f9a126c5549ae55b7f5714ccb2dc21e1e8124989' &&
+      github.event.before == '8b5314008b114b44d1fc0e8c4aa0643be644220a' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -126,17 +126,17 @@ jobs:
       matrix:
         case: [quit-channel]
     env:
-      PACKAGE_RUN: '52885343178'
+      PACKAGE_RUN: '52910626820'
       PACKAGE_ATTEMPT: '1'
-      PACKAGE_JOB: '163725182881'
-      PACKAGE_ARTIFACT: '18299435944'
+      PACKAGE_JOB: '163807855810'
+      PACKAGE_ARTIFACT: '18308769388'
       PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
-      PACKAGE_HEAD: 'edb3eb6a7aa23b491c872e7dec44f706d331f910'
-      PACKAGE_MERGE: 'f68fd6a23c2477349918a50b540dd2d2b6eb23af'
-      PACKAGE_TREE: 'c5504dfed3e61efcb7b11240eeaff62f5a3dfb4f'
-      PACKAGE_ARTIFACT_SHA256: '90a8e82b6d48a3f75f65ec9f7b5e7ceba130ef1e45ad25f6f1a03c92f5ff0b11'
-      PACKAGE_ZIP_SHA256: '8081490e0abd36e048652d4f50b380e59e7ab60905d2e7df5e324cfde44596a4'
-      PACKAGE_EXECUTABLE_SHA256: 'e7b92d22f89eeb814c582d4ae9dc40864b49b672d6618d300b45d0c75c8f0997'
+      PACKAGE_HEAD: '2cd502cbc57d413744e82a21b4406ee001cea391'
+      PACKAGE_MERGE: '6fd2f2fb4672b645461ba825605de643e9603155'
+      PACKAGE_TREE: 'ba13036e984eea8ceabd9ac18d46eb1184be3546'
+      PACKAGE_ARTIFACT_SHA256: 'd0b8221bbc23dc376149639fd026dbf8d22ac5384d25e248c39b06e996f12e58'
+      PACKAGE_ZIP_SHA256: 'ba99ee1932320dc58ff7d1080ccf30a91cc77f10f4ba33c3117ed13adf5d8cc8'
+      PACKAGE_EXECUTABLE_SHA256: '9d4f4571b3c19f0fdfc48e551bdc88c29cdccd5c1e2a51a1ac9a801265da06e8'
     steps:
       - name: Confirm the fresh VM console before checkout
         shell: bash
