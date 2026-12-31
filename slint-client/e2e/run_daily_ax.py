@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from threading import Thread
 
-from daily_ax_fixture import DailyServer
+from daily_ax_fixture import DailyEvidenceError, DailyServer
 from run_draft_exit import RunFailed, console_environment, preflight, verified_executable
 
 
@@ -147,7 +147,11 @@ def run(args):
                     raise
                 raise DailyFailure(f"{primary_failure} Cleanup failed at runner_server_drain.") from None
         with failure_phase("runner_server_evidence", pid):
-            proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
+            try:
+                proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
+            except DailyEvidenceError as error:
+                checks = json.dumps(error.checks, sort_keys=True, separators=(",", ":"))
+                raise DailyFailure(f"{diagnostic_failure('runner_server_evidence', pid)} Fixture checks: {checks}.") from None
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as file:
             json.dump(proof, file, sort_keys=True)
             file.write("\n")

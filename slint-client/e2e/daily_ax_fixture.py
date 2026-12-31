@@ -15,6 +15,12 @@ from draft_exit_fixture import Fixture, Handler, fixture_id
 from seed import CHANNEL_AUTHOR_POST, CHANNEL_PEER_POST
 
 
+class DailyEvidenceError(ValueError):
+    def __init__(self, checks):
+        super().__init__("The completed fixture did not confirm the daily AX evidence.")
+        self.checks = checks
+
+
 class DailyFixture(Fixture):
     def __init__(self):
         super().__init__()
@@ -30,8 +36,10 @@ class DailyFixture(Fixture):
         self.arm_attempts = 0
         self.armed = False
         self.counts = Counter()
+        self.early_posts = 0
         self.sent = self.answer = None
         self.answer_notified = self.answer_read_by_a = False
+        self.websocket_upgraded = self.websocket_authenticated = False
 
     def scenario(self):
         return dict(super().scenario(), serverVersion="postroom-synthetic-daily-ax",
@@ -55,6 +63,8 @@ class DailyFixture(Fixture):
     def observe_post(self, actor):
         with self.lock:
             self.counts[actor or "unknown"] += 1
+            if not self.armed:
+                self.early_posts += 1
             return self.armed and (
                 (actor == "a" and self.sent is None) or
                 (actor == "b" and self.sent is not None and self.answer is None)
@@ -84,31 +94,42 @@ class DailyFixture(Fixture):
             self.posts[row["id"]] = row
             return 201, row
 
-    def thread_page(self, root, actor):
+    def thread_page(self, root):
         with self.lock:
             target = self.posts.get(root)
             if not target or target["root_id"]:
                 return None
             posts = {key: post for key, post in self.posts.items() if key == root or post["root_id"] == root}
-            if actor == "a" and self.answer and self.answer["id"] in posts:
-                self.answer_read_by_a = True
             return {"order": list(posts), "posts": posts}
-
-    def evidence(self):
-        with self.lock:
-            if (not self.armed or self.arm_attempts != 1 or self.counts != {"a": 1, "b": 1}
-                    or not self.sent or not self.answer
-                    or not self.answer_notified or not self.answer_read_by_a):
-                raise ValueError("The exact send, reply attempts and live thread readback were not observed.")
-            return {"sendArmedExactlyOnce": True, "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
-                    "exactReplyRoot": True, "peerReplyEventEmitted": True, "clientReadReplyFromREST": True}
 
 
 class DailyHandler(Handler):
     rbufsize = 0
 
+    def handle(self):
+        super().handle()
+        line = getattr(self, "raw_requestline", b"")
+        if line and not line.endswith(b"\n"):
+            self.server.observe_connection("partialRequestLines")
+
     def log_error(self, *_):
-        self.server.incomplete = True
+        self.server.observe_connection("httpParseOrTimeouts")
+
+    def reply(self, status, data, token=None):
+        try:
+            super().reply(status, data, token)
+        except (BrokenPipeError, ConnectionResetError):
+            # The signed-in app can cancel an in-flight read when signing out.
+            # Its HTTP method has already been parsed, so the vanished reader
+            # cannot hide a message POST. A canceled read proves no readback.
+            if (self.command != "GET"
+                    or self.server.fixture.actor(self.headers.get_all("Authorization", [])) != "a"):
+                raise
+            self.server.observe_connection("cancelledClientGetResponses")
+            return False
+        if self.command == "POST" and urlsplit(self.path).path == "/api/v4/users/logout" and status == 200:
+            self.server.observe_connection("logoutResponses")
+        return True
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -145,8 +166,11 @@ class DailyHandler(Handler):
         elif path.startswith("/api/v4/posts/") and path.endswith("/thread") and path.count("/") == 5:
             if not actor:
                 return self.reply(401, {})
-            page = fixture.thread_page(path.split("/")[4], actor)
-            self.reply(200 if page else 404, page)
+            page = fixture.thread_page(path.split("/")[4])
+            if self.reply(200 if page else 404, page) and actor == "a" and page:
+                with fixture.lock:
+                    if fixture.answer and fixture.answer["id"] in page["posts"]:
+                        fixture.answer_read_by_a = True
         else:
             super().do_GET()
 
@@ -194,6 +218,8 @@ class DailyHandler(Handler):
         self.send_header("Sec-WebSocket-Accept", accept.decode())
         self.end_headers()
         self.close_connection = True
+        with fixture.lock:
+            fixture.websocket_upgraded = True
         try:
             opcode, data = self.read_frame()
             challenge = {"seq": 1, "action": "authentication_challenge", "data": {"token": fixture.token_a}}
@@ -201,6 +227,8 @@ class DailyHandler(Handler):
                 self.send_event({"seq_reply": 1, "status": "FAIL"})
                 return
             self.send_event({"seq_reply": 1, "status": "OK"})
+            with fixture.lock:
+                fixture.websocket_authenticated = True
             sent_answer = False
             while not self.server.stopping.is_set():
                 with fixture.lock:
@@ -221,7 +249,7 @@ class DailyHandler(Handler):
         except (EOFError, ConnectionError):
             return
         except (OSError, ValueError):
-            self.server.incomplete = True
+            self.server.observe_connection("webSocketReadOrProtocolErrors")
 
 
 class DailyServer(ThreadingHTTPServer):
@@ -231,11 +259,15 @@ class DailyServer(ThreadingHTTPServer):
         self.fixture = DailyFixture()
         self.stopping = Event()
         self.drained = False
-        self.incomplete = False
+        self.connections = Counter()
         super().__init__(("127.0.0.1", 0), DailyHandler)
 
     def handle_error(self, *_):
-        self.incomplete = True
+        self.observe_connection("handlerErrors")
+
+    def observe_connection(self, name):
+        with self.fixture.lock:
+            self.connections[name] += 1
 
     def drain(self):
         """Call after producers have stopped and the accept loop has joined."""
@@ -251,6 +283,26 @@ class DailyServer(ThreadingHTTPServer):
         self.drained = True
 
     def evidence(self):
-        if not self.drained or self.incomplete:
-            raise ValueError("HTTP observation did not finish cleanly.")
-        return self.fixture.evidence()
+        observation_errors = ("partialRequestLines", "httpParseOrTimeouts", "handlerErrors",
+                              "webSocketReadOrProtocolErrors")
+        fixture = self.fixture
+        with fixture.lock:
+            checks = {
+                "listenerDrained": self.drained, "armAttempts": fixture.arm_attempts, "armed": fixture.armed,
+                "earlyMessagePostAttempts": fixture.early_posts,
+                "clientMessagePostAttempts": fixture.counts["a"], "peerMessagePostAttempts": fixture.counts["b"],
+                "unknownMessagePostAttempts": fixture.counts["unknown"],
+                "rootStored": fixture.sent is not None, "replyStored": fixture.answer is not None,
+                "webSocketUpgraded": fixture.websocket_upgraded,
+                "webSocketAuthenticated": fixture.websocket_authenticated,
+                "peerReplyEventEmitted": fixture.answer_notified, "clientReadReplyFromREST": fixture.answer_read_by_a,
+                **{name: self.connections[name] for name in (*observation_errors,
+                                                            "cancelledClientGetResponses", "logoutResponses")},
+            }
+            if (not self.drained or any(checks[name] for name in observation_errors)
+                    or not fixture.armed or fixture.arm_attempts != 1 or fixture.counts != {"a": 1, "b": 1}
+                    or not fixture.sent or not fixture.answer
+                    or not fixture.answer_notified or not fixture.answer_read_by_a):
+                raise DailyEvidenceError(checks)
+        return {"sendArmedExactlyOnce": True, "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
+                "exactReplyRoot": True, "peerReplyEventEmitted": True, "clientReadReplyFromREST": True}

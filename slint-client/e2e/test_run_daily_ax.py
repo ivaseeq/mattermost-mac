@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from daily_ax_fixture import DailyEvidenceError
 from run_daily_ax import DAILY_DRIVER_STAGES, DailyFailure, driver_diagnostics, run, run_driver
 
 
@@ -143,6 +144,19 @@ class DailyRunnerPhaseTest(unittest.TestCase):
         fixture_server.drain.side_effect = None
         fixture_server.evidence.side_effect = ValueError("private message")
         self.assert_phase("runner_server_evidence", 42)
+
+    @patch("run_daily_ax.validate_receipt", return_value={})
+    def test_completed_fixture_failure_reports_fixed_checks_and_pid(self, _):
+        self.server.return_value.evidence.side_effect = DailyEvidenceError({
+            "earlyMessagePostAttempts": 1, "listenerDrained": True, "webSocketAuthenticated": False,
+        })
+        with self.assertRaises(DailyFailure) as failure:
+            run(self.args)
+        self.assertEqual(str(failure.exception),
+                         'Daily AX failed at runner_server_evidence (verified PID: 42). Fixture checks: '
+                         '{"earlyMessagePostAttempts":1,"listenerDrained":true,"webSocketAuthenticated":false}.')
+        self.server.return_value.drain.assert_called_once()
+        self.assertFalse(self.args.summary.exists())
 
 
 if __name__ == "__main__":

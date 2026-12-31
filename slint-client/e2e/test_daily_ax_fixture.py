@@ -1,11 +1,11 @@
 import json
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 import socket
 from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
-from daily_ax_fixture import DailyServer
+from daily_ax_fixture import DailyEvidenceError, DailyServer, Handler
 from run_daily_ax import validate_receipt
 from run_draft_exit import RunFailed
 
@@ -102,12 +102,22 @@ class DailyFixtureTest(unittest.TestCase):
                 envelope = event()
                 self.assertEqual(envelope["event"], "posted")
                 self.assertEqual(json.loads(envelope["data"]["post"]), answer)
+                with patch.object(Handler, "reply", side_effect=BrokenPipeError("synthetic disconnect")):
+                    with self.assertRaises(RemoteDisconnected):
+                        self.request(fixture.token_a, f"posts/{root['id']}/thread")
+                self.assertFalse(fixture.answer_read_by_a)
                 for token in (fixture.token_a, fixture.token_b):
                     status, thread = self.request(token, f"posts/{root['id']}/thread")
                     self.assertEqual(status, 200)
                     self.assertEqual(thread["posts"][answer["id"]]["root_id"], root["id"])
                     self.assertEqual(thread["posts"][answer["id"]]["user_id"], fixture.peer["id"])
+        self.assertEqual(self.request(fixture.token_a, "users/logout", method="POST")[0], 200)
+        with patch.object(Handler, "reply", side_effect=ConnectionResetError("synthetic disconnect")):
+            with self.assertRaises(RemoteDisconnected):
+                self.request(fixture.token_a, f"channels/{fixture.channel}/posts")
         self.finish()
+        self.assertEqual(self.server.connections["cancelledClientGetResponses"], 2)
+        self.assertEqual(self.server.connections["logoutResponses"], 1)
         self.assertTrue(self.server.evidence()["sendArmedExactlyOnce"])
         self.assertEqual(self.server.evidence()["clientMessagePostAttempts"], 1)
         self.assertEqual(self.server.evidence()["peerMessagePostAttempts"], 1)
@@ -167,8 +177,20 @@ class DailyFixtureTest(unittest.TestCase):
         self.finish()
         self.assertEqual(fixture.counts, {"a": 1})
         self.assertIsNone(fixture.sent)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(DailyEvidenceError) as failure:
             self.server.evidence()
+        self.assertEqual(failure.exception.checks["earlyMessagePostAttempts"], 1)
+        self.assertFalse(failure.exception.checks["armed"])
+
+    def test_partial_request_line_is_still_incomplete_after_drain(self):
+        with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=3) as client:
+            client.sendall(b"POST /api/v4/po")
+            client.shutdown(socket.SHUT_WR)
+        self.finish()
+        with self.assertRaises(DailyEvidenceError) as failure:
+            self.server.evidence()
+        self.assertEqual(failure.exception.checks["partialRequestLines"], 1)
+        self.assertTrue(failure.exception.checks["listenerDrained"])
 
     def test_delayed_return_after_arm_never_substitutes_for_send(self):
         fixture = self.fixture
