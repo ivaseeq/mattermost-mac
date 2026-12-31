@@ -263,10 +263,16 @@ extension MacOSE2E {
                 guard let editor = editors.first else { return nil }
                 var owner: pid_t = 0
                 guard editors.count == 1, editor.isInput,
-                      AXUIElementGetPid(editor, &owner) == .success, owner == process.pid,
-                      let help: String = editor.attribute(kAXHelpAttribute),
-                      help.components(separatedBy: " · ").first == scenario.channel else {
-                    throw E2EFailure("The current editor no longer identifies the exact source channel.")
+                      AXUIElementGetPid(editor, &owner) == .success, owner == process.pid else {
+                    throw E2EFailure("The current editor is ambiguous or outside the verified process.")
+                }
+                // While rechecking REST access, the local draft editor shares
+                // the AX identifier but does not publish the channel context.
+                let help: String? = editor.attribute(kAXHelpAttribute)
+                guard let channel = help?.components(separatedBy: " · ").first,
+                      !channel.isEmpty else { return nil }
+                guard channel == scenario.channel else {
+                    throw E2EFailure("The current editor identifies a different channel.")
                 }
                 guard ui.find({ $0.displays(scenario.sent) }) != nil else { return nil }
                 return editor
@@ -289,7 +295,8 @@ extension MacOSE2E {
             }
             diagnostics.mark(.offline_edit_a_readback)
             _ = try await until("the exact edit in the same offline editor", seconds: 5) {
-                guard let target = try currentOfflineEditor(), CFEqual(target, offlineEditor), ui.isFocused(target),
+                guard let target = try currentOfflineEditor() else { return nil as Bool? }
+                guard CFEqual(target, offlineEditor), ui.isFocused(target),
                       let value: String = target.attribute(kAXValueAttribute), value == initial || value == latest else {
                     throw E2EFailure("The verified offline editor changed during readback.")
                 }
