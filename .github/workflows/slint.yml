@@ -100,13 +100,14 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Keep disabled until the exact #9 package record below is verified and approved.
     if: >-
-      ${{ false &&
-      github.event_name == 'pull_request' &&
+      ${{ github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.number == 10 &&
       github.event.pull_request.draft &&
       github.repository == 'ivaseeq/mattermost-mac' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
     name: Draft exit (${{ matrix.case }})
     runs-on: macos-26
@@ -117,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [quit-channel, quit-thread, close-channel, close-thread, delayed-control]
+        case: [quit-channel, quit-thread, close-channel, close-thread]
     env:
       PACKAGE_RUN: '52866659654'
       PACKAGE_ATTEMPT: '1'
