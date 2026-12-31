@@ -1728,10 +1728,10 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                 return false;
             }
         }
-        self.clear_foreground();
         if let Some(id) = foreground {
             self.stop_worker(&id, mode).await
         } else {
+            self.clear_foreground();
             true
         }
     }
@@ -1762,7 +1762,10 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let Some(position) = self.tasks.iter().position(|(worker, _)| worker == id) else {
             return false;
         };
-        self.runtime.begin_retire(id);
+        let foreground = self.owns_foreground(id);
+        if !foreground {
+            self.runtime.begin_retire(id);
+        }
         if let WorkerTask::Running(task) = &self.tasks[position].1
             && !task.is_finished()
         {
@@ -1774,9 +1777,14 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                 && matches!(result.await, Ok(false))
                 && !task.is_finished()
             {
-                // Save was refused and the actor can still own its writer.
+                // Save was refused. Keep the live editor and its Quit scope
+                // so the window can report the failure and retry.
                 return false;
             }
+        }
+        if foreground {
+            self.clear_foreground();
+            self.runtime.begin_retire(id);
         }
         let (_, task) = self.tasks.swap_remove(position);
         let exit = match task {

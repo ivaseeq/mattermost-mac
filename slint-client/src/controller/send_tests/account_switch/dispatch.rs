@@ -1,5 +1,7 @@
 #[path = "add_installation.rs"]
 mod add_installation;
+#[path = "quit_retry.rs"]
+mod quit_retry;
 #[path = "reauth.rs"]
 mod reauth;
 #[path = "rendered_workflow.rs"]

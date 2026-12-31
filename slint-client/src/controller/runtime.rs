@@ -416,6 +416,9 @@ pub(crate) fn prepare_manual_account(
 #[cfg(test)]
 pub(crate) type DeactivateBarrier = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
+#[cfg(test)]
+pub(crate) type DraftCheckPause = oneshot::Sender<std::sync::mpsc::Sender<()>>;
+
 /// Allocate fresh ports for each activation. A delayed UI sample can only write
 /// to the old ports, which the worker drops when acknowledging deactivation.
 #[derive(Clone, Default)]
@@ -427,6 +430,8 @@ pub(crate) struct ForegroundPorts {
     pub(crate) draft_display: draft_handoff::DraftDisplay,
     #[cfg(test)]
     pub(crate) deactivate_barrier: Arc<std::sync::Mutex<Option<DeactivateBarrier>>>,
+    #[cfg(test)]
+    pub(crate) draft_check_pause: Arc<std::sync::Mutex<Option<DraftCheckPause>>>,
     pub(crate) notifications: Option<mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>>,
 }
 
@@ -866,6 +871,8 @@ async fn run_worker<A: Clone + Eq>(
     let mut active = None;
     #[cfg(test)]
     let mut deactivate_barrier = None;
+    #[cfg(test)]
+    let mut draft_check_pause = None;
     let mut last = None;
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -882,6 +889,7 @@ async fn run_worker<A: Clone + Eq>(
                         #[cfg(test)]
                         {
                             deactivate_barrier = ports.deactivate_barrier.lock().unwrap().take();
+                            draft_check_pause = Some(ports.draft_check_pause.clone());
                         }
                         controller.attach_foreground(ports);
                             if !state.activated_once {
@@ -928,7 +936,17 @@ async fn run_worker<A: Clone + Eq>(
                     true
                 }
                 Some(WorkerCommand::CheckDrafts(reply)) => {
-                    let _ = reply.send(controller.managed_drafts_ready());
+                    let saved = controller.managed_drafts_ready();
+                    #[cfg(test)]
+                    if saved
+                        && let Some(pause) = draft_check_pause
+                            .as_ref()
+                            .and_then(|pause| pause.lock().unwrap().take())
+                    {
+                        // Queue the pause after the successful fence and before Stop can be sent.
+                        let _ = pause.send(controller.writer.as_ref().unwrap().pause());
+                    }
+                    let _ = reply.send(saved);
                     true
                 }
                 Some(WorkerCommand::Stop(mode, reply)) => {
@@ -937,7 +955,9 @@ async fn run_worker<A: Clone + Eq>(
                         true
                     } else {
                         let saved = controller.stop_account(mode).await;
-                        let _ = reply.send(saved);
+                        // The reply distinguishes refusal from completion.
+                        // The joined exit carries the final save result.
+                        let _ = reply.send(true);
                         return WorkerExit::Stopped(saved);
                     }
                 }
