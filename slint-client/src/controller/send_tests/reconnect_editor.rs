@@ -70,6 +70,7 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
     use i_slint_backend_testing::mock_elapsed_time;
     use i_slint_core::{accessibility::AccessibleStringProperty, window::WindowInner};
     use slint::platform::{Key, WindowEvent};
+    use std::time::Duration;
 
     i_slint_backend_testing::init_no_event_loop();
     for (language, accounts, close, reply_label) in [
