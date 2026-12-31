@@ -1638,6 +1638,10 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
 
     async fn check_drafts(&mut self) -> bool {
         let mut ready = self.owner_reservation.is_none();
+        #[cfg(test)]
+        if !ready {
+            eprintln!("CheckDrafts: dispatcher has an owner reservation");
+        }
         let ids: Vec<_> = self.tasks.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
             let running = self
@@ -1648,16 +1652,31 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                     |(_, task)| matches!(task, WorkerTask::Running(task) if !task.is_finished()),
                 );
             if !running {
-                ready &= self.stop_worker(&id, ExitMode::Save).await;
+                let saved = self.stop_worker(&id, ExitMode::Save).await;
+                #[cfg(test)]
+                if !saved {
+                    eprintln!("CheckDrafts: dispatcher could not stop a non-running worker");
+                }
+                ready &= saved;
                 continue;
             }
             let Some(worker) = self.runtime.worker(&id) else {
+                #[cfg(test)]
+                eprintln!("CheckDrafts: dispatcher has no registered worker");
                 ready = false;
                 continue;
             };
             let (reply, saved) = oneshot::channel();
-            ready &= worker.send(WorkerCommand::CheckDrafts(reply)).is_ok()
-                && saved.await.unwrap_or(false);
+            let saved = if worker.send(WorkerCommand::CheckDrafts(reply)).is_ok() {
+                saved.await.ok()
+            } else {
+                None
+            };
+            #[cfg(test)]
+            if saved.is_none() {
+                eprintln!("CheckDrafts: dispatcher received no worker reply");
+            }
+            ready &= saved.unwrap_or(false);
         }
         ready
     }

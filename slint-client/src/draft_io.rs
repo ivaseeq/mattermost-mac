@@ -249,6 +249,13 @@ impl Batch {
 
     fn fence(&mut self, store: &mut LocalState, discard: &WriterDiscard) -> DraftFence {
         let saved = self.flush(store, discard, WriteMode::Cancellable);
+        #[cfg(test)]
+        if !saved {
+            eprintln!(
+                "CheckDrafts: writer flush failed (lock_busy={})",
+                self.lock_busy
+            );
+        }
         if discard.revoked() {
             DraftFence::Retry
         } else if saved {

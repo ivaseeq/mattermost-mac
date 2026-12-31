@@ -1071,14 +1071,31 @@ impl Controller {
     }
 
     fn managed_drafts_ready(&mut self) -> bool {
-        self.drafts_ready_for_exit_with(|writer| {
-            writer.request_fence().is_some_and(|fence| {
-                matches!(
-                    fence.recv_timeout(Duration::from_millis(100)),
-                    Ok(DraftFence::Saved)
-                )
-            })
-        })
+        let ready = self.drafts_ready_for_exit_with(|writer| {
+            let reply = writer
+                .request_fence()
+                .map(|fence| fence.recv_timeout(Duration::from_millis(100)));
+            #[cfg(test)]
+            match &reply {
+                Some(Ok(DraftFence::Saved)) => {}
+                Some(Ok(DraftFence::Retry)) => eprintln!("CheckDrafts: writer requested retry"),
+                Some(Ok(DraftFence::AccountErased(_))) => {
+                    eprintln!("CheckDrafts: writer account erased");
+                }
+                Some(Err(error)) => eprintln!("CheckDrafts: writer reply failed: {error}"),
+                None => eprintln!("CheckDrafts: writer command channel closed"),
+            }
+            matches!(reply, Some(Ok(DraftFence::Saved)))
+        });
+        #[cfg(test)]
+        if !ready {
+            eprintln!(
+                "CheckDrafts: controller refused (retained_input={}, unwritten_edit={})",
+                !self.retained_draft_inputs.is_empty(),
+                !self.unwritten_edits.is_empty()
+            );
+        }
+        ready
     }
 
     fn attach_foreground(&mut self, ports: ForegroundPorts) {
