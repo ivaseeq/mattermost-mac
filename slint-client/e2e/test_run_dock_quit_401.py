@@ -1,0 +1,114 @@
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import run_dock_quit_401 as dock
+
+
+DIGEST = "b" * 64
+PIDS = (42, 43)
+MARKERS = (
+    b"POSTROOM_DOCK401_STAGE=identity\nPOSTROOM_DOCK401_ORIGINAL_PID=42\n"
+    b"POSTROOM_DOCK401_STAGE=relaunch\nPOSTROOM_DOCK401_REOPENED_PID=43\n"
+)
+
+
+def proof(outcome):
+    return json.dumps({
+        "scenario": "dock-quit-401", "executableSHA256": DIGEST, "oldPID": 42, "newPID": 43,
+        "outcome": outcome, "quitVetoConfirmed": outcome == "held_restored",
+        "exactFileAfterExit": True, "exactEditorAfterRelaunch": True,
+        "oldPIDExited": True, "newPIDExited": True, "private": "must not appear",
+    }).encode()
+
+
+class DockQuitRunnerTests(unittest.TestCase):
+    def setUp(self):
+        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        self.directory = Path(scratch) / "fixture"
+        self.args = SimpleNamespace(driver=Path(sys.executable), expected_executable_sha256=DIGEST,
+                                    confirmed_home=Path(scratch), confirmed_uid=os.getuid())
+
+    def test_driver_markers_are_scoped_and_timeout_ignores_partial_line(self):
+        stderr = MARKERS + b"private\nPOSTROOM_DOCK401_STAGE=reopened_exit\nPOSTROOM_DOCK401_STAGE=receipt"
+        with patch.object(dock.subprocess, "run", side_effect=subprocess.TimeoutExpired("secret", 180, stderr=stderr)):
+            with self.assertRaises(dock.DockFailure) as failure:
+                dock.run_driver(["driver"], {})
+        self.assertEqual(str(failure.exception), "Dock Quit timed out at reopened_exit (verified PIDs: 42, 43).")
+        self.assertEqual(dock.diagnostics(MARKERS + b"POSTROOM_DOCK401_REOPENED_PID=99\n")[1], (42, None))
+
+    def test_outcomes_keep_separate_meanings_and_allowlist_fields(self):
+        for outcome in dock.OUTCOMES:
+            with self.subTest(outcome=outcome):
+                evidence = dock.validate_receipt(proof(outcome), PIDS, DIGEST)
+                self.assertEqual(evidence["quitVetoConfirmed"], outcome == "held_restored")
+                self.assertEqual(evidence["explicitRestoreAfterKeepEditing"], outcome == "held_restored")
+                self.assertEqual(evidence["fileAlreadyWrittenBeforeFirstQuit"], outcome == "already_on_disk")
+                self.assertNotIn("private", evidence)
+        with self.assertRaises(dock.RunFailed):
+            dock.validate_receipt(proof("held_restored"), (42, 44), DIGEST)
+
+    def test_after_both_verified_pids_exit_fixture_returns_final_zero(self):
+        def driver(command, env):
+            self.assertEqual(command[1], "--dock-quit-401")
+            self.assertEqual(command[3], self.directory / "scenario.json")
+            self.assertRegex(env["MM_TEST_URL"], r"^http://127\.0\.0\.1:\d+/$")
+            self.assertRegex(env["MM_TEST_DOCK401_USER_ID"], r"^[a-f0-9]{26}$")
+            self.assertRegex(env["MM_TEST_DOCK401_CONTROL_TOKEN"], r"^[a-f0-9]{26}$")
+            self.assertNotIn("MM_TEST_TOKEN_B", env)
+            return proof("already_on_disk"), PIDS
+
+        with patch.object(dock, "run_driver", side_effect=driver), patch.object(dock, "pids_exited", return_value=True):
+            result = dock.run_isolated(self.args, Path("app"), self.directory)
+        self.assertEqual(result["messagePostAttempts"], 0)
+        final = json.loads((self.directory / "final.json").read_text())
+        self.assertEqual(final["runID"], json.loads((self.directory / "ready.json").read_text())["runID"])
+        self.assertNotIn("runID", result)
+
+    def test_live_verified_pid_prevents_drain(self):
+        self.assertFalse(dock.pids_exited((os.getpid(), 43)))
+        with patch.object(dock, "run_driver", return_value=(proof("held_restored"), PIDS)), \
+                patch.object(dock, "pids_exited", return_value=False):
+            with self.assertRaisesRegex(dock.DockFailure, "runner_app_exit"):
+                dock.run_isolated(self.args, Path("app"), self.directory)
+        self.assertFalse((self.directory / "final.json").exists())
+
+    def test_driver_timeout_remains_primary_when_drain_has_a_nonzero_post_count(self):
+        def driver(_, env):
+            port = int(env["MM_TEST_URL"].rsplit(":", 1)[1][:-1])
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("POST", "/api/v4/posts", b"{")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+            finally:
+                connection.close()
+            raise dock.DockFailure("reopened_exit", PIDS, timed_out=True)
+
+        with patch.object(dock, "run_driver", side_effect=driver), patch.object(dock, "pids_exited", return_value=True):
+            with self.assertRaises(dock.DockFailure) as failure:
+                dock.run_isolated(self.args, Path("app"), self.directory)
+        self.assertEqual(str(failure.exception), "Dock Quit timed out at reopened_exit (verified PIDs: 42, 43)."
+                         " Fixture drain could not be confirmed.")
+        self.assertEqual(json.loads((self.directory / "final.json").read_text())["messagePostAttempts"], 1)
+
+    def test_rejects_mismatched_run_id_and_nonzero_fixture_exit(self):
+        self.directory.mkdir()
+        (self.directory / "final.json").write_text(json.dumps({"runID": "other", "messagePostAttempts": 0}))
+        ready = {"port": 12345, "runID": "expected", "control": "secret"}
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code), patch.object(dock, "pids_exited", return_value=True), \
+                    patch.object(dock, "HTTPConnection") as connection:
+                connection.return_value.getresponse.return_value.status = 202
+                process = SimpleNamespace(wait=lambda timeout: exit_code)
+                with self.assertRaisesRegex(dock.DockFailure, "runner_server_drain"):
+                    dock.drain_fixture(self.directory, process, ready, PIDS)
+            (self.directory / "final.json").write_text(json.dumps({"runID": "expected", "messagePostAttempts": 0}))
