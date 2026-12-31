@@ -180,17 +180,18 @@ impl Server {
     }
 
     pub(super) fn assert_posts(&self, expected: &[&str]) {
-        let state = self.state.lock().unwrap();
-        assert_eq!(state.post_requests, expected.len(), "fixture POST count");
-        let messages: Vec<_> = state
-            .posts
+        let (post_requests, posts) = {
+            let state = self.state.lock().unwrap();
+            (state.post_requests, state.posts.clone())
+        };
+        assert_eq!(post_requests, expected.len(), "fixture POST count");
+        let messages: Vec<_> = posts
             .iter()
             .map(|post| post["message"].as_str().unwrap())
             .collect();
         assert_eq!(messages, expected);
         assert!(
-            state
-                .posts
+            posts
                 .iter()
                 .all(|post| post["channel_id"] == SAME_ROOM && post["user_id"] == SAME_USER)
         );
@@ -734,6 +735,7 @@ async fn quit_drain_rejects_a_complete_post_waiting_in_the_listener_backlog() {
         assert!(message.contains("fixture POST count"), "{message}");
         let state = state.lock().unwrap();
         assert_eq!(state.post_requests, 1);
+        assert_eq!(state.posts.len(), 1);
         assert_eq!(state.posts[0]["message"], ORIGINAL);
     })
     .await
