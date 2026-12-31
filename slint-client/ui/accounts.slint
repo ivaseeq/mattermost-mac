@@ -17,6 +17,7 @@ export struct AccountRow {
 
 export global Accounts {
     in property <[AccountRow]> rows;
+    in property <string> row-publication: "initial";
     // At most two quick tabs, with the active account first. All accounts
     // remain available through the manager, regardless of the tab set.
     in property <[AccountRow]> tabs;
@@ -290,6 +291,10 @@ export component AccountsPane inherits Rectangle {
     callback dismiss();
     callback request-add();
     private property <string> selected-key;
+    private property <string> selected-publication;
+    private property <bool> can-select: Accounts.row-publication != "";
+    private property <bool> has-selection: root.can-select && root.selected-key != ""
+        && root.selected-publication == Accounts.row-publication;
     background: Paper.surface;
     border-color: Paper.line;
     border-width: 1px;
@@ -365,12 +370,18 @@ export component AccountsPane inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         menu-item: true;
-                        selected: row.key == root.selected-key;
+                        enabled: root.can-select;
+                        selected: root.has-selection && row.key == root.selected-key;
                         checkable: true;
                         a11y-label: row.label + " · " + Accounts.identity(row);
                         a11y-description: (row.active ? @tr("Active account. ") : "")
                             + Accounts.status(row.state) + ". " + Accounts.counts(row);
-                        clicked => { root.selected-key = row.key; }
+                        clicked => {
+                            if root.can-select {
+                                root.selected-key = row.key;
+                                root.selected-publication = Accounts.row-publication;
+                            }
+                        }
                     }
                     VerticalLayout {
                         padding-left: 12px;
@@ -403,7 +414,7 @@ export component AccountsPane inherits Rectangle {
                     }
                 }
             }
-            if root.selected-key != "" : Rectangle {
+            if root.has-selection : Rectangle {
                 height: 128px;
                 for row[index] in Accounts.rows : Rectangle {
                     if row.key == root.selected-key : AccountActions {

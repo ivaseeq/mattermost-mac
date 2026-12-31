@@ -234,9 +234,10 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
             .take(2)
             .cloned()
             .collect();
-        accounts.set_busy(frame.busy);
         accounts.set_rows(ModelRc::new(VecModel::from(rows)));
         accounts.set_tabs(ModelRc::new(VecModel::from(tabs)));
+        accounts.set_row_publication(frame.publication.to_string().into());
+        accounts.set_busy(frame.busy);
         true
     }
 
@@ -244,7 +245,13 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
         if let Some(frame) = &mut self.frame {
             frame.busy = busy;
         }
-        ui.global::<Accounts>().set_busy(busy);
+        let accounts = ui.global::<Accounts>();
+        if busy {
+            // Retain the previous labels while verification is pending, but
+            // retire any manager selection tied to that publication.
+            accounts.set_row_publication("".into());
+        }
+        accounts.set_busy(busy);
     }
 }
 

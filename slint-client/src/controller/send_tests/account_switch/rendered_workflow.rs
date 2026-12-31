@@ -12,7 +12,7 @@ use crate::{
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use local_state::SavedSession;
 use slint::{
-    ComponentHandle, PhysicalSize, SharedString,
+    ComponentHandle, Model, PhysicalSize, SharedString,
     platform::{Key, PointerEventButton, WindowEvent},
 };
 use std::{
@@ -213,8 +213,30 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             assert!(ui.get_channel_delivery().attempt.is_empty());
             write_message(&ui, B_DRAFT);
 
+            let b_row = || {
+                ui.global::<Accounts>()
+                    .get_rows()
+                    .iter()
+                    .find(|row| row.server.as_str() == b.origin)
+                    .unwrap()
+            };
+            let old_b_key = b_row().key;
+            // Foreground and Busy(false) both request a pair refresh.
+            let mut first_refresh = b.hold_next_resume();
+            let mut latest_refresh = b.hold_next_resume();
             activate(&ui, &a_label);
-            pump("A after sidebar Switch", &|| ready(&a)).await;
+            let pair_waiting = Cell::new(false);
+            tokio::join!(
+                async {
+                    first_refresh.arrived().await;
+                    latest_refresh.arrived().await;
+                    pair_waiting.set(true);
+                },
+                pump("A's editor with both Accounts reads held", &|| {
+                    editor_ready(&a) && pair_waiting.get()
+                }),
+            );
+            assert!(ui.global::<Accounts>().get_busy());
             {
                 let current = workspace.borrow();
                 let activation = &current.as_ref().unwrap().foreground.activation;
@@ -223,6 +245,24 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             }
             assert_eq!(ui.get_draft().as_str(), A_NEWER);
             assert!(!ui.get_channel_delivery().attempt.is_empty());
+            open_accounts(&ui);
+            assert_eq!(b_row().key, old_b_key);
+            let stale_b = account_button(&ui, &b_label).expect("previous B row remains visible");
+            assert_eq!(stale_b.accessible_enabled(), Some(false));
+            stale_b.invoke_accessible_default_action();
+            frame();
+            assert!(account_button(&ui, "Switch").is_none());
+
+            first_refresh.release();
+            latest_refresh.release();
+            pump("A's verified Accounts pair", &|| ready(&a)).await;
+            assert_ne!(b_row().key, old_b_key);
+            assert!(account_button(&ui, "Switch").is_none());
+            account_action(&ui, &b_label);
+            assert_eq!(
+                account_button(&ui, "Switch").unwrap().accessible_enabled(),
+                Some(true)
+            );
             ack.release();
             pump("A's applied ACK", &|| {
                 ui.get_channel_delivery().attempt.is_empty()
@@ -232,7 +272,7 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             assert!(store(&a_handle, &a).pending_sends().unwrap().is_empty());
             a.reveal_acked_post();
 
-            activate(&ui, &b_label);
+            account_action(&ui, "Switch");
             pump("B's editor after A's ACK", &|| ready(&b)).await;
             assert_eq!(ui.get_draft().as_str(), B_DRAFT);
             assert!(ui.get_channel_delivery().attempt.is_empty());
@@ -318,15 +358,18 @@ fn open_accounts(ui: &Postroom) {
     assert_eq!(focused_label(), "Close accounts");
 }
 
-fn account_action(ui: &Postroom, label: &str) {
+fn account_button(ui: &Postroom, label: &str) -> Option<ElementHandle> {
     let pane = control(ui, "Accounts", AccessibleRole::Groupbox);
-    let button = pane
-        .query_descendants()
+    pane.query_descendants()
         .match_accessible_label(label)
         .find_all()
         .into_iter()
         .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
-        .unwrap_or_else(|| panic!("missing Accounts control {label}"));
+}
+
+fn account_action(ui: &Postroom, label: &str) {
+    let button =
+        account_button(ui, label).unwrap_or_else(|| panic!("missing Accounts control {label}"));
     assert_eq!(button.accessible_enabled(), Some(true), "{label}");
     button.invoke_accessible_default_action();
     frame();

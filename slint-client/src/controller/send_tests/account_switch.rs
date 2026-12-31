@@ -9,6 +9,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     io::ErrorKind,
     sync::{Arc, Mutex},
 };
@@ -77,8 +78,8 @@ struct State {
     // Hide the held row until the test has observed the ACK's effect.
     held_post: Option<String>,
     next_directory_401: Option<Hold>,
+    next_resumes: VecDeque<Hold>,
     next_resume_401: Option<Hold>,
-    next_resume: Option<Hold>,
     replacement_for_resume: Option<&'static str>,
 }
 
@@ -171,7 +172,14 @@ impl Server {
     }
 
     pub(super) fn hold_next_resume(&self) -> Barrier {
-        arm(&mut self.state.lock().unwrap().next_resume)
+        let mut hold = None;
+        let barrier = arm(&mut hold);
+        self.state
+            .lock()
+            .unwrap()
+            .next_resumes
+            .push_back(hold.unwrap());
+        barrier
     }
 
     pub(super) fn allow_replacement_resume(&self, replacement: &'static str) {
@@ -210,7 +218,7 @@ impl Server {
             let state = self.state.lock().unwrap();
             assert!(state.next_ack.is_none() && state.next_login.is_none());
             assert!(state.next_directory_401.is_none() && state.next_resume_401.is_none());
-            assert!(state.next_resume.is_none());
+            assert!(state.next_resumes.is_empty());
             assert!(state.next_post_before_count.is_none());
         }
         self.assert_posts(expected);
@@ -345,15 +353,19 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
     }
 
     if (method, path) == ("GET", "/api/v4/users/me") {
-        let hold = state.lock().unwrap().next_resume_401.take();
+        let (hold, reject) = {
+            let mut state = state.lock().unwrap();
+            match state.next_resume_401.take() {
+                Some(hold) => (Some(hold), true),
+                None => (state.next_resumes.pop_front(), false),
+            }
+        };
         if let Some(hold) = hold {
             hold.pause().await;
+        }
+        if reject {
             response(socket, "401 Unauthorized", "", json!({"status_code":401})).await;
         } else {
-            let hold = state.lock().unwrap().next_resume.take();
-            if let Some(hold) = hold {
-                hold.pause().await;
-            }
             json_reply(socket, me).await;
         }
         return;
