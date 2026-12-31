@@ -24,16 +24,20 @@ pub(super) struct Frame {
 
 impl Frame {
     fn new(snapshot: &Snapshot) -> Option<Self> {
-        let editors = [
-            snapshot
-                .selection
-                .destination(false)
-                .map(|key| (key, snapshot.draft.edit)),
-            snapshot
-                .selection
-                .destination(true)
-                .map(|key| (key, snapshot.reply_draft.edit)),
-        ];
+        let editors = if let Some((key, draft)) = &snapshot.local_editor {
+            [Some((key.clone(), draft.edit)), None]
+        } else {
+            [
+                snapshot
+                    .selection
+                    .destination(false)
+                    .map(|key| (key, snapshot.draft.edit)),
+                snapshot
+                    .selection
+                    .destination(true)
+                    .map(|key| (key, snapshot.reply_draft.edit)),
+            ]
+        };
         (snapshot.signed_in && editors.iter().any(Option::is_some)).then(|| Self {
             epoch: snapshot.epoch,
             editors,
@@ -64,6 +68,15 @@ impl Frame {
 }
 
 impl DraftDisplay {
+    pub(super) fn shows(&self, epoch: u64, key: &Destination) -> bool {
+        let display = self.0.lock().unwrap();
+        !display.expired
+            && !display.stopped
+            && display.frame.as_ref().is_some_and(|frame| {
+                frame.epoch == epoch && frame.editors().any(|(shown, _)| shown == key)
+            })
+    }
+
     /// Called while the UI still owns the pending edits for the outgoing frame.
     pub(crate) fn render(&self, next: &Snapshot, pending: &HashMap<Destination, Draft>) -> bool {
         let mut display = self.0.lock().unwrap();
@@ -107,6 +120,56 @@ impl DraftDisplay {
 mod tests {
     use super::*;
     use crate::workspace::Selection;
+
+    #[test]
+    fn reconnect_reply_handoff_keeps_only_the_exact_pending_editor() {
+        let target = Destination {
+            room: "room".into(),
+            root: Some("open-root".into()),
+        };
+        let channel = Destination {
+            root: None,
+            ..target.clone()
+        };
+        let shown = Draft {
+            text: "shown".into(),
+            edit: 3,
+        };
+        let last = Draft {
+            text: "queued".into(),
+            edit: 4,
+        };
+        let display = DraftDisplay::default();
+        let pending = HashMap::from([
+            (target.clone(), last.clone()),
+            (channel.clone(), last.clone()),
+        ]);
+        assert!(display.render(
+            &Snapshot {
+                epoch: 5,
+                signed_in: true,
+                workspace_withheld: true,
+                local_editor: Some((target.clone(), shown)),
+                ..Snapshot::default()
+            },
+            &pending
+        ));
+        assert!(display.shows(5, &target));
+        assert!(!display.shows(5, &channel));
+        assert!(!display.shows(6, &target));
+        let frame = display.expire(5).unwrap();
+        assert!(display.render(
+            &Snapshot {
+                epoch: 6,
+                ..Snapshot::default()
+            },
+            &pending
+        ));
+        assert_eq!(
+            frame.final_edits().unwrap(),
+            &HashMap::from([(target, last)])
+        );
+    }
 
     #[test]
     fn only_expiry_transfers_the_exact_open_reply_and_only_once() {

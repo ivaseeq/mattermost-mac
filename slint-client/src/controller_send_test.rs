@@ -15,11 +15,11 @@ use tokio::{
     time::timeout,
 };
 
-const WAIT: Duration = Duration::from_secs(5);
-const ROOM: &str = "test-room";
-const USER: &str = "isolated-user";
+pub(super) const WAIT: Duration = Duration::from_secs(5);
+pub(super) const ROOM: &str = "test-room";
+pub(super) const USER: &str = "isolated-user";
 
-async fn request(stream: &mut TcpStream) -> (String, String) {
+pub(super) async fn request(stream: &mut TcpStream) -> (String, String) {
     let (headers, body) = request_with_headers(stream).await;
     (headers.lines().next().unwrap().to_owned(), body)
 }
@@ -102,7 +102,7 @@ async fn quit_fixture_permits_only_empty_eof_during_drain() {
     assert_eq!(body, "ab");
 }
 
-async fn json_reply(mut stream: TcpStream, body: Value) {
+pub(super) async fn json_reply(mut stream: TcpStream, body: Value) {
     let body = body.to_string();
     stream.write_all(format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1063,7 +1063,7 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
     .unwrap();
 }
 
-async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Controller {
+pub(super) async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Controller {
     let mut controller = Controller {
         client: Some(
             timeout(WAIT, Client::resume(addr, "synthetic-token"))

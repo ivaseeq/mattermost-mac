@@ -272,6 +272,8 @@ pub(crate) struct PostLine {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
+    pub workspace_withheld: bool,
+    pub local_editor: Option<(Destination, Draft)>,
     pub sidebar_categories: sidebar_categories::Panel,
     pub forward: forward::Panel,
     pub posting: posting_access::Restrictions,
@@ -674,6 +676,8 @@ struct Controller {
     downloads: downloads::Downloads,
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
+    reconnect_pending: bool,
+    reconnect_editor: Option<(u64, Selection)>,
     receipt_job: Option<AbortHandle>,
     receipt_drained: Option<tokio::sync::oneshot::Receiver<()>>,
     receipt_generation: u64,
@@ -768,6 +772,8 @@ impl Default for Controller {
             downloads: downloads::Downloads::default(),
             view_generation: Arc::default(),
             view_ready: None,
+            reconnect_pending: false,
+            reconnect_editor: None,
             receipt_job: None,
             receipt_drained: None,
             receipt_generation: 0,
@@ -1302,6 +1308,8 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         // A notification may already hold a snapshot after checking the client slot.
         // Retire that snapshot's delivery gate before clearing or reusing the slot.
         std::mem::take(&mut self.notification_access).retire();
@@ -2034,6 +2042,22 @@ impl Controller {
                 // The feed also emits Disconnected on failed handshake retries.
                 // Leave REST polling alone until the live connection changes again.
                 if std::mem::take(&mut self.live_online) {
+                    self.reconnect_pending = self.managed_runtime && self.foreground;
+                    if self.managed_runtime
+                        && self.foreground_ready()
+                        && self.writer.is_some()
+                        && navigation_is_current(&self.navigation, self.intent)
+                        && let Some(key) = self
+                            .workspace
+                            .selection
+                            .destination(self.workspace.selection.root.is_some())
+                        && self.draft_display.shows(self.epoch, &key)
+                        && !self.denied.contains_key(&key.room)
+                        && self.workspace.drafts.entries.contains_key(&key)
+                    {
+                        self.reconnect_editor =
+                            Some((self.intent, self.workspace.selection.clone()));
+                    }
                     self.downloads.cancel_all();
                     self.posting_access.invalidate();
                     self.advance_membership_revision();
@@ -2049,6 +2073,7 @@ impl Controller {
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
                 } else {
+                    self.reconnect_editor = None;
                     self.advance_membership_revision();
                     self.stop_upload_when_access_changes();
                     self.downloads.cancel_all();
@@ -2529,7 +2554,9 @@ impl Controller {
         let intent = self.intent;
         let epoch = self.epoch;
         let require_membership = self.managed_runtime
-            && (selection.root.is_some() || (context.is_none() && window <= HISTORY_PAGE));
+            && (self.reconnect_pending
+                || selection.root.is_some()
+                || (context.is_none() && window <= HISTORY_PAGE));
         let generation = self.view_generation.load(Ordering::Acquire);
         self.view_revision = self.view_revision.wrapping_add(1);
         self.view_membership = self.membership_revision;
@@ -2599,6 +2626,37 @@ impl Controller {
                 return;
             }
         };
+        if self.reconnect_pending {
+            if matches!(&replies, Some(Err(error)) if status(*error) == Some(401)) {
+                self.expired();
+                return;
+            }
+            if self.view_membership != self.membership_revision {
+                self.view_dirty = true;
+                return;
+            }
+            if let Some(root) = &selection.root {
+                match &replies {
+                    Some(Ok(rows))
+                        if rows.iter().any(|post| {
+                            post.id == *root && post.channel_id == room && post.root_id.is_empty()
+                        }) => {}
+                    Some(Err(error)) if !matches!(status(*error), Some(403 | 404)) => {
+                        self.read_error = error.to_string();
+                        return;
+                    }
+                    _ => {
+                        self.reconnect_editor = None;
+                        self.workspace.select_thread(None);
+                        self.restart_view();
+                        self.read_error = "This thread is no longer available.".into();
+                        return;
+                    }
+                }
+            }
+            self.reconnect_pending = false;
+            self.reconnect_editor = None;
+        }
         self.downloads.observe_posts(room, &posts);
 
         if anchor_gone {
@@ -2677,6 +2735,13 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
+        if self
+            .reconnect_editor
+            .as_ref()
+            .is_some_and(|(_, source)| source.room.as_deref() == Some(room))
+        {
+            self.reconnect_editor = None;
+        }
         // Both the live event and a denied history fetch retire old results.
         if self
             .foreground_navigation
@@ -3685,6 +3750,8 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
+            workspace_withheld: false,
+            local_editor: None,
             sidebar_categories: self.sidebar_categories_panel(),
             forward: self.forward_panel(),
             posting: self.posting_restrictions(),

@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { RetainedDrafts, RetainedDraftPane } from "retained_drafts.slint";
 import { Feedback } from "feedback.slint";
 import { ExitWarning } from "exit_warning.slint";
@@ -156,6 +157,10 @@ export component Postroom inherits Window {
     in property <string> team-label;
     in property <string> channel-name;
     in property <string> status-text;
+    in property <bool> workspace-withheld;
+    in property <bool> local-editor;
+    in property <bool> local-reply;
+    in-out property <string> local-draft;
     in property <string> error-text;
     in-out property <string> file-chooser-feedback;
     callback cancel-file-drop();
@@ -240,6 +245,7 @@ export component Postroom inherits Window {
     callback find-post-row([PostRow], string) -> int;
     callback send-reply(string);
     callback change-draft(string, bool);
+    callback change-local-draft(string);
     callback refresh();
     callback sign-out();
     in property <bool> supports-notifications;
@@ -777,10 +783,51 @@ export component Postroom inherits Window {
             }
         }
 
+        if root.signed-in && root.workspace-withheld && !root.account-add-open : VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            Text {
+                text: Feedback.status(root.status-text);
+                color: Paper.ink;
+                accessible-live-region: polite;
+            }
+            if root.error-text != "" : Text {
+                text: Feedback.error(root.error-text);
+                color: Paper.muted;
+                wrap: word-wrap;
+            }
+            if root.local-editor : VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Draft only. Sending is unavailable.");
+                    color: Paper.muted;
+                }
+                editor-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, offline-input.preferred-height + 3px);
+                    offline-input := TextInput {
+                        width: editor-scroll.visible-width;
+                        height: editor-scroll.content-height;
+                        text <=> root.local-draft;
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Paper.ink;
+                        font-size: 15px;
+                        accessible-label: root.local-reply ? @tr("Reply message") : @tr("Message");
+                        accessible-id: root.local-reply ? "reply-draft-editor" : "channel-draft-editor";
+                        edited => { root.change-local-draft(self.text); }
+                        init => { if !root.accounts-open { self.focus(); } }
+                    }
+                }
+            }
+        }
+
         workspace := Rectangle {
             width: parent.width;
             height: parent.height;
-            visible: root.signed-in && !root.account-add-open;
+            visible: root.signed-in && !root.account-add-open && !root.workspace-withheld;
 
             HorizontalLayout {
                 x: 0px;

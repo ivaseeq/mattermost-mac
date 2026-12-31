@@ -1,0 +1,479 @@
+use super::super::{
+    Command, Controller, Error, Job, LiveEvent, Team,
+    send_tests::{ROOM, USER, WAIT, finish, json_reply, request, sending_controller},
+};
+use crate::workspace::Destination;
+use crate::{PostRow, Postroom, Ui};
+use futures_util::{SinkExt, StreamExt};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use local_state::LocalState;
+use serde_json::{Value, json};
+use slint::{
+    ComponentHandle, Model, ModelRc, PhysicalSize, VecModel,
+    platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    },
+};
+use std::{rc::Rc, sync::Arc};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream, accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+    },
+};
+
+struct Screen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Screen {
+    fn create_window_adapter(
+        &self,
+    ) -> std::result::Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_preserves_rendered_channel_editor_after_transport_loss() {
+    run(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_managed_editor_writes_locally_until_view_is_ready() {
+    run(true).await;
+}
+
+async fn run(managed: bool) {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    timeout(WAIT * 4, exercise(screen, managed))
+        .await
+        .expect("reconnect fixture stalled");
+}
+
+async fn exercise(screen: Rc<MinimalSoftwareWindow>, managed: bool) {
+    const BEFORE: &str = "Exact unsent draft · before outage";
+    const OFFLINE: &str = "Exact unsent draft · edited offline";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(scratch.path(), &address, USER).unwrap();
+    let (mut controller, ()) = tokio::join!(sending_controller(&address, open), async {
+        let (mut stream, _) = server.accept().await.unwrap();
+        assert_eq!(
+            request(&mut stream).await.0,
+            "GET /api/v4/users/me HTTP/1.1"
+        );
+        json_reply(stream, json!({"id": USER, "username": "fixture"})).await;
+    });
+    controller.managed_runtime = managed;
+    controller.workspace.selection.team = "test-team".into();
+    controller.workspace.teams.push(Team {
+        id: "test-team".into(),
+        name: "Fixture Team".into(),
+    });
+    let selection = controller.workspace.selection.clone();
+    let key = selection.destination(false).unwrap();
+    let mut feed = controller.client.as_ref().unwrap().subscribe();
+    let (stream, _) = server.accept().await.unwrap();
+    let first_socket = open_feed(stream).await;
+    assert_eq!(feed.recv().await, Some(LiveEvent::Connected));
+    assert!(controller.live_event(Some(LiveEvent::Connected)));
+    controller.refresh_view();
+    let (stream, _) = server.accept().await.unwrap();
+    answer_history(history_request(stream).await, "cached").await;
+    if managed {
+        accept_membership(&server).await;
+    }
+    finish(&mut controller).await;
+
+    let ui = Postroom::new().unwrap();
+    slint::select_bundled_translation("en").unwrap();
+    ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+    ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+    let wide = PhysicalSize::new(1180, 740);
+    let compact = PhysicalSize::new(640, 500);
+    screen.set_size(wide);
+    ui.show().unwrap();
+    let state = Ui::default();
+    state.lock().unwrap().draft_display = controller.draft_display.clone();
+    let navigation = controller.navigation.clone();
+    let (commands, mut edits) = mpsc::unbounded_channel();
+    crate::wire_callbacks(&ui, &state, &commands, &navigation, &controller.visibility);
+    let render = |controller: &Controller| {
+        crate::render(
+            &ui,
+            &state,
+            &navigation,
+            &controller.visibility,
+            Arc::new(if managed {
+                controller.foreground_snapshot()
+            } else {
+                controller.snapshot()
+            }),
+        );
+    };
+    render(&controller);
+    assert_eq!(ui.get_status_text().as_str(), "Connected");
+    editor(&ui, wide, "").set_accessible_value(BEFORE);
+    let before_edit = accept_edit(&mut controller, &mut edits, &key, BEFORE).await;
+
+    // The server has received the REST request but withholds its response
+    // until after the socket closes and the offline frame is rendered.
+    controller.refresh_view();
+    let (stream, _) = server.accept().await.unwrap();
+    let held = history_request(stream).await;
+    drop(first_socket);
+    assert_eq!(feed.recv().await, Some(LiveEvent::Disconnected));
+    assert!(controller.live_event(Some(LiveEvent::Disconnected)));
+    assert!(controller.view_ready.is_none());
+    assert!(matches!(controller.jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
+    assert_eq!(controller.workspace.selection, selection);
+    assert_eq!(controller.snapshot().draft.edit, before_edit);
+    assert_eq!(controller.snapshot().draft.text, BEFORE);
+    assert_offline_frame("", &controller, &render, &ui, wide, BEFORE);
+    drop(held);
+
+    // The pilot relay closes raw TCP streams. Exercise complete transport
+    // failures on history AND directory reads, including the rendered error.
+    // Keep a queued WebSocket handshake separate from the REST connections.
+    let mut reconnect = None;
+    controller.refresh_view();
+    drop(history_request(accept_rest(&server, &mut reconnect).await).await);
+    let job = controller.jobs.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        &job,
+        Job::View {
+            posts: Err(Error::Transport),
+            ..
+        }
+    ));
+    controller.complete(job);
+    let transport_error = Error::Transport.to_string();
+    assert_offline_frame(&transport_error, &controller, &render, &ui, wide, BEFORE);
+
+    controller.refresh_directory();
+    let mut directory = accept_rest(&server, &mut reconnect).await;
+    let (line, body) = request(&mut directory).await;
+    assert_eq!(line, "GET /api/v4/users/me/teams HTTP/1.1");
+    assert!(body.is_empty());
+    drop(directory);
+    let job = controller.jobs.join_next().await.unwrap().unwrap();
+    assert!(matches!(&job, Job::Directory(_, _, Err(Error::Transport))));
+    controller.complete(job);
+    assert_offline_frame(&transport_error, &controller, &render, &ui, wide, BEFORE);
+
+    screen.set_size(compact);
+    editor(&ui, compact, BEFORE).set_accessible_value(OFFLINE);
+    if managed {
+        render(&controller);
+        editor(&ui, compact, OFFLINE);
+        assert_eq!(controller.snapshot().draft.text, BEFORE);
+    }
+    let edit = accept_edit(&mut controller, &mut edits, &key, OFFLINE).await;
+    assert!(edit > before_edit);
+    let latest = OFFLINE;
+    assert_offline_frame(&transport_error, &controller, &render, &ui, compact, latest);
+    if managed {
+        ui.invoke_send_post(latest.into());
+        assert!(edits.try_recv().is_err(), "local mode cannot enqueue Send");
+    }
+
+    // A real HTTP status is a control for the same UI after a different
+    // outcome at the protocol boundary.
+    controller.refresh_view();
+    let mut unavailable = history_request(accept_rest(&server, &mut reconnect).await).await;
+    unavailable
+        .write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    drop(unavailable);
+    let job = controller.jobs.join_next().await.unwrap().unwrap();
+    let Job::View {
+        posts: Err(http_error),
+        ..
+    } = &job
+    else {
+        panic!("fixture did not return an HTTP error to the view");
+    };
+    assert_eq!(http_error.status(), Some(503));
+    let notice = http_error.to_string();
+    assert_ne!(notice, transport_error);
+    controller.complete(job);
+    assert_offline_frame(&notice, &controller, &render, &ui, compact, latest);
+
+    let stream = match reconnect {
+        Some(stream) => stream,
+        None => server.accept().await.unwrap().0,
+    };
+    let second_socket = open_feed(stream).await;
+    assert_eq!(feed.recv().await, Some(LiveEvent::Connected));
+    assert!(controller.live_event(Some(LiveEvent::Connected)));
+    render(&controller);
+    assert_eq!(ui.get_status_text().as_str(), "Connected");
+    if managed {
+        assert!(ui.get_workspace_withheld(), "WS is not a membership proof");
+        editor(&ui, compact, latest);
+    }
+    controller.refresh_view();
+    let (stream, _) = server.accept().await.unwrap();
+    answer_history(history_request(stream).await, "fresh").await;
+    if managed {
+        let proof = membership_request(&server).await;
+        assert!(!controller.foreground_ready());
+        assert!(controller.foreground_snapshot().local_editor.is_some());
+        json_reply(proof, json!({"channel_id": ROOM, "user_id": USER})).await;
+    }
+    finish(&mut controller).await;
+    render(&controller);
+    assert_eq!(controller.workspace.selection, selection);
+    assert_eq!(controller.snapshot().draft.edit, edit);
+    assert_eq!(controller.snapshot().draft.text, latest);
+    assert_eq!(ui.get_status_text().as_str(), "Connected");
+    assert!(ui.get_reader_access());
+    assert!(!ui.get_workspace_withheld());
+    assert!(ui.get_error_text().is_empty());
+    assert_eq!(ui.get_posts().row_data(0).unwrap().id.as_str(), "fresh");
+    editor(&ui, compact, latest);
+    assert!(controller.writer.as_ref().unwrap().fence());
+    assert_eq!(open().try_draft(ROOM, None).unwrap(), latest);
+    assert!(open().pending_sends().unwrap().is_empty());
+    assert!(
+        edits.try_recv().is_err(),
+        "render queued an unexpected command"
+    );
+    if managed {
+        assert!(controller.live_event(Some(LiveEvent::Disconnected)));
+        let queued_frame = controller.foreground_snapshot();
+        assert!(queued_frame.local_editor.is_some());
+        navigation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        crate::render(
+            &ui,
+            &state,
+            &navigation,
+            &controller.visibility,
+            Arc::new(queued_frame),
+        );
+        slint::platform::update_timers_and_animations();
+        assert!(ui.get_workspace_withheld());
+        assert!(ui.get_local_draft().is_empty());
+        assert!(find_editor(&ui).is_none());
+        assert_eq!(ui.get_posts().row_count(), 0);
+        assert!(controller.foreground_snapshot().local_editor.is_none());
+        controller.revoke_room(ROOM);
+        assert!(controller.reconnect_editor.is_none());
+        assert!(controller.foreground_snapshot().local_editor.is_none());
+        assert_eq!(open().try_draft(ROOM, None).unwrap(), latest);
+    }
+    drop(feed);
+    drop(second_socket);
+    controller.stop_jobs_for_exit().await;
+    // Every accepted request was an exact GET or a WebSocket handshake.
+    // After quiescence even an unconsumed request fails the test.
+    assert!(
+        matches!(server.into_std().unwrap().accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    ui.hide().unwrap();
+}
+
+fn assert_offline_frame(
+    notice: &str,
+    controller: &Controller,
+    render: &impl Fn(&Controller),
+    ui: &Postroom,
+    size: PhysicalSize,
+    text: &str,
+) {
+    render(controller);
+    assert!(ui.get_signed_in());
+    assert!(!ui.get_busy());
+    assert_eq!(ui.get_status_text().as_str(), "Reconnecting…");
+    assert_eq!(ui.get_error_text().as_str(), notice);
+    assert!(!ui.get_reader_access());
+    let full = controller.snapshot();
+    assert_eq!(full.selection.room.as_deref(), Some(ROOM));
+    assert_eq!(full.draft.text, text);
+    if controller.managed_runtime {
+        slint::platform::update_timers_and_animations();
+        let pixels = ui.window().take_snapshot().unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (size.width, size.height));
+        assert!(ui.get_selected_room().is_empty());
+        assert!(ui.get_draft().is_empty());
+        assert_eq!(ui.get_posts().row_count(), 0);
+        assert!(controller.slot.lock().unwrap().is_none());
+        assert!(controller.visibility.lock().unwrap().is_none());
+        editor(ui, size, text);
+    } else {
+        assert_eq!(ui.get_selected_room().as_str(), ROOM);
+        assert_eq!(ui.get_posts().row_data(0).unwrap().id.as_str(), "cached");
+        editor(ui, size, text);
+    }
+}
+
+async fn accept_rest(server: &TcpListener, reconnect: &mut Option<TcpStream>) -> TcpStream {
+    loop {
+        let (stream, _) = server.accept().await.unwrap();
+        let mut prefix = [0; 128];
+        let websocket = loop {
+            let len = stream.peek(&mut prefix).await.unwrap();
+            assert_ne!(len, 0, "unexpected empty fixture connection");
+            if let Some(end) = prefix[..len].windows(2).position(|bytes| bytes == b"\r\n") {
+                break &prefix[..end] == b"GET /api/v4/websocket HTTP/1.1";
+            }
+            assert!(len < prefix.len(), "fixture request line too long");
+            tokio::task::yield_now().await;
+        };
+        if !websocket {
+            return stream;
+        }
+        assert!(
+            reconnect.replace(stream).is_none(),
+            "extra WebSocket handshake"
+        );
+    }
+}
+
+async fn open_feed(stream: TcpStream) -> WebSocketStream<TcpStream> {
+    let mut socket = accept_hdr_async(stream, |request: &Request, response: Response| {
+        assert_eq!(request.method().as_str(), "GET");
+        assert_eq!(request.uri().path(), "/api/v4/websocket");
+        assert_eq!(request.headers()["authorization"], "Bearer synthetic-token");
+        Ok(response)
+    })
+    .await
+    .unwrap();
+    let Some(Ok(Message::Text(challenge))) = socket.next().await else {
+        panic!("fixture did not get a WebSocket authentication challenge");
+    };
+    let challenge: Value = serde_json::from_str(challenge.as_str()).unwrap();
+    assert_eq!(challenge["action"], "authentication_challenge");
+    socket
+        .send(Message::Text(r#"{"event":"hello"}"#.into()))
+        .await
+        .unwrap();
+    socket
+}
+
+async fn history_request(mut stream: TcpStream) -> TcpStream {
+    let (line, body) = request(&mut stream).await;
+    assert_eq!(
+        line,
+        format!("GET /api/v4/channels/{ROOM}/posts?per_page=60&collapsedThreads=true HTTP/1.1")
+    );
+    assert!(body.is_empty());
+    stream
+}
+
+async fn answer_history(stream: TcpStream, id: &str) {
+    json_reply(
+        stream,
+        json!({
+            "order": [id],
+            "posts": {(id): {
+                "id": id, "channel_id": ROOM, "user_id": USER, "root_id": "",
+                "message": "Fixture history", "create_at": 1, "update_at": 1,
+            }},
+        }),
+    )
+    .await;
+}
+
+async fn membership_request(server: &TcpListener) -> TcpStream {
+    let (mut stream, _) = server.accept().await.unwrap();
+    let (line, body) = request(&mut stream).await;
+    assert_eq!(
+        line,
+        format!("GET /api/v4/channels/{ROOM}/members/{USER} HTTP/1.1")
+    );
+    assert!(body.is_empty());
+    stream
+}
+
+async fn accept_membership(server: &TcpListener) {
+    let stream = membership_request(server).await;
+    json_reply(stream, json!({"channel_id": ROOM, "user_id": USER})).await;
+}
+
+fn find_editor(ui: &Postroom) -> Option<ElementHandle> {
+    let mut found = ElementHandle::find_by_accessible_label(ui, "Message").filter(|item| {
+        item.accessible_role() == Some(AccessibleRole::TextInput)
+            && item
+                .accessible_id()
+                .is_some_and(|id| id.as_str() == "channel-draft-editor")
+    });
+    let editor = found.next();
+    assert!(found.next().is_none(), "duplicate channel draft editor");
+    editor
+}
+
+fn editor(ui: &Postroom, size: PhysicalSize, text: &str) -> ElementHandle {
+    slint::platform::update_timers_and_animations();
+    let pixels = ui.window().take_snapshot().unwrap();
+    assert_eq!((pixels.width(), pixels.height()), (size.width, size.height));
+    let body = if ui.get_workspace_withheld() {
+        ui.get_local_draft()
+    } else {
+        ui.get_draft()
+    };
+    assert_eq!(body.as_str(), text, "Slint draft property");
+    let editor = find_editor(ui).expect("channel draft editor missing from Slint element tree");
+    assert_eq!(editor.accessible_enabled(), Some(true), "editor disabled");
+    assert_eq!(
+        editor.accessible_read_only(),
+        Some(false),
+        "editor read-only"
+    );
+    let p = editor.absolute_position();
+    let extent = editor.size();
+    assert!(
+        extent.width > 0.
+            && extent.height > 0.
+            && p.x >= 0.
+            && p.y >= 0.
+            && p.x + extent.width <= size.width as f32
+            && p.y + extent.height <= size.height as f32,
+        "editor outside the window: {p:?} {extent:?}"
+    );
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(text),
+        "Slint accessible editor value"
+    );
+    editor
+}
+
+async fn accept_edit(
+    controller: &mut Controller,
+    edits: &mut mpsc::UnboundedReceiver<Command>,
+    key: &Destination,
+    text: &str,
+) -> u64 {
+    let command = edits
+        .try_recv()
+        .expect("editing through Slint must enqueue Edit");
+    let Command::Edit(epoch, target, draft) = &command else {
+        panic!("editing must enqueue only Edit");
+    };
+    assert_eq!(*epoch, controller.epoch);
+    assert_eq!(target, key);
+    assert_eq!(draft.text, text);
+    let edit = draft.edit;
+    if controller.managed_runtime {
+        controller.foreground_command(command).await;
+    } else {
+        controller.command(command);
+    }
+    assert_eq!(controller.snapshot().draft.text, text);
+    edit
+}

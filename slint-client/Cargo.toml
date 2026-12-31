@@ -58,3 +58,4 @@ strip = "debuginfo"
 i-slint-backend-testing = "=1.19.1"
 serde_json = "1"
 tempfile = "3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

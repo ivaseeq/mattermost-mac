@@ -200,13 +200,17 @@ impl UiState {
             return None;
         }
         let key = self.view.selection.destination(reply)?;
+        Some(self.record_edit(key, text))
+    }
+
+    fn record_edit(&mut self, key: Destination, text: String) -> (u64, Destination, Draft) {
         self.edit += 1;
         let draft = Draft {
             text,
             edit: self.edit,
         };
         self.pending.insert(key.clone(), draft.clone());
-        Some((self.view.epoch, key, draft))
+        (self.view.epoch, key, draft)
     }
 
     fn forward_pending_edits(
@@ -2567,6 +2571,23 @@ fn wire_callbacks(
             }
         }
     });
+    ui.on_change_local_draft({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |text| {
+            let mut state = state.lock().unwrap();
+            if state.switching_account
+                || state.adding_account.load(Ordering::Acquire)
+                || state.view.intent != navigation.load(Ordering::Acquire)
+            {
+                return;
+            }
+            if let Some((destination, _)) = &state.view.local_editor {
+                let destination = destination.clone();
+                let (epoch, key, draft) = state.record_edit(destination, text.into());
+                let _ = commands.send(Command::Edit(epoch, key, draft));
+            }
+        }
+    });
     for reply in [false, true] {
         let (window, state, commands) = (ui.as_weak(), state.clone(), commands.clone());
         let send = move |text: slint::SharedString| {
@@ -3128,6 +3149,14 @@ fn render(
             }));
     let intent = navigation.load(Ordering::Acquire);
     let pending_navigation = !new_epoch && view.intent != intent;
+    let view = if pending_navigation && view.local_editor.is_some() {
+        Arc::new(Snapshot {
+            local_editor: None,
+            ..(*view).clone()
+        })
+    } else {
+        view
+    };
     let close_reader = rich_body::reading::should_close(ui, displayed, &view, intent);
     let redact = pending_navigation
         && membership_changed
@@ -3144,7 +3173,7 @@ fn render(
                     .rooms
                     .iter()
                     .any(|room| view.denied_rooms.contains_key(&room.id))));
-    if pending_navigation && !redact {
+    if pending_navigation && !redact && !view.workspace_withheld {
         drop(current);
         forward::retire_pending(ui, state, &view, intent);
         suspend_search_return(ui);
@@ -3175,7 +3204,7 @@ fn render(
         }
         return;
     }
-    let view = if redact {
+    let view = if redact && !view.workspace_withheld {
         Arc::new(workspace_after_revocation(
             &current.view,
             &view,
@@ -3206,6 +3235,20 @@ fn render(
         !pending_navigation,
     );
     current.edit = current.edit.max(view.draft.edit).max(view.reply_draft.edit);
+    let local_text = view.local_editor.as_ref().map(|(key, shown)| {
+        current.edit = current.edit.max(shown.edit);
+        if let Some(pending) = current
+            .pending
+            .get(key)
+            .filter(|pending| pending.edit > shown.edit)
+        {
+            pending.text.clone()
+        } else {
+            current.pending.remove(key);
+            current.forwarded_edits.remove(key);
+            shown.text.clone()
+        }
+    });
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
@@ -3313,6 +3356,20 @@ fn render(
         ui.global::<ComposerTools>().invoke_return_session_changed();
     }
     ui.set_signed_in(view.signed_in);
+    if let Some(text) = &local_text {
+        if ui.get_local_draft().as_str() != text.as_str() {
+            ui.set_local_draft(text.as_str().into());
+        }
+    } else {
+        ui.set_local_draft("".into());
+    }
+    ui.set_local_reply(
+        view.local_editor
+            .as_ref()
+            .is_some_and(|(key, _)| key.root.is_some()),
+    );
+    ui.set_local_editor(local_text.is_some());
+    ui.set_workspace_withheld(view.workspace_withheld);
     ui.set_reader_access(view.post_access_online);
     channel_directory::render(ui, &view, &old);
     sidebar_categories::render(ui, &view, &old, pending_navigation);

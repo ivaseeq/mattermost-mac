@@ -1099,6 +1099,8 @@ impl Controller {
     }
 
     fn attach_foreground(&mut self, ports: ForegroundPorts) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         self.slot = ports.slot;
         self.navigation = ports.navigation;
         self.visibility = ports.visibility;
@@ -1120,6 +1122,8 @@ impl Controller {
     }
 
     async fn detach_foreground(&mut self) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         self.foreground = false;
         self.foreground_navigation = None;
         self.receipt_generation = self.receipt_generation.wrapping_add(1);
@@ -1167,14 +1171,45 @@ impl Controller {
             return self.snapshot();
         }
         *self.slot.lock().unwrap() = None;
+        *self.visibility.lock().unwrap() = None;
+        let local_editor = self
+            .reconnect_editor
+            .as_ref()
+            .and_then(|(intent, selection)| {
+                if !self.foreground
+                    || *intent != self.intent
+                    || !super::navigation_is_current(&self.navigation, *intent)
+                    || selection != &self.workspace.selection
+                    || self.writer.is_none()
+                {
+                    return None;
+                }
+                let key = selection.destination(selection.root.is_some())?;
+                if self.denied.contains_key(&key.room) {
+                    return None;
+                }
+                let draft = self.workspace.drafts.entries.get(&key)?.clone();
+                Some((key, draft))
+            });
         Snapshot {
+            workspace_withheld: self.reconnect_pending,
+            local_editor,
             signed_in: true,
             busy: self.directory_job.is_some() || self.view_job.is_some(),
             epoch: self.epoch,
             intent: self.intent,
             membership_revision: self.membership_revision,
             status: self.status.clone(),
-            error: self.read_error.clone(),
+            error: if self.reconnect_pending {
+                [&self.read_error, &self.storage_error]
+                    .into_iter()
+                    .filter(|message| !message.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                self.read_error.clone()
+            },
             ..Snapshot::default()
         }
     }
@@ -1212,6 +1247,11 @@ impl Controller {
                 join_writer(writer, ExitMode::DiscardUnwritten).await;
             }
             Command::Refresh(epoch) if self.current(epoch) => self.command(Command::Refresh(epoch)),
+            Command::Edit(epoch, key, draft) if self.reconnect_pending => {
+                if self.current(epoch) && self.workspace.drafts.entries.contains_key(&key) {
+                    self.edit_local_draft(&key, draft);
+                }
+            }
             Command::Edit(..) | Command::CancelPendingNavigation { .. } => self.command(command),
             _ if self.foreground_ready() => self.command(command),
             Command::SelectRoom(epoch, intent, ..)
@@ -1269,6 +1309,10 @@ async fn join_writer(writer: Option<DraftWriter>, mode: ExitMode) -> bool {
 
 #[cfg(test)]
 mod reconnect_navigation_test;
+
+#[cfg(test)]
+#[path = "send_tests/reconnect_editor.rs"]
+mod reconnect_editor;
 
 #[cfg(test)]
 mod tests {
