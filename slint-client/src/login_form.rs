@@ -422,7 +422,7 @@ pub(super) fn isolated_handoff_installation(server: &str) -> bool {
 }
 
 #[cfg(test)]
-fn dns_https_fixture_installation(server: &str) -> bool {
+pub(super) fn dns_https_fixture_installation(server: &str) -> bool {
     if std::env::var("POSTROOM_TEST_DNS_HTTPS").as_deref() != Ok("1") {
         return false;
     }

@@ -115,6 +115,10 @@ pub(crate) async fn verify_handoff_pair(
 }
 
 fn loopback_origin(server: &str) -> bool {
+    #[cfg(test)]
+    if crate::login_form::dns_https_fixture_installation(server) {
+        return true;
+    }
     let Ok(url) = url::Url::parse(server) else {
         return false;
     };

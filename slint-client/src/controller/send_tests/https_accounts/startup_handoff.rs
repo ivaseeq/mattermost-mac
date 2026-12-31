@@ -7,6 +7,7 @@ use crate::{
 use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
 use slint::{ComponentHandle, Model, PhysicalSize};
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -85,13 +86,18 @@ fn run_startup(mode: &str, outcome: AddOutcome) {
     let _entered = runtime.enter();
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
+        let stage = Cell::new("setup");
         let result = timeout(
             WAIT * 4,
-            exercise(&handle, &server, second.as_deref(), outcome),
+            exercise(&handle, &server, second.as_deref(), outcome, &stage),
         )
         .await;
         slint::quit_event_loop().unwrap();
-        result.expect("ordinary HTTPS account workflow did not complete");
+        assert!(
+            result.is_ok(),
+            "ordinary HTTPS account workflow timed out at {}",
+            stage.get()
+        );
     })
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
@@ -123,6 +129,7 @@ async fn exercise(
     server: &str,
     second: Option<&str>,
     outcome: AddOutcome,
+    stage: &Cell<&'static str>,
 ) {
     const DRAFT: &str = "last accepted HTTPS draft before owner transfer";
     const LAST_A: &str = "A edit immediately before Add";
@@ -177,6 +184,7 @@ async fn exercise(
         login_form::wire_legacy(&ui, &state, &commands);
         crate::wire_workspace(&ui, runtime, &state, &ports, &commands);
         let changes = watch_startup_handoff_ui(&ui, &ports.visibility);
+        stage.set("legacy_resume_snapshot");
         assert!(commands.send(Command::Resume).is_ok());
         let view = loop {
             let view = views.recv().await.expect("legacy HTTPS worker stopped");
@@ -198,6 +206,7 @@ async fn exercise(
 
         // This is the ordinary startup admission branch. It rechecks the
         // remembered catalog and keeps the exact selection for the transfer.
+        stage.set("confirm_startup_admission");
         let (_, admission) = wait_for_startup_handoff(
             &ui.as_weak(),
             &state,
@@ -224,6 +233,7 @@ async fn exercise(
                 && ui.get_channel_readable()
                 && !crate::retained_drafts::editor_writing(&ui, false)
         };
+        stage.set("legacy_editor_ready");
         wait_until(|| editor_ready(server)).await;
         ui.set_draft(DRAFT.into());
         ui.invoke_change_draft(DRAFT.into(), false);
@@ -234,6 +244,7 @@ async fn exercise(
         assert_eq!(state.lock().unwrap().pending[&editor].text, DRAFT);
         #[cfg(target_os = "macos")]
         let file_drop = crate::media::FileDrop::new(&ui, &state, &commands, &ports.navigation);
+        stage.set("transfer_writer_to_managed");
         verify_workspace_handoff(
             &ui,
             runtime,
@@ -255,6 +266,7 @@ async fn exercise(
         let controls = ui.global::<Accounts>();
         // Accounts can verify A before the managed worker has published
         // its confirmed timeline. Wait for both the offer and the editor.
+        stage.set("managed_editor_and_add_offer");
         wait_until(|| controls.get_can_add() && editor_ready(server)).await;
         assert_eq!(ui.get_selected_room().as_str(), ROOM);
         assert_eq!(ui.get_draft().as_str(), DRAFT);
@@ -268,6 +280,7 @@ async fn exercise(
         ui.invoke_open_accounts();
         assert!(ui.get_accounts_open());
         controls.invoke_add_account();
+        stage.set("add_form_open");
         crate::wait_for_add_form(&ui).await;
         assert!(!ui.get_channel_readable());
 
@@ -285,6 +298,7 @@ async fn exercise(
                         && row.state == "online"
                 })
             };
+            stage.set("b_editor_and_verified_return_switch");
             wait_until(|| editor_ready(second) && !controls.get_busy() && switch_to_a().is_some())
                 .await;
             let added = FakeCatalog.index().unwrap();
@@ -302,6 +316,7 @@ async fn exercise(
             let row = switch_to_a().unwrap();
             assert!(!row.key.is_empty());
             ui.invoke_close_accounts();
+            stage.set("switch_back_to_a");
             controls.invoke_switch_account(row.key);
             wait_until(|| editor_ready(server)).await;
             assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));
@@ -309,6 +324,7 @@ async fn exercise(
         } else {
             match outcome {
                 AddOutcome::CancelMfa => {
+                    stage.set("add_mfa_challenge");
                     wait_until(|| ui.get_account_add_mfa_required() && !ui.get_account_add_busy())
                         .await;
                     assert!(ui.get_account_add_open());
@@ -316,6 +332,7 @@ async fn exercise(
                     ui.invoke_cancel_verification();
                 }
                 AddOutcome::LoginError => {
+                    stage.set("add_login_refusal");
                     wait_until(|| {
                         !ui.get_account_add_busy() && !ui.get_account_add_error().is_empty()
                     })
@@ -338,6 +355,7 @@ async fn exercise(
             assert_eq!(current.profiles, [account.clone()]);
             assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
             ui.invoke_close_accounts();
+            stage.set("cancel_returns_to_a_editor");
             wait_until(|| editor_ready(server)).await;
             assert_eq!(ui.get_draft().as_str(), expected_a);
         }
@@ -353,6 +371,7 @@ async fn exercise(
                 .open_local_state(&b_handle, second, user)
                 .unwrap()
                 .unwrap();
+            stage.set("persist_both_drafts_before_expiry");
             wait_until(|| {
                 store.try_draft(ROOM, None).unwrap() == LAST_A
                     && b_store.try_draft(ROOM, None).unwrap() == DRAFT_B
@@ -363,6 +382,7 @@ async fn exercise(
             // mistaking a previously saved draft for a successful Restore.
             ui.set_draft("".into());
             ui.invoke_change_draft("".into(), false);
+            stage.set("clear_a_fixture_draft_on_disk");
             wait_until(|| store.try_draft(ROOM, None).unwrap().is_empty()).await;
             profile.allow_manual_login(
                 a2.clone(),
@@ -387,6 +407,7 @@ async fn exercise(
             });
             let marker = std::env::var_os("POSTROOM_TEST_DNS_EXPIRE").unwrap();
             std::fs::write(marker, b"expire").unwrap();
+            stage.set("await_expiry_vacancy");
             ui.invoke_refresh();
             wait_until(|| !ui.get_signed_in() && !ui.get_busy()).await;
             assert!(crate::BEFORE_MANAGED_VACANCY.with(|hook| hook.borrow().is_none()));
@@ -395,6 +416,7 @@ async fn exercise(
                 "alice".into(),
                 "fixture-password-renewed".into(),
             );
+            stage.set("reauthenticated_a_and_retained_offer");
             let panel = ui.global::<crate::RetainedDrafts>();
             wait_until(|| {
                 editor_ready(server)
@@ -409,11 +431,13 @@ async fn exercise(
                 .unwrap()
                 .unwrap();
             assert!(reopened.try_draft(ROOM, None).unwrap().is_empty());
+            stage.set("review_exact_empty_editor");
             ui.invoke_review_retained_draft(false);
             wait_until(|| {
                 ui.get_retained_draft_open() && panel.get_phase() == 1 && panel.get_can_restore()
             })
             .await;
+            stage.set("restore_disk_and_editor");
             assert!(panel.invoke_restore());
             wait_until(|| !ui.get_retained_draft_open() && ui.get_draft().as_str() == RETAINED_A)
                 .await;
@@ -425,14 +449,17 @@ async fn exercise(
         } else {
             (account, expected_a)
         };
+        stage.set("take_managed_owner_for_shutdown");
         let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
             panic!("ordinary HTTPS Resume lost its managed writer");
         };
+        stage.set("check_managed_drafts");
         let started = Instant::now();
         if !dispatch.check_drafts().await {
             let check_ms = started.elapsed().as_millis();
             // The first refusal still fails the test. A confirmed ordinary Save
             // separates delayed persistence from loss of the latest accepted edit.
+            stage.set("stop_after_draft_check_refusal");
             let stop_started = Instant::now();
             let stopped = dispatch.stop(ExitMode::Save).await;
             let stop_ms = stop_started.elapsed().as_millis();
@@ -476,6 +503,7 @@ async fn exercise(
         if matches!(outcome, AddOutcome::Switch | AddOutcome::SwitchAndRestore) {
             assert_draft(&b_handle, second.unwrap(), DRAFT_B);
         }
+        stage.set("stop_managed_writers");
         assert!(dispatch.stop(ExitMode::Save).await);
         assert_draft(&account, server, expected_a);
         if matches!(outcome, AddOutcome::Switch | AddOutcome::SwitchAndRestore) {
