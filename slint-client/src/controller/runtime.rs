@@ -10,7 +10,7 @@ use super::{
     ReadOrder, RuntimeBinding, Snapshot, Visibility, draft_handoff, open_sessions, posting_access,
     session_binding::switch::{PreparedSwitch, SwitchSelection},
 };
-use crate::draft_io::{DraftFence, ExitMode};
+use crate::draft_io::{DraftFence, DraftPublication, ExitMode};
 use local_state::{SavedSession, SessionHandle};
 use std::{
     sync::{Arc, atomic::Ordering},
@@ -567,6 +567,20 @@ impl TransferredOwner {
 }
 
 impl HeldWorker {
+    pub(crate) fn bind_draft_publication(&self, publication: &DraftPublication) {
+        if let Some(writer) = &self.controller.writer {
+            writer.bind_publication(publication);
+        }
+        if let Some(writer) = self
+            .controller
+            .expired_draft_writes
+            .as_ref()
+            .and_then(|writes| writes.writer.as_ref())
+        {
+            writer.bind_publication(publication);
+        }
+    }
+
     pub(crate) fn prepare_retained_reauth(&mut self, client: &Client) -> bool {
         self.controller.prepare_retained_reauth(client)
     }
@@ -781,14 +795,30 @@ impl HeldWorker {
         WorkerExit::Stopped(self.controller.stop_account(mode).await)
     }
 
-    /// Resume the same worker and reservation with a fresh command channel.
+    #[cfg(test)]
     pub(crate) fn resume<A: Clone + Eq + Send + 'static>(
         self: Box<Self>,
         is_foreground: impl Fn(&A) -> bool + Send + 'static,
         publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
     ) -> Worker<A> {
+        self.resume_managed(DraftPublication::default(), is_foreground, publish)
+    }
+
+    /// Resume the same worker and reservation with a fresh command channel.
+    pub(crate) fn resume_managed<A: Clone + Eq + Send + 'static>(
+        self: Box<Self>,
+        publication: DraftPublication,
+        is_foreground: impl Fn(&A) -> bool + Send + 'static,
+        publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
+    ) -> Worker<A> {
+        self.bind_draft_publication(&publication);
         let (commands, requests) = mpsc::unbounded_channel();
-        let task = spawn_account_worker(run_worker(self, requests, is_foreground, publish));
+        let task = spawn_account_worker(publication.scope(run_worker(
+            self,
+            requests,
+            is_foreground,
+            publish,
+        )));
         Worker { commands, task }
     }
 }
@@ -797,12 +827,13 @@ impl HeldWorker {
 /// has opened that exact generation. The callback belongs to the reserved ID.
 pub(crate) async fn start<A: Clone + Eq + Send + 'static>(
     account: VerifiedAccount,
+    publication: DraftPublication,
     is_foreground: impl Fn(&A) -> bool + Send + 'static,
     publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
 ) -> Result<Worker<A>, StartFailure> {
     let (commands, requests) = mpsc::unbounded_channel();
     let (started, ready) = oneshot::channel();
-    let task = spawn_account_worker(async move {
+    let task = spawn_account_worker(publication.scope(async move {
         let (io_errors, failed_saves) = mpsc::unbounded_channel();
         let mut controller = Controller {
             io_errors,
@@ -838,7 +869,7 @@ pub(crate) async fn start<A: Clone + Eq + Send + 'static>(
             retained_selected_revision: None,
         });
         run_worker(state, requests, is_foreground, publish).await
-    });
+    }));
     await_start(commands, ready, task).await
 }
 

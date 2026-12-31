@@ -12,7 +12,7 @@ use crate::{
             VerifiedAccount, Worker, WorkerCommand, WorkerEvent, WorkerExit,
         },
     },
-    draft_io::ExitMode,
+    draft_io::{DraftPublication, ExitMode},
 };
 use local_state::SessionHandle;
 use std::{
@@ -584,6 +584,7 @@ where
     };
     let dispatcher = Dispatcher {
         runtime: AccountRuntime::default(),
+        draft_publication: DraftPublication::default(),
         tasks: Vec::new(),
         add_rollbacks: Vec::new(),
         pending_add_rollbacks: Vec::new(),
@@ -640,6 +641,7 @@ struct AddRollback {
 
 struct Dispatcher<P> {
     runtime: AccountRuntime<Option<SessionHandle>, WorkerSender>,
+    draft_publication: DraftPublication,
     tasks: Vec<(WorkerId, WorkerTask)>,
     add_rollbacks: Vec<(WorkerId, AddRollback)>,
     pending_add_rollbacks: Vec<AddRollback>,
@@ -826,6 +828,7 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let handle = owner.identity.handle;
         let selection_is_current =
             || crate::controller::owner_selection_is_current(&handle, startup);
+        owner.worker.bind_draft_publication(&self.draft_publication);
         if !selection_is_current() {
             self.tasks
                 .push((id.clone(), WorkerTask::Held(owner.worker)));
@@ -834,7 +837,8 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let route = self.route.clone();
         let events = self.publications.clone();
         let origin = id.clone();
-        let Worker { commands, task } = owner.worker.resume(
+        let Worker { commands, task } = owner.worker.resume_managed(
+            self.draft_publication.clone(),
             move |visit| route_is_current(&route, visit),
             move |event| {
                 let _ = events.send((origin.clone(), event));
@@ -1252,7 +1256,10 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let WorkerTask::Held(held) = &mut self.tasks[position].1 else {
             unreachable!()
         };
-        if !held.reauthenticate_retained(account) {
+        if !self
+            .draft_publication
+            .sync_scope(|| held.reauthenticate_retained(account))
+        {
             return Err("Couldn’t open the verified account’s drafts. Retry when local storage is available.".into());
         }
         let previous = self.foreground.clone();
@@ -1303,7 +1310,8 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let route = self.route.clone();
         let publications = self.publications.clone();
         let source = id.clone();
-        let worker = held.resume(
+        let worker = held.resume_managed(
+            self.draft_publication.clone(),
             move |visit| route_is_current(&route, visit),
             move |event| {
                 let _ = publications.send((source.clone(), event));
@@ -1509,6 +1517,7 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         let reserved = id.clone();
         let started = runtime::start(
             account,
+            self.draft_publication.clone(),
             move |visit| route_is_current(&route, visit),
             move |event| {
                 let _ = events.send((reserved.clone(), event));
@@ -1688,8 +1697,15 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
     }
 
     async fn stop_all(&mut self, mode: ExitMode) -> bool {
-        if self.owner_reservation.is_some() {
+        let discarding = mode == ExitMode::DiscardUnwritten;
+        if self.owner_reservation.is_some() || (discarding && self.has_unconfirmed_worker()) {
             return false;
+        }
+        if discarding {
+            // Acceptance is the cutoff for every current writer, before any
+            // single worker can hold up the serial stop sequence.
+            self.draft_publication.revoke();
+            self.draft_publication = DraftPublication::default();
         }
         let mut ready = self.reap_finished_workers().await;
         if mode == ExitMode::Save {
@@ -1700,14 +1716,7 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         }
         // Catalog cleanup can recover while a writer still refuses Save.
         ready &= self.retry_add_rollbacks();
-        if !ready {
-            return false;
-        }
-        if self
-            .tasks
-            .iter()
-            .any(|(_, task)| matches!(task, WorkerTask::Unconfirmed))
-        {
+        if !discarding && (!ready || self.has_unconfirmed_worker()) {
             return false;
         }
         let foreground = self
@@ -1723,17 +1732,27 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
             .map(|(id, _)| id.clone())
             .filter(|id| Some(id) != foreground.as_ref())
             .collect();
+        if discarding {
+            self.clear_foreground();
+        }
         for id in ids {
-            if !self.stop_worker(&id, mode).await {
+            ready &= self.stop_worker(&id, mode).await;
+            if !discarding && !ready {
                 return false;
             }
         }
         if let Some(id) = foreground {
-            self.stop_worker(&id, mode).await
-        } else {
+            ready &= self.stop_worker(&id, mode).await;
+        } else if !discarding {
             self.clear_foreground();
-            true
         }
+        ready
+    }
+
+    fn has_unconfirmed_worker(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|(_, task)| matches!(task, WorkerTask::Unconfirmed))
     }
 
     async fn reap_finished_workers(&mut self) -> bool {

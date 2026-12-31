@@ -2,9 +2,10 @@ use crate::workspace::{Destination, Draft};
 use local_state::{Error, LocalState};
 use std::{
     collections::{HashMap, hash_map::Entry},
+    future::Future,
     io::ErrorKind,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -26,12 +27,52 @@ pub(crate) enum DraftFence {
     AccountErased(HashMap<Destination, Draft>),
 }
 
+/// One publication permission for the accounts owned by a dispatcher.
+#[derive(Clone, Default)]
+pub(crate) struct DraftPublication(Arc<AtomicBool>);
+
+tokio::task_local! {
+    static MANAGED_PUBLICATION: DraftPublication;
+}
+
+impl DraftPublication {
+    pub(crate) fn revoke(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) async fn scope<F: Future>(self, future: F) -> F::Output {
+        MANAGED_PUBLICATION.scope(self, future).await
+    }
+
+    pub(crate) fn sync_scope<T>(&self, action: impl FnOnce() -> T) -> T {
+        MANAGED_PUBLICATION.sync_scope(self.clone(), action)
+    }
+}
+
+#[derive(Default)]
+struct WriterDiscard {
+    local: AtomicBool,
+    managed: OnceLock<DraftPublication>,
+}
+
+impl WriterDiscard {
+    fn revoked(&self) -> bool {
+        self.local.load(Ordering::Acquire)
+            || self
+                .managed
+                .get()
+                .is_some_and(|gate| gate.0.load(Ordering::Acquire))
+    }
+}
+
 enum Work {
     Edit(Destination, Draft),
     Emoji(Vec<&'static str>),
     Remember(Destination),
     #[cfg(test)]
     Pause(Receiver<()>),
+    #[cfg(test)]
+    ObserveDebounce(Sender<bool>),
     Flush,
     Fence(Sender<DraftFence>),
     StopAndSave(Sender<bool>),
@@ -41,7 +82,7 @@ enum Work {
 pub(crate) struct DraftWriter {
     work: Sender<Work>,
     thread: Option<JoinHandle<()>>,
-    discard: Arc<AtomicBool>,
+    discard: Arc<WriterDiscard>,
 }
 
 impl DraftWriter {
@@ -50,7 +91,10 @@ impl DraftWriter {
         report: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
         let (work, incoming) = mpsc::channel();
-        let discard = Arc::new(AtomicBool::new(false));
+        let discard = Arc::new(WriterDiscard::default());
+        if let Ok(publication) = MANAGED_PUBLICATION.try_with(Clone::clone) {
+            let _ = discard.managed.set(publication);
+        }
         let stopped = Arc::clone(&discard);
         let thread = thread::Builder::new()
             .name("postroom-draft-io".into())
@@ -60,6 +104,10 @@ impl DraftWriter {
             thread: Some(thread),
             discard,
         })
+    }
+
+    pub(crate) fn bind_publication(&self, publication: &DraftPublication) {
+        let _ = self.discard.managed.set(publication.clone());
     }
 
     pub fn edit(&self, key: Destination, draft: Draft) -> bool {
@@ -85,6 +133,11 @@ impl DraftWriter {
         resume
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn fence(&self) -> bool {
         self.request_fence()
             .is_some_and(|result| matches!(result.recv(), Ok(DraftFence::Saved)))
@@ -103,7 +156,7 @@ impl DraftWriter {
     fn request_discard(&self) {
         // A Stop queued behind a Fence cannot cancel that Fence. Revoke
         // permission to publish before waking the writer.
-        self.discard.store(true, Ordering::Release);
+        self.discard.local.store(true, Ordering::Release);
         let _ = self.work.send(Work::Discard);
     }
 
@@ -155,12 +208,12 @@ impl Batch {
         }
     }
 
-    fn flush(&mut self, store: &mut LocalState, discard: &AtomicBool, mode: WriteMode) -> bool {
+    fn flush(&mut self, store: &mut LocalState, discard: &WriterDiscard, mode: WriteMode) -> bool {
         self.lock_busy = false;
         let lock_busy = &mut self.lock_busy;
         let erased = &mut self.erased;
         self.pending.retain(|key, (first, last)| {
-            if discard.load(Ordering::Acquire) {
+            if discard.revoked() {
                 return false;
             }
             if *erased {
@@ -169,7 +222,7 @@ impl Batch {
             let root = key.root.as_deref();
             // Retain the first distinct edit so A → B → A still records an
             // intervening edit after a pending send was persisted.
-            let permit = || !discard.load(Ordering::Acquire);
+            let permit = || !discard.revoked();
             let mut write = |text: &str| match mode {
                 WriteMode::Cancellable => store.try_set_draft(&key.room, root, text, permit),
                 // A terminal Save consumes the writer. There is no later
@@ -194,9 +247,9 @@ impl Batch {
         self.pending.is_empty()
     }
 
-    fn fence(&mut self, store: &mut LocalState, discard: &AtomicBool) -> DraftFence {
+    fn fence(&mut self, store: &mut LocalState, discard: &WriterDiscard) -> DraftFence {
         let saved = self.flush(store, discard, WriteMode::Cancellable);
-        if discard.load(Ordering::Acquire) {
+        if discard.revoked() {
             DraftFence::Retry
         } else if saved {
             DraftFence::Saved
@@ -215,16 +268,33 @@ impl Batch {
     fn retry_after_lock(&self) -> Option<Instant> {
         self.lock_busy.then(|| Instant::now() + WRITE_DELAY)
     }
+
+    fn finish(&mut self, store: &mut LocalState, discard: &WriterDiscard) -> bool {
+        if discard.managed.get().is_none() {
+            return self.flush(store, discard, WriteMode::FinalSave);
+        }
+        // A managed owner can still be revoked while its final drain is
+        // waiting for storage. Keep checking at the publication boundary.
+        loop {
+            let saved = self.flush(store, discard, WriteMode::Cancellable);
+            if discard.revoked() || !self.lock_busy {
+                return saved && !discard.revoked();
+            }
+            thread::sleep(WRITE_DELAY);
+        }
+    }
 }
 
 fn write_drafts(
     store: &mut LocalState,
     incoming: Receiver<Work>,
     report: impl Fn(),
-    discard: &AtomicBool,
+    discard: &WriterDiscard,
 ) {
     let mut batch = Batch::default();
     let mut deadline: Option<Instant> = None;
+    #[cfg(test)]
+    let mut observe_debounce = None;
     loop {
         let next = match deadline {
             Some(deadline) => {
@@ -232,7 +302,7 @@ fn write_drafts(
             }
             None => incoming.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        if discard.load(Ordering::Acquire) {
+        if discard.revoked() {
             return;
         }
         match next {
@@ -259,23 +329,34 @@ fn write_drafts(
             Ok(Work::Pause(gate)) => {
                 let _ = gate.recv();
             }
-            Ok(Work::Flush) | Err(RecvTimeoutError::Timeout) => {
-                if !batch.flush(store, discard, WriteMode::Cancellable) && !batch.lock_busy {
+            #[cfg(test)]
+            Ok(Work::ObserveDebounce(observer)) => {
+                observe_debounce = Some(observer);
+            }
+            _flush @ (Ok(Work::Flush) | Err(RecvTimeoutError::Timeout)) => {
+                let saved = batch.flush(store, discard, WriteMode::Cancellable);
+                if !saved && !batch.lock_busy {
                     report();
                 }
                 deadline = batch.retry_after_lock();
+                #[cfg(test)]
+                if matches!(_flush, Err(RecvTimeoutError::Timeout))
+                    && let Some(observer) = &observe_debounce
+                {
+                    let _ = observer.send(saved);
+                }
             }
             Ok(Work::Fence(ready)) => {
                 let _ = ready.send(batch.fence(store, discard));
                 deadline = batch.retry_after_lock();
             }
             Ok(Work::StopAndSave(ready)) => {
-                let _ = ready.send(batch.flush(store, discard, WriteMode::FinalSave));
+                let _ = ready.send(batch.finish(store, discard));
                 return;
             }
             Ok(Work::Discard) => return,
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = batch.flush(store, discard, WriteMode::FinalSave);
+                let _ = batch.finish(store, discard);
                 return;
             }
         }
@@ -386,7 +467,7 @@ mod tests {
                     let _ = stopped.send(writer.finish(ExitMode::DiscardUnwritten));
                 });
                 let deadline = Instant::now() + WAIT;
-                while !discarded.load(Ordering::Acquire) {
+                while !discarded.revoked() {
                     assert!(
                         Instant::now() < deadline,
                         "Discard did not revoke publication"
@@ -415,6 +496,39 @@ mod tests {
                 assert_eq!(open().try_draft("room", None).unwrap(), "new draft");
             }
         }
+    }
+
+    #[test]
+    fn debounce_retries_after_the_storage_lock_is_released_without_a_fence() {
+        const WAIT: Duration = Duration::from_secs(5);
+        let root = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(root.path(), "https://example.invalid", "viewer").unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (observe, debounced) = mpsc::channel();
+        assert!(writer.work.send(Work::ObserveDebounce(observe)).is_ok());
+        assert!(writer.edit(
+            Destination {
+                room: "room".into(),
+                root: None
+            },
+            draft("debounced edit", 1),
+        ));
+        assert_eq!(debounced.recv_timeout(WAIT), Ok(false));
+        drop(lock);
+        let deadline = Instant::now() + WAIT;
+        while !debounced
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {}
+        assert_eq!(open().try_draft("room", None).unwrap(), "debounced edit");
+        assert!(writer.finish(ExitMode::Save));
     }
 
     #[test]

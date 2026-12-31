@@ -1,4 +1,6 @@
 use super::*;
+#[path = "discard_publication_test.rs"]
+mod discard_publication_test;
 #[path = "expired_worker_tests.rs"]
 pub(crate) mod expired_worker_tests;
 #[path = "../shutdown/add_rollback.rs"]
@@ -160,6 +162,7 @@ async fn refused_reauth_and_cancelled_manual_sign_in_preserve_b() {
 fn dispatcher() -> Dispatcher<fn(&Activation) -> ForegroundPorts> {
     Dispatcher {
         runtime: AccountRuntime::default(),
+        draft_publication: DraftPublication::default(),
         tasks: Vec::new(),
         add_rollbacks: Vec::new(),
         pending_add_rollbacks: Vec::new(),
