@@ -33,10 +33,16 @@ define_class!(
 
         #[unsafe(method(terminate:))]
         fn terminate(&self, sender: Option<&AnyObject>) {
-            if is_dock_quit()
-                && let Some(window) = self.ivars().borrow().clone()
-                && window.upgrade_in_event_loop(|ui| ui.invoke_request_quit()).is_ok()
-            {
+            if is_dock_quit() {
+                let queued = self.ivars().borrow().as_ref().is_some_and(|window| {
+                    window
+                        .upgrade_in_event_loop(|ui| ui.invoke_request_quit())
+                        .is_ok()
+                });
+                if !queued {
+                    eprintln!("Couldn’t queue the draft check for Dock Quit. Postroom is still open.");
+                }
+                // A failed handoff cannot authorize AppKit to close the window.
                 return;
             }
             // SAFETY: Forward all other termination requests to AppKit unchanged.
@@ -46,9 +52,13 @@ define_class!(
 );
 
 fn is_dock_quit() -> bool {
-    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    // SAFETY: AppKit owns the current event. Read it synchronously on this
+    // thread and use a raw return type so objc2 does not retain the descriptor.
+    let event: *const NSAppleEventDescriptor = unsafe { msg_send![&*manager, currentAppleEvent] };
+    if event.is_null() {
         return false;
-    };
+    }
     // SAFETY: These NSAppleEventDescriptor methods return four-byte codes
     // or an optional object. Reading the current event does not replace its handler.
     let (class, id, reason, sender): (
@@ -58,10 +68,10 @@ fn is_dock_quit() -> bool {
         Option<Retained<NSAppleEventDescriptor>>,
     ) = unsafe {
         (
-            msg_send![&*event, eventClass],
-            msg_send![&*event, eventID],
-            msg_send![&*event, paramDescriptorForKeyword: u32::from_be_bytes(*b"why?")],
-            msg_send![&*event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")],
+            msg_send![event, eventClass],
+            msg_send![event, eventID],
+            msg_send![event, paramDescriptorForKeyword: u32::from_be_bytes(*b"why?")],
+            msg_send![event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")],
         )
     };
     class == u32::from_be_bytes(*b"aevt")
