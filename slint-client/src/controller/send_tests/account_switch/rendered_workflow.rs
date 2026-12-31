@@ -221,27 +221,38 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
                     .unwrap()
             };
             let old_b_key = b_row().key;
-            // Foreground and Busy(false) both request a pair refresh.
-            let mut first_refresh = b.hold_next_resume();
-            let mut latest_refresh = b.hold_next_resume();
+            // Foreground and Busy(false) both request a pair refresh. Gate
+            // these publications by visit, before either can start a read.
+            let (held, mut refreshes) = tokio::sync::mpsc::unbounded_channel();
+            let returning = a_handle.clone();
+            let previous = sending_activation.clone();
+            list.refresh_gate.replace(Some(Box::new(move |refresh| {
+                let activation = refresh.activation.as_ref()?;
+                if refresh.active.as_ref() != Some(&returning) || activation == &previous {
+                    return None;
+                }
+                let (release, wait) = tokio::sync::oneshot::channel();
+                held.send((activation.clone(), refresh.publication, release))
+                    .unwrap();
+                Some(wait)
+            })));
             activate(&ui, &a_label);
-            let pair_waiting = Cell::new(false);
-            tokio::join!(
-                async {
-                    first_refresh.arrived().await;
-                    latest_refresh.arrived().await;
-                    pair_waiting.set(true);
-                },
-                pump("A's editor with both Accounts reads held", &|| {
-                    editor_ready(&a) && pair_waiting.get()
-                }),
-            );
+            pump("A's editor with both Accounts reads held", &|| {
+                editor_ready(&a) && refreshes.len() == 2
+            })
+            .await;
+            let (first_visit, first_publication, first_refresh) = refreshes.try_recv().unwrap();
+            let (latest_visit, latest_publication, latest_refresh) = refreshes.try_recv().unwrap();
+            assert!(first_publication < latest_publication);
+            assert_eq!(list.publication.get(), latest_publication);
             assert!(ui.global::<Accounts>().get_busy());
             {
                 let current = workspace.borrow();
                 let activation = &current.as_ref().unwrap().foreground.activation;
                 assert_ne!(activation, &sending_activation);
                 assert_eq!(activation.worker_id(), sending_activation.worker_id());
+                assert_eq!(&first_visit, activation);
+                assert_eq!(&latest_visit, activation);
             }
             assert_eq!(ui.get_draft().as_str(), A_NEWER);
             assert!(!ui.get_channel_delivery().attempt.is_empty());
@@ -253,8 +264,9 @@ async fn exercise(runtime: &tokio::runtime::Handle) {
             frame();
             assert!(account_button(&ui, "Switch").is_none());
 
-            first_refresh.release();
-            latest_refresh.release();
+            list.refresh_gate.replace(None);
+            first_refresh.send(()).unwrap();
+            latest_refresh.send(()).unwrap();
             pump("A's verified Accounts pair", &|| ready(&a)).await;
             assert_ne!(b_row().key, old_b_key);
             assert!(account_button(&ui, "Switch").is_none());

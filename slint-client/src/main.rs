@@ -1400,7 +1400,12 @@ struct ManagedAccounts {
     expected_pair: RefCell<Option<[local_state::SessionHandle; 2]>>,
     add_offer: RefCell<Option<AddOffer>>,
     recover_startup_selection: Cell<bool>,
+    #[cfg(test)]
+    refresh_gate: RefCell<Option<Box<AccountsRefreshGate>>>,
 }
+
+#[cfg(test)]
+type AccountsRefreshGate = dyn Fn(&AccountsRefresh) -> Option<tokio::sync::oneshot::Receiver<()>>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct AddOffer {
@@ -1603,7 +1608,17 @@ impl ManagedAccounts {
         #[cfg(test)]
         let rows = {
             let _entered = runtime.enter();
-            controller::spawn_with_test_catalog(refresh.read())
+            let gate = self
+                .refresh_gate
+                .borrow()
+                .as_ref()
+                .and_then(|gate| gate(&refresh));
+            controller::spawn_with_test_catalog(async move {
+                if let Some(release) = gate {
+                    release.await.expect("Accounts refresh gate dropped");
+                }
+                refresh.read().await
+            })
         };
         let _ = slint::spawn_local(async move {
             if let Ok((refresh, result)) = rows.await
