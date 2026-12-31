@@ -220,6 +220,7 @@ def check_renewed_identity(port, root, expected):
 def run(test_binary, mode="dispatch"):
     requests = []
     b_signed_in = Event()
+    a_signed_in = Event()
     dns_case = None
     expire = None
     a_expired = Event()
@@ -246,7 +247,8 @@ def run(test_binary, mode="dispatch"):
         def do_GET(self):
             authorization = self.headers.get_all("Authorization", [])
             installation = self.server.fixture_account
-            if authorization == ["Bearer fixture-a"] and installation in (None, "a"):
+            if (authorization == ["Bearer fixture-a"] and installation in (None, "a")
+                    and (dns_case != "first-login" or a_signed_in.is_set())):
                 account = "a"
             elif (authorization == ["Bearer fixture-a-renewed"] and a_renewed.is_set()
                     and installation == "a"):
@@ -323,6 +325,16 @@ def run(test_binary, mode="dispatch"):
             if len(body) != length:
                 requests.append(("unexpected-post", None))
                 raise RuntimeError("truncated HTTPS fixture POST")
+            if (dns_case == "first-login" and self.server.fixture_account == "a"
+                    and self.path == "/mattermost/api/v4/users/login"
+                    and not self.headers.get_all("Authorization")
+                    and not self.headers.get_all("Cookie") and length > 0
+                    and not a_signed_in.is_set()
+                    and json.loads(body) == {"login_id": "alice", "password": "fixture-password-a"}):
+                requests.append(("first-login", "a"))
+                a_signed_in.set()
+                self.reply(identities["a"], token="fixture-a")
+                return
             if (dns_case == "trusted" and self.server.fixture_account == "a"
                     and self.path == "/mattermost/api/v4/users/login"
                     and not self.headers.get_all("Authorization")
@@ -383,6 +395,7 @@ def run(test_binary, mode="dispatch"):
             dns_case = case
             requests.clear()
             b_signed_in.clear()
+            a_signed_in.clear()
             env = os.environ.copy()
             env.pop("SSL_CERT_DIR", None)
             env["SSL_CERT_FILE"] = str(root / ("trusted.pem" if trust == "trusted" else "unrelated.pem"))
@@ -396,7 +409,8 @@ def run(test_binary, mode="dispatch"):
                 a_renewed.clear()
                 env.update(POSTROOM_TEST_DNS_CASE=case,
                            POSTROOM_TEST_DNS_EXPIRE=str(expire))
-            left_tls, right_tls = (dns_contexts[0], dns_contexts[1][case]) if dns else (tls, tls)
+            cert_case = "trusted" if case == "first-login" else case
+            left_tls, right_tls = (dns_contexts[0], dns_contexts[1][cert_case]) if dns else (tls, tls)
             refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None
             with ExitStack() as servers:
                 port = servers.enter_context(running_server(Fixture, left_tls, "a" if distinct_installations else None))
@@ -428,6 +442,15 @@ def run(test_binary, mode="dispatch"):
             if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(journal[start + 1:]):
                 raise RuntimeError("DNS HTTPS did not verify both installations after Add")
             verify_dns_reauth(journal, start)
+            first = run_case("trusted", selector, "first-login")
+            if (not first or first[0] != ("first-login", "a")
+                    or first.count(("first-login", "a")) != 1
+                    or first.count(("login", "b")) != 1):
+                raise RuntimeError("DNS HTTPS must start from a single manual Login of A")
+            added = first.index(("login", "b"))
+            if (("me", "a") not in first[1:added] or any(account == "b" for _, account in first[:added])
+                    or not {("me", "a"), ("me", "b"), ("channels/shared-room/posts", "b")} <= set(first[added + 1:])):
+                raise RuntimeError("DNS HTTPS first Login did not establish the verified account pair")
             for case in ("bad-san", "bad-ca"):
                 journal = run_case("trusted", selector, case)
                 if ("me", "a") not in journal or any(account != "a" for _, account in journal):

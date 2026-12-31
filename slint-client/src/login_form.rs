@@ -489,10 +489,9 @@ pub(super) fn wire_managed(
                 return;
             }
             if !form.borrow().accepts_login_server(server.as_str()) {
-                form.borrow().feedback(&ui).set_error(
-                    "Enter a different HTTPS installation or an address for the local test pair."
-                        .into(),
-                );
+                form.borrow()
+                    .feedback(&ui)
+                    .set_error("Enter a different HTTPS server address.".into());
                 return;
             }
             let started =

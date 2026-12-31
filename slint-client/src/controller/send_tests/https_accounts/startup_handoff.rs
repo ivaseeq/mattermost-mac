@@ -46,6 +46,7 @@ fn dns_https_add_switch_and_reject_bad_peer_certificates() {
     };
     let outcome = match case.as_str() {
         "trusted" => AddOutcome::SwitchAndRestore,
+        "first-login" => AddOutcome::Switch,
         "bad-san" | "bad-ca" => AddOutcome::LoginError,
         _ => panic!("unknown DNS HTTPS fixture case"),
     };
@@ -138,29 +139,43 @@ async fn exercise(
     let account = session_handle(1, 1);
     let b_handle = session_handle(2, 1);
     let user = if second.is_some() { "shared-user" } else { "a" };
-    let profile = SharedProfile::new(vec![(
-        account.clone(),
-        SavedSession {
-            server: server.into(),
-            user_id: user.into(),
-            token: "fixture-a".into(),
-            login_session: false,
-        },
-    )]);
-    if let Some(second) = second {
-        profile.allow_second_https_fixture_login(
-            b_handle.clone(),
-            SavedSession {
-                server: second.into(),
-                user_id: user.into(),
-                token: "fixture-b".into(),
-                login_session: true,
-            },
-        );
+    let first_login = std::env::var("POSTROOM_TEST_DNS_CASE").as_deref() == Ok("first-login");
+    let saved_a = SavedSession {
+        server: server.into(),
+        user_id: user.into(),
+        token: "fixture-a".into(),
+        login_session: first_login,
+    };
+    let profile = if first_login {
+        let profile = SharedProfile::new(Vec::new());
+        profile.allow_manual_login(account.clone(), saved_a);
+        profile
+    } else {
+        SharedProfile::new(vec![(account.clone(), saved_a)])
+    };
+    let offer_b = || {
+        if let Some(second) = second {
+            profile.allow_second_https_fixture_login(
+                b_handle.clone(),
+                SavedSession {
+                    server: second.into(),
+                    user_id: user.into(),
+                    token: "fixture-b".into(),
+                    login_session: true,
+                },
+            );
+        }
+    };
+    if !first_login {
+        offer_b();
     }
     let run = async {
-        assert!(FakeCatalog.set_active(&account).unwrap());
-        let index = FakeCatalog.index().unwrap();
+        if first_login {
+            let index = FakeCatalog.index().unwrap();
+            assert!(index.active.is_none() && index.profiles.is_empty());
+        } else {
+            assert!(FakeCatalog.set_active(&account).unwrap());
+        }
         let state = Ui::default();
         let ui = Postroom::new().unwrap();
         ui.window().set_size(PhysicalSize::new(640, 500));
@@ -184,8 +199,13 @@ async fn exercise(
         login_form::wire_legacy(&ui, &state, &commands);
         crate::wire_workspace(&ui, runtime, &state, &ports, &commands);
         let changes = watch_startup_handoff_ui(&ui, &ports.visibility);
-        stage.set("legacy_resume_snapshot");
-        assert!(commands.send(Command::Resume).is_ok());
+        if first_login {
+            stage.set("first_manual_login_snapshot");
+            ui.invoke_login(server.into(), "alice".into(), "fixture-password-a".into());
+        } else {
+            stage.set("legacy_resume_snapshot");
+            assert!(commands.send(Command::Resume).is_ok());
+        }
         let view = loop {
             let view = views.recv().await.expect("legacy HTTPS worker stopped");
             if startup_handoff_ready(&view, false)
@@ -199,6 +219,12 @@ async fn exercise(
             }
         };
         assert_eq!(view.server, server);
+        let index = FakeCatalog.index().unwrap();
+        assert_eq!(index.active.as_ref(), Some(&account));
+        assert_eq!(index.profiles.as_slice(), std::slice::from_ref(&account));
+        if first_login {
+            offer_b();
+        }
         assert_eq!(view.resumed_remembered.as_ref(), Some(&account));
         let epoch = view.epoch;
         render(&ui, &state, &ports.navigation, &ports.visibility, view);
