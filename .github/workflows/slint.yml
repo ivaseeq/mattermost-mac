@@ -101,12 +101,12 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Allow one fresh VM for the first update from the previous diagnostic head.
+    # Allow one fresh VM per remaining case on the update after account switch.
     if: >-
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '8b5314008b114b44d1fc0e8c4aa0643be644220a' &&
+      github.event.before == '4a6b4ecd78ece4cc60243a21256c6522ccd8e034' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [quit-channel]
+        case: [close-channel, quit-thread, close-thread]
     env:
       PACKAGE_RUN: '52910626820'
       PACKAGE_ATTEMPT: '1'
