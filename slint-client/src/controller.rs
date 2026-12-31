@@ -2609,6 +2609,24 @@ impl Controller {
         let Some(room) = selection.room.as_deref() else {
             return;
         };
+        if self.reconnect_pending {
+            let reply_status = replies.as_ref().and_then(|result| match result {
+                Err(error) => status(*error),
+                Ok(_) => None,
+            });
+            if reply_status == Some(401) {
+                self.expired();
+                return;
+            }
+            if selection.root.is_some()
+                && matches!(reply_status, Some(403 | 404))
+                && self.view_membership == self.membership_revision
+                && !matches!(&posts, Err(error) if matches!(status(*error), Some(401 | 403 | 404)))
+            {
+                self.retire_reconnect_thread();
+                return;
+            }
+        }
         let (posts, anchor_gone) = match posts {
             Ok(posts) => posts,
             Err(error) => {
@@ -2627,10 +2645,6 @@ impl Controller {
             }
         };
         if self.reconnect_pending {
-            if matches!(&replies, Some(Err(error)) if status(*error) == Some(401)) {
-                self.expired();
-                return;
-            }
             if self.view_membership != self.membership_revision {
                 self.view_dirty = true;
                 return;
@@ -2646,10 +2660,7 @@ impl Controller {
                         return;
                     }
                     _ => {
-                        self.reconnect_editor = None;
-                        self.workspace.select_thread(None);
-                        self.restart_view();
-                        self.read_error = "This thread is no longer available.".into();
+                        self.retire_reconnect_thread();
                         return;
                     }
                 }
@@ -2725,6 +2736,13 @@ impl Controller {
             None => {}
         }
         self.remember_open_drafts();
+    }
+
+    fn retire_reconnect_thread(&mut self) {
+        self.reconnect_editor = None;
+        self.workspace.select_thread(None);
+        self.restart_view();
+        self.read_error = "This thread is no longer available.".into();
     }
 
     fn allow_room(&mut self, room: &str) {

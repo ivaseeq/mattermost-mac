@@ -64,6 +64,185 @@ async fn reconnect_local_editor_403_retires_frame_and_preserves_accepted_input()
     run(true, Some(403)).await;
 }
 
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_thread_401_with_channel_transport_failure_keeps_both_pending_edits() {
+    run_combined_thread_failure(401).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_thread_403_with_channel_transport_failure_closes_only_reply() {
+    run_combined_thread_failure(403).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_thread_404_with_channel_transport_failure_closes_only_reply() {
+    run_combined_thread_failure(404).await;
+}
+
+async fn run_combined_thread_failure(status: u16) {
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    timeout(WAIT * 4, combined_thread_failure(screen, status))
+        .await
+        .expect("combined thread failure fixture stalled");
+}
+
+async fn combined_thread_failure(screen: Rc<MinimalSoftwareWindow>, status: u16) {
+    const ROOT: &str = "open-root";
+    const CHANNEL_BASE: &str = "Channel on disk";
+    const REPLY_BASE: &str = "Reply on disk";
+    const CHANNEL_PENDING: &str = "Last input in the channel";
+    const REPLY_PENDING: &str = "Last input in the reply";
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let open = || LocalState::open_at(dir.path(), &address, USER).unwrap();
+    open().set_draft(ROOM, None, CHANNEL_BASE).unwrap();
+    open().set_draft(ROOM, Some(ROOT), REPLY_BASE).unwrap();
+    let (mut controller, ()) = tokio::join!(sending_controller(&address, open), async {
+        let (mut stream, _) = server.accept().await.unwrap();
+        assert_eq!(
+            request(&mut stream).await.0,
+            "GET /api/v4/users/me HTTP/1.1"
+        );
+        json_reply(stream, json!({"id": USER, "username": "fixture"})).await;
+    });
+    controller.managed_runtime = true;
+    controller.live_online = true;
+    controller.connected = true;
+    controller.workspace.selection.team = "test-team".into();
+    controller.workspace.teams.push(Team {
+        id: "test-team".into(),
+        name: "Fixture Team".into(),
+    });
+    controller.workspace.select_thread(Some(ROOT.into()));
+    controller.ensure_editors();
+    let selection = controller.workspace.selection.clone();
+    let room = selection.destination(false).unwrap();
+    let reply = selection.destination(true).unwrap();
+    let root = super::super::tests::history_post(ROOT, 1, ROOM);
+    controller.install_view(
+        selection,
+        Ok((vec![root.clone()], false)),
+        Some(Ok(vec![root])),
+    );
+    assert!(controller.foreground_ready());
+
+    let client = controller.client.clone().unwrap();
+    let handle: local_state::SessionHandle = serde_json::from_value(json!({
+        "account": "1".repeat(64), "generation": "2".repeat(64),
+    }))
+    .unwrap();
+    let profile =
+        credentials::SharedProfile::new(vec![(handle.clone(), credentials::verified(&client))]);
+    profile.scope(async {
+        controller.session = Some(super::fixture_remembered_binding(&client, &handle));
+        profile.set_catalog_available(false);
+        screen.set_size(PhysicalSize::new(1180, 740));
+        let ui = Postroom::new().unwrap();
+        slint::select_bundled_translation("en").unwrap();
+        ui.set_posts(ModelRc::new(VecModel::<PostRow>::default()));
+        ui.set_replies(ModelRc::new(VecModel::<PostRow>::default()));
+        ui.show().unwrap();
+        let state = Ui::default();
+        state.lock().unwrap().draft_display = controller.draft_display.clone();
+        let (commands, mut edits) = mpsc::unbounded_channel();
+        let navigation = controller.navigation.clone();
+        crate::wire_callbacks(&ui, &state, &commands, &navigation, &controller.visibility);
+        let render = |controller: &Controller| {
+            crate::render(&ui, &state, &navigation, &controller.visibility,
+                Arc::new(controller.foreground_snapshot()));
+            slint::platform::update_timers_and_animations();
+        };
+        render(&controller);
+        assert!(find_compose_editor(&ui, true).is_some());
+        find_editor(&ui).unwrap().set_accessible_value(CHANNEL_PENDING);
+        let queued_channel = edits.try_recv().unwrap();
+        assert!(controller.live_event(Some(LiveEvent::Disconnected)));
+        render(&controller);
+        assert!(find_editor(&ui).is_none());
+        assert_eq!(controller.foreground_snapshot().local_editor.as_ref().unwrap().0, reply);
+        find_compose_editor(&ui, true).unwrap().set_accessible_value(REPLY_PENDING);
+        let queued_reply = edits.try_recv().unwrap();
+
+        assert_eq!(controller.workspace.drafts.entries[&room].text, CHANNEL_BASE);
+        assert_eq!(controller.workspace.drafts.entries[&reply].text, REPLY_BASE);
+        controller.refresh_view();
+        let mut saw_history = false;
+        let mut saw_thread = false;
+        for _ in 0..2 {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let (line, body) = request(&mut stream).await;
+            assert!(body.is_empty());
+            if line == format!("GET /api/v4/posts/{ROOT}/thread HTTP/1.1") {
+                assert!(!saw_thread);
+                saw_thread = true;
+                stream.write_all(
+                    format!("HTTP/1.1 {status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").as_bytes(),
+                ).await.unwrap();
+            } else {
+                assert_eq!(
+                    line,
+                    format!("GET /api/v4/channels/{ROOM}/posts?per_page=60&collapsedThreads=true HTTP/1.1")
+                );
+                assert!(!saw_history);
+                saw_history = true;
+            }
+            // History receives EOF without an HTTP response.
+        }
+        assert!(saw_history && saw_thread);
+        let job = controller.jobs.join_next().await.unwrap().unwrap();
+        assert!(matches!(&job, Job::View { posts: Err(Error::Transport), replies: Some(Err(error)), .. }
+            if error.status() == Some(status)));
+        controller.complete(job);
+        render(&controller);
+        assert!(find_compose_editor(&ui, true).is_none());
+        assert!(ui.get_local_draft().is_empty());
+        if status == 401 {
+            assert!(!ui.get_signed_in());
+            for queued in [queued_channel, queued_reply] {
+                controller.foreground_command(queued).await;
+            }
+            assert!(controller.save_expired_drafts());
+            let [retained] = &controller.retained_draft_inputs[..] else {
+                panic!("expected both pending edits in one expired owner");
+            };
+            assert!(retained.binding.matches_identity(&address, USER));
+            assert_eq!(retained.edits.len(), 2);
+            assert_eq!(retained.edits[&room].text, CHANNEL_PENDING);
+            assert_eq!(retained.edits[&reply].text, REPLY_PENDING);
+            assert_eq!(open().try_draft(ROOM, None).unwrap(), CHANNEL_BASE);
+            assert_eq!(open().try_draft(ROOM, Some(ROOT)).unwrap(), REPLY_BASE);
+        } else {
+            assert!(ui.get_signed_in());
+            assert_eq!(controller.workspace.selection.room.as_deref(), Some(ROOM));
+            assert!(controller.workspace.selection.root.is_none());
+            assert!(!controller.denied.contains_key(ROOM));
+            for queued in [queued_channel, queued_reply] {
+                controller.foreground_command(queued).await;
+            }
+            assert!(controller.writer.as_ref().unwrap().fence());
+            assert_eq!(open().try_draft(ROOM, None).unwrap(), CHANNEL_PENDING);
+            assert_eq!(open().try_draft(ROOM, Some(ROOT)).unwrap(), REPLY_PENDING);
+            let (stream, _) = server.accept().await.unwrap();
+            answer_history(history_request(stream).await, "fresh-channel").await;
+            accept_membership(&server).await;
+            finish(&mut controller).await;
+            render(&controller);
+            assert!(controller.foreground_ready());
+            assert_eq!(ui.get_draft().as_str(), CHANNEL_PENDING);
+            assert!(find_editor(&ui).is_some());
+            assert!(find_compose_editor(&ui, true).is_none());
+        }
+        assert!(open().pending_sends().unwrap().is_empty());
+        controller.stop_jobs_for_exit().await;
+        ui.hide().unwrap();
+    }).await;
+}
+
 async fn run(managed: bool, failure: Option<u16>) {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
@@ -490,11 +669,20 @@ async fn accept_membership(server: &TcpListener) {
 }
 
 fn find_editor(ui: &Postroom) -> Option<ElementHandle> {
-    let mut found = ElementHandle::find_by_accessible_label(ui, "Message").filter(|item| {
+    find_compose_editor(ui, false)
+}
+
+fn find_compose_editor(ui: &Postroom, reply: bool) -> Option<ElementHandle> {
+    let (label, id) = if reply {
+        ("Reply message", "reply-draft-editor")
+    } else {
+        ("Message", "channel-draft-editor")
+    };
+    let mut found = ElementHandle::find_by_accessible_label(ui, label).filter(|item| {
         item.accessible_role() == Some(AccessibleRole::TextInput)
             && item
                 .accessible_id()
-                .is_some_and(|id| id.as_str() == "channel-draft-editor")
+                .is_some_and(|found| found.as_str() == id)
     });
     let editor = found.next();
     assert!(found.next().is_none(), "duplicate channel draft editor");
