@@ -1557,7 +1557,7 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         let (first_busy, observed_busy) = oneshot::channel();
-        writer.on_fence_contention(move || {
+        let trace = writer.on_fence_contention(move || {
             drop(lock);
             first_busy.send(()).unwrap();
         });
@@ -1578,15 +1578,21 @@ mod tests {
         let Worker { commands, task } = held(controller).resume(|_: &u64| false, |_| {});
         let (reply, result) = oneshot::channel();
         assert!(commands.send(WorkerCommand::CheckDrafts(reply)).is_ok());
-        timeout(Duration::from_secs(5), observed_busy)
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(
+            matches!(
+                timeout(Duration::from_secs(5), observed_busy).await,
+                Ok(Ok(()))
+            ),
+            "writer did not observe lock contention, fence time in µs relative to deadline: {:?}",
+            trace.timing()
+        );
         assert!(
             timeout(Duration::from_secs(5), result)
                 .await
                 .unwrap()
-                .unwrap()
+                .unwrap(),
+            "CheckDrafts did not save, fence time in µs relative to deadline: {:?}",
+            trace.timing()
         );
         assert_eq!(
             open().try_draft("room", None).unwrap(),

@@ -75,11 +75,39 @@ enum Work {
     #[cfg(test)]
     ObserveDebounce(Sender<bool>),
     #[cfg(test)]
-    OnFenceContention(Box<dyn FnOnce() + Send>),
+    OnFenceContention(Box<dyn FnOnce() + Send>, FenceTrace),
     Flush,
     Fence(Sender<DraftFence>, Option<Instant>),
     StopAndSave(Sender<bool>),
     Discard,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FenceTrace {
+    marks: Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>>,
+}
+
+#[cfg(test)]
+impl FenceTrace {
+    fn mark(&self, phase: &'static str, at: Instant) {
+        self.marks.lock().unwrap().push((phase, at));
+    }
+
+    pub(crate) fn timing(&self) -> Vec<(&'static str, i128)> {
+        let marks = self.marks.lock().unwrap();
+        let Some((_, deadline)) = marks.first() else {
+            return Vec::new();
+        };
+        marks
+            .iter()
+            .map(|&(phase, at)| {
+                let offset = at.saturating_duration_since(*deadline).as_micros() as i128
+                    - deadline.saturating_duration_since(at).as_micros() as i128;
+                (phase, offset)
+            })
+            .collect()
+    }
 }
 
 pub(crate) struct DraftWriter {
@@ -163,12 +191,14 @@ impl DraftWriter {
     }
 
     #[cfg(test)]
-    pub(crate) fn on_fence_contention(&self, action: impl FnOnce() + Send + 'static) {
+    pub(crate) fn on_fence_contention(&self, action: impl FnOnce() + Send + 'static) -> FenceTrace {
+        let trace = FenceTrace::default();
         assert!(
             self.work
-                .send(Work::OnFenceContention(Box::new(action)))
+                .send(Work::OnFenceContention(Box::new(action), trace.clone()))
                 .is_ok()
         );
+        trace
     }
 
     pub(crate) fn discard_without_waiting(mut self) {
@@ -215,7 +245,7 @@ struct Batch {
     lock_busy: bool,
     other_failure: bool,
     #[cfg(test)]
-    on_fence_contention: Option<Box<dyn FnOnce() + Send>>,
+    on_fence_contention: Option<(Box<dyn FnOnce() + Send>, FenceTrace)>,
 }
 
 #[derive(Clone, Copy)]
@@ -306,13 +336,34 @@ impl Batch {
         deadline: Option<Instant>,
     ) -> Option<DraftFence> {
         #[cfg(test)]
-        let mut on_contention = deadline.and_then(|_| self.on_fence_contention.take());
+        let (mut on_contention, trace) = deadline
+            .and_then(|_| self.on_fence_contention.take())
+            .map_or((None, None), |(action, trace)| (Some(action), Some(trace)));
+        #[cfg(test)]
+        if let Some(trace) = &trace {
+            trace.mark("deadline", deadline.unwrap());
+        }
+        #[cfg(test)]
+        let mark = |phase| {
+            if let Some(trace) = &trace {
+                trace.mark(phase, Instant::now());
+            }
+        };
+        #[cfg(test)]
+        mark("writer dequeued fence");
         // The controller's deadline includes time spent in the writer queue.
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return None;
         }
         let can_start = || deadline.is_none_or(|deadline| Instant::now() < deadline);
-        let mut saved = self.flush_while(store, discard, WriteMode::Cancellable, can_start)?;
+        let initial = self.flush_while(store, discard, WriteMode::Cancellable, can_start);
+        #[cfg(test)]
+        mark(if initial.is_some() {
+            "initial flush returned"
+        } else {
+            "initial flush interrupted by deadline"
+        });
+        let mut saved = initial?;
         if let Some(deadline) = deadline {
             for _ in 0..FENCE_LOCK_RETRIES {
                 if saved
@@ -324,16 +375,29 @@ impl Batch {
                 }
                 #[cfg(test)]
                 if let Some(action) = on_contention.take() {
+                    mark("lock contention observed");
                     action();
+                    mark("lock release returned");
                 }
                 thread::sleep(FENCE_LOCK_RETRY_DELAY);
+                #[cfg(test)]
+                mark("backoff returned");
                 if Instant::now() >= deadline {
                     return None;
                 }
                 if discard.revoked() {
                     break;
                 }
-                saved = self.flush_while(store, discard, WriteMode::Cancellable, can_start)?;
+                #[cfg(test)]
+                mark("retry flush started");
+                let retry = self.flush_while(store, discard, WriteMode::Cancellable, can_start);
+                #[cfg(test)]
+                mark(if retry.is_some() {
+                    "retry flush returned"
+                } else {
+                    "retry flush interrupted by deadline"
+                });
+                saved = retry?;
             }
         }
         #[cfg(test)]
@@ -343,6 +407,8 @@ impl Batch {
                 self.lock_busy
             );
         }
+        #[cfg(test)]
+        mark("writer returning fence result");
         Some(if discard.revoked() {
             DraftFence::Retry
         } else if saved {
@@ -432,7 +498,9 @@ fn write_drafts(
                 observe_debounce = Some(observer);
             }
             #[cfg(test)]
-            Ok(Work::OnFenceContention(action)) => batch.on_fence_contention = Some(action),
+            Ok(Work::OnFenceContention(action, trace)) => {
+                batch.on_fence_contention = Some((action, trace));
+            }
             _flush @ (Ok(Work::Flush) | Err(RecvTimeoutError::Timeout)) => {
                 let saved = batch.flush(store, discard, WriteMode::Cancellable);
                 if !saved && !batch.lock_busy {
