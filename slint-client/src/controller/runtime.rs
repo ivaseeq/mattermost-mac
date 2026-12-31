@@ -1314,6 +1314,9 @@ async fn join_writer(writer: Option<DraftWriter>, mode: ExitMode) -> bool {
 mod reconnect_navigation_test;
 
 #[cfg(test)]
+mod reconnect_after_return_test;
+
+#[cfg(test)]
 #[path = "send_tests/reconnect_editor.rs"]
 mod reconnect_editor;
 
