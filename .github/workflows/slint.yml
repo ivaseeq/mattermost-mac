@@ -498,13 +498,13 @@ jobs:
 
   daily-ax-e2e:
     needs: [draft-exit-e2e, account-switch-e2e]
-    # Run one diagnostic daily AX case on a fresh VM.
+    # Run the Return probe diagnostic on one fresh VM after the Dock check.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '02729f21ac7c7831d1ae15f768af6963f6a08aa5' &&
+      github.event.before == 'b812cbeaaf126125681e78d70a1f580cc5564d94' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
