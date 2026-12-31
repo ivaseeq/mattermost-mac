@@ -120,6 +120,21 @@ class DailyRunnerPhaseTest(unittest.TestCase):
         self.assert_phase("runner_receipt", 42)
         self.server.return_value.drain.assert_called_once()
 
+    def test_driver_timeout_keeps_verified_stage_and_pid_when_drain_fails(self):
+        self.driver.side_effect = run_driver
+        self.server.return_value.drain.side_effect = OSError("private cleanup detail")
+        timeout = subprocess.TimeoutExpired(
+            ["driver", "private path"], 180, output=b"private stdout",
+            stderr=(b"POSTROOM_DAILY_STAGE=identity\nPOSTROOM_DAILY_VERIFIED_PID=42\n"
+                    b"POSTROOM_DAILY_STAGE=quit\nprivate stderr\nPOSTROOM_DAILY_STAGE=complete"),
+        )
+        with patch("run_daily_ax.subprocess.run", side_effect=timeout), self.assertRaises(DailyFailure) as failure:
+            run(self.args)
+        self.assertEqual(str(failure.exception),
+                         "Daily AX timed out at quit (verified PID: 42). Cleanup failed at runner_server_drain.")
+        self.server.return_value.drain.assert_called_once()
+        self.assertFalse(self.args.summary.exists())
+
     @patch("run_daily_ax.validate_receipt", return_value={})
     def test_server_errors_after_driver_success_have_fixed_phases(self, _):
         fixture_server = self.server.return_value

@@ -114,26 +114,36 @@ def run(args):
             server.server_close()
             raise
         pid = None
+        primary_failure = None
         try:
-            fixture = server.fixture
-            scenario.write_text(json.dumps(fixture.scenario()), encoding="utf-8")
-            env = console_environment(args) | hosted | {
-                "MM_TEST_URL": f"http://127.0.0.1:{server.server_port}/",
-                "MM_TEST_USER_A": fixture.author["username"],
-                "MM_TEST_PASSWORD_A": fixture.password,
-                "MM_TEST_TOKEN_A": fixture.token_a,
-                "MM_TEST_TOKEN_B": fixture.token_b,
-                "MM_TEST_DAILY_ARM_TOKEN": fixture.arm_token,
-                "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
-            }
+            with failure_phase("runner_fixture"):
+                fixture = server.fixture
+                scenario.write_text(json.dumps(fixture.scenario()), encoding="utf-8")
+                env = console_environment(args) | hosted | {
+                    "MM_TEST_URL": f"http://127.0.0.1:{server.server_port}/",
+                    "MM_TEST_USER_A": fixture.author["username"],
+                    "MM_TEST_PASSWORD_A": fixture.password,
+                    "MM_TEST_TOKEN_A": fixture.token_a,
+                    "MM_TEST_TOKEN_B": fixture.token_b,
+                    "MM_TEST_DAILY_ARM_TOKEN": fixture.arm_token,
+                    "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
+                }
             output, pid = run_driver([args.driver, app, scenario, "--daily-ax-only"], env)
             with failure_phase("runner_receipt", pid):
                 proof = validate_receipt(json.loads(output), args.expected_executable_sha256)
+        except DailyFailure as error:
+            primary_failure = error
+            raise
         finally:
-            with failure_phase("runner_server_drain", pid):
-                server.shutdown()
-                worker.join()
-                server.drain()
+            try:
+                with failure_phase("runner_server_drain", pid):
+                    server.shutdown()
+                    worker.join()
+                    server.drain()
+            except DailyFailure:
+                if primary_failure is None:
+                    raise
+                raise DailyFailure(f"{primary_failure} Cleanup failed at runner_server_drain.") from None
         with failure_phase("runner_server_evidence", pid):
             proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as file:
