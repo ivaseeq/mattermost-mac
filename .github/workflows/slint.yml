@@ -27,10 +27,10 @@ env:
 
 jobs:
   package:
-    needs: live-linux
+    needs: [live-linux, draft-exit-e2e]
     # The diagnostic branch skips the live job. Other refs still require it to pass.
     if: >-
-      ${{ !cancelled() && (needs.live-linux.result == 'success' ||
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && (needs.live-linux.result == 'success' ||
       (needs.live-linux.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.draft &&
@@ -100,12 +100,12 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Keep disabled until the next package has verified provenance and digests.
+    # Allow one fresh VM for the first update from the previous diagnostic head.
     if: >-
-      ${{ false && github.event_name == 'pull_request' &&
+      ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '7d7344fcd2c1b242c82c889d48c94e2b12e2ceaf' &&
+      github.event.before == 'f9a126c5549ae55b7f5714ccb2dc21e1e8124989' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -124,18 +124,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [delayed-control]
+        case: [quit-channel]
     env:
-      PACKAGE_RUN: '52866659654'
+      PACKAGE_RUN: '52885343178'
       PACKAGE_ATTEMPT: '1'
-      PACKAGE_JOB: '163662907407'
-      PACKAGE_ARTIFACT: '18290623607'
-      PACKAGE_BASE: 'ebbcd213fe4f8f55bf41b90e6ba5809ce4cd4543'
-      PACKAGE_HEAD: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
-      PACKAGE_MERGE: '2954bf5cd87745630a9db4a6d271f68687ecb227'
-      PACKAGE_ARTIFACT_SHA256: '21c51ca452d09469781a7c3ffe7d0e5d92351654b4bc1b3586bb799db7474147'
-      PACKAGE_ZIP_SHA256: '38a511cc34a60b79b0173050e07649aa438590b1387c23a3353c3cf9a609c43f'
-      PACKAGE_EXECUTABLE_SHA256: '47ad66edf91c769e3ac8308e876d9750b7ace4b440d0fe7bfdfe8c55c6874cc4'
+      PACKAGE_JOB: '163725182881'
+      PACKAGE_ARTIFACT: '18299435944'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'edb3eb6a7aa23b491c872e7dec44f706d331f910'
+      PACKAGE_MERGE: 'f68fd6a23c2477349918a50b540dd2d2b6eb23af'
+      PACKAGE_TREE: 'c5504dfed3e61efcb7b11240eeaff62f5a3dfb4f'
+      PACKAGE_ARTIFACT_SHA256: '90a8e82b6d48a3f75f65ec9f7b5e7ceba130ef1e45ad25f6f1a03c92f5ff0b11'
+      PACKAGE_ZIP_SHA256: '8081490e0abd36e048652d4f50b380e59e7ab60905d2e7df5e324cfde44596a4'
+      PACKAGE_EXECUTABLE_SHA256: 'e7b92d22f89eeb814c582d4ae9dc40864b49b672d6618d300b45d0c75c8f0997'
     steps:
       - name: Confirm the fresh VM console before checkout
         shell: bash
@@ -147,7 +148,7 @@ jobs:
           for id in "$PACKAGE_RUN" "$PACKAGE_ATTEMPT" "$PACKAGE_JOB" "$PACKAGE_ARTIFACT"; do
             [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
           done
-          for digest in "$PACKAGE_BASE" "$PACKAGE_HEAD" "$PACKAGE_MERGE"; do
+          for digest in "$PACKAGE_BASE" "$PACKAGE_HEAD" "$PACKAGE_MERGE" "$PACKAGE_TREE"; do
             [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || exit 1
           done
           for digest in "$PACKAGE_ARTIFACT_SHA256" "$PACKAGE_ZIP_SHA256" "$PACKAGE_EXECUTABLE_SHA256"; do
@@ -189,7 +190,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify the exact #9 artifact and package
+      - name: Verify the exact PR 11 artifact and package
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -203,9 +204,9 @@ jobs:
           gh api "repos/$repo/actions/runs/$PACKAGE_RUN/attempts/$PACKAGE_ATTEMPT" |
             jq -e --arg head "$PACKAGE_HEAD" '
               .path == ".github/workflows/slint.yml" and .event == "pull_request" and
-              .head_branch == "OP/postroom-d01-arm64-draft" and
+              .head_branch == "OP/pr9-add-reconnect-candidate" and
               .head_sha == $head and .status == "completed" and
-              any(.pull_requests[]; .number == 9)
+              any(.pull_requests[]; .number == 11)
             ' >/dev/null
           gh api "repos/$repo/actions/jobs/$PACKAGE_JOB" |
             jq -e --argjson run "$PACKAGE_RUN" --argjson attempt "$PACKAGE_ATTEMPT" \
@@ -238,8 +239,8 @@ jobs:
               END { exit !(match_checkout && groups == 1 && records == 1 && urls == 1 && match_id && match_url) }
             '
           gh api "repos/$repo/git/commits/$PACKAGE_MERGE" |
-            jq -e --arg base "$PACKAGE_BASE" --arg head "$PACKAGE_HEAD" '
-              [.parents[].sha] == [$base, $head]
+            jq -e --arg base "$PACKAGE_BASE" --arg head "$PACKAGE_HEAD" --arg tree "$PACKAGE_TREE" '
+              [.parents[].sha] == [$base, $head] and .tree.sha == $tree
             ' >/dev/null
           gh api "repos/$repo/actions/artifacts/$PACKAGE_ARTIFACT" |
             jq -e --argjson run "$PACKAGE_RUN" --arg head "$PACKAGE_HEAD" --arg digest "sha256:$PACKAGE_ARTIFACT_SHA256" '
@@ -352,6 +353,7 @@ jobs:
                     runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
                     jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
                     baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD, mergeSHA: env.PACKAGE_MERGE,
+                    treeSHA: env.PACKAGE_TREE,
                     artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
                     executableSHA256: $executable,
                     executablePath: "Postroom.app/Contents/MacOS/postroom"
