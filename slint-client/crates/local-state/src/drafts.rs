@@ -6,7 +6,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, DirBuilder, File, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -343,6 +343,18 @@ impl LocalState {
         text: &str,
         permit_publication: impl FnOnce() -> bool,
     ) -> Result<bool> {
+        self.try_set_draft_with_lock_status(room, root, text, permit_publication)
+            .map_err(legacy_lock_error)
+    }
+
+    /// Like `try_set_draft`, with a distinct error for contention at lock acquisition.
+    pub fn try_set_draft_with_lock_status(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        text: &str,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         self.update_draft(
             room,
             root,
@@ -381,6 +393,7 @@ impl LocalState {
             Self::try_lock_active,
             || true,
         )
+        .map_err(legacy_lock_error)
     }
 
     fn update_draft(
@@ -478,7 +491,11 @@ impl LocalState {
 
     fn try_lock_active(&self) -> Result<File> {
         let lock = open_storage_lock(&self.drafts_root)?;
-        lock.try_lock().map_err(io::Error::from)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Error::DraftLockBusy),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
         self.check_generation(lock)
     }
 
@@ -604,6 +621,13 @@ impl DraftErasure {
         sync_directory(&drafts_root)?;
         remove_directory(&erased)?;
         sync_directory(&drafts_root)
+    }
+}
+
+fn legacy_lock_error(error: Error) -> Error {
+    match error {
+        Error::DraftLockBusy => io::Error::from(TryLockError::WouldBlock).into(),
+        other => other,
     }
 }
 

@@ -3,7 +3,6 @@ use local_state::{Error, LocalState};
 use std::{
     collections::{HashMap, hash_map::Entry},
     future::Future,
-    io::ErrorKind,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -253,7 +252,9 @@ impl Batch {
             // intervening edit after a pending send was persisted.
             let permit = || !discard.revoked();
             let mut write = |text: &str| match mode {
-                WriteMode::Cancellable => store.try_set_draft(&key.room, root, text, permit),
+                WriteMode::Cancellable => {
+                    store.try_set_draft_with_lock_status(&key.room, root, text, permit)
+                }
                 // A terminal Save consumes the writer. There is no later
                 // Discard through that owner, so preserve the shutdown drain.
                 WriteMode::FinalSave => store.set_draft(&key.room, root, text).map(|()| true),
@@ -271,7 +272,7 @@ impl Batch {
             if matches!(result, Err(Error::AccountErased)) {
                 *erased = true;
             }
-            if matches!(&result, Err(Error::DraftIo(err)) if err.kind() == ErrorKind::WouldBlock) {
+            if matches!(&result, Err(Error::DraftLockBusy)) {
                 *lock_busy = true;
             } else if result.is_err() {
                 *other_failure = true;
@@ -297,9 +298,7 @@ impl Batch {
         if let Some(deadline) = deadline {
             for _ in 0..FENCE_LOCK_RETRIES {
                 if saved
-                    || !self.lock_busy
-                    || self.other_failure
-                    || self.erased
+                    || !self.only_lock_contention()
                     || discard.revoked()
                     || deadline.saturating_duration_since(Instant::now()) <= FENCE_LOCK_RETRY_DELAY
                 {
@@ -337,6 +336,10 @@ impl Batch {
         } else {
             DraftFence::Retry
         }
+    }
+
+    fn only_lock_contention(&self) -> bool {
+        self.lock_busy && !self.other_failure && !self.erased
     }
 
     fn retry_after_lock(&self) -> Option<Instant> {
@@ -448,6 +451,54 @@ mod tests {
             text: text.into(),
             edit,
         }
+    }
+
+    #[test]
+    fn a_mixed_fence_failure_does_not_retry_the_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store =
+            LocalState::open_at(root.path(), "https://example.invalid", "viewer").unwrap();
+        store.set_draft("room", None, "saved draft").unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        assert!(matches!(
+            store.try_set_draft_with_lock_status("room", None, "pending", || true),
+            Err(Error::DraftLockBusy)
+        ));
+        assert!(matches!(
+            store.try_set_draft("room", None, "pending", || true),
+            Err(Error::DraftIo(error)) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+        let valid = Destination {
+            room: "room".into(),
+            root: None,
+        };
+        let invalid = Destination {
+            room: "".into(),
+            root: None,
+        };
+        let mut batch = Batch::default();
+        batch.insert(valid.clone(), draft("pending", 1));
+        batch.insert(invalid.clone(), draft("invalid scope", 2));
+        batch.on_fence_contention = Some(Box::new(|| panic!("mixed errors must refuse retry")));
+        assert!(matches!(
+            batch.fence(
+                &mut store,
+                &WriterDiscard::default(),
+                Some(Instant::now() + Duration::from_millis(100))
+            ),
+            DraftFence::Retry
+        ));
+        assert!(batch.lock_busy && batch.other_failure);
+        assert!(!batch.only_lock_contention());
+        assert_eq!(batch.pending[&valid].1.text, "pending");
+        assert_eq!(batch.pending[&invalid].1.text, "invalid scope");
+        drop(lock);
+        assert_eq!(store.try_draft("room", None).unwrap(), "saved draft");
     }
 
     #[test]
