@@ -1409,6 +1409,14 @@ mod tests {
         let source = controller.workspace.selection.clone();
         let destination = source.destination(false).unwrap();
         controller.view_ready = Some(source.clone());
+        controller.ensure_editors();
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.draft.text, "previous text");
+        assert!(
+            controller
+                .draft_display
+                .render(&visible, &Default::default())
+        );
 
         // Complete the HTTP read for an older navigation and hold its job
         // result until after reconnect and the first Add click.
