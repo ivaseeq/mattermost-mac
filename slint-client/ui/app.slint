@@ -786,10 +786,21 @@ export component Postroom inherits Window {
         if root.signed-in && root.workspace-withheld && !root.account-add-open : VerticalLayout {
             padding: 18px;
             spacing: 10px;
-            Text {
-                text: Feedback.status(root.status-text);
-                color: Paper.ink;
-                accessible-live-region: polite;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: Feedback.status(root.status-text);
+                    color: Paper.ink;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+                ActionButton {
+                    text: @tr("Accounts…");
+                    a11y-label: @tr("Accounts");
+                    enabled: root.can-open-accounts;
+                    clicked => { root.open-accounts(); }
+                }
             }
             if root.error-text != "" : Text {
                 text: Feedback.error(root.error-text);

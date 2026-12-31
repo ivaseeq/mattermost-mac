@@ -6,6 +6,8 @@ mod quit_retry;
 mod reauth;
 #[path = "recheck_accounts.rs"]
 mod recheck_accounts;
+#[path = "reconnect_accounts.rs"]
+mod reconnect_accounts;
 #[path = "rendered_workflow.rs"]
 mod rendered_workflow;
 #[path = "writer_lock.rs"]

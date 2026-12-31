@@ -1195,7 +1195,9 @@ impl Controller {
             workspace_withheld: self.reconnect_pending,
             local_editor,
             signed_in: true,
-            busy: self.directory_job.is_some() || self.view_job.is_some(),
+            // Rechecking a conversation must not block opening Accounts.
+            busy: !self.reconnect_pending
+                && (self.directory_job.is_some() || self.view_job.is_some()),
             epoch: self.epoch,
             intent: self.intent,
             membership_revision: self.membership_revision,

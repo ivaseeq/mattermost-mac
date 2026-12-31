@@ -7,6 +7,7 @@ mod first_manual_add;
 use super::{
     Client, ConfirmedSend, LocalState, PendingSend, WAIT, json_reply, read_fixture_request,
 };
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -81,6 +82,9 @@ struct State {
     next_resumes: VecDeque<Hold>,
     next_resume_401: Option<Hold>,
     replacement_for_resume: Option<&'static str>,
+    feed_cut: Option<Hold>,
+    first_history_failure: Option<oneshot::Sender<()>>,
+    history_offline: bool,
 }
 
 pub(super) struct Server {
@@ -155,6 +159,13 @@ impl Server {
         arm(&mut self.state.lock().unwrap().next_ack)
     }
 
+    fn cut_feed_and_fail_history(&self) -> (Barrier, oneshot::Receiver<()>) {
+        let mut state = self.state.lock().unwrap();
+        let (failed, failure) = oneshot::channel();
+        assert!(state.first_history_failure.replace(failed).is_none());
+        (arm(&mut state.feed_cut), failure)
+    }
+
     pub(super) fn hold_next_login(&self) -> Barrier {
         arm(&mut self.state.lock().unwrap().next_login)
     }
@@ -220,6 +231,7 @@ impl Server {
             assert!(state.next_directory_401.is_none() && state.next_resume_401.is_none());
             assert!(state.next_resumes.is_empty());
             assert!(state.next_post_before_count.is_none());
+            assert!(state.feed_cut.is_none() && state.first_history_failure.is_none());
         }
         self.assert_posts(expected);
     }
@@ -394,7 +406,13 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
             json!({"team_id":SAME_TEAM,"user_id":SAME_USER,"roles":"team_user","delete_at":0})
         }
         ("GET", path) if path == format!("/api/v4/channels/{SAME_ROOM}/posts") => {
-            let state = state.lock().unwrap();
+            let mut state = state.lock().unwrap();
+            if state.history_offline {
+                if let Some(failed) = state.first_history_failure.take() {
+                    let _ = failed.send(());
+                }
+                return;
+            }
             let visible = state
                 .posts
                 .iter()
@@ -434,7 +452,41 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
             json!({"order":order,"categories":categories})
         }
         ("GET", "/api/v4/websocket") => {
-            response(socket, "503 Service Unavailable", "", json!({})).await;
+            let cut = state.lock().unwrap().feed_cut.take();
+            if let Some(cut) = cut {
+                let key = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("sec-websocket-key")
+                            .then(|| value.trim())
+                    })
+                    .unwrap();
+                let accepted =
+                    tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+                socket.write_all(format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accepted}\r\n\r\n"
+                ).as_bytes()).await.unwrap();
+                use tokio_tungstenite::{
+                    WebSocketStream,
+                    tungstenite::{Message, protocol::Role},
+                };
+                let mut feed = WebSocketStream::from_raw_socket(socket, Role::Server, None).await;
+                let Some(Ok(Message::Text(challenge))) = feed.next().await else {
+                    panic!("fixture did not receive the feed authentication challenge");
+                };
+                assert_eq!(
+                    serde_json::from_str::<Value>(challenge.as_str()).unwrap()["action"],
+                    "authentication_challenge"
+                );
+                feed.send(Message::Text(r#"{"event":"hello"}"#.into()))
+                    .await
+                    .unwrap();
+                cut.pause().await;
+                state.lock().unwrap().history_offline = true;
+            } else {
+                response(socket, "503 Service Unavailable", "", json!({})).await;
+            }
             return;
         }
         _ => panic!("unexpected fixture route: {method} {path}"),
