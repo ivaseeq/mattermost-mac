@@ -3,7 +3,8 @@
 Supply the verified driver with --draft-exit-preflight (including Quartz)
 and the relay file from 17e2d5a. Take both expected binary SHA-256 values
 from the verified artifact record. --summary writes one JSON line with the
-verified result or the structured Close diagnostic. Run each --scenario
+verified result or the structured Close diagnostic. Exit 4 reports a failed
+quick-exit timing check with separate recovery evidence. Run each --scenario
 in a fresh VM. Use --scenario quit-channel --delayed-control separately.
 Before confirming the environment, verify the disposable Mac console account,
 Accessibility approval for the driver, and absence of Postroom sessions or
@@ -218,6 +219,13 @@ def driver_failure(output, mode, expected_sha):
         report.update({pid_key: pid, hash_key: expected_sha})
     if "newPID" in report and ("oldPID" not in report or report["newPID"] == report["oldPID"]):
         return None
+    timing_keys = ("finalEditToExitActionMs", "finalEditToObservedProcessExitMs", "baselineStillOnDiskBeforeExitAction")
+    if any(key in proof for key in timing_keys):
+        action, observed, baseline = (proof.get(key) for key in timing_keys)
+        if (type(action) is not int or type(observed) is not int
+                or not 0 <= action <= observed < 2**31 or type(baseline) is not bool):
+            return None
+        report.update(zip(timing_keys, (action, observed, baseline)))
     return report
 
 
@@ -231,7 +239,7 @@ def run_driver(args, mode, directory, env):
         )
     except subprocess.TimeoutExpired:
         raise RunFailed("The native driver timed out. Check the disposable VM before retrying.") from None
-    if result.returncode not in (0, 3):
+    if result.returncode not in (0, 3, 4):
         if result.returncode == 1:
             failure = driver_failure(result.stdout, mode, args.expected_executable_sha256)
             if failure is not None:
@@ -268,10 +276,10 @@ def run_driver(args, mode, directory, env):
             "oldPID": proof["oldPID"],
             **CLOSE_DIAGNOSTIC,
         }
-    return 0, summarize(proof, args, mode)
+    return result.returncode, summarize(proof, args, mode, result.returncode)
 
 
-def summarize(proof, args, mode):
+def summarize(proof, args, mode, status=0):
     counts = {
         "clientMessagePostAttempts": 0, "peerNewPosts": 0,
         "relayRejectedPostControlAttempts": 1,
@@ -283,7 +291,6 @@ def summarize(proof, args, mode):
         proof.get("executableSHA256") != args.expected_executable_sha256
         or proof.get("newExecutableSHA256") != args.expected_executable_sha256
         or proof.get("delayedQuitControl") is not args.delayed_control
-        or proof.get("quickExitConfirmed") is not (not args.delayed_control)
         or not all(proof.get(key) is True for key in required_true)
         or not all(type(proof.get(key)) is int and proof[key] == value for key, value in counts.items())
         or not all(type(proof.get(key)) is int and proof[key] >= 0 for key in measures)
@@ -291,13 +298,17 @@ def summarize(proof, args, mode):
         raise RunFailed("Native driver evidence did not match the candidate or draft-exit criteria.")
     action = proof["finalEditToExitActionMs"]
     observed = proof["finalEditToObservedProcessExitMs"]
+    baseline = proof.get("baselineStillOnDiskBeforeExitAction")
+    quick = baseline is True and action < 80 and observed < 140
+    expected_status = 0 if args.delayed_control or quick else 4
     if (
         min(proof["oldPID"], proof["newPID"]) <= 0
         or proof["oldPID"] == proof["newPID"]
         or observed < action
         or proof["peerCheckedChannels"] < 3
-        or proof.get("baselineStillOnDiskBeforeExitAction") is not (not args.delayed_control)
-        or (not args.delayed_control and (action >= 80 or observed >= 140))
+        or baseline is not (not args.delayed_control)
+        or proof.get("quickExitConfirmed") is not quick
+        or status != expected_status
     ):
         raise RunFailed("Native driver evidence did not establish the requested exit timing or process change.")
     return {
@@ -340,6 +351,8 @@ def run_case(args, mode, root, relay_script):
             if status == 0 and not upstream_ok:
                 raise RunFailed("Independent upstream POST evidence failed.")
             evidence["upstreamPostCheckPassed"] = upstream_ok
+            if status in (0, 4):
+                evidence["ordinaryRecoveryConfirmed"] = upstream_ok
             if upstream_ok:
                 evidence["upstreamClientMessagePostAttempts"] = 0
     return status, evidence
@@ -375,6 +388,8 @@ def run(args):
         print(json.dumps(evidence, sort_keys=True), file=summary, flush=True)
         if status == 3:
             print(f"{args.scenario}: window closed while process remained alive", flush=True)
+        elif status == 4:
+            print(f"{args.scenario}: quick-exit timing failed; see recovery evidence", flush=True)
         else:
             print(f"{args.scenario}: native evidence and independent upstream check passed", flush=True)
         return status

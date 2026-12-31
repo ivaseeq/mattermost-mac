@@ -104,7 +104,7 @@ jobs:
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'fda0dae73df3d55bc32f872bc70e0f9e8024ad08' &&
+      github.event.before == 'f388d4a49f83893456210067bdb42cbdd270c711' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [quit-channel]
+        case: [quit-channel, close-channel]
     env:
       PACKAGE_RUN: '52866659654'
       PACKAGE_ATTEMPT: '1'
@@ -273,6 +273,7 @@ jobs:
           slint-client/scripts/verify-macos "$package"
           ditto -x -k "$package" "$scratch"
           [[ $(shasum -a 256 "$scratch/Postroom.app/Contents/MacOS/postroom" | cut -d ' ' -f1) == "$PACKAGE_EXECUTABLE_SHA256" ]]
+          echo 'Verified executable: Postroom.app/Contents/MacOS/postroom'
       - name: Repeat the console and AX check, then run one case
         shell: bash
         env:
@@ -324,9 +325,22 @@ jobs:
                   .executableSHA256 == $executable and
                   (.oldPID | type == "number" and . > 0 and . == floor)) |
                 select(
-                  ($status == 0 and .newExecutableSHA256 == $executable and
+                  (($status == 0 or $status == 4) and .newExecutableSHA256 == $executable and
                    (.newPID | type == "number" and . > 0 and . == floor) and .newPID != .oldPID and
-                   .delayedQuitControl == $delayed and .upstreamPostCheckPassed == true) or
+                   .delayedQuitControl == $delayed and
+                   .exactDraftOnDiskAfterExit == true and .exactDraftRestored == true and
+                   (.finalEditToExitActionMs | type == "number" and . >= 0 and . == floor) and
+                   (.finalEditToObservedProcessExitMs | type == "number" and . >= 0 and . == floor) and
+                   .finalEditToObservedProcessExitMs >= .finalEditToExitActionMs and
+                   (($status == 0 and .upstreamPostCheckPassed == true and .ordinaryRecoveryConfirmed == true and
+                     (($delayed and .quickExitConfirmed == false and .baselineStillOnDiskBeforeExitAction == false) or
+                      ($delayed == false and .quickExitConfirmed == true and .baselineStillOnDiskBeforeExitAction == true and
+                       .finalEditToExitActionMs < 80 and .finalEditToObservedProcessExitMs < 140))) or
+                    ($status == 4 and $delayed == false and .quickExitConfirmed == false and
+                     .baselineStillOnDiskBeforeExitAction == true and
+                     (.finalEditToExitActionMs >= 80 or .finalEditToObservedProcessExitMs >= 140) and
+                     (.upstreamPostCheckPassed | type == "boolean") and
+                     .ordinaryRecoveryConfirmed == .upstreamPostCheckPassed))) or
                   ($status == 3 and (has("newPID") or has("newExecutableSHA256")) == false and
                    ($scenario == "close-channel" or $scenario == "close-thread") and
                    .outcome == "close_window_gone_process_alive" and
@@ -338,7 +352,8 @@ jobs:
                     jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
                     baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD, mergeSHA: env.PACKAGE_MERGE,
                     artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
-                    executableSHA256: $executable
+                    executableSHA256: $executable,
+                    executablePath: "Postroom.app/Contents/MacOS/postroom"
                   },
                   harnessSHA: $harness, exitStatus: $status, scenario: $scenario, delayedQuitControl: $delayed,
                   evidence: with_entries(select(
@@ -350,7 +365,7 @@ jobs:
                       "windowPresent", "processTerminated", "relaunchAttempted",
                       "quickExitConfirmed", "baselineStillOnDiskBeforeExitAction",
                       "exactDraftOnDiskAfterExit", "exactDraftRestored", "thirdChannelControlDetected",
-                      "upstreamPostCheckPassed", "clientMessagePostAttempts", "peerNewPosts",
+                      "upstreamPostCheckPassed", "ordinaryRecoveryConfirmed", "clientMessagePostAttempts", "peerNewPosts",
                       "relayRejectedPostControlAttempts", "oldPID", "newPID", "finalEditToExitActionMs",
                       "finalEditToObservedProcessExitMs", "peerCheckedChannels",
                       "upstreamClientMessagePostAttempts"

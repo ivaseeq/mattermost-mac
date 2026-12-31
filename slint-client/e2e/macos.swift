@@ -590,6 +590,7 @@ struct MacOSE2E {
     @MainActor private static var draftExitStage = "driver_setup"
     @MainActor private static var draftExitOldProcess: DraftExitProcess?
     @MainActor private static var draftExitNewProcess: DraftExitProcess?
+    @MainActor private static var draftExitTiming: (action: Int64, observed: Int64, baseline: Bool)?
 
     @MainActor
     static func main() async {
@@ -606,6 +607,11 @@ struct MacOSE2E {
                 if let process = draftExitNewProcess {
                     evidence["newPID"] = process.pid
                     evidence["newExecutableSHA256"] = process.sha256
+                }
+                if let timing = draftExitTiming {
+                    evidence["finalEditToExitActionMs"] = timing.action
+                    evidence["finalEditToObservedProcessExitMs"] = timing.observed
+                    evidence["baselineStillOnDiskBeforeExitAction"] = timing.baseline
                 }
                 if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]) {
                     print(String(decoding: data, as: UTF8.self))
@@ -1889,12 +1895,10 @@ struct MacOSE2E {
         // The candidate's first background write is scheduled after 160 ms.
         // Keep a margin and require observed process exit, even for queued keys.
         draftExitStage = "exit_timing"
+        draftExitTiming = (exitActionMs, exitObservedMs, baselineBeforeExit)
         let quickExitConfirmed = baselineBeforeExit && exitActionMs < 80 && exitObservedMs < 140
         if delayControl && quickExitConfirmed {
             throw E2EFailure("The delayed Quit control incorrectly qualified as a quick exit.")
-        }
-        if !delayControl && !quickExitConfirmed {
-            throw E2EFailure("Quick exit unverified: the process was not observed to exit within the pre-write timing budget.")
         }
         draftExitStage = "post_exit_readback"
         guard try draftBytes() == finalBytes else {
@@ -1951,6 +1955,9 @@ struct MacOSE2E {
         ]
         let json = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
+        if !delayControl && !quickExitConfirmed {
+            throw E2EFailure("Ordinary recovery verified by the driver; quick-exit timing failed.", exitCode: 4)
+        }
     }
 
     @MainActor

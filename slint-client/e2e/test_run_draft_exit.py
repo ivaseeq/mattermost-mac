@@ -21,6 +21,7 @@ class DraftExitRunnerTest(unittest.TestCase):
         self.record = self.root / "invocations"
         self.refusal = self.root / "refuse-preflight"
         self.close_timeout = self.root / "close-timeout"
+        self.timing_failure = self.root / "timing-failure"
         self.extra_post = self.root / "extra-post"
         self.process_evidence_override = self.root / "process-evidence-override"
         self.app = self.root / "Synthetic.app"
@@ -95,17 +96,19 @@ if close_timeout:
     print(json.dumps({{"scenario": os.environ["MM_TEST_DRAFT_EXIT"],
                       **{runner.CLOSE_DIAGNOSTIC!r}, **process, "private": private}}))
     sys.exit(3)
+timing_failure = Path({str(self.timing_failure)!r}).exists()
 print(json.dumps({{
     "scenario": os.environ["MM_TEST_DRAFT_EXIT"],
     **process, "peerCheckedChannels": 3,
     "finalEditToExitActionMs": 230 if delayed else 18,
-    "finalEditToObservedProcessExitMs": 250 if delayed else 32,
+    "finalEditToObservedProcessExitMs": 250 if delayed else (140 if timing_failure else 32),
     "baselineStillOnDiskBeforeExitAction": not delayed,
-    "quickExitConfirmed": not delayed, "delayedQuitControl": delayed,
+    "quickExitConfirmed": not delayed and not timing_failure, "delayedQuitControl": delayed,
     "relayRejectedPostControlAttempts": 1, "clientMessagePostAttempts": 0, "peerNewPosts": 0,
     "exactDraftOnDiskAfterExit": True, "exactDraftRestored": True, "thirdChannelControlDetected": True,
     "private": private, "screenshot": sys.argv[3],
 }}))
+sys.exit(4 if timing_failure else 0)
 """, encoding="utf-8")
         self.driver.chmod(0o700)
         self.args = SimpleNamespace(
@@ -239,6 +242,26 @@ print(json.dumps({{
         with self.assertRaisesRegex(runner.RunFailed, "did not match the candidate"):
             self.run_with_stub()
         self.assertEqual(self.read_evidence(), [])
+
+    def test_timing_failure_records_ordinary_recovery_without_passing_quick_exit(self):
+        self.timing_failure.touch()
+        self.assertEqual(self.run_with_stub(), 4)
+        row, = self.read_evidence()
+        self.assertIs(row["quickExitConfirmed"], False)
+        self.assertIs(row["ordinaryRecoveryConfirmed"], True)
+        self.assertEqual(row["finalEditToExitActionMs"], 18)
+        self.assertEqual(row["finalEditToObservedProcessExitMs"], 140)
+        self.assertEqual((row["oldPID"], row["newPID"]), (41, 42))
+        with self.assertRaisesRegex(runner.RunFailed, "timing or process change"):
+            runner.summarize(row, self.args, "quit-channel", status=0)
+
+    def test_timing_failure_does_not_confirm_recovery_without_upstream_check(self):
+        self.timing_failure.touch()
+        self.extra_post.touch()
+        self.assertEqual(self.run_with_stub(), 4)
+        row, = self.read_evidence()
+        self.assertIs(row["ordinaryRecoveryConfirmed"], False)
+        self.assertNotIn("upstreamClientMessagePostAttempts", row)
 
     def test_driver_failure_reports_only_validated_stage_and_process(self):
         mode = "close-thread"
