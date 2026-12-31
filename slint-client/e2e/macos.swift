@@ -153,6 +153,33 @@ struct PostroomWindow {
         return result
     }
 
+    func isDailyThreadEditor(_ item: AXUIElement, channel: String, root: String) -> Bool {
+        // AccessKit exposes Slint's accessible-description as AXHelp.
+        guard item.isInput, (item.attribute(kAXIdentifierAttribute) as String?) == "reply-draft-editor",
+              let help: String = item.attribute(kAXHelpAttribute),
+              let address = help.components(separatedBy: " · ").first else { return false }
+        let components = address.split(separator: "/", omittingEmptySubsequences: false)
+        return components.count == 3 && components[1] == channel && components[2] == root
+    }
+
+    func showsDailyReply(_ text: String, id: String, channel: String, root: String) -> Bool {
+        guard let editor = find({ self.isDailyThreadEditor($0, channel: channel, root: root) }),
+              let editorBox = frame(editor),
+              let close = find({ $0.named(["Close thread"]) && self.isAction($0) }),
+              let closeBox = frame(close) else { return false }
+        return find({ list in
+            guard list.role == "AXList", let box = self.frame(list),
+                  box.minX <= editorBox.midX, editorBox.midX <= box.maxX,
+                  box.minX <= closeBox.midX, closeBox.midX <= box.maxX,
+                  closeBox.maxY <= box.minY, box.maxY <= editorBox.minY,
+                  let row = self.find({ ($0.attribute(kAXIdentifierAttribute) as String?) == "post-" + id }, in: list),
+                  let rowBox = self.frame(row), rowBox.intersects(box) else { return false }
+            return self.find({
+                $0.displays(text) && self.frame($0).map { $0.intersects(box) } == true
+            }, in: row) != nil
+        }) != nil
+    }
+
     private func frame(_ item: AXUIElement) -> CGRect? {
         guard let position = item.attribute(kAXPositionAttribute) as CFTypeRef?,
               let dimensions = item.attribute(kAXSizeAttribute) as CFTypeRef?,
@@ -442,6 +469,7 @@ struct Scenario: Decodable {
     let alternate: String
     let alternateID: String
     let sent: String
+    let returnProbe: String?
     let reply: String
     let draft: String
 }
@@ -456,6 +484,7 @@ struct Peer {
         let message: String
         let channel_id: String?
         let root_id: String?
+        let user_id: String?
     }
     struct Page: Decodable { let posts: [String: Post] }
     struct Unread: Decodable { let msg_count: Int }
@@ -471,10 +500,10 @@ struct Peer {
         return Array(try JSONDecoder().decode(Page.self, from: data).posts.values)
     }
 
-    func verifiedUserID(username: String) async throws -> String {
+    func verifiedUserID(username: String? = nil) async throws -> String {
         struct User: Decodable { let id: String; let username: String }
         let user = try JSONDecoder().decode(User.self, from: await request("users/me"))
-        guard user.username == username,
+        guard username == nil || user.username == username,
               user.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
             throw E2EFailure("The fixture token did not identify the expected synthetic user.")
         }
@@ -493,6 +522,26 @@ struct Peer {
 
     func reply(to root: String, in channel: String, text: String) async throws {
         _ = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
+    }
+
+    func dailyReply(to root: String, in channel: String, text: String) async throws -> Post {
+        let response = try await request("posts", ["root_id": root, "channel_id": channel, "message": text])
+        return try JSONDecoder().decode(Post.self, from: response)
+    }
+
+    func armDailySend(token: String) async throws {
+        guard token.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+              let url = URL(string: "/__daily/arm", relativeTo: base)?.absoluteURL else {
+            throw E2EFailure("Invalid daily fixture arm request.")
+        }
+        var input = URLRequest(url: url, timeoutInterval: 10)
+        input.httpMethod = "POST"
+        input.httpBody = Data()
+        input.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await session.data(for: input)
+        guard (response as? HTTPURLResponse)?.statusCode == 204 else {
+            throw E2EFailure("The daily fixture refused to arm the explicit Send.")
+        }
     }
 
     func send(in channel: String, text: String) async throws {
@@ -609,6 +658,10 @@ struct MacOSE2E {
     static func main() async {
         do { try await run() }
         catch {
+            if CommandLine.arguments.last == "--daily-ax-only" {
+                FileHandle.standardError.write(Data("AX-only channel send check failed.\n".utf8))
+                exit(1)
+            }
             let code = (error as? E2EFailure)?.exitCode ?? 1
             if code == 1, let rawMode = ProcessInfo.processInfo.environment["MM_TEST_DRAFT_EXIT"],
                let mode = DraftExit(rawValue: rawMode) {
@@ -659,12 +712,24 @@ struct MacOSE2E {
             return
         }
         guard args.count == 4 else {
-            throw E2EFailure("Usage: postroom-e2e /path/to/Postroom.app scenario.json screenshot.png")
+            throw E2EFailure("Usage: postroom-e2e /path/to/Postroom.app scenario.json screenshot.png|--daily-ax-only")
         }
         guard AXIsProcessTrusted() else {
             throw E2EFailure("Grant Accessibility to the terminal or driver in the disposable macOS test session.")
         }
         let environment = ProcessInfo.processInfo.environment
+        let dailyAXOnly = args[3] == "--daily-ax-only"
+        if dailyAXOnly {
+            let blockedModes = ["MM_TEST_DRAFT_EXIT", "MM_TEST_DRAFT_EXIT_DELAY_CONTROL",
+                                "MM_TEST_INSTALL_PHASE", "MM_TEST_NOTIFICATION_PERMISSION",
+                                "MM_TEST_KEEP_WINDOW", "MM_TEST_FOOTPRINT_CSV"]
+            guard environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                  environment["RUNNER_OS"] == "macOS", environment["RUNNER_ARCH"] == "ARM64",
+                  blockedModes.allSatisfy({ environment[$0] == nil }),
+                  !environment.keys.contains(where: { $0.hasPrefix("MM_TEST_") && $0.hasSuffix("_ONLY") }) else {
+                throw E2EFailure("Use the AX-only check on the approved fresh hosted ARM64 VM.")
+            }
+        }
         let draftExitDelayControl = environment["MM_TEST_DRAFT_EXIT_DELAY_CONTROL"] == "1"
         let draftExit: DraftExit?
         if let mode = environment["MM_TEST_DRAFT_EXIT"] {
@@ -694,6 +759,12 @@ struct MacOSE2E {
               base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
               base.path.isEmpty || base.path == "/" else {
             throw E2EFailure("Use a disposable loopback Mattermost fixture.")
+        }
+        if dailyAXOnly {
+            guard base.scheme == "http", base.host == "127.0.0.1",
+                  let port = base.port, (1...65535).contains(port) else {
+                throw E2EFailure("The AX-only check needs the isolated HTTP fixture on numeric loopback.")
+            }
         }
         let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
         guard [scenario.channelID, scenario.alternateID].allSatisfy({ $0.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil }) else {
@@ -727,18 +798,50 @@ struct MacOSE2E {
         }
         let postCounter = DraftPostCounter(base: base)
         let peer = Peer(base: peerBase, token: try required("MM_TEST_TOKEN_B"))
+        let dailyActors: (author: String, peer: String)?
+        let dailyReturnProbe: String?
+        let dailyArmToken: String?
+        if dailyAXOnly {
+            guard scenario.serverVersion == "postroom-synthetic-daily-ax",
+                  let probe = scenario.returnProbe, !probe.isEmpty, !probe.contains("\n"),
+                  scenario.sent.hasPrefix(probe + " | Send "),
+                  scenario.sent.count > (probe + " | Send ").count else {
+                throw E2EFailure("Expected the synthetic daily Return and Send markers.")
+            }
+            let author = Peer(base: base, token: try required("MM_TEST_TOKEN_A"))
+            let authorID = try await author.verifiedUserID(username: required("MM_TEST_USER_A"))
+            let peerID = try await peer.verifiedUserID()
+            guard authorID != peerID else {
+                throw E2EFailure("The fixture must use distinct author and peer IDs.")
+            }
+            dailyActors = (authorID, peerID)
+            dailyReturnProbe = probe
+            dailyArmToken = try required("MM_TEST_DAILY_ARM_TOKEN")
+        } else {
+            dailyActors = nil
+            dailyReturnProbe = nil
+            dailyArmToken = nil
+        }
         _ = try await peer.posts(in: scenario.channelID)
 
         let app = URL(fileURLWithPath: args[1])
         let appBundle = Bundle(url: app)
         let draftExitCandidate: DraftExitCandidate?
-        if draftExit != nil {
-            let sha256 = try required("MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256")
+        if draftExit != nil || dailyAXOnly {
+            let sha256 = try required(dailyAXOnly
+                ? "MM_TEST_DAILY_EXECUTABLE_SHA256" : "MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256")
             guard let executable = appBundle?.executableURL?.resolvingSymlinksInPath(),
                   sha256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
                 throw E2EFailure("Draft exit requires an executable and its approved SHA-256.")
             }
-            draftExitCandidate = DraftExitCandidate(executable: executable, sha256: sha256)
+            let candidate = DraftExitCandidate(executable: executable, sha256: sha256)
+            if dailyAXOnly {
+                guard executable.path == app.resolvingSymlinksInPath().path + "/Contents/MacOS/postroom",
+                      try candidate.executableDigest(at: executable) == sha256 else {
+                    throw E2EFailure("The AX-only check needs the exact approved Postroom binary.")
+                }
+            }
+            draftExitCandidate = candidate
         } else {
             draftExitCandidate = nil
         }
@@ -777,6 +880,9 @@ struct MacOSE2E {
         }
         if draftExit != nil {
             draftExitStage = "fresh_profile"
+            try requireDraftExitSession(bundleID: bundleID)
+            try requireFreshDraftExitProfile()
+        } else if dailyAXOnly {
             try requireDraftExitSession(bundleID: bundleID)
             try requireFreshDraftExitProfile()
         } else {
@@ -821,7 +927,7 @@ struct MacOSE2E {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
                 let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
                 running.terminate()
-                if ownedForeground { previousApp?.activate() }
+                if ownedForeground && !dailyAXOnly { previousApp?.activate() }
             }
         }
         let ui = PostroomWindow(pid: initialProcess?.pid ?? running.processIdentifier)
@@ -1424,26 +1530,94 @@ struct MacOSE2E {
             return
         }
         let composer = try await ui.input(composerNames)
-        try await ui.fill(composer, scenario.sent)
+        try await ui.fill(composer, dailyReturnProbe ?? scenario.sent)
+        if dailyReturnProbe != nil {
+            try await ui.focus(composer)
+            try ui.key(124, flags: .maskCommand) // Move to the end of the single-line probe.
+        }
         try ui.key(36) // Plain Return inserts a line break.
         _ = try await until("a line break without posting", seconds: 4) { () -> Bool? in
             guard let value: String = composer.attribute(kAXValueAttribute) else { return nil }
+            if let probe = dailyReturnProbe { return value == probe + "\n" ? true : nil }
             // The native AX value setter does not promise a caret position.
             // Require one real line break and preserve every other character.
             let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
             return lines.count == 2 && lines.joined() == scenario.sent ? true : nil
         }
         guard !(try await peer.posts(in: scenario.channelID)).contains(where: {
-            $0.message.trimmingCharacters(in: .whitespacesAndNewlines) == scenario.sent
+            let text = $0.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text == scenario.sent || text == dailyReturnProbe
         }) else {
             throw E2EFailure("Plain Return sent the channel draft.")
         }
         try await ui.fill(composer, scenario.sent)
-        try ui.pointerClick(await ui.action(["Send message", "Send"]))
+        let send = try await ui.action(["Send message", "Send"])
+        if let armToken = dailyArmToken {
+            try await peer.armDailySend(token: armToken)
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(send, &owner) == .success, owner == ui.pid,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == owner else {
+                throw E2EFailure("The send control is outside the verified foreground process.")
+            }
+            try ui.click(send)
+        } else {
+            try ui.pointerClick(send)
+        }
         let root = try await until("the peer to read the UI-created post") {
             try await peer.posts(in: scenario.channelID).first { $0.message == scenario.sent }
         }
 
+        if let actors = dailyActors {
+            guard let candidate = draftExitCandidate, let initialProcess,
+                  root.channel_id == scenario.channelID, (root.root_id ?? "").isEmpty,
+                  root.user_id == actors.author,
+                  root.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil else {
+                throw E2EFailure("The channel post did not identify the exact author and channel.")
+            }
+            let opener = try await until("the thread opener in the exact sent post") {
+                guard let row = ui.find({
+                    ($0.attribute(kAXIdentifierAttribute) as String?) == "post-" + root.id
+                }) else { return nil as AXUIElement? }
+                return ui.find({ $0.named(["Open thread by"], prefix: true) && ui.isAction($0) }, in: row)
+            }
+            try ui.click(opener)
+            _ = try await ui.wait("the editor scoped to the exact open thread") {
+                ui.isDailyThreadEditor($0, channel: scenario.channelID, root: root.id)
+            }
+            let before = try await peer.threadPosts(root: root.id)
+            guard !before.contains(where: { $0.message == scenario.reply }) else {
+                throw E2EFailure("The unique peer reply exists before the peer sends it.")
+            }
+            let answer = try await peer.dailyReply(to: root.id, in: scenario.channelID, text: scenario.reply)
+            guard answer.id.range(of: "^[a-z0-9]{26}$", options: .regularExpression) != nil,
+                  answer.id != root.id, !before.contains(where: { $0.id == answer.id }),
+                  answer.user_id == actors.peer, answer.channel_id == scenario.channelID,
+                  answer.root_id == root.id, answer.message == scenario.reply else {
+                throw E2EFailure("The new reply did not identify the exact peer and root.")
+            }
+            _ = try await until("the exact peer reply in the open thread list") {
+                ui.showsDailyReply(scenario.reply, id: answer.id, channel: scenario.channelID, root: root.id)
+                    ? true : nil
+            }
+            guard try await peer.posts(in: scenario.channelID).filter({ $0.message == scenario.sent }).map(\.id) == [root.id],
+                  try await peer.threadPosts(root: root.id).filter({
+                      $0.message == scenario.reply && $0.channel_id == scenario.channelID && $0.root_id == root.id
+                          && $0.user_id == actors.peer
+                  }).map(\.id) == [answer.id],
+                  try candidate.verify(running).pid == initialProcess.pid else {
+                throw E2EFailure("The approved process did not complete the exact channel send and peer reply.")
+            }
+            try await signOut(ui: ui, running: running, serverNames: serverNames, draftExit: true)
+            let receipt: [String: Any] = [
+                "scenario": "daily-ax-only", "pid": initialProcess.pid,
+                "executableSHA256": initialProcess.sha256,
+                "returnInsertedLineBreakWithoutPosting": true, "channelPosts": 1,
+                "peerRepliesAtExactRoot": 1, "replyVisibleInThread": true, "signedOut": true,
+            ]
+            let json = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+            print(String(decoding: json, as: UTF8.self))
+            return
+        }
         let opener = try await ui.threadAction(for: scenario.sent, id: root.id)
         try ui.click(opener)
         _ = try await ui.input(replyNames)
@@ -1574,6 +1748,13 @@ struct MacOSE2E {
         let executable: URL
         let sha256: String
 
+        func executableDigest(at path: URL) throws -> String {
+            guard path == executable, let bytes = try? Data(contentsOf: path, options: .mappedIfSafe) else {
+                throw E2EFailure("Could not read the approved candidate executable.")
+            }
+            return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        }
+
         @MainActor
         func verify(_ process: NSRunningApplication) throws -> DraftExitProcess {
             let pid = process.processIdentifier
@@ -1587,10 +1768,7 @@ struct MacOSE2E {
                 throw E2EFailure("Could not verify the running candidate executable.")
             }
             let actual = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            guard actual == executable, let bytes = try? Data(contentsOf: actual, options: .mappedIfSafe) else {
-                throw E2EFailure("The running process did not use the approved candidate executable.")
-            }
-            let measured = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let measured = try executableDigest(at: actual)
             guard measured == sha256, !process.isTerminated else {
                 throw E2EFailure("The running candidate did not match the approved executable SHA-256.")
             }
