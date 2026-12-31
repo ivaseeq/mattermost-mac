@@ -10,13 +10,14 @@ permissions:
 jobs:
   package:
     if: github.repository == 'ivaseeq/mattermost-mac' && !github.event.deleted
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     defaults:
       run:
         shell: bash
     env:
       PILOT_SOURCE_SHA: 5d67afe9c1f034b56814db9ec7d13413b753c659
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       RUSTUP_TOOLCHAIN: '1.99.1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
@@ -26,13 +27,16 @@ jobs:
           ref: ${{ env.PILOT_SOURCE_SHA }}
           path: source
           persist-credentials: false
-      - name: Verify the diagnostic source
+      - name: Verify the diagnostic source and SDK
         working-directory: source
         run: |
           set -euo pipefail
           [[ "$PILOT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$PILOT_SOURCE_SHA"
           test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | sed -n '1p')" = 'Xcode 26.3'
+          test "$(xcrun --sdk macosx --show-sdk-version)" = '26.2'
       - name: Build and preflight the native pilot
         working-directory: source/slint-client
         run: |
