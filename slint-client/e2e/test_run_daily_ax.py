@@ -51,11 +51,11 @@ class DailyDiagnosticTest(unittest.TestCase):
         execute.side_effect = subprocess.TimeoutExpired(
             ["driver", "private-path"], 180, output=b"synthetic-token",
             stderr=(b"POSTROOM_DAILY_STAGE=identity\nPOSTROOM_DAILY_VERIFIED_PID=42\n"
-                    b"POSTROOM_DAILY_STAGE=thread_panel\nPOSTROOM_DAILY_STAGE=peer_reply"),
+                    b"POSTROOM_DAILY_STAGE=return_probe_readback\nPOSTROOM_DAILY_STAGE=return_probe_caret"),
         )
         with self.assertRaises(DailyFailure) as failure:
             run_driver(["driver"], {})
-        self.assertEqual(str(failure.exception), "Daily AX timed out at thread_panel (verified PID: 42).")
+        self.assertEqual(str(failure.exception), "Daily AX timed out at return_probe_readback (verified PID: 42).")
         execute.side_effect = subprocess.TimeoutExpired(["driver"], 180)
         with self.assertRaisesRegex(DailyFailure, r"^Daily AX timed out at runner_driver_unreported \(verified PID: unavailable\)\.$"):
             run_driver(["driver"], {})

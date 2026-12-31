@@ -664,7 +664,15 @@ struct MacOSE2E {
         case setup, fixture, package, profile, launch, identity, login, workspace
         case channelSearch = "channel_search"
         case channelHistory = "channel_history"
-        case returnProbe = "return_probe"
+        case returnProbeMode = "return_probe_mode"
+        case returnProbeEditor = "return_probe_editor"
+        case returnProbeFocus = "return_probe_focus"
+        case returnProbeAXSet = "return_probe_ax_set"
+        case returnProbeReadback = "return_probe_readback"
+        case returnProbeCaret = "return_probe_caret"
+        case returnProbeKey = "return_probe_key"
+        case returnProbeNewline = "return_probe_newline"
+        case returnProbePostCheck = "return_probe_post_check"
         case prepareSend = "prepare_send"
         case arm, send
         case rootReadback = "root_readback"
@@ -1575,14 +1583,55 @@ struct MacOSE2E {
             print("Follow, explicit read with focus, live unread refresh, exact original thread and Unfollow passed.")
             return
         }
-        dailyStage(.returnProbe)
-        let composer = try await ui.input(composerNames)
-        try await ui.fill(composer, dailyReturnProbe ?? scenario.sent)
-        if dailyReturnProbe != nil {
+        let composer: AXUIElement
+        if let probe = dailyReturnProbe {
+            dailyStage(.returnProbeMode)
+            let newlineMode = "Message Return behavior, Return inserts a new line"
+            let sendMode = "Message Return behavior, Return sends"
+            let mode = try await ui.action([newlineMode, sendMode])
+            guard mode.named([newlineMode]) else {
+                throw E2EFailure("The channel editor is configured to send on Return.")
+            }
+            dailyStage(.returnProbeEditor)
+            composer = try await ui.wait("the channel draft editor in the verified process") {
+                var owner: pid_t = 0
+                return $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == "channel-draft-editor"
+                    && AXUIElementGetPid($0, &owner) == .success && owner == ui.pid
+            }
+            dailyStage(.returnProbeFocus)
             try await ui.focus(composer)
-            try ui.key(124, flags: .maskCommand) // Move to the end of the single-line probe.
+            dailyStage(.returnProbeAXSet)
+            guard AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, probe as CFString) == .success else {
+                throw E2EFailure("The channel editor rejected the probe value.")
+            }
+            dailyStage(.returnProbeReadback)
+            _ = try await until("the exact Return probe in the channel editor", seconds: 5) {
+                (composer.attribute(kAXValueAttribute) as String?) == probe ? true : nil
+            }
+            dailyStage(.returnProbeCaret)
+            let end = probe.utf16.count
+            var selection = CFRange(location: end, length: 0)
+            guard let range = AXValueCreate(.cfRange, &selection),
+                  AXUIElementSetAttributeValue(composer, kAXSelectedTextRangeAttribute as CFString, range) == .success else {
+                throw E2EFailure("The channel editor rejected the end caret.")
+            }
+            _ = try await until("the collapsed selection at the end of the probe", seconds: 3) {
+                guard let value: CFTypeRef = composer.attribute(kAXSelectedTextRangeAttribute),
+                      CFGetTypeID(value) == AXValueGetTypeID() else { return nil as Bool? }
+                var actual = CFRange()
+                return AXValueGetValue(value as! AXValue, .cfRange, &actual)
+                    && actual.location == end && actual.length == 0 ? true : nil
+            }
+            dailyStage(.returnProbeKey)
+            guard ui.isFocused(composer), (composer.attribute(kAXValueAttribute) as String?) == probe else {
+                throw E2EFailure("The verified editor lost focus or changed before Return.")
+            }
+        } else {
+            composer = try await ui.input(composerNames)
+            try await ui.fill(composer, scenario.sent)
         }
         try ui.key(36) // Plain Return inserts a line break.
+        dailyStage(.returnProbeNewline)
         _ = try await until("a line break without posting", seconds: 4) { () -> Bool? in
             guard let value: String = composer.attribute(kAXValueAttribute) else { return nil }
             if let probe = dailyReturnProbe { return value == probe + "\n" ? true : nil }
@@ -1591,6 +1640,7 @@ struct MacOSE2E {
             let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
             return lines.count == 2 && lines.joined() == scenario.sent ? true : nil
         }
+        dailyStage(.returnProbePostCheck)
         guard !(try await peer.posts(in: scenario.channelID)).contains(where: {
             let text = $0.message.trimmingCharacters(in: .whitespacesAndNewlines)
             return text == scenario.sent || text == dailyReturnProbe

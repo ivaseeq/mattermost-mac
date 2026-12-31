@@ -19,7 +19,9 @@ DAILY_PID_RECORD = re.compile(rb"POSTROOM_DAILY_VERIFIED_PID=([1-9][0-9]{0,9})")
 # Raw values of MacOSE2E.DailyStage. No other driver content is reported.
 DAILY_DRIVER_STAGES = frozenset({
     b"setup", b"fixture", b"package", b"profile", b"launch", b"identity", b"login", b"workspace",
-    b"channel_search", b"channel_history", b"return_probe", b"prepare_send", b"arm", b"send",
+    b"channel_search", b"channel_history", b"return_probe_mode", b"return_probe_editor",
+    b"return_probe_focus", b"return_probe_ax_set", b"return_probe_readback", b"return_probe_caret",
+    b"return_probe_key", b"return_probe_newline", b"return_probe_post_check", b"prepare_send", b"arm", b"send",
     b"root_readback", b"thread_opener", b"thread_panel", b"peer_reply", b"reply_visible",
     b"server_readback", b"sign_out", b"quit", b"complete",
 })
