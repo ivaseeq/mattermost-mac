@@ -16,7 +16,7 @@ jobs:
       run:
         shell: bash
     env:
-      PILOT_SOURCE_SHA: 5d67afe9c1f034b56814db9ec7d13413b753c659
+      PILOT_SOURCE_SHA: 3a938234d83dd382a4a08cba46d547db8f3606ce
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       RUSTUP_TOOLCHAIN: '1.99.1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
