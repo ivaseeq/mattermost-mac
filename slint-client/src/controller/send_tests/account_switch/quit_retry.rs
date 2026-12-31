@@ -1,8 +1,11 @@
+#[path = "quit_retry/keep_editing.rs"]
+mod keep_editing;
+
 use super::{
     B_DRAFT, Event, FakeCatalog, ForegroundPorts, SAME_ROOM, Server, SharedProfile, WAIT,
     account_dispatch, credentials, edit, room, session_handle, store, visit,
 };
-use crate::{Postroom, UiState, shutdown};
+use crate::{Postroom, UiState, controller::session_binding::Catalog, shutdown};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use slint::{ComponentHandle, PhysicalSize, platform::WindowEvent};
 use std::{
