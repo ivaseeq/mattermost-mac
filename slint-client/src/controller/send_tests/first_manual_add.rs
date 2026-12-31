@@ -6,9 +6,9 @@ use crate::{
     login_form, render, shutdown, startup_handoff_selection, verify_workspace_handoff,
     wait_for_startup_handoff, watch_startup_handoff_ui,
 };
-use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
 use local_state::SavedSession;
-use slint::{ComponentHandle, PhysicalSize};
+use slint::{ComponentHandle, Model, PhysicalSize};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 
@@ -29,6 +29,22 @@ fn saved(server: &Server) -> SavedSession {
 #[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for the rendered account form"]
 fn first_manual_login_can_open_add_without_resume() {
+    run_first_manual_add(AddOutcome::Cancel);
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
+fn first_manual_login_can_add_b_and_switch_back_to_a_without_losing_drafts() {
+    run_first_manual_add(AddOutcome::SwitchBack);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddOutcome {
+    Cancel,
+    SwitchBack,
+}
+
+fn run_first_manual_add(outcome: AddOutcome) {
     if !crate::slint_event_loop_test::enter() {
         return;
     }
@@ -40,7 +56,7 @@ fn first_manual_login_can_open_add_without_resume() {
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
         let stage = Cell::new("starting the login fixture");
-        let result = timeout(WAIT * 4, exercise(handle, &stage)).await;
+        let result = timeout(WAIT * 4, exercise(handle, &stage, outcome)).await;
         slint::quit_event_loop().unwrap();
         assert!(
             result.is_ok(),
@@ -53,9 +69,12 @@ fn first_manual_login_can_open_add_without_resume() {
 }
 
 fn workspace_ready_for_add(ui: &Postroom, server: &str) -> bool {
+    editor_ready(ui, server) && ui.global::<Accounts>().get_add_enabled()
+}
+
+fn editor_ready(ui: &Postroom, server: &str) -> bool {
     ui.get_signed_in()
         && !ui.get_busy()
-        && ui.global::<Accounts>().get_add_enabled()
         && ui.get_server_address().as_str() == server
         && ui.get_selected_team().as_str() == SAME_TEAM
         && ui.get_selected_room().as_str() == SAME_ROOM
@@ -109,9 +128,21 @@ fn first_manual_add_waits_for_the_confirmed_channel() {
     ui.hide().unwrap();
 }
 
-async fn exercise(runtime: tokio::runtime::Handle, stage: &Cell<&'static str>) {
+async fn exercise(
+    runtime: tokio::runtime::Handle,
+    stage: &Cell<&'static str>,
+    outcome: AddOutcome,
+) {
+    const A_DRAFT: &str = "A draft before adding B";
+    const B_DRAFT: &str = "B draft in the same channel ID";
     let server = Server::start("first-manual-add-token").await;
+    let second = if outcome == AddOutcome::SwitchBack {
+        Some(Server::start("first-manual-add-b-token").await)
+    } else {
+        None
+    };
     let account = session_handle(1, 1);
+    let b_handle = session_handle(2, 1);
     let profile = SharedProfile::new(Vec::new());
     profile.allow_manual_login(account.clone(), saved(&server));
 
@@ -204,6 +235,11 @@ async fn exercise(runtime: tokio::runtime::Handle, stage: &Cell<&'static str>) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 mock_elapsed_time(Duration::from_millis(35));
             }
+            if second.is_some() {
+                assert!(ui.get_draft().is_empty());
+                ui.set_draft(A_DRAFT.into());
+                ui.invoke_change_draft(A_DRAFT.into(), false);
+            }
             ui.invoke_open_accounts();
             mock_elapsed_time(Duration::from_millis(35));
             assert!(ui.get_accounts_open());
@@ -218,18 +254,86 @@ async fn exercise(runtime: tokio::runtime::Handle, stage: &Cell<&'static str>) {
             assert!(!ui.get_channel_readable());
             assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));
 
-            ui.global::<Accounts>().invoke_cancel_add();
-            assert!(!ui.get_account_add_open() && ui.get_accounts_open());
-            stage.set("stopping the managed workspace after Cancel");
+            if let Some(b) = second.as_ref() {
+                profile.allow_manual_login(b_handle.clone(), saved(b));
+                stage.set("waiting for the confirmed B editor after Add");
+                let mut login = b.hold_next_login();
+                ui.invoke_login(
+                    b.origin.as_str().into(),
+                    "fixture".into(),
+                    "synthetic-password".into(),
+                );
+                login.arrived().await;
+                login.release();
+                let controls = ui.global::<Accounts>();
+                while !editor_ready(&ui, &b.origin) || controls.get_busy() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    mock_elapsed_time(Duration::from_millis(35));
+                }
+                let selected = FakeCatalog.index().unwrap();
+                assert_eq!(selected.active.as_ref(), Some(&b_handle));
+                assert_eq!(selected.profiles, [account.clone(), b_handle.clone()]);
+                assert!(ui.get_draft().is_empty(), "B displayed A's draft");
+                ui.set_draft(B_DRAFT.into());
+                ui.invoke_change_draft(B_DRAFT.into(), false);
+
+                stage.set("switching from B back to A through Accounts");
+                ui.invoke_open_accounts();
+                mock_elapsed_time(Duration::from_millis(35));
+                assert!(ui.get_accounts_open());
+                let row = controls
+                    .get_rows()
+                    .iter()
+                    .find(|row| row.server.as_str() == server.origin)
+                    .expect("Accounts has the saved A row");
+                assert!(!row.active && row.remembered && row.state == "online");
+                let label = format!("{} · @{} · {}", row.label, row.login, row.server);
+                account_button(&ui, &label).invoke_accessible_default_action();
+                mock_elapsed_time(Duration::from_millis(35));
+                let switch = account_button(&ui, "Switch");
+                assert_eq!(switch.accessible_enabled(), Some(true));
+                switch.invoke_accessible_default_action();
+                while !editor_ready(&ui, &server.origin) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    mock_elapsed_time(Duration::from_millis(35));
+                }
+                assert_eq!(FakeCatalog.index().unwrap().active.as_ref(), Some(&account));
+                assert_eq!(ui.get_draft().as_str(), A_DRAFT);
+            } else {
+                ui.global::<Accounts>().invoke_cancel_add();
+                assert!(!ui.get_account_add_open() && ui.get_accounts_open());
+            }
+            stage.set("saving and stopping the managed workspace");
             let WorkspaceOwner::Managed(dispatch) = ownership.take_for_shutdown().await else {
                 panic!("the first account must keep its managed owner");
             };
             assert!(dispatch.stop(ExitMode::Save).await);
+            if let Some(b) = second.as_ref() {
+                for (handle, server, expected) in
+                    [(&account, &server, A_DRAFT), (&b_handle, b, B_DRAFT)]
+                {
+                    let store = FakeCatalog
+                        .open_local_state(handle, &server.origin, SAME_USER)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(store.try_draft(SAME_ROOM, None).unwrap(), expected);
+                    assert!(store.pending_sends().unwrap().is_empty());
+                }
+            }
             ui.hide().unwrap();
         })
         .await;
     stage.set("draining the fixture and checking for unexpected posts");
     server.finish_and_assert_posts(&[]).await;
+    if let Some(b) = second {
+        b.finish_and_assert_posts(&[]).await;
+    }
+}
+
+fn account_button(ui: &Postroom, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(ui, label)
+        .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+        .unwrap_or_else(|| panic!("missing Accounts button {label}"))
 }
 
 #[tokio::test]
