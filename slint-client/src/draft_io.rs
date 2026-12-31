@@ -139,6 +139,12 @@ struct Batch {
     lock_busy: bool,
 }
 
+#[derive(Clone, Copy)]
+enum WriteMode {
+    Cancellable,
+    FinalSave,
+}
+
 impl Batch {
     fn insert(&mut self, key: Destination, draft: Draft) {
         match self.pending.entry(key) {
@@ -149,7 +155,7 @@ impl Batch {
         }
     }
 
-    fn flush(&mut self, store: &mut LocalState, discard: &AtomicBool) -> bool {
+    fn flush(&mut self, store: &mut LocalState, discard: &AtomicBool, mode: WriteMode) -> bool {
         self.lock_busy = false;
         let lock_busy = &mut self.lock_busy;
         let erased = &mut self.erased;
@@ -164,17 +170,19 @@ impl Batch {
             // Retain the first distinct edit so A → B → A still records an
             // intervening edit after a pending send was persisted.
             let permit = || !discard.load(Ordering::Acquire);
-            let result = store
-                .try_set_draft(&key.room, root, first, permit)
-                .and_then(|written| {
-                    if written && *first != last.text && permit() {
-                        store
-                            .try_set_draft(&key.room, root, &last.text, permit)
-                            .map(|_| ())
-                    } else {
-                        Ok(())
-                    }
-                });
+            let mut write = |text: &str| match mode {
+                WriteMode::Cancellable => store.try_set_draft(&key.room, root, text, permit),
+                // A terminal Save consumes the writer. There is no later
+                // Discard through that owner, so preserve the shutdown drain.
+                WriteMode::FinalSave => store.set_draft(&key.room, root, text).map(|()| true),
+            };
+            let result = write(first).and_then(|written| {
+                if written && *first != last.text && permit() {
+                    write(&last.text).map(|_| ())
+                } else {
+                    Ok(())
+                }
+            });
             if matches!(result, Err(Error::AccountErased)) {
                 *erased = true;
             }
@@ -187,7 +195,7 @@ impl Batch {
     }
 
     fn fence(&mut self, store: &mut LocalState, discard: &AtomicBool) -> DraftFence {
-        let saved = self.flush(store, discard);
+        let saved = self.flush(store, discard, WriteMode::Cancellable);
         if discard.load(Ordering::Acquire) {
             DraftFence::Retry
         } else if saved {
@@ -233,7 +241,7 @@ fn write_drafts(
                 // Bound time to disk even during uninterrupted typing.
                 deadline.get_or_insert_with(|| Instant::now() + WRITE_DELAY);
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    if !batch.flush(store, discard) && !batch.lock_busy {
+                    if !batch.flush(store, discard, WriteMode::Cancellable) && !batch.lock_busy {
                         report();
                     }
                     deadline = batch.retry_after_lock();
@@ -252,7 +260,7 @@ fn write_drafts(
                 let _ = gate.recv();
             }
             Ok(Work::Flush) | Err(RecvTimeoutError::Timeout) => {
-                if !batch.flush(store, discard) && !batch.lock_busy {
+                if !batch.flush(store, discard, WriteMode::Cancellable) && !batch.lock_busy {
                     report();
                 }
                 deadline = batch.retry_after_lock();
@@ -262,12 +270,12 @@ fn write_drafts(
                 deadline = batch.retry_after_lock();
             }
             Ok(Work::StopAndSave(ready)) => {
-                let _ = ready.send(batch.flush(store, discard));
+                let _ = ready.send(batch.flush(store, discard, WriteMode::FinalSave));
                 return;
             }
             Ok(Work::Discard) => return,
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = batch.flush(store, discard);
+                let _ = batch.flush(store, discard, WriteMode::FinalSave);
                 return;
             }
         }
