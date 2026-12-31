@@ -11,6 +11,7 @@ import ssl
 import sys
 import subprocess
 import tempfile
+from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 
@@ -188,6 +189,33 @@ def reject_unexpected_requests(requests):
         raise RuntimeError("unexpected HTTPS fixture request")
 
 
+def verify_dns_reauth(journal, add_index):
+    renewed = [i for i, entry in enumerate(journal) if entry == ("renew", "a")]
+    boundary = renewed[0] if renewed else len(journal)
+    expired_before = journal[add_index + 1:boundary].count(("expired", "a"))
+    after = journal[boundary + 1:]
+    app_reads = after.count(("renewed-protected-read", "a"))
+    me_checks = after.count(("renewed-me", "a"))
+    if len(renewed) != 1 or expired_before == 0 or app_reads == 0 or me_checks == 0:
+        raise RuntimeError(
+            "DNS HTTPS reauth evidence incomplete: "
+            f"renew_count={len(renewed)} expired_before_renew={expired_before} "
+            f"renewed_app_reads={app_reads} renewed_me_checks={me_checks}"
+        )
+
+
+def check_renewed_identity(port, root, expected):
+    context = ssl.create_default_context(cafile=root / "trusted.pem")
+    connection = HTTPSConnection(DNS_A, port, context=context, timeout=5)
+    try:
+        connection.request("GET", "/mattermost/api/v4/users/me",
+                           headers={"Authorization": "Bearer fixture-a-renewed"})
+        response = connection.getresponse()
+        if response.status != 200 or json.load(response) != expected:
+            raise RuntimeError("DNS HTTPS renewed /users/me did not confirm the exact A identity")
+    finally:
+        connection.close()
+
 
 def run(test_binary, mode="dispatch"):
     requests = []
@@ -238,11 +266,14 @@ def run(test_binary, mode="dispatch"):
                     self.send_error(401)
                     return
             dispatch = mode != "dispatch" or len(requests) >= len(trusted_requests)
+            renewed = authorization == ["Bearer fixture-a-renewed"]
             if account and self.path == "/mattermost/api/v4/users/me":
-                requests.append(("me", account))
+                requests.append(("renewed-me" if renewed else "me", account))
                 self.reply(identities[account])
             elif account and self.path == "/mattermost/api/v4/users/me/teams":
                 requests.append(("teams", account))
+                if renewed:
+                    requests.append(("renewed-protected-read", account))
                 team = "shared-team" if dispatch else f"team-{account}"
                 self.reply([{"id": team, "name": team, "display_name": ""}])
             elif account and dispatch and self.dispatch_read(account):
@@ -376,6 +407,10 @@ def run(test_binary, mode="dispatch"):
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 probe(test_binary, env, name)
+                if case == "trusted" and a_renewed.is_set():
+                    # Password login obtains the identity from its response.
+                    # Probe /users/me separately after the app has finished.
+                    check_renewed_identity(port, root, identities["a"])
             # No listener or handler can add an entry beyond this point.
             reject_unexpected_requests(requests)
             if refusal is not None:
@@ -392,10 +427,7 @@ def run(test_binary, mode="dispatch"):
                 raise RuntimeError("DNS HTTPS must verify A before B")
             if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(journal[start + 1:]):
                 raise RuntimeError("DNS HTTPS did not verify both installations after Add")
-            if (journal.count(("renew", "a")) != 1
-                    or ("expired", "a") not in journal[start:journal.index(("renew", "a"))]
-                    or ("me", "a") not in journal[journal.index(("renew", "a")) + 1:]):
-                raise RuntimeError("DNS HTTPS must expire and reauthenticate the exact A")
+            verify_dns_reauth(journal, start)
             for case in ("bad-san", "bad-ca"):
                 journal = run_case("trusted", selector, case)
                 if ("me", "a") not in journal or any(account != "a" for _, account in journal):
