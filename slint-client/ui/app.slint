@@ -450,13 +450,15 @@ export component Postroom inherits Window {
 
     out property <bool> appearance-open: appearance-overlay.is-open;
 
-    out property <bool> channel-readable: root.signed-in && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
+    out property <bool> channel-readable: root.signed-in && !root.workspace-withheld
+        && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
-    out property <bool> notification-thread-readable: root.signed-in && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
+    out property <bool> notification-thread-readable: root.signed-in && !root.workspace-withheld
+        && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
         && !root.channel-panel-open && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
