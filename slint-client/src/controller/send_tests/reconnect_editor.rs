@@ -82,8 +82,8 @@ fn reconnect_accounts_escape_preserves_both_pending_editors() {
             "Ответ в треде",
         ),
     ] {
-        slint::select_bundled_translation("en").unwrap();
         let ui = Postroom::new().unwrap();
+        slint::select_bundled_translation("en").unwrap();
         let wide = PhysicalSize::new(1180, 740);
         let compact = PhysicalSize::new(640, 500);
         ui.window().set_size(wide);
