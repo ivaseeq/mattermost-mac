@@ -498,13 +498,13 @@ jobs:
 
   daily-ax-e2e:
     needs: [draft-exit-e2e, account-switch-e2e]
-    # Diagnose daily server evidence on one fresh VM after the offline switch check.
+    # Check Return mode readiness and daily server evidence on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'a5866c8682c9c70543f676e4c8b81572a9a9c0cc' &&
+      github.event.before == '37cc9c12e7a8249413de9591f596b3db04a134bc' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
