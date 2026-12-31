@@ -578,7 +578,10 @@ mod tests {
         let mut batch = Batch::default();
         batch.insert(valid.clone(), draft("pending", 1));
         batch.insert(invalid.clone(), draft("invalid scope", 2));
-        batch.on_fence_contention = Some(Box::new(|| panic!("mixed errors must refuse retry")));
+        batch.on_fence_contention = Some((
+            Box::new(|| panic!("mixed errors must refuse retry")),
+            FenceTrace::default(),
+        ));
         assert!(matches!(
             batch.fence(
                 &mut store,
