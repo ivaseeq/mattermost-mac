@@ -33,7 +33,9 @@ BRANCH = '''        if args.dropFirst().first == "--dock-quit-401" {
 '''
 STAGES = frozenset({
     b"setup", b"fresh_profile", b"launch", b"identity", b"login", b"channel", b"arm", b"refresh", b"held",
-    b"edit", b"release", b"expiry", b"first_dock_quit", b"first_outcome", b"keep_editing", b"reauthenticate",
+    b"edit", b"release", b"expiry", b"expiry_fixture", b"expiry_focus", b"expiry_editor", b"expiry_login",
+    b"expiry_draft_read", b"expiry_draft_bytes", b"expiry_warning",
+    b"first_dock_quit", b"first_outcome", b"keep_editing", b"reauthenticate",
     b"review", b"restore", b"restored_disk", b"second_dock_quit", b"exit", b"disk", b"relaunch",
     b"reopened", b"reopened_dock_quit", b"reopened_exit", b"receipt",
 })
@@ -47,14 +49,22 @@ FAILURES = (RunFailed, OSError, ValueError, TypeError, KeyError, AttributeError,
 class DockFailure(RunFailed):
     def __init__(self, stage, pids=(None, None), *, timed_out=False):
         self.stage, self.pids, self.timed_out = stage, pids, timed_out
+        self.drain_blocked = False
         self.drain_failed = False
+        self.cleanup_failed = False
         super().__init__()
 
     def __str__(self):
         outcome = "timed out" if self.timed_out else "failed"
         original, reopened = (pid if pid is not None else "unavailable" for pid in self.pids)
-        secondary = " Fixture drain could not be confirmed." if self.drain_failed else ""
-        return f"Dock Quit {outcome} at {self.stage} (verified PIDs: {original}, {reopened}).{secondary}"
+        report = f"Dock Quit {outcome} at {self.stage} (verified PIDs: {original}, {reopened})."
+        if self.drain_blocked:
+            report += " Fixture drain skipped because both verified app exits could not be confirmed."
+        if self.drain_failed:
+            report += " Fixture drain could not be confirmed."
+        if self.cleanup_failed:
+            report += " Fixture cleanup failed."
+        return report
 
 
 @contextmanager
@@ -230,6 +240,8 @@ def run_isolated(args, app, directory):
     except DockFailure as error:
         if failure is None:
             failure = error
+        elif error.stage == "runner_app_exit":
+            failure.drain_blocked = True
         else:
             failure.drain_failed = True
     finally:
@@ -237,9 +249,9 @@ def run_isolated(args, app, directory):
             stop_process(fixture)
         except FAILURES:
             if failure is None:
-                failure = DockFailure("runner_server_drain", pids)
+                failure = DockFailure("runner_fixture_cleanup", pids)
             else:
-                failure.drain_failed = True
+                failure.cleanup_failed = True
     if failure is not None:
         raise failure
     return dict(proof, messagePostAttempts=0)

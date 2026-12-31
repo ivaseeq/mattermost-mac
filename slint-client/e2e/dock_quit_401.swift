@@ -3,7 +3,9 @@ import Foundation
 
 private enum Dock401Stage: String {
     case setup, fresh_profile, launch, identity, login, channel, arm, refresh, held
-    case edit, release, expiry, first_dock_quit, first_outcome, keep_editing, reauthenticate
+    case edit, release, expiry, expiry_fixture, expiry_focus, expiry_editor, expiry_login
+    case expiry_draft_read, expiry_draft_bytes, expiry_warning
+    case first_dock_quit, first_outcome, keep_editing, reauthenticate
     case review, restore, restored_disk, second_dock_quit, exit, disk, relaunch, reopened
     case reopened_dock_quit, reopened_exit, receipt
 }
@@ -200,15 +202,29 @@ extension MacOSE2E {
 
         stage(.release)
         try await fixture.command(.release)
+        // Preserve the coarse stage for runners that only recognize the original markers.
         stage(.expiry)
+        stage(.expiry_fixture)
         try await state("expired")
-        _ = try await until("the expired session to return to sign in", seconds: 12) {
-            try foreground(running, ui)
-            guard ui.find({ isEditor($0, ui) }) == nil else { return nil as Bool? }
-            return ui.find({ $0.isInput && owned($0, ui) && $0.named(serverLabel) }) != nil ? true : nil
+        var loginWaitStage = Dock401Stage.expiry_login
+        do {
+            _ = try await until("the expired session to return to sign in", seconds: 12) {
+                loginWaitStage = .expiry_focus
+                try foreground(running, ui)
+                loginWaitStage = .expiry_editor
+                guard ui.find({ isEditor($0, ui) }) == nil else { return nil as Bool? }
+                loginWaitStage = .expiry_login
+                return ui.find({ $0.isInput && owned($0, ui) && $0.named(serverLabel) }) != nil ? true : nil
+            }
+        } catch {
+            stage(loginWaitStage)
+            throw error
         }
+        stage(.expiry_draft_read)
         let beforeQuit = try readDraftExitFile(draft)
+        stage(.expiry_draft_bytes)
         guard beforeQuit == nil || beforeQuit == expected else { throw denied }
+        stage(.expiry_warning)
         guard ui.find({ $0.named(["Keep editing"]) && ui.isAction($0) }) == nil else { throw denied }
 
         stage(.first_dock_quit)

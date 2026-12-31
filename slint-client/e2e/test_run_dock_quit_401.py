@@ -44,6 +44,36 @@ class DockQuitRunnerTests(unittest.TestCase):
         self.assertEqual(str(failure.exception), "Dock Quit timed out at reopened_exit (verified PIDs: 42, 43).")
         self.assertEqual(dock.diagnostics(MARKERS + b"POSTROOM_DOCK401_REOPENED_PID=99\n")[1], (42, None))
 
+    def test_all_expiry_markers_are_reported_with_only_the_original_pid(self):
+        for stage in (
+            "expiry_fixture", "expiry_focus", "expiry_editor", "expiry_login",
+            "expiry_draft_read", "expiry_draft_bytes", "expiry_warning",
+        ):
+            with self.subTest(stage=stage):
+                stderr = (b"POSTROOM_DOCK401_STAGE=identity\nPOSTROOM_DOCK401_ORIGINAL_PID=42\n"
+                          + dock.STAGE_PREFIX + stage.encode("ascii") + b"\nprivate stderr")
+                result = subprocess.CompletedProcess(["driver"], 1, b"", stderr)
+                with patch.object(dock.subprocess, "run", return_value=result):
+                    with self.assertRaises(dock.DockFailure) as failure:
+                        dock.run_driver(["driver"], {})
+                self.assertEqual(
+                    str(failure.exception),
+                    f"Dock Quit failed at {stage} (verified PIDs: 42, unavailable).",
+                )
+
+    def test_expiry_failure_with_no_reopened_pid_skips_drain(self):
+        failure = dock.DockFailure("expiry_draft_bytes", (42, None))
+        with patch.object(dock, "run_driver", side_effect=failure), patch.object(dock, "HTTPConnection") as http:
+            with self.assertRaises(dock.DockFailure) as observed:
+                dock.run_isolated(self.args, Path("app"), self.directory)
+        http.assert_not_called()
+        self.assertFalse((self.directory / "final.json").exists())
+        self.assertEqual(
+            str(observed.exception),
+            "Dock Quit failed at expiry_draft_bytes (verified PIDs: 42, unavailable)."
+            " Fixture drain skipped because both verified app exits could not be confirmed.",
+        )
+
     def test_outcomes_keep_separate_meanings_and_allowlist_fields(self):
         for outcome in dock.OUTCOMES:
             with self.subTest(outcome=outcome):
