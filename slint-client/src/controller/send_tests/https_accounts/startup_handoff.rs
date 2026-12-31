@@ -44,7 +44,7 @@ fn dns_https_add_switch_and_reject_bad_peer_certificates() {
         return;
     };
     let outcome = match case.as_str() {
-        "trusted" => AddOutcome::Switch,
+        "trusted" => AddOutcome::SwitchAndRestore,
         "bad-san" | "bad-ca" => AddOutcome::LoginError,
         _ => panic!("unknown DNS HTTPS fixture case"),
     };
@@ -55,6 +55,7 @@ fn dns_https_add_switch_and_reject_bad_peer_certificates() {
 enum AddOutcome {
     CancelBeforeLogin,
     Switch,
+    SwitchAndRestore,
     CancelMfa,
     LoginError,
 }
@@ -126,6 +127,7 @@ async fn exercise(
     const DRAFT: &str = "last accepted HTTPS draft before owner transfer";
     const LAST_A: &str = "A edit immediately before Add";
     const DRAFT_B: &str = "B edit in the identically named channel";
+    const RETAINED_A: &str = "Final A input accepted at the 401 handoff";
     let account = session_handle(1, 1);
     let b_handle = session_handle(2, 1);
     let user = if second.is_some() { "shared-user" } else { "a" };
@@ -273,7 +275,7 @@ async fn exercise(
             ui.invoke_login(second.into(), "alice".into(), "fixture-password-b".into());
             assert!(ui.get_account_add_busy());
         }
-        if outcome == AddOutcome::Switch {
+        if matches!(outcome, AddOutcome::Switch | AddOutcome::SwitchAndRestore) {
             let second = second.unwrap();
             let switch_to_a = || {
                 controls.get_rows().iter().find(|row| {
@@ -325,7 +327,7 @@ async fn exercise(
                     controls.invoke_cancel_add();
                 }
                 AddOutcome::CancelBeforeLogin => controls.invoke_cancel_add(),
-                AddOutcome::Switch => unreachable!(),
+                AddOutcome::Switch | AddOutcome::SwitchAndRestore => unreachable!(),
             }
             assert!(!ui.get_account_add_open() && ui.get_accounts_open());
             assert!(!ui.get_account_add_mfa_required());
@@ -340,6 +342,89 @@ async fn exercise(
             assert_eq!(ui.get_draft().as_str(), expected_a);
         }
 
+        let (account, expected_a) = if outcome == AddOutcome::SwitchAndRestore {
+            let a2 = session_handle(1, 2);
+            let second = second.unwrap();
+            let store = FakeCatalog
+                .open_local_state(&account, server, user)
+                .unwrap()
+                .unwrap();
+            let b_store = FakeCatalog
+                .open_local_state(&b_handle, second, user)
+                .unwrap()
+                .unwrap();
+            wait_until(|| {
+                store.try_draft(ROOM, None).unwrap() == LAST_A
+                    && b_store.try_draft(ROOM, None).unwrap() == DRAFT_B
+            })
+            .await;
+            let b_pending = b_store.pending_sends().unwrap();
+            // The test observes a genuinely retained edit rather than
+            // mistaking a previously saved draft for a successful Restore.
+            ui.set_draft("".into());
+            ui.invoke_change_draft("".into(), false);
+            wait_until(|| store.try_draft(ROOM, None).unwrap().is_empty()).await;
+            profile.allow_manual_login(
+                a2.clone(),
+                SavedSession {
+                    server: server.into(),
+                    user_id: user.into(),
+                    token: "fixture-a-renewed".into(),
+                    login_session: true,
+                },
+            );
+            crate::BEFORE_MANAGED_VACANCY.with(|hook| {
+                assert!(
+                    hook.replace(Some(|ui| {
+                        assert!(ui.get_signed_in());
+                        assert!(ui.get_draft().is_empty());
+                        assert_eq!(ui.get_selected_room().as_str(), ROOM);
+                        ui.set_draft(RETAINED_A.into());
+                        ui.invoke_change_draft(RETAINED_A.into(), false);
+                    }))
+                    .is_none()
+                );
+            });
+            let marker = std::env::var_os("POSTROOM_TEST_DNS_EXPIRE").unwrap();
+            std::fs::write(marker, b"expire").unwrap();
+            ui.invoke_refresh();
+            wait_until(|| !ui.get_signed_in() && !ui.get_busy()).await;
+            assert!(crate::BEFORE_MANAGED_VACANCY.with(|hook| hook.borrow().is_none()));
+            ui.invoke_login(
+                server.into(),
+                "alice".into(),
+                "fixture-password-renewed".into(),
+            );
+            let panel = ui.global::<crate::RetainedDrafts>();
+            wait_until(|| {
+                editor_ready(server)
+                    && FakeCatalog.index().unwrap().active.as_ref() == Some(&a2)
+                    && panel.get_channel()
+            })
+            .await;
+            assert!(ui.get_draft().is_empty());
+            assert!(FakeCatalog.load(&account).unwrap().is_none());
+            let reopened = FakeCatalog
+                .open_local_state(&a2, server, user)
+                .unwrap()
+                .unwrap();
+            assert!(reopened.try_draft(ROOM, None).unwrap().is_empty());
+            ui.invoke_review_retained_draft(false);
+            wait_until(|| {
+                ui.get_retained_draft_open() && panel.get_phase() == 1 && panel.get_can_restore()
+            })
+            .await;
+            assert!(panel.invoke_restore());
+            wait_until(|| !ui.get_retained_draft_open() && ui.get_draft().as_str() == RETAINED_A)
+                .await;
+            assert_eq!(reopened.try_draft(ROOM, None).unwrap(), RETAINED_A);
+            assert!(reopened.pending_sends().unwrap().is_empty());
+            assert_eq!(b_store.try_draft(ROOM, None).unwrap(), DRAFT_B);
+            assert_eq!(b_store.pending_sends().unwrap(), b_pending);
+            (a2, RETAINED_A)
+        } else {
+            (account, expected_a)
+        };
         let WorkspaceOwner::Managed(dispatch) = owner.take_for_shutdown().await else {
             panic!("ordinary HTTPS Resume lost its managed writer");
         };
@@ -388,12 +473,12 @@ async fn exercise(
             assert!(store.pending_sends().unwrap().is_empty());
         };
         assert_draft(&account, server, expected_a);
-        if outcome == AddOutcome::Switch {
+        if matches!(outcome, AddOutcome::Switch | AddOutcome::SwitchAndRestore) {
             assert_draft(&b_handle, second.unwrap(), DRAFT_B);
         }
         assert!(dispatch.stop(ExitMode::Save).await);
         assert_draft(&account, server, expected_a);
-        if outcome == AddOutcome::Switch {
+        if matches!(outcome, AddOutcome::Switch | AddOutcome::SwitchAndRestore) {
             assert_draft(&b_handle, second.unwrap(), DRAFT_B);
         }
         ui.hide().unwrap();

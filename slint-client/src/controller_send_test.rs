@@ -2721,6 +2721,10 @@ pub(super) mod credentials {
         fn is_loopback_fixture(saved: &SavedSession, https_installation: &str) -> bool {
             let url = url::Url::parse(&saved.server).unwrap();
             let fixture = match (url.scheme(), url.host_str()) {
+                ("https", Some("postroom-a.localhost" | "postroom-b.localhost")) => {
+                    crate::login_form::isolated_handoff_installation(&saved.server)
+                        && std::env::var(https_installation).as_deref() == Ok(saved.server.as_str())
+                }
                 ("http", Some("127.0.0.1")) => url.port().is_some(),
                 ("https", Some("localhost" | "127.0.0.1")) => {
                     url.port().is_some_and(|port| port >= 1024)
@@ -2853,7 +2857,9 @@ pub(super) mod credentials {
             for entry in [source, &saved] {
                 let address = url::Url::parse(&entry.server).unwrap();
                 assert_eq!(address.scheme(), "https");
-                assert_eq!(address.host_str(), Some("127.0.0.1"));
+                assert!(crate::login_form::isolated_handoff_installation(
+                    &entry.server
+                ));
             }
             assert_ne!(source.server, saved.server);
             assert!(state.manual_login.is_none());

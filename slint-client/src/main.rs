@@ -1351,6 +1351,11 @@ impl ManagedWorkspace {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_MANAGED_VACANCY: RefCell<Option<fn(&Postroom)>> = const { RefCell::new(None) };
+}
+
 fn retire_workspace(ui: &Postroom, state: &Ui, ports: &controller::runtime::ForegroundPorts) {
     let epoch = {
         let mut state = state.lock().unwrap();
@@ -1798,6 +1803,15 @@ fn apply_managed_event(
     }
     #[cfg(target_os = "macos")]
     file_drop.unbind();
+    #[cfg(test)]
+    if next.is_none() && workspace.is_some() {
+        BEFORE_MANAGED_VACANCY.with(|hook| {
+            let callback = hook.borrow_mut().take();
+            if let Some(callback) = callback {
+                callback(ui);
+            }
+        });
+    }
     if let Some(previous) = workspace.take() {
         previous.detach(ui);
     }

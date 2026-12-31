@@ -60,7 +60,10 @@ def dns_tls_contexts(root):
 
     def issue(name, host, ca):
         ext = root / f"{name}.cnf"
-        ext.write_text(f"subjectAltName=DNS:{host}\nextendedKeyUsage=serverAuth\n")
+        ext.write_text(
+            "basicConstraints=critical,CA:FALSE\nauthorityKeyIdentifier=keyid:always\n"
+            f"subjectAltName=DNS:{host}\nextendedKeyUsage=serverAuth\n"
+        )
         commands = (
             ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={host}",
              "-keyout", f"{name}.key", "-out", f"{name}.csr"],
@@ -149,6 +152,9 @@ def run(test_binary, mode="dispatch"):
     requests = []
     b_signed_in = Event()
     dns_case = None
+    expire = None
+    a_expired = Event()
+    a_renewed = Event()
     two_installation_probes = {
         "two-installations": "ordinary_https_add_and_switch_isolate_identical_ids",
         "ordinary-mfa-cancel": "ordinary_https_mfa_cancel_preserves_source_draft",
@@ -173,6 +179,9 @@ def run(test_binary, mode="dispatch"):
             installation = self.server.fixture_account
             if authorization == ["Bearer fixture-a"] and installation in (None, "a"):
                 account = "a"
+            elif (authorization == ["Bearer fixture-a-renewed"] and a_renewed.is_set()
+                    and installation == "a"):
+                account = "a"
             elif (authorization == ["Bearer fixture-b"] and b_signed_in.is_set()
                   and installation in (None, "b")):
                 account = "b"
@@ -180,6 +189,13 @@ def run(test_binary, mode="dispatch"):
                 requests.append(("unexpected-authorization", None))
                 self.send_error(401)
                 return
+            if dns_case == "trusted" and account == "a" and authorization == ["Bearer fixture-a"]:
+                if self.path == "/mattermost/api/v4/users/me/teams" and expire.is_file():
+                    a_expired.set()
+                if a_expired.is_set():
+                    requests.append(("expired", "a"))
+                    self.send_error(401)
+                    return
             dispatch = mode != "dispatch" or len(requests) >= len(trusted_requests)
             if account and self.path == "/mattermost/api/v4/users/me":
                 requests.append(("me", account))
@@ -235,6 +251,16 @@ def run(test_binary, mode="dispatch"):
             if len(body) != length:
                 requests.append(("unexpected-post", None))
                 raise RuntimeError("truncated HTTPS fixture POST")
+            if (dns_case == "trusted" and self.server.fixture_account == "a"
+                    and self.path == "/mattermost/api/v4/users/login"
+                    and not self.headers.get_all("Authorization")
+                    and not self.headers.get_all("Cookie") and length > 0
+                    and a_expired.is_set() and not a_renewed.is_set()
+                    and json.loads(body) == {"login_id": "alice", "password": "fixture-password-renewed"}):
+                requests.append(("renew", "a"))
+                a_renewed.set()
+                self.reply(identities["a"], token="fixture-a-renewed")
+                return
             if (self.server.fixture_account in (None, "b")
                     and self.path == "/mattermost/api/v4/users/login"
                     and not self.headers.get_all("Authorization")
@@ -278,6 +304,7 @@ def run(test_binary, mode="dispatch"):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
         dns_contexts = dns_tls_contexts(root) if dns else None
+        expire = root / "expire-a"
 
         def run_case(trust, name, case=None):
             nonlocal dns_case
@@ -292,7 +319,11 @@ def run(test_binary, mode="dispatch"):
                 for key in list(env):
                     if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
                         del env[key]
-                env.update(POSTROOM_TEST_DNS_HTTPS="1", POSTROOM_TEST_DNS_CASE=case)
+                expire.unlink(missing_ok=True)
+                a_expired.clear()
+                a_renewed.clear()
+                env.update(POSTROOM_TEST_DNS_HTTPS="1", POSTROOM_TEST_DNS_CASE=case,
+                           POSTROOM_TEST_DNS_EXPIRE=str(expire))
             left_tls, right_tls = (dns_contexts[0], dns_contexts[1][case]) if dns else (tls, tls)
             with ExitStack() as servers:
                 port = servers.enter_context(running_server(Fixture, left_tls, "a" if distinct_installations else None))
@@ -317,6 +348,10 @@ def run(test_binary, mode="dispatch"):
                 raise RuntimeError("DNS HTTPS must verify A before B")
             if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(journal[start + 1:]):
                 raise RuntimeError("DNS HTTPS did not verify both installations after Add")
+            if (journal.count(("renew", "a")) != 1
+                    or ("expired", "a") not in journal[start:journal.index(("renew", "a"))]
+                    or ("me", "a") not in journal[journal.index(("renew", "a")) + 1:]):
+                raise RuntimeError("DNS HTTPS must expire and reauthenticate the exact A")
             for case in ("bad-san", "bad-ca"):
                 journal = run_case("trusted", selector, case)
                 if ("me", "a") not in journal or any(account != "a" for _, account in journal):
