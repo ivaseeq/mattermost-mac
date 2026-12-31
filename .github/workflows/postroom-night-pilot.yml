@@ -16,7 +16,7 @@ jobs:
       run:
         shell: bash
     env:
-      PILOT_SOURCE_SHA: 3a938234d83dd382a4a08cba46d547db8f3606ce
+      PILOT_SOURCE_SHA: a70bc64ef06515af07355abee897a4f1139d8b5b
       RUSTUP_TOOLCHAIN: '1.99.1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
