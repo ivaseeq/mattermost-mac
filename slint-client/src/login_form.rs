@@ -89,7 +89,7 @@ impl AddInstallation {
 }
 
 fn allowed_add_installation(input: &str) -> Option<AddInstallation> {
-    if !numeric_loopback(input) {
+    if !isolated_handoff_installation(input) {
         return None;
     }
     AddInstallation::parse(input)
@@ -413,6 +413,37 @@ impl ManagedForm {
     }
 }
 
+pub(super) fn isolated_handoff_installation(server: &str) -> bool {
+    #[cfg(test)]
+    if dns_https_fixture_installation(server) {
+        return true;
+    }
+    numeric_loopback(server)
+}
+
+#[cfg(test)]
+fn dns_https_fixture_installation(server: &str) -> bool {
+    if std::env::var("POSTROOM_TEST_DNS_HTTPS").as_deref() != Ok("1") {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(server) else {
+        return false;
+    };
+    let key = match url.host_str() {
+        Some("postroom-a.localhost") => "POSTROOM_TEST_HTTPS_INSTALLATION",
+        Some("postroom-b.localhost") => "POSTROOM_TEST_HTTPS_SECOND_INSTALLATION",
+        _ => return false,
+    };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_some_and(|port| port >= 1024)
+        && url.path() == "/mattermost"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && std::env::var(key).is_ok_and(|value| value == server)
+}
+
 pub(super) fn numeric_loopback(server: &str) -> bool {
     url::Url::parse(server).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
@@ -732,7 +763,7 @@ fn execute(
                     {
                         let installation = form.attempt.as_ref()?.add_installation.as_ref()?;
                         if !installation.matches_verified_server(client.server())
-                            || !numeric_loopback(client.server())
+                            || !isolated_handoff_installation(client.server())
                             || !freeze(source, true)
                         {
                             return None;

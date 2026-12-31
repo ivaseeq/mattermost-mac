@@ -48,6 +48,37 @@ def certificates(root):
     )
 
 
+DNS_A = "postroom-a.localhost"
+DNS_B = "postroom-b.localhost"
+
+
+def dns_tls_contexts(root):
+    for host in (DNS_A, DNS_B):
+        addresses = {entry[4][0] for entry in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        if addresses != {"127.0.0.1"}:
+            raise RuntimeError(f"Configure the disposable test pod alias {host} to 127.0.0.1")
+
+    def issue(name, host, ca):
+        ext = root / f"{name}.cnf"
+        ext.write_text(f"subjectAltName=DNS:{host}\nextendedKeyUsage=serverAuth\n")
+        commands = (
+            ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={host}",
+             "-keyout", f"{name}.key", "-out", f"{name}.csr"],
+            ["x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.pem", "-CAkey", f"{ca}.key",
+             "-set_serial", {"dns-a": "2", "dns-b": "3", "dns-untrusted": "4"}[name], "-days", "1",
+             "-sha256", "-extfile", ext.name, "-out", f"{name}.pem"],
+        )
+        for command in commands:
+            subprocess.run(["openssl", *command], cwd=root, check=True, capture_output=True, timeout=15)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(root / f"{name}.pem", root / f"{name}.key")
+        return tls
+
+    a = issue("dns-a", DNS_A, "trusted")
+    b = issue("dns-b", DNS_B, "trusted")
+    return a, {"trusted": b, "bad-san": a, "bad-ca": issue("dns-untrusted", DNS_B, "unrelated")}
+
+
 class DrainingServer(ThreadingHTTPServer):
     daemon_threads = False
 
@@ -117,14 +148,23 @@ def reject_unexpected_requests(requests):
 def run(test_binary, mode="dispatch"):
     requests = []
     b_signed_in = Event()
+    dns_case = None
     two_installation_probes = {
         "two-installations": "ordinary_https_add_and_switch_isolate_identical_ids",
         "ordinary-mfa-cancel": "ordinary_https_mfa_cancel_preserves_source_draft",
         "ordinary-login-error": "ordinary_https_add_login_error_preserves_source_draft",
     }
-    distinct_installations = mode in two_installation_probes
+    dns = mode == "dns-https"
+    distinct_installations = dns or mode in two_installation_probes
 
     class Fixture(BaseHTTPRequestHandler):
+        def handle_one_request(self):
+            if dns_case in ("bad-san", "bad-ca") and self.server.fixture_account == "b":
+                # Any HTTP on B means the negative case failed, even before parsing.
+                if self.rfile.peek(1):
+                    requests.append(("unexpected-http-on-b", None))
+            super().handle_one_request()
+
         def log_message(self, *_):
             pass
 
@@ -237,25 +277,51 @@ def run(test_binary, mode="dispatch"):
         certificates(root)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
-        def run_case(trust, name):
+        dns_contexts = dns_tls_contexts(root) if dns else None
+
+        def run_case(trust, name, case=None):
+            nonlocal dns_case
+            dns_case = case
             requests.clear()
             b_signed_in.clear()
             env = os.environ.copy()
             env.pop("SSL_CERT_DIR", None)
             env["SSL_CERT_FILE"] = str(root / ("trusted.pem" if trust == "trusted" else "unrelated.pem"))
             env["POSTROOM_TEST_TLS_TRUST"] = trust
+            if dns:
+                for key in list(env):
+                    if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
+                        del env[key]
+                env.update(POSTROOM_TEST_DNS_HTTPS="1", POSTROOM_TEST_DNS_CASE=case)
+            left_tls, right_tls = (dns_contexts[0], dns_contexts[1][case]) if dns else (tls, tls)
             with ExitStack() as servers:
-                port = servers.enter_context(running_server(Fixture, tls, "a" if distinct_installations else None))
-                host = "localhost" if mode == "dispatch" else "127.0.0.1"
+                port = servers.enter_context(running_server(Fixture, left_tls, "a" if distinct_installations else None))
+                host = DNS_A if dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
                 if distinct_installations:
-                    peer = servers.enter_context(running_server(Fixture, tls, "b"))
-                    env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://127.0.0.1:{peer}/mattermost"
+                    peer = servers.enter_context(running_server(Fixture, right_tls, "b"))
+                    host = DNS_B if dns else "127.0.0.1"
+                    env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 probe(test_binary, env, name)
             # No listener or handler can add an entry beyond this point.
             reject_unexpected_requests(requests)
             return requests.copy()
 
+        if dns:
+            selector = "startup_handoff::dns_https_add_switch_and_reject_bad_peer_certificates"
+            journal = run_case("trusted", selector, "trusted")
+            if journal.count(("login", "b")) != 1:
+                raise RuntimeError("DNS HTTPS must authenticate B once")
+            start = journal.index(("login", "b"))
+            if ("me", "a") not in journal[:start] or any(account == "b" for _, account in journal[:start]):
+                raise RuntimeError("DNS HTTPS must verify A before B")
+            if not {("me", "b"), ("channels/shared-room/posts", "b"), ("me", "a")} <= set(journal[start + 1:]):
+                raise RuntimeError("DNS HTTPS did not verify both installations after Add")
+            for case in ("bad-san", "bad-ca"):
+                journal = run_case("trusted", selector, case)
+                if ("me", "a") not in journal or any(account != "a" for _, account in journal):
+                    raise RuntimeError("TLS refusal must leave only A authenticated")
+            return
         if distinct_installations:
             journal = run_case("trusted", f"startup_handoff::{two_installation_probes[mode]}")
             logins = [i for i, request in enumerate(journal) if request == ("login", "b")]
@@ -393,7 +459,7 @@ if __name__ == "__main__":
     parser.add_argument("--check-drain", action="store_true")
     parser.add_argument("--mode", default="dispatch", choices=(
         "dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations",
-        "ordinary-mfa-cancel", "ordinary-login-error",
+        "ordinary-mfa-cancel", "ordinary-login-error", "dns-https",
     ))
     args = parser.parse_args()
     if args.check_drain:

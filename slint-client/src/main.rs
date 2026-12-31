@@ -631,7 +631,8 @@ fn startup_handoff_ready(view: &Snapshot, preview: bool) -> bool {
     view.signed_in
         && !view.busy
         && (preview
-            || (view.resumed_remembered.is_some() && login_form::numeric_loopback(&view.server)))
+            || (view.resumed_remembered.is_some()
+                && login_form::isolated_handoff_installation(&view.server)))
 }
 
 #[cfg(test)]
@@ -685,7 +686,7 @@ async fn startup_handoff_selection(
             .all(|handle| rows.iter().filter(|row| &row.handle == handle).count() == 1)
         && rows
             .iter()
-            .all(|row| login_form::numeric_loopback(row.row.server.as_str()))
+            .all(|row| login_form::isolated_handoff_installation(row.row.server.as_str()))
         && rows
             .iter()
             .any(|row| &row.handle == active && row.row.server.as_str() == view.server);
@@ -1470,7 +1471,7 @@ impl AccountsRefresh {
             && rows.len() == index.profiles.len()
             && rows
                 .iter()
-                .all(|row| login_form::numeric_loopback(row.row.server.as_str()))
+                .all(|row| login_form::isolated_handoff_installation(row.row.server.as_str()))
             && index.active.as_ref().is_some_and(|handle| {
                 index.profiles.contains(handle) && rows.iter().any(|row| &row.handle == handle)
             });
@@ -1504,7 +1505,7 @@ impl AccountsRefresh {
             && active == only
             && &row.handle == active
             && index.active.as_ref() == Some(active)
-            && login_form::numeric_loopback(row.row.server.as_str())
+            && login_form::isolated_handoff_installation(row.row.server.as_str())
         {
             matches!(
                 account_dispatch::verify_remembered(

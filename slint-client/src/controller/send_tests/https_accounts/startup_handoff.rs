@@ -36,6 +36,21 @@ fn ordinary_https_add_login_error_preserves_source_draft() {
     run_startup("ordinary-login-error", AddOutcome::LoginError);
 }
 
+#[test]
+#[ignore = "requires two fixed loopback DNS aliases and a headless window"]
+fn dns_https_add_switch_and_reject_bad_peer_certificates() {
+    let Ok(case) = std::env::var("POSTROOM_TEST_DNS_CASE") else {
+        run_https_fixture("dns-https");
+        return;
+    };
+    let outcome = match case.as_str() {
+        "trusted" => AddOutcome::Switch,
+        "bad-san" | "bad-ca" => AddOutcome::LoginError,
+        _ => panic!("unknown DNS HTTPS fixture case"),
+    };
+    run_startup("dns-https", outcome);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AddOutcome {
     CancelBeforeLogin,
@@ -51,10 +66,10 @@ fn run_startup(mode: &str, outcome: AddOutcome) {
     };
     assert_eq!(trust.to_str(), Some("trusted"));
     let server = std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").unwrap();
-    check_installation(&server);
+    check_installation(&server, "postroom-a.localhost");
     let second = (outcome != AddOutcome::CancelBeforeLogin).then(|| {
         let second = std::env::var("POSTROOM_TEST_HTTPS_SECOND_INSTALLATION").unwrap();
-        check_installation(&second);
+        check_installation(&second, "postroom-b.localhost");
         assert_ne!(second, server);
         second
     });
@@ -81,11 +96,16 @@ fn run_startup(mode: &str, outcome: AddOutcome) {
     slint::run_event_loop_until_quit().unwrap();
 }
 
-fn check_installation(server: &str) {
+fn check_installation(server: &str, dns_host: &str) {
     let address = Client::browser_workspace(server).unwrap();
     assert_eq!(address.as_str(), server);
     assert_eq!(address.scheme(), "https");
-    assert_eq!(address.host_str(), Some("127.0.0.1"));
+    let host = if std::env::var("POSTROOM_TEST_DNS_HTTPS").as_deref() == Ok("1") {
+        dns_host
+    } else {
+        "127.0.0.1"
+    };
+    assert_eq!(address.host_str(), Some(host));
     assert!(address.port().is_some_and(|port| port >= 1024));
     assert_eq!(address.path(), "/mattermost");
 }
