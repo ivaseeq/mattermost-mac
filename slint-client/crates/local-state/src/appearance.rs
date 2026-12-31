@@ -1,6 +1,5 @@
 //! Profile-wide interface preferences, independent of accounts and credentials.
 
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -68,8 +67,8 @@ pub struct AppearanceStore {
 
 impl AppearanceStore {
     pub fn profile() -> Option<Self> {
-        let dirs = ProjectDirs::from("io.github", "ivaseeq", "Postroom")?;
-        Some(Self::at(dirs.data_local_dir()))
+        let root = crate::profile_dir()?;
+        Some(Self::at(&root))
     }
 
     pub fn at(directory: &Path) -> Self {
