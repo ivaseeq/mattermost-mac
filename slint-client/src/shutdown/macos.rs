@@ -24,7 +24,7 @@ define_class!(
     struct PostroomApplication;
 
     impl PostroomApplication {
-        #[unsafe(method(init))]
+        #[unsafe(method_id(init))]
         fn init(this: Allocated<Self>) -> Option<Retained<Self>> {
             let this = this.set_ivars(RefCell::new(None));
             // SAFETY: Complete initialization on the main thread.
