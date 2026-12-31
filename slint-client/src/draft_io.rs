@@ -14,6 +14,8 @@ use std::{
 };
 
 const WRITE_DELAY: Duration = Duration::from_millis(160);
+const FENCE_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
+const FENCE_LOCK_RETRIES: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExitMode {
@@ -73,8 +75,10 @@ enum Work {
     Pause(Receiver<()>),
     #[cfg(test)]
     ObserveDebounce(Sender<bool>),
+    #[cfg(test)]
+    OnFenceContention(Box<dyn FnOnce() + Send>),
     Flush,
-    Fence(Sender<DraftFence>),
+    Fence(Sender<DraftFence>, Option<Instant>),
     StopAndSave(Sender<bool>),
     Discard,
 }
@@ -144,8 +148,28 @@ impl DraftWriter {
     }
 
     pub(crate) fn request_fence(&self) -> Option<Receiver<DraftFence>> {
+        self.enqueue_fence(None)
+    }
+
+    pub(crate) fn request_fence_until(&self, deadline: Instant) -> Option<Receiver<DraftFence>> {
+        self.enqueue_fence(Some(deadline))
+    }
+
+    fn enqueue_fence(&self, deadline: Option<Instant>) -> Option<Receiver<DraftFence>> {
         let (complete, result) = mpsc::channel();
-        self.work.send(Work::Fence(complete)).ok().map(|()| result)
+        self.work
+            .send(Work::Fence(complete, deadline))
+            .ok()
+            .map(|()| result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_fence_contention(&self, action: impl FnOnce() + Send + 'static) {
+        assert!(
+            self.work
+                .send(Work::OnFenceContention(Box::new(action)))
+                .is_ok()
+        );
     }
 
     pub(crate) fn discard_without_waiting(mut self) {
@@ -190,6 +214,9 @@ struct Batch {
     pending: HashMap<Destination, (String, Draft)>,
     erased: bool,
     lock_busy: bool,
+    other_failure: bool,
+    #[cfg(test)]
+    on_fence_contention: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone, Copy)]
@@ -210,7 +237,9 @@ impl Batch {
 
     fn flush(&mut self, store: &mut LocalState, discard: &WriterDiscard, mode: WriteMode) -> bool {
         self.lock_busy = false;
+        self.other_failure = false;
         let lock_busy = &mut self.lock_busy;
+        let other_failure = &mut self.other_failure;
         let erased = &mut self.erased;
         self.pending.retain(|key, (first, last)| {
             if discard.revoked() {
@@ -231,7 +260,10 @@ impl Batch {
             };
             let result = write(first).and_then(|written| {
                 if written && *first != last.text && permit() {
-                    write(&last.text).map(|_| ())
+                    // This first edit is already durable. A retry of the
+                    // second write must not publish the older text again.
+                    first.clone_from(&last.text);
+                    write(first).map(|_| ())
                 } else {
                     Ok(())
                 }
@@ -241,14 +273,49 @@ impl Batch {
             }
             if matches!(&result, Err(Error::DraftIo(err)) if err.kind() == ErrorKind::WouldBlock) {
                 *lock_busy = true;
+            } else if result.is_err() {
+                *other_failure = true;
             }
             result.is_err()
         });
         self.pending.is_empty()
     }
 
-    fn fence(&mut self, store: &mut LocalState, discard: &WriterDiscard) -> DraftFence {
-        let saved = self.flush(store, discard, WriteMode::Cancellable);
+    fn fence(
+        &mut self,
+        store: &mut LocalState,
+        discard: &WriterDiscard,
+        deadline: Option<Instant>,
+    ) -> DraftFence {
+        #[cfg(test)]
+        let mut on_contention = deadline.and_then(|_| self.on_fence_contention.take());
+        // The controller's deadline includes time spent in the writer queue.
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return DraftFence::Retry;
+        }
+        let mut saved = self.flush(store, discard, WriteMode::Cancellable);
+        if let Some(deadline) = deadline {
+            for _ in 0..FENCE_LOCK_RETRIES {
+                if saved
+                    || !self.lock_busy
+                    || self.other_failure
+                    || self.erased
+                    || discard.revoked()
+                    || deadline.saturating_duration_since(Instant::now()) <= FENCE_LOCK_RETRY_DELAY
+                {
+                    break;
+                }
+                #[cfg(test)]
+                if let Some(action) = on_contention.take() {
+                    action();
+                }
+                thread::sleep(FENCE_LOCK_RETRY_DELAY);
+                if Instant::now() >= deadline || discard.revoked() {
+                    break;
+                }
+                saved = self.flush(store, discard, WriteMode::Cancellable);
+            }
+        }
         #[cfg(test)]
         if !saved {
             eprintln!(
@@ -340,6 +407,8 @@ fn write_drafts(
             Ok(Work::ObserveDebounce(observer)) => {
                 observe_debounce = Some(observer);
             }
+            #[cfg(test)]
+            Ok(Work::OnFenceContention(action)) => batch.on_fence_contention = Some(action),
             _flush @ (Ok(Work::Flush) | Err(RecvTimeoutError::Timeout)) => {
                 let saved = batch.flush(store, discard, WriteMode::Cancellable);
                 if !saved && !batch.lock_busy {
@@ -353,8 +422,8 @@ fn write_drafts(
                     let _ = observer.send(saved);
                 }
             }
-            Ok(Work::Fence(ready)) => {
-                let _ = ready.send(batch.fence(store, discard));
+            Ok(Work::Fence(ready, deadline)) => {
+                let _ = ready.send(batch.fence(store, discard, deadline));
                 deadline = batch.retry_after_lock();
             }
             Ok(Work::StopAndSave(ready)) => {
@@ -379,6 +448,46 @@ mod tests {
             text: text.into(),
             edit,
         }
+    }
+
+    #[test]
+    fn discard_during_fence_contention_does_not_publish_after_release() {
+        let root = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(root.path(), "https://example.invalid", "viewer").unwrap();
+        open().set_draft("room", None, "saved draft").unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let publication = DraftPublication::default();
+        writer.bind_publication(&publication);
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (observed, contention) = mpsc::channel();
+        writer.on_fence_contention(move || {
+            publication.revoke();
+            drop(lock);
+            observed.send(()).unwrap();
+        });
+        assert!(writer.edit(
+            Destination {
+                room: "room".into(),
+                root: None
+            },
+            draft("unpublished", 1),
+        ));
+        let fence = writer
+            .request_fence_until(Instant::now() + Duration::from_millis(100))
+            .unwrap();
+        contention.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            fence.recv_timeout(Duration::from_secs(5)),
+            Ok(DraftFence::Retry)
+        ));
+        assert!(writer.finish(ExitMode::DiscardUnwritten));
+        assert_eq!(open().try_draft("room", None).unwrap(), "saved draft");
     }
 
     #[test]

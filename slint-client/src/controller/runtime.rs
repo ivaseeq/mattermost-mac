@@ -14,7 +14,7 @@ use crate::draft_io::{DraftFence, DraftPublication, ExitMode};
 use local_state::{SavedSession, SessionHandle};
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[cfg(not(test))]
 use tokio::spawn as spawn_account_worker;
@@ -1072,9 +1072,10 @@ impl Controller {
 
     fn managed_drafts_ready(&mut self) -> bool {
         let ready = self.drafts_ready_for_exit_with(|writer| {
-            let reply = writer
-                .request_fence()
-                .map(|fence| fence.recv_timeout(Duration::from_millis(100)));
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let reply = writer.request_fence_until(deadline).map(|fence| {
+                fence.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            });
             #[cfg(test)]
             match &reply {
                 Some(Ok(DraftFence::Saved)) => {}
@@ -1526,6 +1527,88 @@ mod tests {
             retained_reauth_generation: None,
             retained_selected_revision: None,
         })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_check_drafts_saves_after_a_brief_shared_lock_conflict() {
+        let profile = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(profile.path(), "https://a.example.invalid", "viewer").unwrap();
+        let mut disk = open();
+        let mut other =
+            LocalState::open_at(profile.path(), "https://b.example.invalid", "viewer").unwrap();
+        other
+            .set_draft("room", None, "B's independent input")
+            .unwrap();
+        disk.set_draft("room", None, "submitted").unwrap();
+        let submitted = PendingSend {
+            pending_id: "pending".into(),
+            channel_id: "room".into(),
+            root_id: None,
+            body: "submitted".into(),
+            file_ids: vec![],
+        };
+        disk.record_send(&submitted).unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(profile.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (first_busy, observed_busy) = oneshot::channel();
+        writer.on_fence_contention(move || {
+            drop(lock);
+            first_busy.send(()).unwrap();
+        });
+        let channel = destination();
+        let thread = Destination {
+            root: Some("thread".into()),
+            ..channel.clone()
+        };
+        assert!(writer.edit(channel, edit("A's newer channel input", 1)));
+        assert!(writer.edit(thread, edit("A's newer reply input", 2)));
+        let controller = Controller {
+            foreground: false,
+            managed_runtime: true,
+            store: Some(disk),
+            writer: Some(writer),
+            ..Controller::default()
+        };
+        let Worker { commands, task } = held(controller).resume(|_: &u64| false, |_| {});
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::CheckDrafts(reply)).is_ok());
+        timeout(Duration::from_secs(5), observed_busy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            timeout(Duration::from_secs(5), result)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert_eq!(
+            open().try_draft("room", None).unwrap(),
+            "A's newer channel input"
+        );
+        assert_eq!(
+            open().try_draft("room", Some("thread")).unwrap(),
+            "A's newer reply input"
+        );
+        assert_eq!(open().pending_sends().unwrap(), [submitted]);
+        assert_eq!(
+            other.try_draft("room", None).unwrap(),
+            "B's independent input"
+        );
+        drop(commands);
+        assert!(matches!(
+            timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            WorkerExit::Stopped(true)
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
