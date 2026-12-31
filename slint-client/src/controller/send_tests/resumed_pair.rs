@@ -6,7 +6,7 @@ use super::super::{
 };
 use crate::{
     Handoff, Sender, StartupAdmission, WorkspaceOwnership,
-    account_dispatch::{self, Event},
+    account_dispatch::{self, Event, StopOutcome},
     controller::{
         self, Command, Snapshot,
         runtime::{ForegroundPorts, TransferredOwner},
@@ -782,4 +782,134 @@ async fn resumed_pair_transfers_the_original_writer_before_any_switch() {
     })
     .await
     .expect("resumed pair handoff timed out");
+}
+
+#[tokio::test]
+async fn managed_quit_retries_after_the_transferred_writer_fence_times_out() {
+    timeout(WAIT * 4, async {
+        let a = Server::start("quit-writer-a-token").await;
+        let b = Server::start("quit-writer-b-token").await;
+        let (paused, writer) = tokio::sync::oneshot::channel();
+        let pair = resume_pair(&a, &b, move |owner| {
+            paused.send(owner.pause_drafts_for_test()).unwrap();
+        })
+        .await;
+
+        pair.profile
+            .scope(async {
+                let before = FakeCatalog.index().unwrap();
+                assert_eq!(before.active.as_ref(), Some(&pair.a));
+                assert_eq!(before.profiles, [pair.a.clone(), pair.b.clone()]);
+                let saved_a = FakeCatalog
+                    .open_local_state(&pair.a, &a.origin, SAME_USER)
+                    .unwrap()
+                    .unwrap();
+                let mut saved_b = FakeCatalog
+                    .open_local_state(&pair.b, &b.origin, SAME_USER)
+                    .unwrap()
+                    .unwrap();
+                saved_b.set_draft(SAME_ROOM, None, "B's draft").unwrap();
+                let (dispatch, mut events, task) = account_dispatch::spawn(
+                    |_, _, _| async { panic!("handoff must not verify or start another account") },
+                    |_| ForegroundPorts::default(),
+                );
+                let Handoff::Adopted(activation) = pair
+                    .ownership
+                    .transfer(
+                        &tokio::runtime::Handle::current(),
+                        pair.commands.clone(),
+                        dispatch.clone(),
+                        pair.view.epoch,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("the original owner was not adopted");
+                };
+                assert!(pair.commands.is_closed());
+                assert!(pair.ports.slot.lock().unwrap().is_none());
+                let Some(Event::Foreground(Some(visit))) = events.recv().await else {
+                    panic!("adoption did not publish its foreground");
+                };
+                assert_eq!(visit.activation, activation);
+                assert_eq!(visit.handle, pair.a);
+                assert!(dispatch.is_foreground(&activation));
+
+                // Pause was queued before adoption, so the accepted Edit cannot
+                // reach disk while either exit check is waiting for its fence.
+                let (release, fence) = writer.await.unwrap();
+                let view = loop {
+                    if let Event::Snapshot(current, view) = events.recv().await.unwrap()
+                        && current == activation
+                        && view.selection.room.as_deref() == Some(SAME_ROOM)
+                        && !view.busy
+                    {
+                        break view;
+                    }
+                };
+                let last = Draft {
+                    text: "last editor text before retrying Quit".into(),
+                    edit: view.draft.edit + 1,
+                };
+                assert!(dispatch.foreground(
+                    &activation,
+                    Command::Edit(
+                        view.epoch,
+                        view.selection.destination(false).unwrap(),
+                        last.clone(),
+                    ),
+                ));
+                loop {
+                    if let Event::Snapshot(current, view) = events.recv().await.unwrap()
+                        && current == activation
+                        && view.draft.edit == last.edit
+                        && view.draft.text == last.text
+                    {
+                        break;
+                    }
+                }
+                assert!(
+                    !dispatch.check_drafts().await,
+                    "draft check succeeded while the original writer was paused"
+                );
+                let scope = dispatch.exit_scope(Some(&activation)).unwrap();
+                assert_eq!(
+                    dispatch.stop_scoped_outcome(scope, ExitMode::Save).await,
+                    StopOutcome::Failed,
+                    "Save must refuse to stop while the accepted Edit is held"
+                );
+                assert!(dispatch.exit_scope(Some(&activation)) == Some(scope));
+                assert!(saved_a.try_draft(SAME_ROOM, None).unwrap().is_empty());
+                assert!(matches!(
+                    fence.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                ));
+
+                release.send(()).unwrap();
+                assert!(
+                    dispatch.check_drafts().await,
+                    "the transferred writer did not confirm Save after release"
+                );
+                assert!(matches!(fence.try_recv(), Ok(DraftFence::Saved)));
+
+                // Try again uses Save for the same visit, without submitting a message.
+                assert_eq!(
+                    dispatch.stop_scoped_outcome(scope, ExitMode::Save).await,
+                    StopOutcome::Stopped
+                );
+                assert!(task.await.unwrap().is_none());
+                assert_eq!(saved_a.try_draft(SAME_ROOM, None).unwrap(), last.text);
+                assert_eq!(saved_b.try_draft(SAME_ROOM, None).unwrap(), "B's draft");
+
+                let after = FakeCatalog.index().unwrap();
+                assert_eq!(after.active, before.active);
+                assert_eq!(after.active_revision, before.active_revision);
+                assert_eq!(after.profiles, before.profiles);
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    })
+    .await
+    .expect("managed Quit did not complete after releasing the transferred writer");
 }
