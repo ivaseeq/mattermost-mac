@@ -289,6 +289,29 @@ sys.exit(4 if timing_failure else 0)
         partial = {"scenario": mode, "failureStage": "before_exit", editor: 3, disk: 8}
         self.assertEqual(runner.driver_failure(json.dumps(partial).encode(), mode, sha), partial)
 
+        focus, down_create, down_post, up_create, up_post = runner.QUIT_KEY_MILESTONE_KEYS
+        key_marks = {focus: 12, down_create: 15, down_post: 39, up_create: 39, up_post: 80}
+        measured = {**proof, **marks, **key_marks, "rawError": "private"}
+        late = runner.summarize(measured, self.args, mode, status=4)
+        self.assertEqual({key: late[key] for key in key_marks}, key_marks)
+        self.assertNotIn("rawError", late)
+        for invalid in ({**key_marks, focus: 11}, {**key_marks, up_create: 38},
+                        {**key_marks, up_post: 81}, {**key_marks, down_post: True},
+                        {**key_marks, down_post: "39"}, {**key_marks, down_post: 39.5},
+                        {key: value for key, value in key_marks.items() if key != down_post}):
+            with self.subTest(invalid=invalid):
+                late = runner.summarize({**proof, **marks, **invalid}, self.args, mode, status=4)
+                self.assertTrue(set(key_marks).isdisjoint(late))
+                self.assertEqual({key: late[key] for key in marks}, marks)
+        for other in (runner.exit_milestones(measured, "quit-thread"),
+                      runner.exit_milestones({**measured, "delayedQuitControl": True}, mode),
+                      runner.exit_milestones({**proof, **key_marks}, mode)):
+            self.assertTrue(set(key_marks).isdisjoint(other))
+
+        interrupted = {**partial, "failureStage": "exit_action", before_action: 12,
+                       focus: 12, down_create: 15, down_post: 39}
+        self.assertEqual(runner.driver_failure(json.dumps(interrupted).encode(), mode, sha), interrupted)
+
     def test_driver_failure_reports_only_validated_stage_and_process(self):
         mode = "close-thread"
         sha = self.args.expected_executable_sha256

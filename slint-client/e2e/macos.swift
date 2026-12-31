@@ -220,21 +220,33 @@ struct PostroomWindow {
         }
     }
 
+    enum KeyMilestone: String {
+        case focusChecked = "finalEditToQuitFocusCheckedMs"
+        case downCreated = "finalEditToQuitDownCreatedMs"
+        case downPosted = "finalEditToQuitDownPostReturnedMs"
+        case upCreated = "finalEditToQuitUpCreatedMs"
+        case upPosted = "finalEditToQuitUpPostReturnedMs"
+    }
+
     // Events go to the fixture PID and never use the shared pasteboard.
-    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) throws {
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil,
+             record: ((KeyMilestone) -> Void)? = nil) throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             throw E2EFailure("Postroom lost focus while entering input.")
         }
+        record?(.focusChecked)
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else {
                 throw E2EFailure("Could not create a keyboard event.")
             }
+            record?(down ? .downCreated : .upCreated)
             event.flags = flags
             if let text {
                 let units = Array(text.utf16)
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             }
             event.postToPid(pid)
+            record?(down ? .downPosted : .upPosted)
         }
     }
 
@@ -1868,17 +1880,20 @@ struct MacOSE2E {
         let editorConfirmedAt = ContinuousClock.now
         var diskCheckedAt: ContinuousClock.Instant?
         var beforeActionAt: ContinuousClock.Instant?
+        var quitKeyMilestones: [String: Int64] = [:]
         func milestones() -> [String: Int64] {
             let samples = [
                 ("finalEditToEditorConfirmedMs", Optional(editorConfirmedAt)),
                 ("finalEditToDiskCheckedMs", diskCheckedAt),
                 ("finalEditToBeforeExitActionMs", beforeActionAt),
             ]
-            return Dictionary(uniqueKeysWithValues: samples.compactMap { key, instant in
-                guard let instant else { return nil }
+            var result = quitKeyMilestones
+            for (key, instant) in samples {
+                guard let instant else { continue }
                 let elapsed = editStarted.duration(to: instant).components
-                return (key, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
-            })
+                result[key] = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+            }
+            return result
         }
         defer { draftExitMilestones = milestones() }
         if delayControl {
@@ -1896,6 +1911,10 @@ struct MacOSE2E {
         beforeActionAt = .now
         if let closeTarget {
             try ui.click(closeTarget.button)
+        } else if mode == .quitChannel && !delayControl {
+            try ui.key(12, flags: .maskCommand) { milestone in
+                quitKeyMilestones[milestone.rawValue] = milliseconds(since: editStarted)
+            }
         } else {
             try ui.key(12, flags: .maskCommand) // Command-Q
         }

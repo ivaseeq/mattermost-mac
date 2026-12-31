@@ -52,6 +52,10 @@ DRIVER_FAILURE_STAGES = (
 EXIT_MILESTONE_KEYS = (
     "finalEditToEditorConfirmedMs", "finalEditToDiskCheckedMs", "finalEditToBeforeExitActionMs",
 )
+QUIT_KEY_MILESTONE_KEYS = (
+    "finalEditToQuitFocusCheckedMs", "finalEditToQuitDownCreatedMs", "finalEditToQuitDownPostReturnedMs",
+    "finalEditToQuitUpCreatedMs", "finalEditToQuitUpPostReturnedMs",
+)
 FIXTURE_ENV = {
     "MM_TEST_USER_A", "MM_TEST_PASSWORD_A", "MM_TEST_TOKEN_A", "MM_TEST_TOKEN_B", "MM_TEST_CHANNEL",
 }
@@ -201,14 +205,10 @@ def driver_environment(directory, upstream, relay, mode, args):
     return env
 
 
-def exit_milestones(proof):
+def ordered_milestones(proof, keys, previous, end):
     observed = {}
-    previous = 0
     gap = False
-    end = proof.get("finalEditToExitActionMs", 2**31 - 1)
-    if type(end) is not int:
-        return {}
-    for key in EXIT_MILESTONE_KEYS:
+    for key in keys:
         if key not in proof:
             gap = True
             continue
@@ -220,9 +220,20 @@ def exit_milestones(proof):
     return observed
 
 
+def exit_milestones(proof, mode):
+    end = proof.get("finalEditToExitActionMs", 2**31 - 1)
+    if type(end) is not int:
+        return {}
+    observed = ordered_milestones(proof, EXIT_MILESTONE_KEYS, 0, end)
+    before_action = observed.get("finalEditToBeforeExitActionMs")
+    if mode == "quit-channel" and proof.get("delayedQuitControl") is not True and before_action is not None:
+        observed.update(ordered_milestones(proof, QUIT_KEY_MILESTONE_KEYS, before_action, end))
+    return observed
+
+
 def driver_failure(output, mode, expected_sha):
     line = output.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
-    if not line or len(line) > 640:
+    if not line or len(line) > (960 if mode == "quit-channel" else 640):
         return None
     try:
         proof = json.loads(line)
@@ -248,7 +259,7 @@ def driver_failure(output, mode, expected_sha):
                 or not 0 <= action <= observed < 2**31 or type(baseline) is not bool):
             return None
         report.update(zip(timing_keys, (action, observed, baseline)))
-    report.update(exit_milestones(proof))
+    report.update(exit_milestones(proof, mode))
     return report
 
 
@@ -298,7 +309,7 @@ def run_driver(args, mode, directory, env):
             "executableSHA256": proof["executableSHA256"],
             "oldPID": proof["oldPID"],
             **CLOSE_DIAGNOSTIC,
-            **exit_milestones(proof),
+            **exit_milestones(proof, mode),
         }
     return result.returncode, summarize(proof, args, mode, result.returncode)
 
@@ -339,7 +350,7 @@ def summarize(proof, args, mode, status=0):
         "scenario": mode,
         "driverSHA256": args.expected_driver_sha256,
         "relaySHA256": RELAY_SHA256,
-        **exit_milestones(proof),
+        **exit_milestones(proof, mode),
         **{key: proof[key] for key in (
             "executableSHA256", "newExecutableSHA256", "quickExitConfirmed", "delayedQuitControl",
             "baselineStillOnDiskBeforeExitAction", *required_true, *counts, *measures,

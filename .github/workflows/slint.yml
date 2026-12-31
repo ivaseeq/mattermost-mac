@@ -101,12 +101,12 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Allow one fresh VM per remaining case on the update after account switch.
+    # Allow one fresh VM for the first Quit timing diagnostic update.
     if: >-
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '4a6b4ecd78ece4cc60243a21256c6522ccd8e034' &&
+      github.event.before == 'de028bad5ff4e89ddc0a40c29d832d7a8e475100' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [close-channel, quit-thread, close-thread]
+        case: [quit-channel]
     env:
       PACKAGE_RUN: '52910626820'
       PACKAGE_ATTEMPT: '1'
@@ -381,6 +381,13 @@ jobs:
                     or (.key as $key | [
                       "finalEditToEditorConfirmedMs", "finalEditToDiskCheckedMs",
                       "finalEditToBeforeExitActionMs"
+                    ] | index($key) != null) and
+                    (.value | type == "number" and . >= 0 and . == floor)
+                    or ($scenario == "quit-channel" and $delayed == false) and
+                    (.key as $key | [
+                      "finalEditToQuitFocusCheckedMs", "finalEditToQuitDownCreatedMs",
+                      "finalEditToQuitDownPostReturnedMs", "finalEditToQuitUpCreatedMs",
+                      "finalEditToQuitUpPostReturnedMs"
                     ] | index($key) != null) and
                     (.value | type == "number" and . >= 0 and . == floor)
                   ))
