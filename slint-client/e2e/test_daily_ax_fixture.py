@@ -192,6 +192,31 @@ class DailyFixtureTest(unittest.TestCase):
         self.assertEqual(failure.exception.checks["partialRequestLines"], 1)
         self.assertTrue(failure.exception.checks["listenerDrained"])
 
+    def test_only_a_complete_bodyless_client_get_can_cancel_its_response(self):
+        def disconnected(method, path, headers_end):
+            with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=3) as client:
+                client.sendall((f"{method} {path} HTTP/1.1\r\n"
+                                f"Authorization: Bearer {self.fixture.token_a}\r\n" + headers_end).encode())
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(256), b"")
+
+        with patch.object(Handler, "reply", side_effect=BrokenPipeError("synthetic disconnect")) as reply:
+            for headers_end in ("", "\r\n", "\r\n", ""):
+                disconnected("GET", "/api/v4/users/me", headers_end)
+            self.assertEqual(reply.call_count, 2)
+            disconnected("GET", "/api/v4/users/me", "Content-Length: 1\r\n\r\n")
+            disconnected("POST", "/api/v4/posts", "")
+            self.assertEqual(reply.call_count, 3)
+        self.finish()
+        with self.assertRaises(DailyEvidenceError) as failure:
+            self.server.evidence()
+        checks = failure.exception.checks
+        self.assertTrue(checks["listenerDrained"])
+        self.assertEqual(checks["cancelledClientGetResponses"], 2)
+        self.assertEqual(checks["incompleteRequestHeaders"], 3)
+        self.assertEqual(checks["handlerErrors"], 1)
+        self.assertFalse(checks["clientReadReplyFromREST"])
+
     def test_delayed_return_after_arm_never_substitutes_for_send(self):
         fixture = self.fixture
         self.assertEqual(self.arm()[0], 204)

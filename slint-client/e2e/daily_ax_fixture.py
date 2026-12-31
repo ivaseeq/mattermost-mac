@@ -103,14 +103,38 @@ class DailyFixture(Fixture):
             return {"order": list(posts), "posts": posts}
 
 
+class HeaderReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.terminated = False
+
+    def readline(self, limit):
+        line = self.stream.readline(limit)
+        self.terminated = line in (b"\r\n", b"\n")
+        return line
+
+
 class DailyHandler(Handler):
     rbufsize = 0
 
-    def handle(self):
-        super().handle()
-        line = getattr(self, "raw_requestline", b"")
-        if line and not line.endswith(b"\n"):
+    def parse_request(self):
+        if not self.raw_requestline.endswith(b"\n"):
             self.server.observe_connection("partialRequestLines")
+            self.close_connection = True
+            return False
+        stream = self.rfile
+        headers = HeaderReader(stream)
+        # http.client.parse_headers also stops at EOF, which is not a blank line.
+        self.rfile = headers
+        try:
+            parsed = super().parse_request()
+        finally:
+            self.rfile = stream
+        if parsed and not headers.terminated:
+            self.server.observe_connection("incompleteRequestHeaders")
+            self.close_connection = True
+            return False
+        return parsed
 
     def log_error(self, *_):
         self.server.observe_connection("httpParseOrTimeouts")
@@ -120,9 +144,10 @@ class DailyHandler(Handler):
             super().reply(status, data, token)
         except (BrokenPipeError, ConnectionResetError):
             # The signed-in app can cancel an in-flight read when signing out.
-            # Its HTTP method has already been parsed, so the vanished reader
-            # cannot hide a message POST. A canceled read proves no readback.
+            # Only a complete, bodyless GET can be classified as a canceled read.
             if (self.command != "GET"
+                    or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                    or self.headers.get_all("Transfer-Encoding", [])
                     or self.server.fixture.actor(self.headers.get_all("Authorization", [])) != "a"):
                 raise
             self.server.observe_connection("cancelledClientGetResponses")
@@ -283,7 +308,7 @@ class DailyServer(ThreadingHTTPServer):
         self.drained = True
 
     def evidence(self):
-        observation_errors = ("partialRequestLines", "httpParseOrTimeouts", "handlerErrors",
+        observation_errors = ("partialRequestLines", "incompleteRequestHeaders", "httpParseOrTimeouts", "handlerErrors",
                               "webSocketReadOrProtocolErrors")
         fixture = self.fixture
         with fixture.lock:
