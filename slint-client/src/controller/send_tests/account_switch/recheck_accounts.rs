@@ -1,0 +1,150 @@
+use super::{
+    Event, FakeCatalog, ForegroundPorts, Server, SharedProfile, WAIT, account_dispatch,
+    credentials, session_handle, store, visit,
+};
+use crate::{
+    Accounts, ManagedAccounts, ManagedWorkspace, Postroom, apply_managed_event,
+    controller::session_binding::Catalog, draft_io::ExitMode, shutdown,
+    wire_managed_accounts_recheck, wire_managed_switch,
+};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+use slint::{ComponentHandle, Model, PhysicalSize};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
+fn accounts_recheck_recovers_an_unavailable_remembered_account() {
+    crate::run_add_ui_test(WAIT * 6, async {
+        const SAVED: &str = "Draft in stopped account C";
+        let a = Server::start_named("account-recheck-a", "alpha").await;
+        let c = Server::start_named("account-recheck-c", "gamma").await;
+        let (a_handle, c_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (c_handle.clone(), credentials(&c)),
+        ]);
+        profile
+            .scope(async {
+                // The state left by partial Quit: A owns the foreground and C
+                // has a remembered session and draft but no running worker.
+                store(&c_handle, &c)
+                    .set_draft(super::SAME_ROOM, None, SAVED)
+                    .unwrap();
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let runtime = tokio::runtime::Handle::current();
+                let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation("en").unwrap();
+                ui.window().set_size(PhysicalSize::new(640, 500));
+                ui.show().unwrap();
+                let list = Rc::new(ManagedAccounts::default());
+                let workspace = Rc::new(RefCell::new(None::<ManagedWorkspace>));
+                let shutdown = shutdown::Shutdown::default();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &tokio::sync::mpsc::unbounded_channel().0,
+                    &a1.ports.navigation,
+                );
+                wire_managed_accounts_recheck(&ui, &runtime, &dispatch, &workspace, &list);
+                wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), list.clone());
+                let render = |event| {
+                    apply_managed_event(
+                        &ui,
+                        &runtime,
+                        &dispatch,
+                        &mut workspace.borrow_mut(),
+                        &shutdown,
+                        &list,
+                        event,
+                        #[cfg(target_os = "macos")]
+                        &file_drop,
+                    );
+                };
+                render(Event::Foreground(Some(a1.clone())));
+                render(Event::Snapshot(a1.activation.clone(), view));
+
+                let mut pump = async |ready: &dyn Fn() -> bool| {
+                    loop {
+                        while let Ok(event) = events.try_recv() {
+                            render(event);
+                        }
+                        mock_elapsed_time(Duration::from_millis(32));
+                        if ready() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                let controls = ui.global::<Accounts>();
+                let c_row = || {
+                    controls
+                        .get_rows()
+                        .iter()
+                        .find(|row| row.server.as_str() == c.origin)
+                };
+                let button = |label| {
+                    ElementHandle::find_by_accessible_label(&ui, label)
+                        .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                        .expect("missing Accounts button")
+                };
+                let frame = || mock_elapsed_time(Duration::from_millis(32));
+                let row_label = || {
+                    let row = c_row().unwrap();
+                    format!("{} · @{} · {}", row.label, row.login, row.server)
+                };
+                let select_c = || {
+                    button(row_label().as_str()).invoke_accessible_default_action();
+                    frame();
+                };
+
+                pump(&|| !controls.get_busy() && c_row().is_some()).await;
+                let mut failed_switch = c.hold_next_resume_401();
+                ui.invoke_open_accounts();
+                frame();
+                select_c();
+                button("Switch").invoke_accessible_default_action();
+                failed_switch.arrived().await;
+                let mut failed_refresh = c.hold_next_resume_401();
+                failed_switch.release();
+                pump(&|| !ui.get_busy()).await;
+                failed_refresh.arrived().await;
+                failed_refresh.release();
+                pump(&|| controls.get_recheck_available()).await;
+                assert!(dispatch.is_foreground(&a1.activation));
+                assert_eq!(c_row().unwrap().state.as_str(), "unavailable");
+
+                ui.invoke_open_accounts();
+                frame();
+                select_c();
+                assert_eq!(button("Switch").accessible_enabled(), Some(false));
+                assert_eq!(button("Try again").accessible_enabled(), Some(true));
+                button("Try again").invoke_accessible_default_action();
+                pump(&|| !controls.get_busy() && c_row().is_some_and(|row| row.state == "online"))
+                    .await;
+                assert!(dispatch.is_foreground(&a1.activation));
+                select_c();
+                assert_eq!(button("Switch").accessible_enabled(), Some(true));
+                button("Switch").invoke_accessible_default_action();
+                pump(&|| {
+                    ui.get_server_address().as_str() == c.origin && ui.get_draft().as_str() == SAVED
+                })
+                .await;
+                assert_eq!(
+                    FakeCatalog.index().unwrap().active.as_ref(),
+                    Some(&c_handle)
+                );
+
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        c.finish_and_assert_posts(&[]).await;
+    });
+}

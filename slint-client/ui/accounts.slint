@@ -24,10 +24,12 @@ export global Accounts {
     in property <bool> adding;
     in property <bool> can-add: false;
     in property <bool> workspace-ready;
+    in property <bool> recheck-available;
     out property <bool> add-enabled: Accounts.can-add && Accounts.workspace-ready;
     // Enable only when the account management callbacks are wired.
     in property <bool> management-enabled: false;
     callback switch-account(string);
+    callback recheck();
     callback sign-in-account(string);
     callback add-account();
     callback cancel-add();
@@ -340,6 +342,13 @@ export component AccountsPane inherits Rectangle {
                     horizontal-stretch: 0;
                     enabled: root.visible;
                     clicked => { root.dismiss(); }
+                }
+            }
+            if Accounts.recheck-available : ActionButton {
+                text: @tr("Try again");
+                clicked => {
+                    close-button.take-focus();
+                    Accounts.recheck();
                 }
             }
             if Accounts.rows.length == 0 : Text {

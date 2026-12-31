@@ -4,6 +4,8 @@ mod add_installation;
 mod quit_retry;
 #[path = "reauth.rs"]
 mod reauth;
+#[path = "recheck_accounts.rs"]
+mod recheck_accounts;
 #[path = "rendered_workflow.rs"]
 mod rendered_workflow;
 

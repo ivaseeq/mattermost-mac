@@ -1538,6 +1538,7 @@ impl ManagedAccounts {
         );
         self.add_offer.replace(None);
         ui.global::<Accounts>().set_can_add(false);
+        ui.global::<Accounts>().set_recheck_available(false);
         self.projection.borrow_mut().set_busy(ui, true);
     }
 
@@ -1665,6 +1666,11 @@ impl ManagedAccounts {
             }));
             ui.global::<Accounts>().set_can_add(true);
         }
+        let recheck = refresh.activation.is_some()
+            && rows
+                .iter()
+                .any(|account| account.row.state == "unavailable");
+        ui.global::<Accounts>().set_recheck_available(recheck);
         self.projection.borrow_mut().publish(
             ui,
             accounts::Frame {
@@ -2022,6 +2028,7 @@ async fn wire_managed_accounts(
         workspace.clone(),
         accounts.clone(),
     );
+    wire_managed_accounts_recheck(ui, runtime, &dispatch, &workspace, &accounts);
     wire_managed_switch(ui, dispatch, workspace, accounts);
     true
 }
@@ -2278,6 +2285,35 @@ fn wire_managed_add(
             {
                 accounts.login.borrow_mut().cancel_add(&ui);
             }
+        }
+    });
+}
+
+fn wire_managed_accounts_recheck(
+    ui: &Postroom,
+    runtime: &tokio::runtime::Handle,
+    dispatch: &account_dispatch::Handle,
+    workspace: &Rc<RefCell<Option<ManagedWorkspace>>>,
+    accounts: &Rc<ManagedAccounts>,
+) {
+    let (window, runtime, dispatch) = (ui.as_weak(), runtime.clone(), dispatch.clone());
+    let (workspace, accounts) = (workspace.clone(), accounts.clone());
+    ui.global::<Accounts>().on_recheck(move || {
+        let Some(ui) = window.upgrade() else { return };
+        if !ui.get_accounts_open()
+            || ui.get_account_add_open()
+            || ui.get_checking_drafts()
+            || ui.get_exit_warning_open()
+            || !ui.global::<Accounts>().get_recheck_available()
+        {
+            return;
+        }
+        let current = workspace.borrow();
+        let Some(active) = current.as_ref() else {
+            return;
+        };
+        if !active.state.lock().unwrap().switching_account {
+            accounts.refresh(&ui, &runtime, &dispatch, Some(&active.foreground));
         }
     });
 }

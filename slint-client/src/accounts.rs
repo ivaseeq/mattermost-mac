@@ -98,17 +98,20 @@ pub(crate) async fn verify_handoff_pair(
         verify_remembered(handle, Some(source.clone()), index.active_revision)
     };
     let (a, b) = tokio::join!(verify(left.handle.clone()), verify(right.handle.clone()));
-    let (Ok(Some(a)), Ok(Some(b))) = (a, b) else {
-        return false;
-    };
-    if a.target != left.handle || b.target != right.handle {
-        return false;
+    let mut verified_pair = true;
+    for (row, result) in [(left, a), (right, b)] {
+        match result {
+            Ok(Some(verified)) if verified.target == row.handle => {
+                row.row.label = verified.account.username().into();
+                row.row.login = row.row.label.clone();
+            }
+            _ => {
+                row.row.state = "unavailable".into();
+                verified_pair = false;
+            }
+        }
     }
-    for (row, verified) in [(left, a), (right, b)] {
-        row.row.label = verified.account.username().into();
-        row.row.login = row.row.label.clone();
-    }
-    true
+    verified_pair
 }
 
 fn loopback_origin(server: &str) -> bool {
