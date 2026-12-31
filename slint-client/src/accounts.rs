@@ -216,9 +216,9 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
 
     /// Publish only registry-backed rows after checking the registry foreground.
     /// A switch does not change the active row until the workspace owner publishes it.
-    pub(crate) fn publish(&mut self, ui: &Postroom, frame: Frame<H, F>) {
+    pub(crate) fn publish(&mut self, ui: &Postroom, frame: Frame<H, F>) -> bool {
         if !self.replace(frame) {
-            return;
+            return false;
         }
         let frame = self.frame.as_ref().unwrap();
         let accounts = ui.global::<Accounts>();
@@ -237,6 +237,7 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
         accounts.set_busy(frame.busy);
         accounts.set_rows(ModelRc::new(VecModel::from(rows)));
         accounts.set_tabs(ModelRc::new(VecModel::from(tabs)));
+        true
     }
 
     pub(crate) fn set_busy(&mut self, ui: &Postroom, busy: bool) {

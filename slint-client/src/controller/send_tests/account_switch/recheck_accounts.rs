@@ -12,6 +12,129 @@ use slint::{ComponentHandle, Model, PhysicalSize};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 #[test]
+fn accounts_recheck_retries_catalog_and_entry_reads_without_publishing_stale_rows() {
+    crate::run_add_ui_test(WAIT * 6, async {
+        let a = Server::start_named("account-read-retry-a", "alpha").await;
+        let b = Server::start_named("account-read-retry-b", "beta").await;
+        let (a_handle, b_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let runtime = tokio::runtime::Handle::current();
+                let ui = Postroom::new().unwrap();
+                ui.show().unwrap();
+                let list = Rc::new(ManagedAccounts::default());
+                let workspace = Rc::new(RefCell::new(None::<ManagedWorkspace>));
+                let shutdown = shutdown::Shutdown::default();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &tokio::sync::mpsc::unbounded_channel().0,
+                    &a1.ports.navigation,
+                );
+                wire_managed_accounts_recheck(&ui, &runtime, &dispatch, &workspace, &list);
+                let render = |event| {
+                    apply_managed_event(
+                        &ui,
+                        &runtime,
+                        &dispatch,
+                        &mut workspace.borrow_mut(),
+                        &shutdown,
+                        &list,
+                        event,
+                        #[cfg(target_os = "macos")]
+                        &file_drop,
+                    );
+                };
+                render(Event::Foreground(Some(a1.clone())));
+                render(Event::Snapshot(a1.activation.clone(), view));
+                let controls = ui.global::<Accounts>();
+                let mut ready = async || {
+                    loop {
+                        while let Ok(event) = events.try_recv() {
+                            render(event);
+                        }
+                        if !ui.get_busy()
+                            && !controls.get_busy()
+                            && controls.get_rows().row_count() == 2
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        mock_elapsed_time(Duration::from_millis(32));
+                    }
+                };
+                ready().await;
+                ui.invoke_open_accounts();
+                mock_elapsed_time(Duration::from_millis(32));
+                assert!(ui.get_accounts_open());
+                let begin = || {
+                    list.begin_refresh(
+                        &ui,
+                        &dispatch,
+                        workspace.borrow().as_ref().map(|active| &active.foreground),
+                    )
+                    .unwrap()
+                };
+
+                // Hold a successful completion across a newer catalog read failure.
+                let (older, rows) = begin().read().await;
+                assert!(rows.is_some());
+                profile.set_index_available(false);
+                let (older_failure, failed_rows) = begin().read().await;
+                assert!(failed_rows.is_none());
+                let (current, unavailable) = begin().read().await;
+                assert!(unavailable.is_none());
+                list.publish_refresh(&ui, &dispatch, current, unavailable);
+                assert!(controls.get_recheck_available());
+                assert_eq!(controls.get_rows().row_count(), 0);
+                list.publish_refresh(&ui, &dispatch, older, rows);
+                assert!(controls.get_recheck_available());
+                assert_eq!(controls.get_rows().row_count(), 0);
+
+                profile.set_index_available(true);
+                profile.fail_next_load(b_handle.clone());
+                controls.invoke_recheck();
+                while !controls.get_recheck_available() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    mock_elapsed_time(Duration::from_millis(32));
+                }
+                let rows = controls.get_rows();
+                assert_eq!(rows.row_count(), 1);
+                let neighbor = rows.row_data(0).unwrap();
+                assert!(neighbor.active);
+                assert_eq!(neighbor.server.as_str(), a.origin);
+                assert_eq!(neighbor.label.as_str(), "alpha");
+                assert!(controls.get_busy(), "an incomplete pair cannot switch");
+
+                controls.invoke_recheck();
+                ready().await;
+                assert!(!controls.get_recheck_available());
+                // A failed completion from an earlier request cannot erase the recovered pair.
+                list.publish_refresh(&ui, &dispatch, older_failure, failed_rows);
+                assert!(!controls.get_recheck_available());
+                assert_eq!(controls.get_rows().row_count(), 2);
+                assert!(dispatch.is_foreground(&a1.activation));
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    });
+}
+
+#[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 fn accounts_recheck_recovers_an_unavailable_remembered_account() {
     crate::run_add_ui_test(WAIT * 6, async {

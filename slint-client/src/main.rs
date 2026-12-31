@@ -1422,6 +1422,7 @@ struct RefreshedAccounts {
     verified_pair: Option<[local_state::SessionHandle; 2]>,
     can_add: bool,
     can_restore: bool,
+    incomplete: bool,
 }
 
 impl AccountsRefresh {
@@ -1447,6 +1448,7 @@ impl AccountsRefresh {
         index: local_state::SessionIndex,
         mut rows: Vec<accounts::Account<local_state::SessionHandle>>,
     ) -> RefreshedAccounts {
+        let incomplete = rows.len() != index.profiles.len();
         // A failed startup transfer leaves a safe, vacant dispatcher. Offer
         // only the catalog's selected row, using the normal verified Switch.
         let can_restore = self.recover_startup_selection
@@ -1465,6 +1467,12 @@ impl AccountsRefresh {
         let mut verified_pair = None;
         if self.active.is_some() && self.active != index.active {
             rows.clear();
+        } else if incomplete && self.active.is_some() {
+            for row in &mut rows {
+                if Some(&row.handle) != self.active.as_ref() {
+                    row.row.state = "unavailable".into();
+                }
+            }
         } else if let Some(active) = self.active.as_ref()
             && let [first, second] = index.profiles.as_slice()
             && self
@@ -1500,6 +1508,7 @@ impl AccountsRefresh {
             verified_pair,
             can_add,
             can_restore,
+            incomplete,
         }
     }
 }
@@ -1619,6 +1628,7 @@ impl ManagedAccounts {
             verified_pair,
             can_add,
             can_restore,
+            incomplete,
         }) = result
         else {
             if !self.login.borrow().is_add() {
@@ -1627,6 +1637,8 @@ impl ManagedAccounts {
             ui.global::<Accounts>().set_rows(ModelRc::default());
             ui.global::<Accounts>().set_tabs(ModelRc::default());
             ui.global::<Accounts>().set_busy(false);
+            ui.global::<Accounts>()
+                .set_recheck_available(refresh.active.is_some());
             return;
         };
         if can_restore {
@@ -1666,12 +1678,12 @@ impl ManagedAccounts {
             }));
             ui.global::<Accounts>().set_can_add(true);
         }
-        let recheck = refresh.activation.is_some()
-            && rows
-                .iter()
-                .any(|account| account.row.state == "unavailable");
-        ui.global::<Accounts>().set_recheck_available(recheck);
-        self.projection.borrow_mut().publish(
+        let recheck = refresh.active.is_some()
+            && (incomplete
+                || rows
+                    .iter()
+                    .any(|account| account.row.state == "unavailable"));
+        if self.projection.borrow_mut().publish(
             ui,
             accounts::Frame {
                 publication: refresh.publication,
@@ -1683,7 +1695,9 @@ impl ManagedAccounts {
                 busy: !switches_enabled && !can_restore,
                 accounts: rows,
             },
-        );
+        ) {
+            ui.global::<Accounts>().set_recheck_available(recheck);
+        }
     }
 }
 
