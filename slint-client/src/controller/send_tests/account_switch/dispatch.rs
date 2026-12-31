@@ -166,6 +166,129 @@ async fn background_401_retires_only_a_before_a_b_a_returns() {
 
 #[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
+fn reconnect_local_callback_keeps_queued_edit_with_its_original_activation() {
+    use crate::{ManagedWorkspace, Postroom};
+    use slint::ComponentHandle;
+    use std::sync::atomic::AtomicBool;
+
+    crate::run_add_ui_test(WAIT * 4, async {
+        let a = Server::start("reconnect-callback-a").await;
+        let b = Server::start("reconnect-callback-b").await;
+        let a_handle = session_handle(1, 1);
+        let b_handle = session_handle(2, 1);
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        profile
+            .scope(async {
+                const A_LAST: &str = "A entered this during reconnect";
+                store(&a_handle, &a)
+                    .set_draft(SAME_ROOM, None, ORIGINAL)
+                    .unwrap();
+                store(&b_handle, &b)
+                    .set_draft(SAME_ROOM, None, B_DRAFT)
+                    .unwrap();
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, shown) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let ui = Postroom::new().unwrap();
+                ui.show().unwrap();
+                let runtime = tokio::runtime::Handle::current();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &mpsc::unbounded_channel().0,
+                    &a1.ports.navigation,
+                );
+                let active = ManagedWorkspace::attach(
+                    &ui,
+                    &runtime,
+                    &dispatch,
+                    a1.clone().into(),
+                    Arc::new(AtomicBool::new(false)),
+                    #[cfg(target_os = "macos")]
+                    &file_drop,
+                )
+                .unwrap();
+                active.render(&ui, &dispatch, &a1.activation, shown.clone());
+                active.render(
+                    &ui,
+                    &dispatch,
+                    &a1.activation,
+                    Arc::new(Snapshot {
+                        epoch: shown.epoch,
+                        intent: shown.intent,
+                        membership_revision: shown.membership_revision,
+                        signed_in: true,
+                        workspace_withheld: true,
+                        local_editor: Some((room(), shown.draft.clone())),
+                        ..Snapshot::default()
+                    }),
+                );
+                assert_eq!(ui.get_local_draft().as_str(), ORIGINAL);
+                ui.invoke_change_local_draft(A_LAST.into());
+                let stale = {
+                    let mut state = active.state.lock().unwrap();
+                    let accepted = state.pending[&room()].clone();
+                    assert_eq!(accepted.text, A_LAST);
+                    assert!(state.forward_pending_edits(&dispatch, &a1.activation));
+                    Draft {
+                        text: "obsolete A callback".into(),
+                        edit: accepted.edit + 1,
+                    }
+                };
+                let (b1, shown_b) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
+                crate::retire_workspace(&ui, &active.state, &a1.ports);
+                let active_b = ManagedWorkspace::attach(
+                    &ui,
+                    &runtime,
+                    &dispatch,
+                    b1.clone().into(),
+                    Arc::new(AtomicBool::new(false)),
+                    #[cfg(target_os = "macos")]
+                    &file_drop,
+                )
+                .unwrap();
+                active_b.render(&ui, &dispatch, &b1.activation, shown_b);
+                assert_eq!(ui.get_draft().as_str(), B_DRAFT);
+                ui.invoke_change_local_draft("late at B's normal editor".into());
+                assert!(active_b.state.lock().unwrap().pending.is_empty());
+                assert!(!dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(shown.epoch, room(), stale.clone())
+                ));
+
+                let (a2, shown_a2) = visit(&dispatch, &mut events, Some(&b1), &a_handle, &a).await;
+                assert_ne!(a1.activation, a2.activation);
+                assert_eq!(shown_a2.draft.text, A_LAST);
+                assert!(
+                    !dispatch.foreground(&a1.activation, Command::Edit(shown.epoch, room(), stale))
+                );
+                assert!(dispatch.check_drafts().await);
+                assert_eq!(
+                    store(&a_handle, &a).try_draft(SAME_ROOM, None).unwrap(),
+                    A_LAST
+                );
+                assert_eq!(
+                    store(&b_handle, &b).try_draft(SAME_ROOM, None).unwrap(),
+                    B_DRAFT
+                );
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    });
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
 fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
     use crate::{Accounts, ManagedAccounts, ManagedWorkspace, Postroom, UiState, login_form};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};

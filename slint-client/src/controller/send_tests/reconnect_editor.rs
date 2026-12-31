@@ -1,6 +1,6 @@
 use super::super::{
     Command, Controller, Error, Job, LiveEvent, Team,
-    send_tests::{ROOM, USER, WAIT, finish, json_reply, request, sending_controller},
+    send_tests::{ROOM, USER, WAIT, credentials, finish, json_reply, request, sending_controller},
 };
 use crate::workspace::Destination;
 use crate::{PostRow, Postroom, Ui};
@@ -43,24 +43,36 @@ impl Platform for Screen {
 #[tokio::test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
 async fn reconnect_preserves_rendered_channel_editor_after_transport_loss() {
-    run(false).await;
+    run(false, None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
 async fn reconnect_managed_editor_writes_locally_until_view_is_ready() {
-    run(true).await;
+    run(true, None).await;
 }
 
-async fn run(managed: bool) {
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_local_editor_401_retires_frame_with_last_pending_input() {
+    run(true, Some(401)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered controls"]
+async fn reconnect_local_editor_403_retires_frame_and_preserves_accepted_input() {
+    run(true, Some(403)).await;
+}
+
+async fn run(managed: bool, failure: Option<u16>) {
     let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
-    timeout(WAIT * 4, exercise(screen, managed))
+    timeout(WAIT * 4, exercise(screen, managed, failure))
         .await
         .expect("reconnect fixture stalled");
 }
 
-async fn exercise(screen: Rc<MinimalSoftwareWindow>, managed: bool) {
+async fn exercise(screen: Rc<MinimalSoftwareWindow>, managed: bool, failure: Option<u16>) {
     const BEFORE: &str = "Exact unsent draft · before outage";
     const OFFLINE: &str = "Exact unsent draft · edited offline";
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -187,6 +199,73 @@ async fn exercise(screen: Rc<MinimalSoftwareWindow>, managed: bool) {
         ui.invoke_send_post(latest.into());
         assert!(edits.try_recv().is_err(), "local mode cannot enqueue Send");
     }
+    if let Some(status) = failure {
+        let client = controller.client.clone().unwrap();
+        let handle: local_state::SessionHandle = serde_json::from_value(json!({
+            "account": "1".repeat(64), "generation": "2".repeat(64),
+        }))
+        .unwrap();
+        let profile =
+            credentials::SharedProfile::new(vec![(handle.clone(), credentials::verified(&client))]);
+        profile.scope(async {
+            controller.session = Some(super::fixture_remembered_binding(&client, &handle));
+            profile.set_catalog_available(false);
+            const LAST: &str = "Last local edit awaiting the worker";
+            editor(&ui, compact, latest).set_accessible_value(LAST);
+            let queued = edits.try_recv().unwrap();
+            let Command::Edit(source_epoch, source, draft) = &queued else {
+                panic!("local callback did not queue a text edit");
+            };
+            assert_eq!(source, &key);
+            assert_eq!(draft.text, LAST);
+            assert!(draft.edit > edit);
+            if status == 403 {
+                controller
+                    .foreground_command(Command::Edit(*source_epoch, source.clone(), draft.clone()))
+                    .await;
+            }
+            controller.refresh_view();
+            let mut denied = history_request(accept_rest(&server, &mut reconnect).await).await;
+            denied
+                .write_all(
+                    format!("HTTP/1.1 {status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            drop(denied);
+            finish(&mut controller).await;
+            render(&controller);
+            slint::platform::update_timers_and_animations();
+            assert!(!ui.get_local_editor());
+            assert!(ui.get_local_draft().is_empty());
+            assert!(find_editor(&ui).is_none());
+            if status == 401 {
+                assert!(!ui.get_signed_in());
+                assert_ne!(controller.epoch, *source_epoch);
+                assert!(controller.save_expired_drafts());
+                assert_eq!(controller.retained_draft_inputs.len(), 1);
+                assert_eq!(&controller.retained_draft_inputs[0].edits[&key], draft);
+                    controller
+                        .foreground_command(Command::Edit(*source_epoch, source.clone(), draft.clone()))
+                        .await;
+                assert!(controller.snapshot().local_editor.is_none());
+                    assert_eq!(&controller.retained_draft_inputs[0].edits[&key], draft);
+                    assert_eq!(open().try_draft(ROOM, None).unwrap(), latest);
+            } else {
+                assert!(ui.get_signed_in());
+                assert!(controller.denied.contains_key(ROOM));
+                assert!(controller.writer.as_ref().unwrap().fence());
+                assert_eq!(open().try_draft(ROOM, None).unwrap(), LAST);
+            }
+            ui.invoke_change_local_draft("obsolete after refusal".into());
+            assert!(edits.try_recv().is_err());
+            assert!(open().pending_sends().unwrap().is_empty());
+            drop(feed);
+            controller.stop_jobs_for_exit().await;
+            ui.hide().unwrap();
+        }).await;
+        return;
+    }
 
     // A real HTTP status is a control for the same UI after a different
     // outcome at the protocol boundary.
@@ -246,6 +325,11 @@ async fn exercise(screen: Rc<MinimalSoftwareWindow>, managed: bool) {
     assert!(ui.get_error_text().is_empty());
     assert_eq!(ui.get_posts().row_data(0).unwrap().id.as_str(), "fresh");
     editor(&ui, compact, latest);
+    if managed {
+        ui.invoke_change_local_draft("obsolete after recovery".into());
+        assert!(edits.try_recv().is_err());
+        editor(&ui, compact, latest);
+    }
     assert!(controller.writer.as_ref().unwrap().fence());
     assert_eq!(open().try_draft(ROOM, None).unwrap(), latest);
     assert!(open().pending_sends().unwrap().is_empty());
