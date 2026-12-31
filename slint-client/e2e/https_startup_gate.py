@@ -58,6 +58,10 @@ def dns_tls_contexts(root):
         if addresses != {"127.0.0.1"}:
             raise RuntimeError(f"Configure the disposable test pod alias {host} to 127.0.0.1")
 
+    return named_tls_contexts(root)
+
+
+def named_tls_contexts(root):
     def issue(name, host, ca):
         ext = root / f"{name}.cnf"
         ext.write_text(
@@ -79,14 +83,46 @@ def dns_tls_contexts(root):
 
     a = issue("dns-a", DNS_A, "trusted")
     b = issue("dns-b", DNS_B, "trusted")
-    return a, {"trusted": b, "bad-san": a, "bad-ca": issue("dns-untrusted", DNS_B, "unrelated")}
+    # The SAN-negative listener uses A's valid certificate, but needs
+    # a separate context so its SNI observation cannot affect A.
+    wrong_san = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    wrong_san.load_cert_chain(root / "dns-a.pem", root / "dns-a.key")
+    return a, {"trusted": b, "bad-san": wrong_san, "bad-ca": issue("dns-untrusted", DNS_B, "unrelated")}
+
+
+class CertificateRefusal:
+    ALERTS = {
+        "bad-san": {"TLS_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_BAD_CERTIFICATE",
+                    "SSLV3_ALERT_CERTIFICATE_UNKNOWN", "TLS_ALERT_CERTIFICATE_UNKNOWN"},
+        "bad-ca": {"TLSV1_ALERT_UNKNOWN_CA", "TLS_ALERT_UNKNOWN_CA"},
+    }
+
+    def __init__(self, case):
+        self.case = case
+        self.handshakes = []
+
+    @staticmethod
+    def capture_sni(connection, name, _context):
+        connection.postroom_test_sni = name
+
+    def record(self, connection, reason):
+        self.handshakes.append((getattr(connection, "postroom_test_sni", None), reason))
+
+    def verify(self):
+        if not self.handshakes:
+            raise RuntimeError(f"No TLS handshake attempted on B in {self.case}")
+        if any(name != DNS_B or reason not in self.ALERTS[self.case] for name, reason in self.handshakes):
+            raise RuntimeError(f"B did not receive the expected certificate alert in {self.case}")
 
 
 class DrainingServer(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, handler, tls, account=None):
+    def __init__(self, handler, tls, account=None, refusal=None):
         self.tls = tls
+        self.refusal = refusal
+        if refusal is not None:
+            self.tls.sni_callback = refusal.capture_sni
         self.fixture_account = account
         self.handler_errors = []
         super().__init__(("127.0.0.1", 0), handler)
@@ -94,16 +130,21 @@ class DrainingServer(ThreadingHTTPServer):
     def process_request_thread(self, request, address):
         # Do not block accept on a peer that has not begun its TLS handshake.
         request.settimeout(5)
+        connection = request
         try:
-            connection = self.tls.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
-            # A trust refusal or a disconnect before HTTP cannot be a POST.
-            request.close()
+            connection = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+            connection.do_handshake()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError) as error:
+            if self.refusal is not None:
+                self.refusal.record(connection, getattr(error, "reason", None))
+            connection.close()
             return
         except Exception:
-            self.handle_error(request, address)
-            request.close()
+            self.handle_error(connection, address)
+            connection.close()
             return
+        if self.refusal is not None:
+            self.refusal.record(connection, None)
         super().process_request_thread(connection, address)
 
     def handle_error(self, request, address):
@@ -130,8 +171,8 @@ class DrainingServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def running_server(handler, tls, account=None):
-    server = DrainingServer(handler, tls, account)
+def running_server(handler, tls, account=None, refusal=None):
+    server = DrainingServer(handler, tls, account, refusal)
     thread = Thread(target=server.serve_forever)
     thread.start()
     try:
@@ -325,17 +366,20 @@ def run(test_binary, mode="dispatch"):
                 env.update(POSTROOM_TEST_DNS_HTTPS="1", POSTROOM_TEST_DNS_CASE=case,
                            POSTROOM_TEST_DNS_EXPIRE=str(expire))
             left_tls, right_tls = (dns_contexts[0], dns_contexts[1][case]) if dns else (tls, tls)
+            refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None
             with ExitStack() as servers:
                 port = servers.enter_context(running_server(Fixture, left_tls, "a" if distinct_installations else None))
                 host = DNS_A if dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
                 if distinct_installations:
-                    peer = servers.enter_context(running_server(Fixture, right_tls, "b"))
+                    peer = servers.enter_context(running_server(Fixture, right_tls, "b", refusal))
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 probe(test_binary, env, name)
             # No listener or handler can add an entry beyond this point.
             reject_unexpected_requests(requests)
+            if refusal is not None:
+                refusal.verify()
             return requests.copy()
 
         if dns:
