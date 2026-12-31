@@ -329,8 +329,28 @@ impl LocalState {
     /// Replace only the editable draft. An attempted send keeps its original
     /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
-        self.update_draft(room, root, None, text, Self::lock_active)
+        self.update_draft(room, root, None, text, Self::lock_active, || true)
             .map(|_| ())
+    }
+
+    /// Attempt an editor write without waiting for the storage lock. A busy
+    /// lock is an I/O error with kind WouldBlock. A denied publication returns
+    /// false. Once permitted, the rename or unlink may complete after a cancel.
+    pub fn try_set_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        text: &str,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        self.update_draft(
+            room,
+            root,
+            None,
+            text,
+            Self::try_lock_active,
+            permit_publication,
+        )
     }
 
     /// Recover edits made without a working writer. Compare under the same
@@ -342,7 +362,7 @@ impl LocalState {
         original: &str,
         text: &str,
     ) -> Result<bool> {
-        self.update_draft(room, root, Some(original), text, Self::lock_active)
+        self.update_draft(room, root, Some(original), text, Self::lock_active, || true)
     }
 
     /// Recover against the original draft without waiting for another lock holder.
@@ -353,11 +373,14 @@ impl LocalState {
         original: &str,
         text: &str,
     ) -> Result<bool> {
-        self.update_draft(room, root, Some(original), text, |state| {
-            let lock = open_storage_lock(&state.drafts_root)?;
-            lock.try_lock().map_err(io::Error::from)?;
-            state.check_generation(lock)
-        })
+        self.update_draft(
+            room,
+            root,
+            Some(original),
+            text,
+            Self::try_lock_active,
+            || true,
+        )
     }
 
     fn update_draft(
@@ -367,6 +390,7 @@ impl LocalState {
         expected: Option<&str>,
         text: &str,
         lock: impl FnOnce(&Self) -> Result<File>,
+        permit_publication: impl FnOnce() -> bool,
     ) -> Result<bool> {
         let path = self.path(room, root)?;
         let _lock = lock(self)?;
@@ -381,7 +405,9 @@ impl LocalState {
             attempt.preserve_draft = true;
         }
         state.draft = text.to_owned();
-        self.write_destination(&path, &state)?;
+        if !self.write_destination_if(&path, &state, permit_publication)? {
+            return Ok(false);
+        }
         if !text.trim().is_empty() {
             self.index_draft_after_write(room, root, &path);
         }
@@ -450,6 +476,12 @@ impl LocalState {
         self.check_generation(lock_storage(&self.drafts_root)?)
     }
 
+    fn try_lock_active(&self) -> Result<File> {
+        let lock = open_storage_lock(&self.drafts_root)?;
+        lock.try_lock().map_err(io::Error::from)?;
+        self.check_generation(lock)
+    }
+
     fn check_generation(&self, lock: File) -> Result<File> {
         match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
             Ok(generation) if generation == self.generation => Ok(lock),
@@ -487,10 +519,22 @@ impl LocalState {
     }
 
     pub(crate) fn write_destination(&self, path: &Path, state: &DestinationState) -> Result<()> {
+        self.write_destination_if(path, state, || true).map(|_| ())
+    }
+
+    fn write_destination_if(
+        &self,
+        path: &Path,
+        state: &DestinationState,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         if state.pending.is_none() && state.draft.is_empty() {
+            if !permit_publication() {
+                return Ok(false);
+            }
             return match fs::remove_file(path) {
-                Ok(()) => sync_directory(&self.directory),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Ok(()) => sync_directory(&self.directory).map(|_| true),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
                 Err(err) => Err(err.into()),
             };
         }
@@ -504,8 +548,13 @@ impl LocalState {
         } else {
             pending.write_all(state.draft.as_bytes())?;
         }
-        persist_file(pending, path)?;
-        sync_directory(&self.directory)
+        pending.as_file().sync_all()?;
+        if !permit_publication() {
+            return Ok(false);
+        }
+        pending.persist(path).map_err(|error| error.error)?;
+        sync_directory(&self.directory)?;
+        Ok(true)
     }
 }
 
@@ -769,6 +818,35 @@ mod tests {
         let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
         assert!(editor.set_send_on_return(true).is_err());
         assert!(!fresh.send_on_return().unwrap());
+    }
+
+    #[test]
+    fn cancelled_draft_publication_preserves_the_previous_record() {
+        let base = tempdir().unwrap();
+        let mut editor =
+            LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        editor.set_draft("room", None, "saved").unwrap();
+        let path = editor.path("room", None).unwrap();
+        for draft in ["replacement", ""] {
+            let mut checked = false;
+            assert!(
+                !editor
+                    .try_set_draft("room", None, draft, || {
+                        assert_eq!(fs::read(&path).unwrap(), b"saved");
+                        checked = true;
+                        false
+                    })
+                    .unwrap()
+            );
+            assert!(checked);
+            assert_eq!(fs::read(&path).unwrap(), b"saved");
+        }
+        assert!(
+            editor
+                .try_set_draft("room", None, "replacement", || true)
+                .unwrap()
+        );
+        assert_eq!(editor.try_draft("room", None).unwrap(), "replacement");
     }
 
     #[test]
