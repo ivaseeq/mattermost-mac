@@ -153,25 +153,37 @@ struct PostroomWindow {
         return result
     }
 
-    func isDailyThreadEditor(_ item: AXUIElement, channel: String, root: String) -> Bool {
-        // AccessKit exposes Slint's accessible-description as AXHelp.
-        guard item.isInput, (item.attribute(kAXIdentifierAttribute) as String?) == "reply-draft-editor",
-              let help: String = item.attribute(kAXHelpAttribute),
-              let address = help.components(separatedBy: " · ").first else { return false }
-        let components = address.split(separator: "/", omittingEmptySubsequences: false)
-        return components.count == 3 && components[1] == channel && components[2] == root
+    func dailyThreadPanel(rootText: String) -> (preview: CGRect, editor: CGRect)? {
+        guard let editor = find({
+            $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == "reply-draft-editor"
+        }), let editorBox = frame(editor), !editorBox.isEmpty,
+              let close = find({ $0.named(["Close thread"]) && self.isAction($0) }),
+              let closeBox = frame(close), !closeBox.isEmpty else { return nil }
+        // The packaged panel renders the parent text between its header and the editor.
+        // Its editor describes the author, so the destination is witnessed by the preview.
+        var preview: CGRect?
+        _ = find { item in
+            guard item.role == "AXStaticText",
+                  [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains(where: {
+                      (item.attribute($0) as String?) == rootText
+                  }),
+                  let box = self.frame(item), !box.isEmpty,
+                  box.minX <= editorBox.midX, editorBox.midX <= box.maxX,
+                  closeBox.maxY <= box.minY, box.maxY <= editorBox.minY else { return false }
+            preview = box
+            return true
+        }
+        guard let preview else { return nil }
+        return (preview, editorBox)
     }
 
-    func showsDailyReply(_ text: String, id: String, channel: String, root: String) -> Bool {
-        guard let editor = find({ self.isDailyThreadEditor($0, channel: channel, root: root) }),
-              let editorBox = frame(editor),
-              let close = find({ $0.named(["Close thread"]) && self.isAction($0) }),
-              let closeBox = frame(close) else { return false }
+    func showsDailyReply(_ text: String, id: String, rootText: String) -> Bool {
+        guard let panel = dailyThreadPanel(rootText: rootText) else { return false }
         return find({ list in
             guard list.role == "AXList", let box = self.frame(list),
-                  box.minX <= editorBox.midX, editorBox.midX <= box.maxX,
-                  box.minX <= closeBox.midX, closeBox.midX <= box.maxX,
-                  closeBox.maxY <= box.minY, box.maxY <= editorBox.minY,
+                  box.minX <= panel.editor.midX, panel.editor.midX <= box.maxX,
+                  box.minX <= panel.preview.midX, panel.preview.midX <= box.maxX,
+                  panel.preview.maxY <= box.minY, box.maxY <= panel.editor.minY,
                   let row = self.find({ ($0.attribute(kAXIdentifierAttribute) as String?) == "post-" + id }, in: list),
                   let rowBox = self.frame(row), rowBox.intersects(box) else { return false }
             return self.find({
@@ -926,7 +938,7 @@ struct MacOSE2E {
         defer {
             if environment["MM_TEST_KEEP_WINDOW"] != "1" {
                 let ownedForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
-                running.terminate()
+                if !dailyAXOnly || !running.isTerminated { running.terminate() }
                 if ownedForeground && !dailyAXOnly { previousApp?.activate() }
             }
         }
@@ -1580,9 +1592,12 @@ struct MacOSE2E {
                 }) else { return nil as AXUIElement? }
                 return ui.find({ $0.named(["Open thread by"], prefix: true) && ui.isAction($0) }, in: row)
             }
+            guard ui.find({ $0.named(["Close thread"]) && ui.isAction($0) }) == nil else {
+                throw E2EFailure("A thread was already open before activating the exact sent post.")
+            }
             try ui.click(opener)
-            _ = try await ui.wait("the editor scoped to the exact open thread") {
-                ui.isDailyThreadEditor($0, channel: scenario.channelID, root: root.id)
+            _ = try await until("the exact root preview and reply editor in the opened panel") {
+                ui.dailyThreadPanel(rootText: scenario.sent)
             }
             let before = try await peer.threadPosts(root: root.id)
             guard !before.contains(where: { $0.message == scenario.reply }) else {
@@ -1596,7 +1611,7 @@ struct MacOSE2E {
                 throw E2EFailure("The new reply did not identify the exact peer and root.")
             }
             _ = try await until("the exact peer reply in the open thread list") {
-                ui.showsDailyReply(scenario.reply, id: answer.id, channel: scenario.channelID, root: root.id)
+                ui.showsDailyReply(scenario.reply, id: answer.id, rootText: scenario.sent)
                     ? true : nil
             }
             guard try await peer.posts(in: scenario.channelID).filter({ $0.message == scenario.sent }).map(\.id) == [root.id],
@@ -1608,6 +1623,13 @@ struct MacOSE2E {
                 throw E2EFailure("The approved process did not complete the exact channel send and peer reply.")
             }
             try await signOut(ui: ui, running: running, serverNames: serverNames, draftExit: true)
+            guard try candidate.verify(running).pid == initialProcess.pid else {
+                throw E2EFailure("The signed-out process is not the verified candidate.")
+            }
+            try ui.key(12, flags: .maskCommand) // Command-Q to the verified PID.
+            _ = try await until("the verified daily AX process to exit", seconds: 15) {
+                running.isTerminated ? true : nil
+            }
             let receipt: [String: Any] = [
                 "scenario": "daily-ax-only", "pid": initialProcess.pid,
                 "executableSHA256": initialProcess.sha256,
