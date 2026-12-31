@@ -249,6 +249,8 @@ class DailyHandler(CompleteRequestHandler):
 
 class DailyServer(ThreadingHTTPServer):
     daemon_threads = False
+    observation_errors = ("partialRequestLines", "incompleteRequestHeaders", "httpParseOrTimeouts", "handlerErrors",
+                          "webSocketReadOrProtocolErrors")
 
     def __init__(self):
         self.fixture = DailyFixture()
@@ -277,12 +279,10 @@ class DailyServer(ThreadingHTTPServer):
         self.server_close()
         self.drained = True
 
-    def evidence(self):
-        observation_errors = ("partialRequestLines", "incompleteRequestHeaders", "httpParseOrTimeouts", "handlerErrors",
-                              "webSocketReadOrProtocolErrors")
+    def fixture_checks(self):
         fixture = self.fixture
         with fixture.lock:
-            checks = {
+            return {
                 "listenerDrained": self.drained, "armAttempts": fixture.arm_attempts, "armed": fixture.armed,
                 "earlyMessagePostAttempts": fixture.early_posts,
                 "clientMessagePostAttempts": fixture.counts["a"], "peerMessagePostAttempts": fixture.counts["b"],
@@ -291,13 +291,17 @@ class DailyServer(ThreadingHTTPServer):
                 "webSocketUpgraded": fixture.websocket_upgraded,
                 "webSocketAuthenticated": fixture.websocket_authenticated,
                 "peerReplyEventEmitted": fixture.answer_notified, "clientReadReplyFromREST": fixture.answer_read_by_a,
-                **{name: self.connections[name] for name in (*observation_errors,
+                **{name: self.connections[name] for name in (*self.observation_errors,
                                                             "cancelledClientGetResponses", "logoutResponses")},
             }
-            if (not self.drained or any(checks[name] for name in observation_errors)
-                    or not fixture.armed or fixture.arm_attempts != 1 or fixture.counts != {"a": 1, "b": 1}
-                    or not fixture.sent or not fixture.answer
-                    or not fixture.answer_notified or not fixture.answer_read_by_a):
-                raise DailyEvidenceError(checks)
+
+    def evidence(self):
+        checks = self.fixture_checks()
+        if (not checks["listenerDrained"] or any(checks[name] for name in self.observation_errors)
+                or not checks["armed"] or checks["armAttempts"] != 1 or checks["earlyMessagePostAttempts"]
+                or checks["clientMessagePostAttempts"] != 1 or checks["peerMessagePostAttempts"] != 1
+                or checks["unknownMessagePostAttempts"] or not checks["rootStored"] or not checks["replyStored"]
+                or not checks["peerReplyEventEmitted"] or not checks["clientReadReplyFromREST"]):
+            raise DailyEvidenceError(checks)
         return {"sendArmedExactlyOnce": True, "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
                 "exactReplyRoot": True, "peerReplyEventEmitted": True, "clientReadReplyFromREST": True}

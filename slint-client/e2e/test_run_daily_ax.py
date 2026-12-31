@@ -1,13 +1,16 @@
+from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from daily_ax_fixture import DailyEvidenceError
+from daily_ax_fixture import DailyEvidenceError, DailyServer
 from run_daily_ax import DAILY_DRIVER_STAGES, DailyFailure, driver_diagnostics, run, run_driver
 
 
@@ -98,13 +101,17 @@ class DailyRunnerPhaseTest(unittest.TestCase):
         self.enterContext(patch("run_daily_ax.console_environment", return_value={}))
         self.server = self.enterContext(patch("run_daily_ax.DailyServer"))
         self.server.return_value.fixture.scenario.return_value = {"scenario": "synthetic"}
+        self.server.return_value.fixture_checks.return_value = {"listenerDrained": True, "earlyMessagePostAttempts": 0}
         self.driver = self.enterContext(patch("run_daily_ax.run_driver", return_value=(b"{}", 42)))
-        self.enterContext(patch("run_daily_ax.Thread"))
+        self.worker = self.enterContext(patch("run_daily_ax.Thread"))
 
-    def assert_phase(self, stage, pid="unavailable"):
+    def assert_phase(self, stage, pid="unavailable", checks=None):
         with self.assertRaises(DailyFailure) as failure:
             run(self.args)
-        self.assertEqual(str(failure.exception), f"Daily AX failed at {stage} (verified PID: {pid}).")
+        message = f"Daily AX failed at {stage} (verified PID: {pid})."
+        if checks is not None:
+            message += f" Fixture checks: {json.dumps(checks, sort_keys=True, separators=(',', ':'))}."
+        self.assertEqual(str(failure.exception), message)
         self.assertFalse(self.args.summary.exists())
 
     def test_preflight_has_its_own_fixed_phase(self):
@@ -118,12 +125,14 @@ class DailyRunnerPhaseTest(unittest.TestCase):
 
     def test_invalid_receipt_is_not_attributed_to_swift(self):
         self.driver.return_value = (b"private fixture content", 42)
-        self.assert_phase("runner_receipt", 42)
+        self.assert_phase("runner_receipt", 42, {"listenerDrained": True, "earlyMessagePostAttempts": 0,
+                                                 "driverObservationComplete": False})
         self.server.return_value.drain.assert_called_once()
 
     def test_driver_timeout_keeps_verified_stage_and_pid_when_drain_fails(self):
         self.driver.side_effect = run_driver
         self.server.return_value.drain.side_effect = OSError("private cleanup detail")
+        self.server.return_value.fixture_checks.return_value = {"listenerDrained": False, "earlyMessagePostAttempts": 0}
         timeout = subprocess.TimeoutExpired(
             ["driver", "private path"], 180, output=b"private stdout",
             stderr=(b"POSTROOM_DAILY_STAGE=identity\nPOSTROOM_DAILY_VERIFIED_PID=42\n"
@@ -132,7 +141,9 @@ class DailyRunnerPhaseTest(unittest.TestCase):
         with patch("run_daily_ax.subprocess.run", side_effect=timeout), self.assertRaises(DailyFailure) as failure:
             run(self.args)
         self.assertEqual(str(failure.exception),
-                         "Daily AX timed out at quit (verified PID: 42). Cleanup failed at runner_server_drain.")
+                         'Daily AX timed out at quit (verified PID: 42). Cleanup failed at runner_server_drain. '
+                         'Fixture checks: {"driverObservationComplete":false,"earlyMessagePostAttempts":0,'
+                         '"listenerDrained":false}.')
         self.server.return_value.drain.assert_called_once()
         self.assertFalse(self.args.summary.exists())
 
@@ -140,7 +151,9 @@ class DailyRunnerPhaseTest(unittest.TestCase):
     def test_server_errors_after_driver_success_have_fixed_phases(self, _):
         fixture_server = self.server.return_value
         fixture_server.drain.side_effect = OSError("private socket address")
-        self.assert_phase("runner_server_drain", 42)
+        fixture_server.fixture_checks.return_value = {"listenerDrained": False, "earlyMessagePostAttempts": 0}
+        self.assert_phase("runner_server_drain", 42, {"listenerDrained": False, "earlyMessagePostAttempts": 0,
+                                                      "driverObservationComplete": True})
         fixture_server.drain.side_effect = None
         fixture_server.evidence.side_effect = ValueError("private message")
         self.assert_phase("runner_server_evidence", 42)
@@ -154,8 +167,38 @@ class DailyRunnerPhaseTest(unittest.TestCase):
             run(self.args)
         self.assertEqual(str(failure.exception),
                          'Daily AX failed at runner_server_evidence (verified PID: 42). Fixture checks: '
-                         '{"earlyMessagePostAttempts":1,"listenerDrained":true,"webSocketAuthenticated":false}.')
+                         '{"driverObservationComplete":true,"earlyMessagePostAttempts":1,"listenerDrained":true,'
+                         '"webSocketAuthenticated":false}.')
         self.server.return_value.drain.assert_called_once()
+        self.assertFalse(self.args.summary.exists())
+
+    def test_driver_failure_reports_early_post_without_acceptance(self):
+        self.server.side_effect = DailyServer
+        self.worker.side_effect = Thread
+
+        def fail_after_post(_command, env):
+            port = int(env["MM_TEST_URL"].rstrip("/").rsplit(":", 1)[1])
+            with self.subTest("early client POST"):
+                connection = HTTPConnection("127.0.0.1", port, timeout=2)
+                try:
+                    connection.request("POST", "/api/v4/posts", b"{}",
+                                       {"Authorization": f"Bearer {env['MM_TEST_TOKEN_A']}"})
+                    self.assertEqual(connection.getresponse().status, 403)
+                finally:
+                    connection.close()
+            raise DailyFailure("Daily AX failed at return_probe_mode_not_ready (verified PID: 42).")
+
+        self.driver.side_effect = fail_after_post
+        with self.assertRaises(DailyFailure) as failure:
+            run(self.args)
+        prefix = "Daily AX failed at return_probe_mode_not_ready (verified PID: 42). Fixture checks: "
+        report = str(failure.exception)
+        self.assertTrue(report.startswith(prefix))
+        checks = json.loads(report.removeprefix(prefix).removesuffix("."))
+        self.assertEqual(checks["clientMessagePostAttempts"], 1)
+        self.assertEqual(checks["earlyMessagePostAttempts"], 1)
+        self.assertTrue(checks["listenerDrained"])
+        self.assertFalse(checks["driverObservationComplete"])
         self.assertFalse(self.args.summary.exists())
 
 

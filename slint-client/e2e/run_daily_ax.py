@@ -19,7 +19,8 @@ DAILY_PID_RECORD = re.compile(rb"POSTROOM_DAILY_VERIFIED_PID=([1-9][0-9]{0,9})")
 # Raw values of MacOSE2E.DailyStage. No other driver content is reported.
 DAILY_DRIVER_STAGES = frozenset({
     b"setup", b"fixture", b"package", b"profile", b"launch", b"identity", b"login", b"workspace",
-    b"channel_search", b"channel_history", b"return_probe_mode", b"return_probe_editor",
+    b"channel_search", b"channel_history", b"return_probe_mode", b"return_probe_mode_missing",
+    b"return_probe_mode_ambiguous", b"return_probe_mode_not_ready", b"return_probe_mode_wrong", b"return_probe_editor",
     b"return_probe_focus", b"return_probe_ax_set", b"return_probe_readback", b"return_probe_caret",
     b"return_probe_key", b"return_probe_newline", b"return_probe_post_check", b"prepare_send", b"arm", b"send",
     b"root_readback", b"thread_opener", b"thread_panel", b"peer_reply", b"reply_visible",
@@ -54,6 +55,13 @@ def diagnostic_failure(stage, pid=None, *, timed_out=False):
     outcome = "timed out" if timed_out else "failed"
     identity = f"verified PID: {pid}" if pid is not None else "verified PID: unavailable"
     return DailyFailure(f"Daily AX {outcome} at {stage} ({identity}).")
+
+
+def failure_with_fixture(failure, checks, *, driver_completed, drain_failed=False):
+    observation = {**checks, "driverObservationComplete": driver_completed}
+    encoded = json.dumps(observation, sort_keys=True, separators=(",", ":"))
+    cleanup = " Cleanup failed at runner_server_drain." if drain_failed else ""
+    return DailyFailure(f"{failure}{cleanup} Fixture checks: {encoded}.")
 
 
 @contextmanager
@@ -135,23 +143,24 @@ def run(args):
                 proof = validate_receipt(json.loads(output), args.expected_executable_sha256)
         except DailyFailure as error:
             primary_failure = error
-            raise
         finally:
             try:
                 with failure_phase("runner_server_drain", pid):
                     server.shutdown()
                     worker.join()
                     server.drain()
-            except DailyFailure:
-                if primary_failure is None:
-                    raise
-                raise DailyFailure(f"{primary_failure} Cleanup failed at runner_server_drain.") from None
+            except DailyFailure as error:
+                raise failure_with_fixture(primary_failure or error, server.fixture_checks(),
+                                           driver_completed=primary_failure is None,
+                                           drain_failed=primary_failure is not None) from None
+        if primary_failure is not None:
+            raise failure_with_fixture(primary_failure, server.fixture_checks(), driver_completed=False) from None
         with failure_phase("runner_server_evidence", pid):
             try:
                 proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
             except DailyEvidenceError as error:
-                checks = json.dumps(error.checks, sort_keys=True, separators=(",", ":"))
-                raise DailyFailure(f"{diagnostic_failure('runner_server_evidence', pid)} Fixture checks: {checks}.") from None
+                raise failure_with_fixture(diagnostic_failure("runner_server_evidence", pid), error.checks,
+                                           driver_completed=True) from None
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as file:
             json.dump(proof, file, sort_keys=True)
             file.write("\n")

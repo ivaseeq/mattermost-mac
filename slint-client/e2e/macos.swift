@@ -153,6 +153,20 @@ struct PostroomWindow {
         return result
     }
 
+    func dailyReturnModeControls() -> [(newline: Bool, send: Bool, ready: Bool)] {
+        let windows: [AXUIElement] = application.attribute(kAXWindowsAttribute) ?? []
+        return windows.flatMap { descendants(of: $0) }.compactMap { item in
+            guard item.role == "AXButton" else { return nil }
+            let newline = item.named(["Message Return behavior, Return inserts a new line"])
+            let send = item.named(["Message Return behavior, Return sends"])
+            guard newline || send else { return nil }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(item, &owner) == .success, owner == pid else { return nil }
+            let ready = (item.attribute(kAXEnabledAttribute) as Bool?) == true && isAction(item)
+            return (newline: newline, send: send, ready: ready)
+        }
+    }
+
     func dailyThreadPanel(rootText: String) -> (preview: CGRect, editor: CGRect)? {
         guard let editor = find({
             $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == "reply-draft-editor"
@@ -665,6 +679,10 @@ struct MacOSE2E {
         case channelSearch = "channel_search"
         case channelHistory = "channel_history"
         case returnProbeMode = "return_probe_mode"
+        case returnProbeModeMissing = "return_probe_mode_missing"
+        case returnProbeModeAmbiguous = "return_probe_mode_ambiguous"
+        case returnProbeModeNotReady = "return_probe_mode_not_ready"
+        case returnProbeModeWrong = "return_probe_mode_wrong"
         case returnProbeEditor = "return_probe_editor"
         case returnProbeFocus = "return_probe_focus"
         case returnProbeAXSet = "return_probe_ax_set"
@@ -683,6 +701,13 @@ struct MacOSE2E {
         case serverReadback = "server_readback"
         case signOut = "sign_out"
         case quit, complete
+
+        static func returnModeStatus(_ controls: [(newline: Bool, send: Bool, ready: Bool)]) -> Self {
+            guard let control = controls.first else { return .returnProbeModeMissing }
+            guard controls.count == 1, control.newline != control.send else { return .returnProbeModeAmbiguous }
+            guard control.ready else { return .returnProbeModeNotReady }
+            return control.newline ? .returnProbeMode : .returnProbeModeWrong
+        }
     }
 
     private static func dailyStage(_ stage: DailyStage) {
@@ -1586,11 +1611,17 @@ struct MacOSE2E {
         let composer: AXUIElement
         if let probe = dailyReturnProbe {
             dailyStage(.returnProbeMode)
-            let newlineMode = "Message Return behavior, Return inserts a new line"
-            let sendMode = "Message Return behavior, Return sends"
-            let mode = try await ui.action([newlineMode, sendMode])
-            guard mode.named([newlineMode]) else {
-                throw E2EFailure("The channel editor is configured to send on Return.")
+            var lastModeStage = DailyStage.returnProbeMode
+            _ = try await until("the unique enabled channel Return mode") { () -> Bool? in
+                let stage = DailyStage.returnModeStatus(ui.dailyReturnModeControls())
+                if stage != lastModeStage {
+                    dailyStage(stage)
+                    lastModeStage = stage
+                }
+                if stage == .returnProbeModeWrong {
+                    throw E2EFailure("The channel editor is configured to send on Return.")
+                }
+                return stage == .returnProbeMode ? true : nil
             }
             dailyStage(.returnProbeEditor)
             composer = try await ui.wait("the channel draft editor in the verified process") {
@@ -1623,6 +1654,11 @@ struct MacOSE2E {
                     && actual.location == end && actual.length == 0 ? true : nil
             }
             dailyStage(.returnProbeKey)
+            let modeBeforeKey = DailyStage.returnModeStatus(ui.dailyReturnModeControls())
+            guard modeBeforeKey == .returnProbeMode else {
+                dailyStage(modeBeforeKey)
+                throw E2EFailure("The newline mode was no longer confirmed before Return.")
+            }
             guard ui.isFocused(composer), (composer.attribute(kAXValueAttribute) as String?) == probe else {
                 throw E2EFailure("The verified editor lost focus or changed before Return.")
             }
