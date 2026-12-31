@@ -27,11 +27,12 @@ env:
 
 jobs:
   package:
-    needs: [live-linux, draft-exit-e2e, account-switch-e2e, daily-ax-e2e]
+    needs: [live-linux, draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e]
     # The diagnostic branch skips the live job. Other refs still require it to pass.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
+      needs.offline-switch-e2e.result == 'skipped' &&
       (needs.live-linux.result == 'success' ||
       (needs.live-linux.result == 'skipped' &&
       github.event_name == 'pull_request' &&
@@ -589,6 +590,107 @@ jobs:
           {
             printf '%s\n' '### Daily AX send and peer reply evidence' '```json'
             jq . "$scratch/verified-daily-ax.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  offline-switch-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e]
+    # Use one fresh VM for the outage smoke after the daily AX case.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
+      needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '8a944e0473133ff16f83f028b1f5b560ee88b5b6' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native account switch after WebSocket loss
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '52910626820'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '163807855810'
+      PACKAGE_ARTIFACT: '18308769388'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: '2cd502cbc57d413744e82a21b4406ee001cea391'
+      PACKAGE_MERGE: '6fd2f2fb4672b645461ba825605de643e9603155'
+      PACKAGE_TREE: 'ba13036e984eea8ceabd9ac18d46eb1184be3546'
+      PACKAGE_ARTIFACT_SHA256: 'd0b8221bbc23dc376149639fd026dbf8d22ac5384d25e248c39b06e996f12e58'
+      PACKAGE_ZIP_SHA256: 'ba99ee1932320dc58ff7d1080ccf30a91cc77f10f4ba33c3117ed13adf5d8cc8'
+      PACKAGE_EXECUTABLE_SHA256: '9d4f4571b3c19f0fdfc48e551bdc88c29cdccd5c1e2a51a1ac9a801265da06e8'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run the WebSocket outage switch on the verified ZIP
+        shell: bash
+        env:
+          POSTROOM_OFFLINE_SWITCH: '1'
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_account_switch.py prepare "$scratch/driver.swift" ||
+            ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Account switch failed at driver_build.'
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_account_switch.py run \
+            --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
+            --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --driver "$driver" --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/switch.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/offline-switch-run.log"
+          jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.outcome == "accountsRestoredAndQuit" and
+              .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . > 0 and . == floor) and
+              .wsCutConfirmed == true and .wsRestoreAcknowledged == true and .wsRestoredBeforeQuit == true and
+              .webSocketCutConfirmed == true and .webSocketRestoredWithPong == true and
+              .exactDraftFilesAfterQuit == [true, true] and .clientMessagePostAttempts == [0, 0]) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: .sourceSHA, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: .archiveSHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {
+                    outcome, pid, driverSHA256, wsCutConfirmed, wsRestoreAcknowledged, wsRestoredBeforeQuit,
+                    webSocketCutConfirmed, webSocketRestoredWithPong, exactDraftFilesAfterQuit,
+                    clientMessagePostAttempts
+                  }
+            }
+          ' "$scratch/switch.json" > "$scratch/verified-switch.json"
+          {
+            printf '%s\n' '### Account switch after WebSocket loss' '```json'
+            jq . "$scratch/verified-switch.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

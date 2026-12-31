@@ -24,6 +24,7 @@ extension MacOSE2E {
         let bundle = Bundle(url: app)
         let digest = try required("MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256")
         guard a.port != b.port,
+              let portA = a.port.flatMap(UInt16.init(exactly:)),
               let executable = bundle?.executableURL?.resolvingSymlinksInPath(),
               digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
             throw E2EFailure("Expected two installations and an approved executable.")
@@ -31,7 +32,8 @@ extension MacOSE2E {
         let candidate = DraftExitCandidate(executable: executable, sha256: digest)
         let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: scenarioPath)))
         let user = try required("MM_TEST_SWITCH_USER_ID")
-        guard [user, scenario.channelID].allSatisfy({
+        let offlineToken = try env["POSTROOM_OFFLINE_SWITCH"] == "1" ? required("MM_TEST_SWITCH_TOKEN_A") : nil
+        guard offlineToken.map(validSwitchToken) ?? true, [user, scenario.channelID].allSatisfy({
             $0.range(of: "^[a-f0-9]{26}$", options: .regularExpression) != nil
         }) else { throw E2EFailure("Invalid fixture identity.") }
 
@@ -68,6 +70,10 @@ extension MacOSE2E {
         }
         func fill(_ item: AXUIElement, _ value: String, secret: Bool = false) async throws {
             try checkForeground()
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(item, &owner) == .success, owner == process.pid else {
+                throw E2EFailure("The input no longer belongs to the verified process.")
+            }
             try await ui.fill(item, value, secret: secret)
         }
         func signIn(_ server: URL, password: String, adding: Bool = false) async throws {
@@ -154,6 +160,24 @@ extension MacOSE2E {
             ["drafts-v1", draftExitStorageKey("account", [server.absoluteString, user]),
              draftExitStorageKey("draft", [scenario.channelID])]
         }
+        func draftGeneration(_ server: URL) throws -> Data {
+            let path = Array(draftPath(server).dropLast()) + [".generation"]
+            guard let generation = try readDraftExitFile(path), !generation.isEmpty else {
+                throw E2EFailure("The exact fixture draft scope has no generation.")
+            }
+            return generation
+        }
+        func selectAccount(_ server: URL) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            let pane = try await openAccounts(before: deadline)
+            let row = try await waitFor("the exact saved installation row", before: deadline) {
+                action("\(login) · @\(login) · \(server.absoluteString)", in: pane)
+            }
+            try press(row)
+            try press(await waitFor("Switch for the selected installation", before: deadline) {
+                accountsPane().flatMap { action("Switch", in: $0) }
+            })
+        }
 
         try await signIn(a, password: required("MM_TEST_SWITCH_PASSWORD_A"))
         let editorA = try await editor(marker: scenario.sent)
@@ -168,7 +192,7 @@ extension MacOSE2E {
         _ = try await until("baseline A draft on disk") {
             try readDraftExitFile(draftPath(a)) == Data(initial.utf8) ? true : nil
         }
-        try await fill(editorA, latest)
+        if offlineToken == nil { try await fill(editorA, latest) }
         try await openAdd()
         try await signIn(b, password: required("MM_TEST_SWITCH_PASSWORD_B"), adding: true)
         let editorB = try await editor(marker: scenario.reply)
@@ -176,25 +200,58 @@ extension MacOSE2E {
         guard (editorB.attribute(kAXValueAttribute) as String?) == "" else {
             throw E2EFailure("B did not open an empty editor.")
         }
-        try await fill(editorB, draftB)
-        let switchDeadline = ContinuousClock.now + .seconds(20)
-        _ = try await openAccounts(before: switchDeadline)
-        let source = try await waitFor("the row for installation A", before: switchDeadline) {
-            accountsPane().flatMap { pane in
-                action("\(login) · @\(login) · \(a.absoluteString)", in: pane)
+        var beforeReturn = rememberedB
+        var offlineGenerations: [Data] = []
+        if let token = offlineToken {
+            let baselineB = "Synthetic B baseline " + UUID().uuidString
+            try await fill(editorB, baselineB)
+            _ = try await until("baseline B draft on disk") {
+                try readDraftExitFile(draftPath(b)) == Data(baselineB.utf8) ? true : nil
             }
+            offlineGenerations = try [draftGeneration(a), draftGeneration(b)]
+            try await selectAccount(a)
+            let currentA = try await editor(marker: scenario.sent)
+            let beforeCut = try pair(active: accountA, after: rememberedB.revision, source: rememberedB.binding)
+            guard beforeCut.binding == rememberedA.binding,
+                  (currentA.attribute(kAXValueAttribute) as String?) == initial else {
+                throw E2EFailure("The source draft was not ready before the offline switch.")
+            }
+            try checkForeground()
+            _ = try await until("A's authenticated WebSocket Pong", pollMs: 200) {
+                try checkForeground()
+                let ready = try await Task.detached { try switchStatus(port: portA, token: token) }.value
+                return ready.liveWebSocket ? true : nil
+            }
+            _ = try await Task.detached { try requestSwitchFixture(.cut, port: portA, token: token) }.value
+            try await fill(currentA, latest)
+            try await selectAccount(b)
+            let currentB = try await editor(marker: scenario.reply)
+            beforeReturn = try pair(active: accountB, after: beforeCut.revision, source: beforeCut.binding)
+            guard beforeReturn.binding == rememberedB.binding,
+                  (currentB.attribute(kAXValueAttribute) as String?) == baselineB else {
+                throw E2EFailure("The target draft did not match its baseline after switching offline.")
+            }
+            try await fill(currentB, draftB)
+            try checkForeground()
+            _ = try await Task.detached { try requestSwitchFixture(.restore, port: portA, token: token) }.value
+        } else {
+            try await fill(editorB, draftB)
         }
-        try press(source)
-        try press(await waitFor("Switch for installation A", before: switchDeadline) {
-            accountsPane().flatMap { action("Switch", in: $0) }
-        })
+        try await selectAccount(a)
         let returned = try await editor(marker: scenario.sent)
-        let selectedA = try pair(active: accountA, after: rememberedB.revision, source: rememberedB.binding)
+        let selectedA = try pair(active: accountA, after: beforeReturn.revision, source: rememberedB.binding)
         guard selectedA.binding == rememberedA.binding else {
             throw E2EFailure("Switch did not return to the original remembered account generation.")
         }
         guard (returned.attribute(kAXValueAttribute) as String?) == latest else {
             throw E2EFailure("Returning to A did not restore the last edit.")
+        }
+        if let token = offlineToken {
+            _ = try await until("A's new authenticated WebSocket Pong after restore", seconds: 25, pollMs: 200) {
+                try checkForeground()
+                let ready = try await Task.detached { try switchStatus(port: portA, token: token) }.value
+                return ready.restoredWebSocket ? true : nil
+            }
         }
         guard try candidate.verify(running).pid == process.pid else {
             throw E2EFailure("The account switch changed the verified process.")
@@ -205,11 +262,124 @@ extension MacOSE2E {
               try readDraftExitFile(draftPath(b)) == Data(draftB.utf8) else {
             throw E2EFailure("The two exact draft files did not survive Quit.")
         }
-        let proof: [String: Any] = [
+        var proof: [String: Any] = [
             "outcome": "accountsRestoredAndQuit", "pid": process.pid,
             "executableSHA256": process.sha256,
         ]
+        if offlineToken != nil {
+            let afterQuit = try pair(active: accountA, after: beforeReturn.revision, source: rememberedB.binding)
+            guard afterQuit == selectedA, try [draftGeneration(a), draftGeneration(b)] == offlineGenerations else {
+                throw E2EFailure("The exact account or draft scope changed at offline switch exit.")
+            }
+            proof["wsCutConfirmed"] = true
+            proof["wsRestoreAcknowledged"] = true
+            proof["wsRestoredBeforeQuit"] = true
+            proof["exactDraftFilesAfterQuit"] = [true, true]
+        }
         let json = try JSONSerialization.data(withJSONObject: proof, options: [.sortedKeys])
         print(String(decoding: json, as: UTF8.self))
     }
+}
+
+private enum SwitchControl: String, Sendable {
+    case cut, restore, status
+}
+
+private struct SwitchStatus: Decodable, Sendable {
+    let liveWebSocket: Bool
+    let restoredWebSocket: Bool
+}
+
+private func switchStatus(port: UInt16, token: String) throws -> SwitchStatus {
+    try JSONDecoder().decode(SwitchStatus.self, from: requestSwitchFixture(.status, port: port, token: token))
+}
+
+private func validSwitchToken(_ token: String) -> Bool {
+    token.utf8.count == 32 && token.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+}
+
+private func requestSwitchFixture(_ action: SwitchControl, port: UInt16, token: String) throws -> Data {
+    guard port >= 1024, validSwitchToken(token) else {
+        throw E2EFailure("Invalid offline switch fixture input.")
+    }
+    let failure = E2EFailure("The loopback fixture did not acknowledge \(action.rawValue).")
+    // One HTTP request over a new numeric loopback socket. No URL loading,
+    // proxy discovery, redirects, cookies or credential storage.
+    let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    guard fd >= 0 else { throw failure }
+    defer { Darwin.close(fd) }
+    var suppressSIGPIPE: Int32 = 1
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppressSIGPIPE, socklen_t(MemoryLayout<Int32>.size)) == 0,
+          fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw failure }
+    let deadline = DispatchTime.now().uptimeNanoseconds + (action == .cut ? 6_000_000_000 : 3_000_000_000)
+    func wait(_ events: Int16) throws {
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { throw failure }
+            let remaining = Int32((deadline - now + 999_999) / 1_000_000)
+            var descriptor = pollfd(fd: fd, events: events, revents: 0)
+            let result = poll(&descriptor, 1, remaining)
+            if result > 0 { return }
+            guard result < 0 && errno == EINTR else { throw failure }
+        }
+    }
+
+    var destination = sockaddr_in()
+    destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    destination.sin_family = sa_family_t(AF_INET)
+    destination.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+    destination.sin_port = port.bigEndian
+    let connected = withUnsafePointer(to: &destination) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    if connected != 0 {
+        guard errno == EINPROGRESS else { throw failure }
+        try wait(Int16(POLLOUT))
+        var error: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else {
+            throw failure
+        }
+    }
+    let method = action == .status ? "GET" : "POST"
+    let request = Array(("\(method) /__switch/\(action.rawValue) HTTP/1.1\r\n"
+        + "Host: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(token)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").utf8)
+    try request.withUnsafeBytes { bytes in
+        guard let start = bytes.baseAddress else { throw failure }
+        var offset = 0
+        while offset < bytes.count {
+            try wait(Int16(POLLOUT))
+            let sent = Darwin.send(fd, start.advanced(by: offset), bytes.count - offset, 0)
+            if sent < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+            guard sent > 0 else { throw failure }
+            offset += sent
+        }
+    }
+    var response = Data()
+    var buffer = [UInt8](repeating: 0, count: 512)
+    while response.count < 4096 {
+        try wait(Int16(POLLIN))
+        let length = buffer.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, $0.count, 0) }
+        if length < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+        guard length > 0 else { throw failure }
+        response.append(contentsOf: buffer.prefix(length))
+        if let headers = response.range(of: Data("\r\n\r\n".utf8)) {
+            guard headers.upperBound <= 4096,
+                  let lines = String(data: response[..<headers.lowerBound], encoding: .ascii)?
+                    .components(separatedBy: "\r\n"), let line = lines.first else { throw failure }
+            let words = line.split(separator: " ", maxSplits: 2)
+            guard words.count == 3, words[0] == "HTTP/1.0" || words[0] == "HTTP/1.1",
+                  words[1] == (action == .status ? "200" : "204") else { throw failure }
+            if action != .status { return Data() }
+            let lengths = lines.filter { $0.lowercased().hasPrefix("content-length:") }
+            guard lengths.count == 1, let length = Int(lengths[0].dropFirst("content-length:".count)
+                .trimmingCharacters(in: .whitespaces)), (1...512).contains(length) else { throw failure }
+            let body = response[headers.upperBound...]
+            if body.count == length { return Data(body) }
+            if body.count > length { throw failure }
+        }
+    }
+    throw failure
 }

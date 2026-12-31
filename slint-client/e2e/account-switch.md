@@ -30,6 +30,26 @@ backlogs and joins all HTTP handlers. Both histories must stay unchanged, and
 each server must count only its intentional anonymous control POST. The receipt
 records client message POST attempts in installation order `[0, 0]`.
 
+## WebSocket outage variant
+
+The runner enables this variant only with `POSTROOM_OFFLINE_SWITCH=1` on
+the disposable GitHub-hosted macOS ARM64 VM. It passes that flag and a
+synthetic `MM_TEST_SWITCH_TOKEN_A` to the driver. On installation A, use
+that token as a Bearer credential for:
+
+- `GET /__switch/status`. Wait for `liveWebSocket: true` before cutting.
+- An empty `POST /__switch/cut`. A 204 confirms that a WebSocket answered
+  the fixture Ping and the server shut down its existing A WebSockets.
+- An empty `POST /__switch/restore`. A 204 reopens the WebSocket endpoint.
+  After switching back to A, wait for `restoredWebSocket: true` before Quit.
+
+Enter A's final edit after cut, switch to B, edit B, restore A's WebSocket
+endpoint and switch back. The runner requires the usual draft and exact-PID
+exit receipt, both outage phases, a new authenticated Pong and the final
+`[0, 0]` POST count after drain. A's REST remains available throughout.
+This variant exercises a lost WebSocket rather than a full network outage,
+and does not claim that B's WebSocket was observed.
+
 Destroy the VM after every outcome, including failure, cancellation and
 timeout. A timeout or failed identity check can leave the launched process
 alive. The workflow relies on GitHub destroying the VM when the job ends.

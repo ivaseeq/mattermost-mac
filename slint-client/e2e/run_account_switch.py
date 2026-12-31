@@ -15,6 +15,7 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from draft_exit_fixture import Fixture, Handler
+from offline_switch import WebSocketOutage, serve_websocket
 from run_draft_exit import RunFailed, console_environment, preflight, sha256, verified_executable
 
 
@@ -49,6 +50,14 @@ def twin_installations():
 
 
 class SwitchHandler(Handler):
+    def setup(self):
+        if self.server.outage is not None:
+            self.rbufsize = 0
+        super().setup()
+
+    def outage_authorized(self):
+        return self.headers.get_all("Authorization", []) == [f"Bearer {self.server.fixture.token_a}"]
+
     def check_origin(self):
         values = self.headers.get_all("Authorization", [])
         fixture = self.server.fixture
@@ -59,10 +68,31 @@ class SwitchHandler(Handler):
 
     def do_GET(self):
         self.check_origin()
+        outage = self.server.outage
+        if outage is not None and self.path in ("/api/v4/websocket", "/__switch/status"):
+            if not self.outage_authorized():
+                return self.reply(401, {})
+            if self.path == "/__switch/status":
+                return self.reply(200, outage.status())
+            return serve_websocket(self, outage, self.server.fixture.token_a)
         super().do_GET()
 
     def do_POST(self):
         self.check_origin()
+        outage = self.server.outage
+        if outage is not None and self.path in ("/__switch/cut", "/__switch/restore"):
+            if not self.outage_authorized():
+                return self.reply(401, {})
+            if (self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                    or self.headers.get_all("Transfer-Encoding", [])):
+                return self.reply(400, {})
+            changed = outage.cut() if self.path == "/__switch/cut" else outage.restore()
+            if not changed:
+                return self.reply(409, {})
+            self.send_response(204)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         super().do_POST()
 
     def log_error(self, *_):
@@ -72,9 +102,10 @@ class SwitchHandler(Handler):
 class SwitchServer(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, fixture):
+    def __init__(self, fixture, offline=False):
         self.fixture = fixture
         self.invalid = False
+        self.outage = WebSocketOutage() if offline else None
         super().__init__(("127.0.0.1", 0), SwitchHandler)
 
     def handle_error(self, *_):
@@ -83,6 +114,8 @@ class SwitchServer(ThreadingHTTPServer):
     def drain(self):
         # The verified app has exited. Include completed TCP connections still
         # waiting in the OS backlog, then join all HTTP handlers on close.
+        if self.outage is not None:
+            self.outage.stop()
         self.socket.setblocking(False)
         while True:
             try:
@@ -94,8 +127,8 @@ class SwitchServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def installation(fixture):
-    server = SwitchServer(fixture)
+def installation(fixture, offline=False):
+    server = SwitchServer(fixture, offline)
     worker = Thread(target=server.serve_forever)
     worker.start()
     try:
@@ -131,7 +164,23 @@ def zero_posts(server, baseline):
     return 0
 
 
+def offline_driver_proof(proof):
+    flags = ("wsCutConfirmed", "wsRestoreAcknowledged", "wsRestoredBeforeQuit")
+    drafts = proof.get("exactDraftFilesAfterQuit")
+    if (any(proof.get(key) is not True for key in flags)
+            or not isinstance(drafts, list) or len(drafts) != 2 or any(value is not True for value in drafts)):
+        raise RunFailed("The driver did not confirm both drafts and WebSocket recovery before Quit.")
+    keys = ("outcome", "pid", "executableSHA256", *flags, "exactDraftFilesAfterQuit")
+    return {key: proof[key] for key in keys}
+
+
 def run(args):
+    offline = os.environ.get("POSTROOM_OFFLINE_SWITCH") == "1"
+    if offline and any(os.environ.get(key) != value for key, value in {
+        "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64",
+    }.items()):
+        raise RunFailed("The WebSocket outage smoke requires the disposable GitHub-hosted ARM64 VM.")
     if re.fullmatch(r"[a-f0-9]{40}", args.source_sha) is None:
         raise RunFailed("Expected the full candidate SHA from the approved artifact record.")
     for value in (args.expected_archive_sha256, args.expected_executable_sha256, args.expected_driver_sha256):
@@ -158,7 +207,8 @@ def run(args):
         path = scratch / "scenario.json"
         path.write_text(json.dumps(scenario))
         with ExitStack() as stack:
-            left, right = [stack.enter_context(installation(fixture)) for fixture in (a, b)]
+            left = stack.enter_context(installation(a, offline))
+            right = stack.enter_context(installation(b))
             for server in (left, right):
                 post_control(server)
             baselines = [snapshot(server) for server in (left, right)]
@@ -173,6 +223,8 @@ def run(args):
                 MM_TEST_SWITCH_PASSWORD_B=b.password,
                 MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256=args.expected_executable_sha256,
             )
+            if offline:
+                env.update(POSTROOM_OFFLINE_SWITCH="1", MM_TEST_SWITCH_TOKEN_A=a.token_a)
             result = subprocess.run(
                 [args.driver, "--account-switch", app, path], env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180,
@@ -185,6 +237,11 @@ def run(args):
                     or type(proof.get("pid")) is not int or proof["pid"] <= 0):
                 raise RunFailed("The driver returned no matching process and draft evidence.")
         attempts = [zero_posts(server, baseline) for server, baseline in zip((left, right), baselines)]
+        if offline:
+            if not left.outage.evidence():
+                raise RunFailed("The fixture did not confirm both WebSocket outage phases after drain.")
+            proof = offline_driver_proof(proof)
+            proof.update(webSocketCutConfirmed=True, webSocketRestoredWithPong=True)
         proof.update(sourceSHA=args.source_sha, archiveSHA256=args.expected_archive_sha256,
                      driverSHA256=args.expected_driver_sha256, clientMessagePostAttempts=attempts)
         with args.summary.open("x", encoding="utf-8") as output:
