@@ -1,3 +1,4 @@
+import json
 import socket
 import ssl
 import tempfile
@@ -8,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from https_startup_gate import (
     CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
@@ -266,3 +268,106 @@ class DNSCertificateRefusalTests(unittest.TestCase):
         attempted = {f"{DNS_B}:12346"}
         with self.assertRaises(RuntimeError):
             verify_child_connect_routes(attempted, Event(), 12345, 12346)
+
+    def test_dns_fixture_drains_complete_tls_exchanges_across_expiry(self):
+        def child(_binary, env, _name):
+            case = env["POSTROOM_TEST_DNS_CASE"]
+            proxy = urlsplit(env["HTTPS_PROXY"])
+            context = ssl.create_default_context(cafile=env["SSL_CERT_FILE"])
+
+            def open_fixture(key):
+                endpoint = urlsplit(env[key])
+                connection = HTTPSConnection(proxy.hostname, proxy.port, context=context, timeout=3)
+                connection.set_tunnel(endpoint.hostname, endpoint.port)
+                return connection, endpoint.netloc
+
+            def reject_peer(authority):
+                # Drive the real client alert, then close only the write side.
+                # Python's HTTPSConnection would drop the socket on a failed
+                # handshake and can reset it with TLS records still queued.
+                with socket.create_connection((proxy.hostname, proxy.port), timeout=3) as raw:
+                    raw.sendall(f"CONNECT {authority} HTTP/1.1\r\n\r\n".encode())
+                    with raw.makefile("rb") as headers:
+                        self.assertEqual(headers.readline().split()[1:2], [b"200"])
+                        for line in headers:
+                            if line == b"\r\n":
+                                break
+                        else:
+                            self.fail("incomplete CONNECT headers")
+                    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+                    tls = context.wrap_bio(incoming, outgoing, server_hostname=DNS_B)
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        while True:
+                            try:
+                                tls.do_handshake()
+                            except ssl.SSLWantReadError:
+                                raw.sendall(outgoing.read())
+                                data = raw.recv(65536)
+                                self.assertTrue(data, "TLS peer closed before certificate validation")
+                                incoming.write(data)
+                            else:
+                                self.fail("TLS accepted the invalid certificate")
+                    alert = outgoing.read()
+                    self.assertTrue(alert, "TLS verification did not produce an alert")
+                    raw.sendall(alert)
+                    raw.shutdown(socket.SHUT_WR)
+                    while raw.recv(65536):
+                        pass
+
+            def request(endpoint, path, *, token=None, login=None, status=200):
+                connection, host = endpoint
+                headers = {"Host": host}
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                payload = None
+                if login:
+                    headers["Content-Type"] = "application/json"
+                    payload = json.dumps({"login_id": "alice", "password": login})
+                connection.request("POST" if login else "GET",
+                                   f"/mattermost/api/v4/{path}", payload, headers)
+                response = connection.getresponse()
+                self.assertEqual(response.version, 11)
+                self.assertEqual(response.status, status)
+                data = response.read()
+                self.assertEqual(response.getheader("Content-Length"), str(len(data)))
+                if status == 401:
+                    self.assertEqual(data, b"")
+                    return
+                self.assertEqual(json.loads(data), {
+                    "users/me": {"id": "shared-user", "username": "alice"},
+                    "users/login": {"id": "shared-user", "username": "alice"},
+                    "channels/shared-room/posts": {"order": [], "posts": {}},
+                    "users/me/teams": [{"id": "shared-team", "name": "shared-team", "display_name": ""}],
+                }[path])
+                if login:
+                    self.assertIsNotNone(response.getheader("Token"))
+
+            a = open_fixture("POSTROOM_TEST_HTTPS_INSTALLATION")
+            b = open_fixture("POSTROOM_TEST_HTTPS_SECOND_INSTALLATION")
+            try:
+                if case == "first-login":
+                    request(a, "users/login", login="fixture-password-a")
+                request(a, "users/me", token="fixture-a")
+                a_socket = a[0].sock
+                self.assertIsNotNone(a_socket)
+                if case in ("bad-san", "bad-ca"):
+                    reject_peer(b[1])
+                    return
+                request(b, "users/login", login="fixture-password-b")
+                request(b, "users/me", token="fixture-b")
+                request(b, "channels/shared-room/posts", token="fixture-b")
+                request(a, "users/me", token="fixture-a")
+                if case == "trusted":
+                    Path(env["POSTROOM_TEST_DNS_EXPIRE"]).touch()
+                    request(a, "users/me/teams", token="fixture-a", status=401)
+                    self.assertIs(a[0].sock, a_socket)
+                    request(a, "users/login", login="fixture-password-renewed")
+                    request(a, "users/me/teams", token="fixture-a-renewed")
+                self.assertIs(a[0].sock, a_socket)
+            finally:
+                b[0].close()
+                a[0].close()
+
+        with patch("https_startup_gate.probe", side_effect=child) as probe:
+            run("fixture", "dns-https")
+        self.assertEqual(probe.call_count, 4)

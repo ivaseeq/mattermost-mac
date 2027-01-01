@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import errno
 import socket
+import struct
 from http.server import ThreadingHTTPServer
 from threading import Event, local
 import unittest
@@ -189,6 +190,25 @@ class RelayEofTests(unittest.TestCase):
             "handler=A/broken_pipe/relay_send/client_to_upstream/none/serving",
             progress.format(request_method_present=False, drained=True),
         )
+
+    def test_abortive_close_after_a_forwarded_prefix_is_rejected(self):
+        for direction in ("client_to_upstream", "upstream_to_client"):
+            with self.subTest(direction=direction):
+                progress = ConnectProgress()
+                with exchange(progress=progress) as connection:
+                    client, upstream, eofs, _, _, _, _, refused = connection
+                    source, target = ((client, upstream) if direction == "client_to_upstream"
+                                      else (upstream, client))
+                    source.sendall(CLIENT_BYTES[:8])
+                    with target.makefile("rb") as received:
+                        self.assertEqual(received.read(8), CLIENT_BYTES[:8])
+                    source.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    source.close()
+                    self.assertEqual(read_to_eof(target), b"")
+                self.assertEqual(eofs, [])
+                self.assertTrue(refused.is_set())
+                evidence = progress.format(request_method_present=False, drained=True)
+                self.assertIn(f"handler=A/connection_reset/relay_recv/{direction}/none/", evidence)
 
     def test_no_readiness_before_eof_is_not_a_complete_relay(self):
         progress = ConnectProgress()

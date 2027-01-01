@@ -488,6 +488,10 @@ def run(test_binary, mode="dispatch"):
     distinct_installations = dns or mode in two_installation_probes
 
     class Fixture(BaseHTTPRequestHandler):
+        # DNS probes can reuse a TLS tunnel. A complete, length-framed
+        # response leaves the client free to reuse it or close it first.
+        protocol_version = "HTTP/1.1" if dns else "HTTP/1.0"
+
         def exact_dns_host(self):
             if not dns:
                 return True
@@ -531,7 +535,7 @@ def run(test_binary, mode="dispatch"):
                     a_expired.set()
                 if a_expired.is_set():
                     requests.append(("expired", "a"))
-                    self.send_error(401)
+                    self.empty_response(401)
                     return
             dispatch = mode != "dispatch" or len(requests) >= len(trusted_requests)
             renewed = authorization == ["Bearer fixture-a-renewed"]
@@ -569,7 +573,10 @@ def run(test_binary, mode="dispatch"):
             }
             path = self.path.split("?", 1)[0].removeprefix("/mattermost/api/v4/")
             if path == "websocket":
-                self.send_error(503)
+                if dns:
+                    self.empty_response(503)
+                else:
+                    self.send_error(503)
                 return True
             if path not in routes:
                 return False
@@ -632,6 +639,11 @@ def run(test_binary, mode="dispatch"):
             else:
                 requests.append(("unexpected-post", None))
                 self.send_error(404)
+
+        def empty_response(self, status):
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def reply(self, payload, token=None, status=200):
             data = json.dumps(payload).encode()
