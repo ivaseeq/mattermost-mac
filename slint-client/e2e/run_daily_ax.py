@@ -32,7 +32,7 @@ class DailyFailure(RunFailed):
     pass
 
 
-def driver_diagnostics(stderr):
+def driver_diagnostics(stderr, stages=DAILY_DRIVER_STAGES):
     stage = "runner_driver_unreported"
     pids = set()
     if isinstance(stderr, bytes):
@@ -42,7 +42,7 @@ def driver_diagnostics(stderr):
                 marker = line.removesuffix(b"\r")
                 if marker.startswith(DAILY_STAGE_PREFIX):
                     value = marker.removeprefix(DAILY_STAGE_PREFIX)
-                    if value in DAILY_DRIVER_STAGES:
+                    if value in stages:
                         stage = value.decode("ascii")
                 elif stage == "identity":
                     match = DAILY_PID_RECORD.fullmatch(marker)
@@ -74,15 +74,15 @@ def failure_phase(stage, pid=None):
         raise diagnostic_failure(stage, pid) from None
 
 
-def run_driver(command, env):
+def run_driver(command, env, *, stages=DAILY_DRIVER_STAGES):
     try:
         result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=180, check=False)
     except subprocess.TimeoutExpired as error:
-        raise diagnostic_failure(*driver_diagnostics(error.stderr), timed_out=True) from None
+        raise diagnostic_failure(*driver_diagnostics(error.stderr, stages), timed_out=True) from None
     except (OSError, ValueError, subprocess.SubprocessError):
         raise diagnostic_failure("runner_driver_launch") from None
-    stage, pid = driver_diagnostics(result.stderr)
+    stage, pid = driver_diagnostics(result.stderr, stages)
     if result.returncode:
         raise diagnostic_failure(stage, pid)
     return result.stdout, pid

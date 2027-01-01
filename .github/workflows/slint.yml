@@ -27,12 +27,13 @@ env:
 
 jobs:
   package:
-    needs: [live-linux, draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
+    needs: [live-linux, draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e, reply-focus-e2e]
     # The diagnostic branch skips the live job. Other refs still require it to pass.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
       needs.offline-switch-e2e.result == 'skipped' && needs.dock-quit-401-e2e.result == 'skipped' &&
+      needs.reply-focus-e2e.result == 'skipped' &&
       (needs.live-linux.result == 'success' ||
       (needs.live-linux.result == 'skipped' &&
       github.event_name == 'pull_request' &&
@@ -826,6 +827,121 @@ jobs:
         if: failure() && steps.dock_quit.outcome == 'skipped'
         run: |
           echo 'Dock Quit failed at workflow_preparation (verified PIDs: unavailable, unavailable).' >&2
+
+  reply-focus-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
+    # Verify compact reply focus on one fresh VM.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
+      needs.daily-ax-e2e.result == 'skipped' && needs.offline-switch-e2e.result == 'skipped' &&
+      needs.dock-quit-401-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '2f7394eea9c317f354dede134346f77edf242c20' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native compact reply focus
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '52910626820'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '163807855810'
+      PACKAGE_ARTIFACT: '18308769388'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: '2cd502cbc57d413744e82a21b4406ee001cea391'
+      PACKAGE_MERGE: '6fd2f2fb4672b645461ba825605de643e9603155'
+      PACKAGE_TREE: 'ba13036e984eea8ceabd9ac18d46eb1184be3546'
+      PACKAGE_ARTIFACT_SHA256: 'd0b8221bbc23dc376149639fd026dbf8d22ac5384d25e248c39b06e996f12e58'
+      PACKAGE_ZIP_SHA256: 'ba99ee1932320dc58ff7d1080ccf30a91cc77f10f4ba33c3117ed13adf5d8cc8'
+      PACKAGE_EXECUTABLE_SHA256: '9d4f4571b3c19f0fdfc48e551bdc88c29cdccd5c1e2a51a1ac9a801265da06e8'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run one compact reply focus case on the verified ZIP
+        id: reply_focus
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_reply_focus.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'Reply focus failed at driver_prepare (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Reply focus failed at driver_build (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_reply_focus.py run \
+            --app "$scratch/Postroom.app" --driver "$driver" \
+            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/reply-focus.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/reply-focus-run.log"
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.scenario == "daily-reply-focus" and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . > 0 and . == floor) and
+              .replyFocus == {
+                compactWidthVerified: true, channelTimelineHidden: true,
+                focusedEditorBeforeReply: true, focusedEditorAfterReply: true,
+                exactDraftUnchanged: true, peerReplyVisible: true, escapeFocus: "originalThreadOpener"
+              } and .sendArmedExactlyOnce == true and
+              .channelPosts == 1 and .peerRepliesAtExactRoot == 1 and
+              .clientMessagePostAttempts == 1 and .peerMessagePostAttempts == 1 and
+              .exactReplyRoot == true and .peerReplyEventEmitted == true and
+              .clientReadReplyFromREST == true and .replyVisibleInThread == true and .signedOut == true) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: env.PACKAGE_MERGE, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {
+                scenario, pid, driverSHA256, replyFocus, sendArmedExactlyOnce,
+                channelPosts, peerRepliesAtExactRoot, clientMessagePostAttempts, peerMessagePostAttempts,
+                exactReplyRoot, peerReplyEventEmitted, clientReadReplyFromREST, replyVisibleInThread, signedOut
+              }
+            }
+          ' "$scratch/reply-focus.json" >"$scratch/verified-reply-focus.json" 2>/dev/null; then
+            echo 'Reply focus failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' '### Compact reply focus evidence' '```json'
+            jq . "$scratch/verified-reply-focus.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a preparation failure
+        if: failure() && steps.reply_focus.outcome == 'skipped'
+        run: |
+          echo 'Reply focus failed at workflow_preparation (verified PID: unavailable).' >&2
 
   live-linux:
     if: >-
