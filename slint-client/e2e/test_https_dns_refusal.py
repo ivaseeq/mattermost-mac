@@ -4,11 +4,14 @@ import tempfile
 import unittest
 from http.client import HTTPConnection, HTTPSConnection
 from unittest.mock import patch
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from https_startup_gate import (
     CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
+    verify_child_connect_routes,
 )
 
 
@@ -140,3 +143,58 @@ class DNSCertificateRefusalTests(unittest.TestCase):
                         connection.close()
             self.assertFalse(attempted)
             self.assertTrue(refused.is_set())
+
+    def test_late_forbidden_connect_invalidates_the_completed_child_journal(self):
+        entered, closing = Event(), Event()
+        parse = BaseHTTPRequestHandler.parse_request
+        close = ThreadingHTTPServer.server_close
+
+        def observe_request(handler):
+            if handler.raw_requestline.startswith(b"CONNECT 127.0.0.1:"):
+                entered.set()
+            return parse(handler)
+
+        def observe_close(server):
+            closing.set()
+            return close(server)
+
+        context = ssl.create_default_context(cafile=self.root / "trusted.pem")
+        with running_server(self.handler, self.a, "a") as a_port, \
+                running_server(self.handler, self.contexts["trusted"], "b") as b_port, \
+                patch.object(BaseHTTPRequestHandler, "parse_request", observe_request), \
+                patch.object(ThreadingHTTPServer, "server_close", observe_close), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            manage = named_https_proxy(a_port, b_port)
+            port, attempted, refused = manage.__enter__()
+            draining = None
+            try:
+                for host, target in ((DNS_A, a_port), (DNS_B, b_port)):
+                    client = HTTPSConnection("127.0.0.1", port, context=context, timeout=3)
+                    client.set_tunnel(host, target)
+                    try:
+                        client.request("GET", "/probe")
+                        self.assertEqual(client.getresponse().status, 204)
+                    finally:
+                        client.close()
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as late:
+                    late.sendall(f"CONNECT 127.0.0.1:{a_port} HTTP/1.1\r\n".encode())
+                    self.assertTrue(entered.wait(3))
+                    # The old caller would already have accepted these two routes.
+                    verify_child_connect_routes(attempted, refused, a_port, b_port)
+                    draining = pool.submit(manage.__exit__, None, None, None)
+                    self.assertTrue(closing.wait(3))
+                    self.assertFalse(draining.done())
+                    late.sendall(b"\r\n")
+                    with late.makefile("rb") as response:
+                        self.assertIn(b" 403 ", response.readline())
+                    draining.result(timeout=3)
+                with self.assertRaisesRegex(RuntimeError, "both exact fixture CONNECT routes"):
+                    verify_child_connect_routes(attempted, refused, a_port, b_port)
+            finally:
+                if draining is None:
+                    manage.__exit__(None, None, None)
+
+    def test_independent_identity_cannot_fill_a_missing_child_route(self):
+        attempted = {f"{DNS_B}:12346"}
+        with self.assertRaises(RuntimeError):
+            verify_child_connect_routes(attempted, Event(), 12345, 12346)

@@ -83,6 +83,21 @@ def named_tls_contexts(root):
     return a, {"trusted": b, "bad-san": wrong_san, "bad-ca": issue("dns-untrusted", DNS_B, "unrelated")}
 
 
+def drain_listener(server):
+    # The client has exited and the serving loop stopped. Consume work
+    # already queued by the OS, then close and join all accepted handlers.
+    server.socket.setblocking(False)
+    try:
+        while True:
+            try:
+                request, address = server.get_request()
+            except BlockingIOError:
+                break
+            server.process_request(request, address)
+    finally:
+        server.server_close()
+
+
 @contextmanager
 def named_https_proxy(a_port, b_port):
     """Route only the two literal CONNECT authorities to the fixture sockets."""
@@ -151,6 +166,7 @@ def named_https_proxy(a_port, b_port):
         finally:
             server.shutdown()
             thread.join()
+            drain_listener(server)
 
 
 class CertificateRefusal:
@@ -216,19 +232,7 @@ class DrainingServer(ThreadingHTTPServer):
             self.handler_errors.append(error)
 
     def drain(self):
-        # Call only after the child exited and serve_forever stopped. Requests
-        # already in the listen queue still belong to this probe.
-        self.socket.setblocking(False)
-        try:
-            while True:
-                try:
-                    request, address = self.get_request()
-                except BlockingIOError:
-                    break
-                self.process_request(request, address)
-        finally:
-            # ThreadingMixIn closes the listener and joins non-daemon handlers.
-            self.server_close()
+        drain_listener(self)
         if self.handler_errors:
             raise RuntimeError("HTTPS fixture handler failed during the probe") from self.handler_errors[0]
 
@@ -264,6 +268,11 @@ def verify_dns_reauth(journal, add_index):
             f"renew_count={len(renewed)} expired_before_renew={expired_before} "
             f"renewed_app_reads={app_reads} renewed_me_checks={me_checks}"
         )
+
+
+def verify_child_connect_routes(attempted, refused, a_port, b_port):
+    if refused.is_set() or attempted != {f"{DNS_A}:{a_port}", f"{DNS_B}:{b_port}"}:
+        raise RuntimeError("DNS HTTPS child did not use both exact fixture CONNECT routes")
 
 
 def check_renewed_identity(proxy_port, port, root, expected):
@@ -498,15 +507,19 @@ def run(test_binary, mode="dispatch"):
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 if dns:
-                    proxy_port, attempted, refused = servers.enter_context(named_https_proxy(port, peer))
-                    env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
-                probe(test_binary, env, name)
-                if dns and (refused.is_set() or attempted != {f"{DNS_A}:{port}", f"{DNS_B}:{peer}"}):
-                    raise RuntimeError("DNS HTTPS child did not use both exact fixture CONNECT routes")
+                    with named_https_proxy(port, peer) as (proxy_port, attempted, refused):
+                        env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
+                        probe(test_binary, env, name)
+                    verify_child_connect_routes(attempted, refused, port, peer)
+                else:
+                    probe(test_binary, env, name)
                 if case == "trusted" and a_renewed.is_set():
-                    # Password login obtains the identity from its response.
-                    # Probe /users/me separately after the app has finished.
-                    check_renewed_identity(proxy_port, port, root, identities["a"])
+                    # Password login gets identity from its response. A fresh
+                    # proxy keeps our /users/me request out of the child evidence.
+                    with named_https_proxy(port, peer) as (proxy_port, identity_routes, identity_refused):
+                        check_renewed_identity(proxy_port, port, root, identities["a"])
+                    if identity_refused.is_set() or identity_routes != {f"{DNS_A}:{port}"}:
+                        raise RuntimeError("DNS HTTPS renewed /users/me used an unexpected CONNECT route")
             # No listener or handler can add an entry beyond this point.
             reject_unexpected_requests(requests)
             if refusal is not None:
