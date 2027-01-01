@@ -31,9 +31,18 @@ class AttachmentFixture(DailyFixture):
     def observe_post(self, actor):
         with self.lock:
             self.counts[actor or "unknown"] += 1
-            if self.upload is None:
+            if not self.armed:
                 self.early_posts += 1
-            return self.upload is not None and actor == "a" and self.counts["a"] == 1
+            return self.armed and self.counts == {"a": 1} and actor == "a"
+
+    def arm(self, valid_request):
+        with self.lock:
+            self.arm_attempts += 1
+            if (not valid_request or self.arm_attempts != 1 or self.counts
+                    or self.uploads != 1 or self.upload is None):
+                return False
+            self.armed = True
+            return True
 
     def submit(self, actor, body, allowed_phase):
         with self.lock:
@@ -129,5 +138,6 @@ class AttachmentServer(DailyServer):
         fixture = self.fixture
         if (not self.drained or any(self.connections[name] for name in self.observation_errors)
                 or fixture.uploads != 1 or fixture.counts != {"a": 1}
+                or fixture.arm_attempts != 1 or not fixture.armed
                 or fixture.early_posts or not fixture.answer):
             raise ValueError("Expected exactly one accepted file upload and one reply attempt.")

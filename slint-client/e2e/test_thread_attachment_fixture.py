@@ -24,11 +24,11 @@ def fixture():
         server.drain()
 
 
-def send(server, route, body, content_type="application/json"):
+def send(server, route, body, content_type="application/json", token=None):
     connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
     try:
-        connection.request("POST", "/api/v4/" + route, body=body, headers={
-            "Authorization": f"Bearer {server.fixture.token_a}",
+        connection.request("POST", route, body=body, headers={
+            "Authorization": f"Bearer {token or server.fixture.token_a}",
             "Content-Type": content_type,
         })
         result = connection.getresponse()
@@ -40,7 +40,7 @@ def send(server, route, body, content_type="application/json"):
 
 def upload(server, payload=None):
     f = server.fixture
-    route = "files?" + urlencode({"filename": f.filename, "channel_id": f.channel})
+    route = "/api/v4/files?" + urlencode({"filename": f.filename, "channel_id": f.channel})
     return send(server, route, f.payload if payload is None else payload, "application/octet-stream")
 
 
@@ -48,13 +48,18 @@ def submit(server, **overrides):
     f = server.fixture
     body = dict(channel_id=f.channel, root_id=f.root, message=f.reply_text,
                 file_ids=[f.file_id], pending_post_id="synthetic-pending")
-    return send(server, "posts", json.dumps(body | overrides))
+    return send(server, "/api/v4/posts", json.dumps(body | overrides))
+
+
+def arm(server):
+    return send(server, "/__daily/arm", b"", token=server.fixture.arm_token)
 
 
 class AttachmentCases(unittest.TestCase):
     def test_exact_reply_and_independent_peer_bytes(self):
         with fixture() as server:
             self.assertEqual(upload(server), 201)
+            self.assertEqual(arm(server), 204)
             self.assertEqual(submit(server), 201)
             server.verify_peer_read()
         server.verify_attempts()
@@ -63,6 +68,7 @@ class AttachmentCases(unittest.TestCase):
         for repeat in (upload, submit):
             with self.subTest(operation=repeat.__name__), fixture() as server:
                 self.assertEqual(upload(server), 201)
+                self.assertEqual(arm(server), 204)
                 self.assertEqual(submit(server), 201)
                 self.assertEqual(repeat(server), 403)
                 server.verify_peer_read()
@@ -73,6 +79,7 @@ class AttachmentCases(unittest.TestCase):
         for override in ({"root_id": ""}, {"root_id": "wrong"}, {"file_ids": ["wrong"]}):
             with self.subTest(override=override), fixture() as server:
                 self.assertEqual(upload(server), 201)
+                self.assertEqual(arm(server), 204)
                 self.assertEqual(submit(server, **override), 403)
                 self.assertIsNone(server.fixture.answer)
         with fixture() as server:
@@ -84,6 +91,26 @@ class AttachmentCases(unittest.TestCase):
         with fixture() as server:
             self.assertEqual(upload(server, b"?" * len(server.fixture.payload)), 403)
             self.assertEqual(submit(server), 403)
+
+    def test_exact_reply_after_upload_but_before_arm_disqualifies_run(self):
+        with fixture() as server:
+            self.assertEqual(upload(server), 201)
+            self.assertEqual(submit(server), 403)
+            self.assertEqual(server.fixture.early_posts, 1)
+            self.assertEqual(arm(server), 403)
+            self.assertEqual(submit(server), 403)
+            self.assertIsNone(server.fixture.answer)
+        with self.assertRaises(ValueError):
+            server.verify_attempts()
+
+    def test_repeated_arm_disqualifies_run(self):
+        with fixture() as server:
+            self.assertEqual(upload(server), 201)
+            self.assertEqual(arm(server), 204)
+            self.assertEqual(arm(server), 403)
+            self.assertEqual(submit(server), 201)
+        with self.assertRaises(ValueError):
+            server.verify_attempts()
 
     def test_receipt_requires_verified_pid_and_both_draft_checks(self):
         digest = "a" * 64

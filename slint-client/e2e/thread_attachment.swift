@@ -28,7 +28,8 @@ extension PostroomWindow {
 
     @MainActor
     func sendThreadAttachment(rootID: String, rootText: String, file: URL, reply: String,
-                              channelDraft: String, verify: () throws -> Void) async throws {
+                              channelDraft: String, verify: () throws -> Void,
+                              armSend: () async throws -> Void) async throws {
         func stage(_ name: String) {
             FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(name)\n".utf8))
         }
@@ -118,27 +119,32 @@ extension PostroomWindow {
             }
         }
         try requirePanelFocus()
-        if let selectedURL: URL = row.attribute(kAXURLAttribute),
-           selectedURL.standardizedFileURL.resolvingSymlinksInPath() != file {
-            throw E2EFailure("The file row points outside the private fixture.")
+        guard matchesThreadAttachmentURL(row.attribute(kAXURLAttribute), expected: file) else {
+            throw E2EFailure("The file row has no exact canonical fixture URL.")
         }
         guard AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else {
             throw E2EFailure("Native file row could not be selected.")
         }
-        let open = try await until("Open with the exact selected file", seconds: 5) {
+        func exactSelection() throws -> Bool {
             try requirePanelFocus()
             let selected = try attachmentElements(in: panel).flatMap {
                 ($0.attribute(kAXSelectedRowsAttribute) as [AXUIElement]?) ?? []
             }
-            guard !selected.isEmpty, selected.allSatisfy({ attachmentOwned($0) && CFEqual($0, row) }),
-                  (row.attribute(kAXSelectedAttribute) as Bool?) == true else { return nil as AXUIElement? }
+            return !selected.isEmpty && selected.allSatisfy { attachmentOwned($0) && CFEqual($0, row) }
+                && (row.attribute(kAXSelectedAttribute) as Bool?) == true
+                && matchesThreadAttachmentURL(row.attribute(kAXURLAttribute), expected: file)
+        }
+        let open = try await until("Open with the exact selected file", seconds: 5) {
+            guard try exactSelection() else { return nil as AXUIElement? }
             return try action("Open", in: panel)
         }
-        try requirePanelFocus()
+        guard try exactSelection(), let current = try action("Open", in: panel), CFEqual(current, open) else {
+            throw E2EFailure("The selected fixture file changed before Open.")
+        }
         try click(open)
 
         stage("attachment_send")
-        let send = try await until("the selected reply attachment and enabled Send reply", seconds: 20) {
+        func currentSend() throws -> AXUIElement? {
             guard CFEqual(try focusedWindow(), main), dailyThreadPanel(rootText: rootText) != nil,
                   (editor.attribute(kAXValueAttribute) as String?) == reply,
                   try attachmentUnique(in: main, { $0.displays(file.lastPathComponent) }) != nil else {
@@ -146,7 +152,16 @@ extension PostroomWindow {
             }
             return try action("Send reply", in: main)
         }
+        let send = try await until("the selected reply attachment and enabled Send reply", seconds: 20) {
+            try currentSend()
+        }
         try verify()
+        stage("attachment_arm")
+        try await armSend()
+        try verify()
+        guard let current = try currentSend(), CFEqual(current, send) else {
+            throw E2EFailure("The exact Send reply action changed after the server arm.")
+        }
         try click(send)
         _ = try await until("the explicit attachment reply", seconds: 15) {
             try verify()

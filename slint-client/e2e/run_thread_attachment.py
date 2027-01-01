@@ -16,12 +16,13 @@ from thread_attachment_fixture import AttachmentServer
 HERE = Path(__file__).resolve().parent
 SCENARIO = "thread-attachment"
 STAGES = DAILY_DRIVER_STAGES | frozenset(b"""
-    attachment_root attachment_panel attachment_selection attachment_send attachment_channel_draft
+    attachment_root attachment_panel attachment_selection attachment_send attachment_arm attachment_channel_draft
 """.split())
 PROOF = {"scenario": SCENARIO, "channelDraftVisible": True, "channelDraftOnDisk": True}
 HOOK = "        let composer: AXUIElement\n"
 BRANCH = """        if dailyAXOnly {
-            guard let actors = dailyActors, let candidate = draftExitCandidate, let initialProcess else {
+            guard let actors = dailyActors, let candidate = draftExitCandidate, let initialProcess,
+                  let armToken = dailyArmToken else {
                 throw E2EFailure("The attachment fixture has no verified process or actors.")
             }
             let rootID = try required("MM_TEST_ATTACHMENT_ROOT")
@@ -48,7 +49,8 @@ BRANCH = """        if dailyAXOnly {
                              draftExitStorageKey("draft", [scenario.channelID])]
             try await ui.sendThreadAttachment(rootID: rootID, rootText: rootText, file: path,
                                               reply: scenario.reply, channelDraft: scenario.draft,
-                                              verify: verifyAttachmentProcess)
+                                              verify: verifyAttachmentProcess,
+                                              armSend: { try await peer.armDailySend(token: armToken) })
             dailyStage(.quit)
             try verifyAttachmentProcess()
             try ui.key(12, flags: .maskCommand)
@@ -76,7 +78,7 @@ def prepare(path):
         raise RunFailed("The scratch driver's entry point changed.")
     with path.open("x", encoding="utf-8") as output:
         output.write(source.replace(HOOK, BRANCH + HOOK))
-        for filename in ("reply_focus.swift", "thread_attachment.swift"):
+        for filename in ("reply_focus.swift", "thread_attachment_selection.swift", "thread_attachment.swift"):
             output.write("\n" + (HERE / filename).read_text(encoding="utf-8"))
 
 
@@ -139,7 +141,7 @@ def run(args):
                 server.drain()
         with failure_phase("runner_server_evidence", pid):
             server.verify_attempts()
-            proof.update(uploadAttempts=1, replyPostAttempts=1, independentPeerRead=True,
+            proof.update(uploadAttempts=1, replyPostAttempts=1, sendArmedExactlyOnce=True, independentPeerRead=True,
                          exactRoot=True, driverSHA256=args.expected_driver_sha256)
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as output:
             json.dump(proof, output, sort_keys=True)
