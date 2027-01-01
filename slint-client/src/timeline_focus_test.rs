@@ -8,7 +8,7 @@ use slint::{
     ComponentHandle, ModelRc, PhysicalSize, VecModel,
     platform::{Key, PointerEventButton, WindowEvent},
 };
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 struct Fixture {
@@ -67,13 +67,17 @@ impl Fixture {
     }
 
     fn press(&self, key: Key) {
+        self.dispatch_key(key);
+        Self::settle();
+    }
+
+    fn dispatch_key(&self, key: Key) {
         self.ui
             .window()
             .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
         self.ui
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-        Self::settle();
     }
 
     fn label(&self, label: &str) -> Option<ElementHandle> {
@@ -407,4 +411,74 @@ fn escape_closes_visible_thread_while_another_thread_open_is_pending() {
         fixture.focus_label().as_deref(),
         Some("Open thread by Post 2")
     );
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn opening_accounts_cancels_the_pending_thread_opener_focus() {
+    let mut fixture = Fixture::new(900);
+    let view = open_first_thread(&mut fixture);
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+
+    // The closed thread is still in the current visit. Count attempts to
+    // restore its opener even if a popup on this backend prevents focus theft.
+    let restore_attempts = Rc::new(Cell::new(0));
+    fixture.ui.on_thread_opener_focus_current({
+        let restore_attempts = restore_attempts.clone();
+        move || {
+            restore_attempts.set(restore_attempts.get() + 1);
+            true
+        }
+    });
+    fixture.render(&closed_channel(view));
+    assert!(fixture.ui.get_thread_root().is_empty());
+    fixture
+        .label("Workspace menu")
+        .unwrap()
+        .invoke_accessible_default_action();
+    for _ in 0..8 {
+        if fixture.focus_label().as_deref() == Some("Drafts") {
+            break;
+        }
+        mock_elapsed_time(Duration::from_millis(1));
+    }
+    assert_eq!(fixture.focus_label().as_deref(), Some("Drafts"));
+
+    // Dispatch keys without the usual 35 ms frame so Accounts opens first.
+    for _ in 0..16 {
+        if fixture.focus_label().as_deref() == Some("Accounts…") {
+            break;
+        }
+        fixture.dispatch_key(Key::DownArrow);
+    }
+    assert_eq!(fixture.focus_label().as_deref(), Some("Accounts…"));
+    fixture.dispatch_key(Key::Return);
+    for _ in 0..8 {
+        if fixture.ui.get_accounts_open()
+            && fixture.focus_label().as_deref() == Some("Close accounts")
+        {
+            break;
+        }
+        mock_elapsed_time(Duration::from_millis(1));
+    }
+    assert!(fixture.ui.get_accounts_open());
+    assert_eq!(fixture.focus_label().as_deref(), Some("Close accounts"));
+    assert_eq!(restore_attempts.get(), 0);
+
+    mock_elapsed_time(Duration::from_millis(35));
+    assert!(fixture.ui.get_accounts_open());
+    assert_eq!(fixture.focus_label().as_deref(), Some("Close accounts"));
+    assert_eq!(restore_attempts.get(), 0, "the cancelled timer ran");
+
+    fixture.press(Key::Escape);
+    assert!(!fixture.ui.get_accounts_open());
+    assert_eq!(fixture.focus_label().as_deref(), Some("Workspace menu"));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
 }

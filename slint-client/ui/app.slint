@@ -569,6 +569,7 @@ export component Postroom inherits Window {
 
     public function open-accounts() {
         if root.can-open-accounts {
+            timeline.cancel-pending-focus-post();
             root.accounts-restoring-source = false;
             root.accounts-opening();
             accounts-overlay.show();
