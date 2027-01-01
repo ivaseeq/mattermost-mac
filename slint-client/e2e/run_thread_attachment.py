@@ -10,7 +10,7 @@ from threading import Thread
 
 from run_daily_ax import DAILY_DRIVER_STAGES, failure_phase, run_driver
 from run_draft_exit import RunFailed, console_environment, preflight, verified_executable
-from thread_attachment_fixture import AttachmentServer
+from thread_attachment_fixture import AttachmentServer, attachment_clock_ns
 
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +47,7 @@ BRANCH = """        if dailyAXOnly {
             let installation = "http://127.0.0.1:\\(port)/"
             let draftPath = ["drafts-v1", draftExitStorageKey("account", [installation, actors.author]),
                              draftExitStorageKey("draft", [scenario.channelID])]
-            try await ui.sendThreadAttachment(rootID: rootID, rootText: rootText, file: path,
+            let pressStartedNs = try await ui.sendThreadAttachment(rootID: rootID, rootText: rootText, file: path,
                                               reply: scenario.reply, channelDraft: scenario.draft,
                                               verify: verifyAttachmentProcess,
                                               armSend: { try await peer.armDailySend(token: armToken) })
@@ -64,6 +64,7 @@ BRANCH = """        if dailyAXOnly {
                 "scenario": "thread-attachment", "pid": initialProcess.pid,
                 "executableSHA256": initialProcess.sha256,
                 "channelDraftVisible": true, "channelDraftOnDisk": true,
+                "pressStartedNs": pressStartedNs,
             ]
             print(String(decoding: try JSONSerialization.data(withJSONObject: receipt), as: UTF8.self))
             dailyStage(.complete)
@@ -78,17 +79,21 @@ def prepare(path):
         raise RunFailed("The scratch driver's entry point changed.")
     with path.open("x", encoding="utf-8") as output:
         output.write(source.replace(HOOK, BRANCH + HOOK))
-        for filename in ("reply_focus.swift", "thread_attachment_selection.swift", "thread_attachment.swift"):
+        for filename in ("reply_focus.swift", "thread_attachment_selection.swift",
+                         "thread_attachment_clock.swift", "thread_attachment.swift"):
             output.write("\n" + (HERE / filename).read_text(encoding="utf-8"))
 
 
-def validate_receipt(raw, digest, pid):
+def validate_receipt(raw, digest, pid, started_ns, returned_ns):
     expected = dict(PROOF, executableSHA256=digest, pid=pid)
     proof = json.loads(raw)
-    if (type(pid) is not int or pid <= 0 or not isinstance(proof, dict) or proof.keys() != expected.keys()
+    press_started_ns = proof.get("pressStartedNs") if isinstance(proof, dict) else None
+    if (type(pid) is not int or pid <= 0 or not isinstance(proof, dict)
+            or proof.keys() != expected.keys() | {"pressStartedNs"}
+            or type(press_started_ns) is not int or not started_ns <= press_started_ns <= returned_ns
             or any(type(proof[key]) is not type(value) or proof[key] != value for key, value in expected.items())):
         raise RunFailed("The driver returned no matching attachment receipt.")
-    return expected
+    return expected, press_started_ns
 
 
 def run(args):
@@ -129,9 +134,12 @@ def run(args):
                     "MM_TEST_DAILY_ARM_TOKEN": fixture.arm_token,
                     "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
                 }
+            started_ns = attachment_clock_ns()
             output, pid = run_driver([args.driver, args.app, scenario, "--daily-ax-only"], env, stages=STAGES)
+            returned_ns = attachment_clock_ns()
             with failure_phase("runner_receipt", pid):
-                proof = validate_receipt(output, args.expected_executable_sha256, pid)
+                proof, press_started_ns = validate_receipt(output, args.expected_executable_sha256, pid,
+                                                          started_ns, returned_ns)
             with failure_phase("runner_peer_readback", pid):
                 server.verify_peer_read()
         finally:
@@ -141,8 +149,10 @@ def run(args):
                 server.drain()
         with failure_phase("runner_server_evidence", pid):
             server.verify_attempts()
+        with failure_phase("runner_send_order", pid):
+            server.verify_press_order(press_started_ns)
             proof.update(uploadAttempts=1, replyPostAttempts=1, sendArmedExactlyOnce=True, independentPeerRead=True,
-                         exactRoot=True, driverSHA256=args.expected_driver_sha256)
+                         exactRoot=True, postObservedAfterPressStarted=True, driverSHA256=args.expected_driver_sha256)
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as output:
             json.dump(proof, output, sort_keys=True)
             output.write("\n")

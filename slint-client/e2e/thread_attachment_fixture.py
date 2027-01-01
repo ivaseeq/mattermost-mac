@@ -12,6 +12,10 @@ from daily_ax_fixture import DailyFixture, DailyHandler, DailyServer
 from draft_exit_fixture import fixture_id
 
 
+def attachment_clock_ns():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
 class AttachmentFixture(DailyFixture):
     def __init__(self):
         super().__init__()
@@ -22,14 +26,17 @@ class AttachmentFixture(DailyFixture):
         self.root_text = self.posts[self.root]["message"]
         self.uploads = 0
         self.upload: bytes | None = None
+        self.first_reply_post_ns = None
 
     def info(self):
         return {"id": self.file_id, "name": self.filename, "size": len(self.payload),
                 "mime_type": "text/plain", "channel_id": self.channel,
                 "user_id": self.author["id"], "post_id": self.answer["id"] if self.answer else ""}
 
-    def observe_post(self, actor):
+    def observe_reply_post(self, actor, received_ns):
         with self.lock:
+            if self.first_reply_post_ns is None or received_ns < self.first_reply_post_ns:
+                self.first_reply_post_ns = received_ns
             self.counts[actor or "unknown"] += 1
             if not self.armed:
                 self.early_posts += 1
@@ -63,7 +70,17 @@ class AttachmentFixture(DailyFixture):
 
 class AttachmentHandler(DailyHandler):
     def do_POST(self):
+        received_ns = attachment_clock_ns()
         target = urlsplit(self.path)
+        if target.path == "/api/v4/posts":
+            fixture = self.server.fixture
+            actor = fixture.actor(self.headers.get_all("Authorization", []))
+            allowed = fixture.observe_reply_post(actor, received_ns)
+            try:
+                body = self.json_body()
+            except (ValueError, OSError):
+                body = None
+            return self.reply(*fixture.submit(actor, body, allowed))
         if target.path != "/api/v4/files":
             return super().do_POST()
         fixture = self.server.fixture
@@ -141,3 +158,9 @@ class AttachmentServer(DailyServer):
                 or fixture.arm_attempts != 1 or not fixture.armed
                 or fixture.early_posts or not fixture.answer):
             raise ValueError("Expected exactly one accepted file upload and one reply attempt.")
+
+    def verify_press_order(self, press_started_ns):
+        received_ns = self.fixture.first_reply_post_ns
+        if (not self.drained or type(press_started_ns) is not int or press_started_ns <= 0
+                or received_ns is None or received_ns <= press_started_ns):
+            raise ValueError("The first reply POST was not observed strictly after AXPress began.")

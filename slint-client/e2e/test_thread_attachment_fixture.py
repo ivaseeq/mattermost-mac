@@ -8,7 +8,7 @@ import unittest
 from urllib.parse import urlencode
 
 from run_thread_attachment import PROOF, RunFailed, validate_receipt
-from thread_attachment_fixture import AttachmentServer
+from thread_attachment_fixture import AttachmentServer, attachment_clock_ns
 
 
 @contextmanager
@@ -60,9 +60,24 @@ class AttachmentCases(unittest.TestCase):
         with fixture() as server:
             self.assertEqual(upload(server), 201)
             self.assertEqual(arm(server), 204)
+            press_started_ns = attachment_clock_ns()
             self.assertEqual(submit(server), 201)
             server.verify_peer_read()
         server.verify_attempts()
+        server.verify_press_order(press_started_ns)
+
+    def test_exact_reply_after_arm_but_before_press_is_not_credited(self):
+        with fixture() as server:
+            self.assertEqual(upload(server), 201)
+            self.assertEqual(arm(server), 204)
+            self.assertEqual(submit(server), 201)
+            press_started_ns = attachment_clock_ns()
+            server.verify_peer_read()
+        server.verify_attempts()
+        with self.assertRaisesRegex(ValueError, "strictly after AXPress"):
+            server.verify_press_order(press_started_ns)
+        with self.assertRaises(ValueError):
+            server.verify_press_order(server.fixture.first_reply_post_ns)
 
     def test_duplicate_attempts_fail_post_drain(self):
         for repeat in (upload, submit):
@@ -115,7 +130,11 @@ class AttachmentCases(unittest.TestCase):
     def test_receipt_requires_verified_pid_and_both_draft_checks(self):
         digest = "a" * 64
         proof = dict(PROOF, pid=42, executableSHA256=digest)
-        self.assertEqual(validate_receipt(json.dumps(proof), digest, 42), proof)
-        for override in ({"pid": 41}, {"channelDraftVisible": False}, {"channelDraftOnDisk": 1}):
+        evidence = dict(proof, pressStartedNs=150)
+        self.assertEqual(validate_receipt(json.dumps(evidence), digest, 42, 100, 200), (proof, 150))
+        with self.assertRaises(RunFailed):
+            validate_receipt(json.dumps(proof), digest, 42, 100, 200)
+        for override in ({"pid": 41}, {"channelDraftVisible": False}, {"channelDraftOnDisk": 1},
+                         {"pressStartedNs": True}, {"pressStartedNs": 99}, {"pressStartedNs": 201}):
             with self.subTest(override=override), self.assertRaises(RunFailed):
-                validate_receipt(json.dumps(proof | override), digest, 42)
+                validate_receipt(json.dumps(evidence | override), digest, 42, 100, 200)

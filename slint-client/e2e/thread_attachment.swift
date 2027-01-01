@@ -29,7 +29,7 @@ extension PostroomWindow {
     @MainActor
     func sendThreadAttachment(rootID: String, rootText: String, file: URL, reply: String,
                               channelDraft: String, verify: () throws -> Void,
-                              armSend: () async throws -> Void) async throws {
+                              armSend: () async throws -> Void) async throws -> UInt64 {
         func stage(_ name: String) {
             FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(name)\n".utf8))
         }
@@ -162,7 +162,11 @@ extension PostroomWindow {
         guard let current = try currentSend(), CFEqual(current, send) else {
             throw E2EFailure("The exact Send reply action changed after the server arm.")
         }
-        try click(send)
+        let pressStartedNs = threadAttachmentClockNs()
+        guard pressStartedNs > 0 else { throw E2EFailure("The attachment clock is unavailable.") }
+        guard AXUIElementPerformAction(send, kAXPressAction as CFString) == .success else {
+            throw E2EFailure("The window rejected the verified Send reply press.")
+        }
         _ = try await until("the explicit attachment reply", seconds: 15) {
             try verify()
             return try attachmentUnique(in: main) { $0.displays(reply) && !$0.isInput }
@@ -179,5 +183,6 @@ extension PostroomWindow {
                 ($0.attribute(kAXValueAttribute) as String?) == channelDraft ? true : nil
             }
         }
+        return pressStartedNs
     }
 }
