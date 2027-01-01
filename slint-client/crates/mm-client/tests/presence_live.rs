@@ -43,10 +43,15 @@ async fn availability_and_custom_status_round_trip_independently_between_session
     } else {
         Presence::DoNotDisturb
     };
-    let update = writer
-        .update_self_presence(initial, choice, || true)
-        .await
-        .unwrap();
+    let update = writer.update_self_presence(initial, choice, || true).await;
+    let outcome = match &update {
+        Ok(PresenceUpdate::ChangedBeforeWrite(_)) => "ChangedBeforeWrite",
+        Ok(PresenceUpdate::Invalidated) => "Invalidated",
+        Ok(PresenceUpdate::Readback(_)) => "Readback",
+        Err(_) => "RequestError",
+    };
+    eprintln!("Presence first write outcome: {outcome}");
+    let update = update.unwrap();
     assert!(matches!(update, PresenceUpdate::Readback(state) if state.confirms(choice)));
     timeout(Duration::from_secs(10), presence.changed())
         .await

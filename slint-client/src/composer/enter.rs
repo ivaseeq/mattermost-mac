@@ -54,6 +54,17 @@ pub(super) fn wire(ui: &Postroom, runtime: Handle, clients: ClientSlot, state: U
     });
 }
 
+#[cfg(test)]
+pub(crate) fn wire_return_test_store(
+    ui: &Postroom,
+    runtime: Handle,
+    clients: ClientSlot,
+    state: Ui,
+    open_store: impl Fn(&str, &str) -> Option<LocalState> + Clone + Send + 'static,
+) {
+    wire_with_store(ui, runtime, clients, state, open_store);
+}
+
 fn wire_with_store(
     ui: &Postroom,
     runtime: Handle,
