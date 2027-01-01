@@ -2867,3 +2867,6 @@ mod tests {
 
 #[cfg(test)]
 mod deferred_navigation_invalidation_test;
+
+#[cfg(test)]
+mod private_link_visit_test;

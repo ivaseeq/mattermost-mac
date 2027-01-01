@@ -421,14 +421,22 @@ impl Client {
     }
 
     pub async fn open_original(&self, id: &str) -> Result<OpenOriginal> {
-        self.open_post_context(id, false).await
+        self.open_original_observing_membership(id, false, |_, _| {})
+            .await
     }
 
     pub async fn open_followed_original(&self, root: &str) -> Result<OpenOriginal> {
-        self.open_post_context(root, true).await
+        self.open_original_observing_membership(root, true, |_, _| {})
+            .await
     }
 
-    async fn open_post_context(&self, id: &str, include_thread: bool) -> Result<OpenOriginal> {
+    /// Report a missing exact self-membership with the verified channel and team.
+    pub async fn open_original_observing_membership(
+        &self,
+        id: &str,
+        include_thread: bool,
+        on_missing: impl FnOnce(&str, &str),
+    ) -> Result<OpenOriginal> {
         let post = self.post_from_raw(self.original_post(id).await?).await?;
         let channel_id = &post.channel_id;
         let metadata = async {
@@ -458,7 +466,12 @@ impl Client {
         )?;
         // The channel list shows joined rooms. Verify membership after fetching
         // context, including for public posts still readable after leaving a room.
-        self.require_membership(channel_id).await?;
+        if let Err(error) = self.require_membership(channel_id).await {
+            if error.status() == Some(404) && (channel.direct() || !channel.team_id.is_empty()) {
+                on_missing(&channel.id, &channel.team_id);
+            }
+            return Err(error);
+        }
         thread.retain(|row| row.channel_id == *channel_id);
         let anchor = if post.root_id.is_empty() {
             post.clone()

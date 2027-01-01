@@ -136,7 +136,13 @@ async fn reconnect_opens_original_only_with_current_membership() {
             let original = accept_original(&fixture.server).await;
             answer_original(&fixture.server, original, &fixture.user, allowed).await;
             let job = fixture.controller.jobs.join_next().await.unwrap().unwrap();
-            assert!(matches!(&job, Job::Original(..)));
+            if allowed {
+                assert!(matches!(&job, Job::Original(_, Ok(_))));
+            } else {
+                assert!(
+                    matches!(&job, Job::OriginalMembershipMissing { room, team, .. } if room == TARGET && team == "alpha")
+                );
+            }
             fixture.controller.complete(job);
             let snapshot = fixture.controller.foreground_snapshot();
             assert_eq!(snapshot.intent, intent);

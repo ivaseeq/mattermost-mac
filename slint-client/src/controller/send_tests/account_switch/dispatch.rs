@@ -10,6 +10,8 @@ mod recheck_accounts;
 mod reconnect_accounts;
 #[path = "rendered_workflow.rs"]
 mod rendered_workflow;
+#[path = "same_installation_ack.rs"]
+mod same_installation_ack;
 #[path = "stale_vacant_login.rs"]
 mod stale_vacant_login;
 #[path = "system_quit_401.rs"]

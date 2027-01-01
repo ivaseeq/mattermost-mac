@@ -99,6 +99,7 @@ pub(super) fn handoff_installation(server: &str) -> bool {
     allowed_add_installation(server).is_some()
 }
 
+/// Transport eligibility only. The dispatcher and catalog verify the accounts.
 pub(super) fn handoff_pair(first: &str, second: &str) -> bool {
     let (Some(first), Some(second)) = (
         allowed_add_installation(first),
@@ -107,7 +108,7 @@ pub(super) fn handoff_pair(first: &str, second: &str) -> bool {
         return false;
     };
     (numeric_loopback(first.0.as_str()) && numeric_loopback(second.0.as_str()))
-        || (first.0.scheme() == "https" && second.0.scheme() == "https" && first.0 != second.0)
+        || (first.0.scheme() == "https" && second.0.scheme() == "https")
 }
 
 fn allowed_add_target(source: &AddInstallation, input: &str) -> Option<AddInstallation> {
@@ -494,7 +495,7 @@ pub(super) fn wire_managed(
             if !form.borrow().accepts_login_server(server.as_str()) {
                 form.borrow()
                     .feedback(&ui)
-                    .set_error("Enter a different HTTPS server address.".into());
+                    .set_error("Enter an HTTPS server address.".into());
                 return;
             }
             let started =
@@ -981,7 +982,7 @@ mod tests {
             "https://a.example.invalid/a",
             "http://127.0.0.1/a"
         ));
-        assert!(!handoff_pair(
+        assert!(handoff_pair(
             "https://a.example.invalid/a",
             "https://a.example.invalid/a/api/v4/"
         ));

@@ -71,6 +71,7 @@ fn arm(slot: &mut Option<Hold>) -> Barrier {
 
 #[derive(Default)]
 struct State {
+    second_user: Option<(&'static str, &'static str, &'static str)>,
     posts: Vec<Value>,
     post_requests: usize,
     next_ack: Option<Hold>,
@@ -303,14 +304,29 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
     let bearer = authorization
         .next()
         .and_then(|value| value.strip_prefix("Bearer "));
-    let replacement = state.lock().unwrap().replacement_for_resume;
+    let (replacement, second_user) = {
+        let state = state.lock().unwrap();
+        (state.replacement_for_resume, state.second_user)
+    };
     let matches_replacement = (method, path) == ("GET", "/api/v4/users/me")
         && replacement.is_some()
         && bearer == replacement;
     assert!(
-        authorization.next().is_none() && (bearer == Some(token) || matches_replacement),
-        "authentication crossed loopback origins"
+        authorization.next().is_none(),
+        "multiple credentials in fixture request"
     );
+    let (user_id, me) = if bearer == Some(token) || matches_replacement {
+        (SAME_USER, me)
+    } else if let Some((alternate_token, user, name)) = second_user
+        && bearer == Some(alternate_token)
+    {
+        (
+            user,
+            json!({"id": user, "username": name, "roles": "system_user"}),
+        )
+    } else {
+        panic!("authentication crossed loopback origins");
+    };
 
     if (method, path) == ("POST", POSTS) {
         let payload: Value = serde_json::from_str(&body).unwrap();
@@ -333,7 +349,7 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
             state.post_requests += 1;
             let post = json!({
                 "id": format!("{:026x}", state.post_requests),
-                "channel_id": SAME_ROOM, "user_id": SAME_USER, "root_id": "",
+                "channel_id": SAME_ROOM, "user_id": user_id, "root_id": "",
                 "message": payload["message"], "create_at": 9,
                 "props": payload["props"], "pending_post_id": payload["pending_post_id"]
             });
@@ -395,23 +411,23 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
         "id": SAME_ROOM, "team_id": SAME_TEAM, "name": "shared", "display_name": "Shared",
         "type": "O", "delete_at": 0
     });
-    let member = json!({"channel_id":SAME_ROOM,"user_id":SAME_USER,"roles":"channel_user"});
+    let member = json!({"channel_id":SAME_ROOM,"user_id":user_id,"roles":"channel_user"});
     let json = match (method, path) {
         ("POST", "/api/v4/users/ids") => {
             assert_eq!(
                 serde_json::from_str::<Value>(&body).unwrap(),
-                json!([SAME_USER])
+                json!([user_id])
             );
             json!([me])
         }
         ("GET", "/api/v4/users/me/channels") => json!([channel]),
         ("GET", path) if path == format!("{TEAMS}/{SAME_TEAM}/channels/members") => json!([member]),
         ("GET", path) if path == format!("/api/v4/channels/{SAME_ROOM}") => channel,
-        ("GET", path) if path == format!("/api/v4/channels/{SAME_ROOM}/members/{SAME_USER}") => {
+        ("GET", path) if path == format!("/api/v4/channels/{SAME_ROOM}/members/{user_id}") => {
             member
         }
-        ("GET", path) if path == format!("/api/v4/teams/{SAME_TEAM}/members/{SAME_USER}") => {
-            json!({"team_id":SAME_TEAM,"user_id":SAME_USER,"roles":"team_user","delete_at":0})
+        ("GET", path) if path == format!("/api/v4/teams/{SAME_TEAM}/members/{user_id}") => {
+            json!({"team_id":SAME_TEAM,"user_id":user_id,"roles":"team_user","delete_at":0})
         }
         ("GET", path) if path == format!("/api/v4/channels/{SAME_ROOM}/posts") => {
             let mut state = state.lock().unwrap();
@@ -443,8 +459,7 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
         ("POST", "/api/v4/channels/members/me/view") => json!({"status":"OK"}),
         ("GET", "/api/v4/users/me/preferences") => json!([]),
         ("GET", path)
-            if path
-                == format!("/api/v4/users/{SAME_USER}/teams/{SAME_TEAM}/channels/categories") =>
+            if path == format!("/api/v4/users/{user_id}/teams/{SAME_TEAM}/channels/categories") =>
         {
             let order = ["favorites", "channels", "direct_messages"];
             let categories: Vec<_> = order
@@ -452,7 +467,7 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
                 .map(|kind| {
                     json!({
                         "id": kind, "type": kind, "display_name": kind,
-                        "user_id": SAME_USER, "team_id": SAME_TEAM,
+                        "user_id": user_id, "team_id": SAME_TEAM,
                         "channel_ids": if *kind == "channels" { vec![SAME_ROOM] } else { vec![] }
                     })
                 })
