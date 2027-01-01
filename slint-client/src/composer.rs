@@ -2,6 +2,9 @@ mod edit;
 pub(crate) mod emoji_history;
 mod enter;
 
+#[cfg(test)]
+pub(crate) use enter::wire_return_test_store;
+
 use crate::{ComposerChoice, ComposerResults, ComposerTools, Postroom, Ui, controller::ClientSlot};
 use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
 use mm_client::Client;
