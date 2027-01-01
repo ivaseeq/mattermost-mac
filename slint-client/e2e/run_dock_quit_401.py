@@ -47,6 +47,8 @@ DOCK_AX_CODES = frozenset(b"""
     tileMissing tileURLUnavailable tileURLMismatch tileAmbiguous tileNotRunning tileSearchLimit
     menuAlreadyShown showMenuActionMissing showMenuRequested showMenuAccepted showMenuRejected showMenuOutcomeUnknown
     menuMissing menuAmbiguous menuIdentity tileChanged menuChanged
+    menuPIDReadFailed menuOwnerMismatch menuRoleReadFailed menuRoleMismatch
+    menuChildPIDReadFailed menuChildOwnerMismatch recheckMenuChildPIDReadFailed recheckMenuChildOwnerMismatch
     quitItemMissing quitItemAmbiguous quitItemParent quitItemDisabled quitItemChanged
     pressActionMissing pressRequested pressRejected pressOutcomeUnknown
 """.split())

@@ -723,7 +723,7 @@ jobs:
 
   dock-quit-401-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e]
-    # Diagnose the native Dock Quit action on one fresh VM.
+    # Diagnose Dock menu identity on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
@@ -731,7 +731,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'bcef075312181cd7ba64a2f4b3efe8dbf1670f2f' &&
+      github.event.before == '061297602f471c6e207e212ffd6ba5dc71259318' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&

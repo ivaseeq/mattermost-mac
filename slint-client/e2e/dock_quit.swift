@@ -8,7 +8,9 @@ enum DockQuitFailure: String, Error {
     case environment, candidate, dock, accessibility, timeoutSetup, foregroundChanged, cancelled
     case tileMissing, tileURLUnavailable, tileURLMismatch, tileAmbiguous, tileNotRunning, tileSearchLimit
     case menuAlreadyShown, showMenuActionMissing, showMenuRejected, showMenuOutcomeUnknown
-    case menuMissing, menuAmbiguous, menuIdentity, tileChanged, menuChanged
+    case menuMissing, menuAmbiguous, menuPIDReadFailed, menuOwnerMismatch, menuRoleReadFailed, menuRoleMismatch
+    case menuChildPIDReadFailed, menuChildOwnerMismatch, recheckMenuChildPIDReadFailed, recheckMenuChildOwnerMismatch
+    case tileChanged, menuChanged
     case quitItemMissing, quitItemAmbiguous, quitItemParent, quitItemDisabled, quitItemChanged
     case pressActionMissing, pressRejected, pressOutcomeUnknown
 }
@@ -71,11 +73,8 @@ enum DockQuitAX {
             let menus = try shownMenus(of: tile)
             if !menus.isEmpty {
                 guard let menu = unique(menus) else { throw DockQuitFailure.menuAmbiguous }
-                guard owns(menu, pid: dockPID),
-                      try attribute(menu, kAXRoleAttribute) as? String == kAXMenuRole as String else {
-                    throw DockQuitFailure.menuIdentity
-                }
-                let item = try quitItem(in: menu, dockPID: dockPID)
+                try verifyMenuIdentity(menu, dockPID: dockPID)
+                let item = try quitItem(in: menu, dockPID: dockPID, rechecking: false)
                 guard try candidateLaunch(pid, package: package, digest: executableSHA256) == launch else {
                     throw DockQuitFailure.candidate
                 }
@@ -85,7 +84,7 @@ enum DockQuitAX {
                 guard let shown = unique(try shownMenus(of: tile)), CFEqual(shown, menu) else {
                     throw DockQuitFailure.menuChanged
                 }
-                guard CFEqual(try quitItem(in: menu, dockPID: dockPID), item) else {
+                guard CFEqual(try quitItem(in: menu, dockPID: dockPID, rechecking: true), item) else {
                     throw DockQuitFailure.quitItemChanged
                 }
                 try Task.checkCancellation()
@@ -219,9 +218,19 @@ enum DockQuitAX {
         throw DockQuitFailure.tileSearchLimit
     }
 
-    private static func quitItem(in menu: AXUIElement, dockPID: pid_t) throws -> AXUIElement {
+    private static func verifyMenuIdentity(_ menu: AXUIElement, dockPID: pid_t) throws {
+        try requireOwner(menu, pid: dockPID, unreadable: .menuPIDReadFailed, mismatch: .menuOwnerMismatch)
+        guard let role = try? attribute(menu, kAXRoleAttribute) as? String else {
+            throw DockQuitFailure.menuRoleReadFailed
+        }
+        guard role == kAXMenuRole as String else { throw DockQuitFailure.menuRoleMismatch }
+    }
+
+    private static func quitItem(in menu: AXUIElement, dockPID: pid_t, rechecking: Bool) throws -> AXUIElement {
+        let unreadable: DockQuitFailure = rechecking ? .recheckMenuChildPIDReadFailed : .menuChildPIDReadFailed
+        let mismatch: DockQuitFailure = rechecking ? .recheckMenuChildOwnerMismatch : .menuChildOwnerMismatch
         let items = try children(of: menu).filter {
-            guard owns($0, pid: dockPID) else { throw DockQuitFailure.menuIdentity }
+            try requireOwner($0, pid: dockPID, unreadable: unreadable, mismatch: mismatch)
             return isQuit(role: try attribute($0, kAXRoleAttribute) as? String,
                           title: try attribute($0, kAXTitleAttribute) as? String)
         }
@@ -242,6 +251,14 @@ enum DockQuitAX {
     private static func owns(_ element: AXUIElement, pid: pid_t) -> Bool {
         var owner: pid_t = 0
         return AXUIElementGetPid(element, &owner) == .success && owner == pid
+    }
+
+    private static func requireOwner(
+        _ element: AXUIElement, pid: pid_t, unreadable: DockQuitFailure, mismatch: DockQuitFailure
+    ) throws {
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success else { throw unreadable }
+        guard owner == pid else { throw mismatch }
     }
 
     private static func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
