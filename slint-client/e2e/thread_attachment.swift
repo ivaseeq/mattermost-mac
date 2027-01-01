@@ -1,0 +1,168 @@
+import AppKit
+import ApplicationServices
+
+extension PostroomWindow {
+    private func attachmentOwned(_ item: AXUIElement) -> Bool {
+        var owner: pid_t = 0
+        return AXUIElementGetPid(item, &owner) == .success && owner == pid
+    }
+
+    private func attachmentElements(in root: AXUIElement) throws -> [AXUIElement] {
+        var pending = [root]
+        var result: [AXUIElement] = []
+        while let item = pending.popLast() {
+            guard result.count < 1500, attachmentOwned(item) else {
+                throw E2EFailure("Attachment AX scope could not be verified.")
+            }
+            result.append(item)
+            pending.append(contentsOf: item.children)
+        }
+        return result
+    }
+
+    private func attachmentUnique(in root: AXUIElement, _ match: (AXUIElement) -> Bool) throws -> AXUIElement? {
+        let matches = try attachmentElements(in: root).filter(match)
+        guard matches.count <= 1 else { throw E2EFailure("Attachment AX target is ambiguous.") }
+        return matches.first
+    }
+
+    @MainActor
+    func sendThreadAttachment(rootID: String, rootText: String, file: URL, reply: String,
+                              channelDraft: String, verify: () throws -> Void) async throws {
+        func stage(_ name: String) {
+            FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(name)\n".utf8))
+        }
+
+        func focusedWindow() throws -> AXUIElement {
+            try verify()
+            guard let window: AXUIElement = application.attribute(kAXFocusedWindowAttribute),
+                  attachmentOwned(window) else { throw E2EFailure("Attachment window is unavailable.") }
+            return window
+        }
+
+        func action(_ label: String, in root: AXUIElement) throws -> AXUIElement? {
+            try attachmentUnique(in: root) { $0.named([label]) && isAction($0)
+                && ($0.attribute(kAXEnabledAttribute) as Bool?) == true }
+        }
+
+        stage("attachment_root")
+        let main = try focusedWindow()
+        guard main.role == "AXWindow", let channel = replyFocusChannelEditor(in: main),
+              (channel.attribute(kAXValueAttribute) as String?) == "",
+              let opener = replyFocusOpener(rootID: rootID, rootText: rootText, in: main) else {
+            throw E2EFailure("Expected the seeded channel editor and exact thread opener.")
+        }
+        try await fill(channel, channelDraft)
+        try verify()
+        try click(opener)
+        _ = try await until("the exact attachment thread", seconds: 8) {
+            try verify()
+            return dailyThreadPanel(rootText: rootText)
+        }
+        let editor = try await until("the exact reply editor", seconds: 8) {
+            try verify()
+            return try attachmentUnique(in: main) {
+                $0.isInput && ($0.attribute(kAXIdentifierAttribute) as String?) == "reply-draft-editor"
+            }
+        }
+        try await fill(editor, reply)
+        let attach = try await until("Attach file to reply", seconds: 5) {
+            try verify()
+            return try action("Attach file to reply", in: main)
+        }
+
+        stage("attachment_panel")
+        try verify()
+        try click(attach)
+        let panel = try await until("the native Open panel", seconds: 6) {
+            let window = try focusedWindow()
+            let candidates = CFEqual(window, main)
+                ? try attachmentElements(in: main).filter { $0.role == "AXSheet" }
+                : [window]
+            guard candidates.count <= 1 else { throw E2EFailure("File panel ownership is ambiguous.") }
+            guard let pane = candidates.first, pane.role == "AXSheet" ||
+                (pane.attribute(kAXModalAttribute) as Bool?) == true,
+                  try attachmentUnique(in: pane, { $0.role == "AXButton" && $0.named(["Open"]) && isAction($0) }) != nil,
+                  try attachmentUnique(in: pane, { $0.role == "AXButton" && $0.named(["Cancel"]) && isAction($0) }) != nil else {
+                return nil as AXUIElement?
+            }
+            return pane
+        }
+        func requirePanelFocus() throws {
+            let window = try focusedWindow()
+            if CFEqual(window, panel) { return }
+            if panel.role == "AXSheet", CFEqual(window, main),
+               try attachmentElements(in: main).contains(where: { CFEqual($0, panel) }) {
+                return
+            }
+            if try attachmentElements(in: panel).contains(where: { CFEqual($0, window) }) { return }
+            throw E2EFailure("The verified file panel lost focus.")
+        }
+        try requirePanelFocus()
+        try key(5, flags: [.maskCommand, .maskShift]) // Go to Folder inside the verified panel.
+        let location = try await until("the file panel location field", seconds: 5) {
+            try requirePanelFocus()
+            return try attachmentUnique(in: panel) { $0.isInput && isFocused($0) }
+        }
+        try await fill(location, file.deletingLastPathComponent().path)
+        try requirePanelFocus()
+        guard isFocused(location) else { throw E2EFailure("File location field lost focus.") }
+        try key(36)
+
+        stage("attachment_selection")
+        let row = try await until("the one private fixture file", seconds: 8) {
+            try requirePanelFocus()
+            return try attachmentUnique(in: panel) { row in
+                row.role == "AXRow" && (row.named([file.lastPathComponent]) ||
+                    row.children.contains { $0.named([file.lastPathComponent]) || $0.displays(file.lastPathComponent) })
+            }
+        }
+        try requirePanelFocus()
+        if let selectedURL: URL = row.attribute(kAXURLAttribute),
+           selectedURL.standardizedFileURL.resolvingSymlinksInPath() != file {
+            throw E2EFailure("The file row points outside the private fixture.")
+        }
+        guard AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw E2EFailure("Native file row could not be selected.")
+        }
+        let open = try await until("Open with the exact selected file", seconds: 5) {
+            try requirePanelFocus()
+            let selected = try attachmentElements(in: panel).flatMap {
+                ($0.attribute(kAXSelectedRowsAttribute) as [AXUIElement]?) ?? []
+            }
+            guard !selected.isEmpty, selected.allSatisfy({ attachmentOwned($0) && CFEqual($0, row) }),
+                  (row.attribute(kAXSelectedAttribute) as Bool?) == true else { return nil as AXUIElement? }
+            return try action("Open", in: panel)
+        }
+        try requirePanelFocus()
+        try click(open)
+
+        stage("attachment_send")
+        let send = try await until("the selected reply attachment and enabled Send reply", seconds: 20) {
+            guard CFEqual(try focusedWindow(), main), dailyThreadPanel(rootText: rootText) != nil,
+                  (editor.attribute(kAXValueAttribute) as String?) == reply,
+                  try attachmentUnique(in: main, { $0.displays(file.lastPathComponent) }) != nil else {
+                return nil as AXUIElement?
+            }
+            return try action("Send reply", in: main)
+        }
+        try verify()
+        try click(send)
+        _ = try await until("the explicit attachment reply", seconds: 15) {
+            try verify()
+            return try attachmentUnique(in: main) { $0.displays(reply) && !$0.isInput }
+        }
+        stage("attachment_channel_draft")
+        guard let close = try action("Close thread", in: main) else {
+            throw E2EFailure("The exact thread cannot be closed.")
+        }
+        try verify()
+        try click(close)
+        _ = try await until("the original channel draft after closing the thread", seconds: 8) {
+            try verify()
+            return replyFocusChannelEditor(in: main).flatMap {
+                ($0.attribute(kAXValueAttribute) as String?) == channelDraft ? true : nil
+            }
+        }
+    }
+}
