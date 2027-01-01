@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::{Mutex, mpsc as thread_channel},
+    time::Instant,
 };
 
 #[test]
@@ -54,8 +55,16 @@ fn system_quit_retries_b_after_a_releases_the_shared_updates_lock() {
                     .replace(pause)
                     .is_none()
             );
-            assert!(timeout(WAIT, dispatch.check_drafts()).await.unwrap());
-            let resume_b = timeout(WAIT, paused).await.unwrap().unwrap();
+            assert!(
+                timeout(WAIT, dispatch.check_drafts())
+                    .await
+                    .expect("preflight CheckDrafts did not respond"),
+                "preflight CheckDrafts did not confirm the clean drafts"
+            );
+            let resume_b = timeout(WAIT, paused)
+                .await
+                .expect("B writer pause timed out")
+                .expect("B writer pause was dropped");
             assert!(dispatch.foreground(
                 &b1.activation,
                 Command::Edit(view.epoch, room(), edit(&view, B_DRAFT)),
@@ -91,20 +100,38 @@ fn system_quit_retries_b_after_a_releases_the_shared_updates_lock() {
         disk_b.try_draft(SAME_ROOM, None).unwrap(),
         "previous B draft"
     );
-    let (locked, lock_held) = oneshot::channel();
+    let b_scope = dispatch.exit_scope(Some(&b1.activation)).unwrap();
+    let (locked, mut lock_held) = mpsc::unbounded_channel();
     let (release_a, unlock) = thread_channel::channel();
     let lock_task = runtime.spawn_blocking(move || {
-        assert!(
-            !disk_a
-                .try_set_draft(SAME_ROOM, None, "lock probe", || {
-                    locked.send(()).unwrap();
-                    unlock.recv_timeout(WAIT).unwrap();
-                    false
-                })
-                .unwrap()
-        );
+        let deadline = Instant::now() + WAIT;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "fixture A did not acquire the updates lock"
+            );
+            match disk_a.try_set_draft_with_lock_status(SAME_ROOM, None, "lock probe", || {
+                locked.send(()).unwrap();
+                unlock
+                    .recv_timeout(WAIT)
+                    .expect("fixture A did not receive the lock release");
+                false
+            }) {
+                Ok(false) => break,
+                Ok(true) => panic!("fixture A unexpectedly wrote the lock probe"),
+                Err(local_state::Error::DraftLockBusy) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("fixture A lock probe failed: {error:?}"),
+            }
+        }
     });
-    runtime.block_on(async { timeout(WAIT, lock_held).await.unwrap().unwrap() });
+    runtime.block_on(async {
+        timeout(WAIT, lock_held.recv())
+            .await
+            .expect("fixture A lock acquisition timed out")
+            .expect("fixture A closed before acquiring the lock");
+    });
     assert!(matches!(
         disk_b.try_set_draft_with_lock_status(SAME_ROOM, None, "lock probe", || false),
         Err(local_state::Error::DraftLockBusy)
@@ -113,14 +140,21 @@ fn system_quit_retries_b_after_a_releases_the_shared_updates_lock() {
 
     // Destroyed reaches the shared writer lock while B's accepted edit is queued.
     shutdown.finish(&ui);
-    assert!(matches!(shutdown.result(), Err(DrainError::Unconfirmed)));
+    assert!(
+        matches!(shutdown.result(), Err(DrainError::Unconfirmed)),
+        "first system Quit must refuse while A holds the lock for B's queued edit"
+    );
     assert!(!finished.get());
     assert!(dispatch.is_foreground(&b1.activation));
+    assert!(dispatch.exit_scope(Some(&b1.activation)) == Some(b_scope));
+    assert_eq!(state.lock().unwrap().view.draft.text, B_DRAFT);
     release_a.send(()).unwrap();
     runtime.block_on(async { lock_task.await.unwrap() });
 
-    shutdown.finish_after_event_loop(&ui);
-    shutdown.result().unwrap();
+    shutdown.finish(&ui);
+    shutdown
+        .result()
+        .expect("system Quit retry did not confirm the save after A released the lock");
     assert!(finished.get());
     runtime.block_on(profile.scope(async {
         assert!(timeout(WAIT, task).await.unwrap().unwrap().is_none());

@@ -1644,6 +1644,12 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
         }
         let ids: Vec<_> = self.tasks.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
+            #[cfg(test)]
+            let owner = if self.owns_foreground(&id) {
+                "foreground"
+            } else {
+                "background"
+            };
             let running = self
                 .tasks
                 .iter()
@@ -1655,14 +1661,14 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                 let saved = self.stop_worker(&id, ExitMode::Save).await;
                 #[cfg(test)]
                 if !saved {
-                    eprintln!("CheckDrafts: dispatcher could not stop a non-running worker");
+                    eprintln!("CheckDrafts: could not stop a non-running {owner} worker");
                 }
                 ready &= saved;
                 continue;
             }
             let Some(worker) = self.runtime.worker(&id) else {
                 #[cfg(test)]
-                eprintln!("CheckDrafts: dispatcher has no registered worker");
+                eprintln!("CheckDrafts: no registered {owner} worker");
                 ready = false;
                 continue;
             };
@@ -1673,8 +1679,10 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                 None
             };
             #[cfg(test)]
-            if saved.is_none() {
-                eprintln!("CheckDrafts: dispatcher received no worker reply");
+            match saved {
+                Some(true) => {}
+                Some(false) => eprintln!("CheckDrafts: {owner} worker did not confirm the save"),
+                None => eprintln!("CheckDrafts: no reply from the {owner} worker"),
             }
             ready &= saved.unwrap_or(false);
         }
@@ -1819,6 +1827,17 @@ impl<P: FnMut(&Activation) -> ForegroundPorts + Send> Dispatcher<P> {
                 && matches!(result.await, Ok(false))
                 && !task.is_finished()
             {
+                #[cfg(test)]
+                if mode == ExitMode::Save {
+                    eprintln!(
+                        "Stop(Save): {} worker did not confirm the save",
+                        if foreground {
+                            "foreground"
+                        } else {
+                            "background"
+                        }
+                    );
+                }
                 // Save was refused. Keep the live editor and its Quit scope
                 // so the window can report the failure and retry.
                 return false;

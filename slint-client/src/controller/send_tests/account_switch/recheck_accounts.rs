@@ -400,7 +400,10 @@ fn active_503_allows_switch_to_verified_neighbor_but_not_revoked_target() {
                 let after = FakeCatalog.index().unwrap();
                 assert_eq!(after.active.as_ref(), Some(&b_handle));
                 assert!(after.active_revision > before.active_revision);
-                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(
+                    dispatch.stop(ExitMode::Save).await,
+                    "first Quit after the verified Switch to B failed"
+                );
                 assert!(task.await.unwrap().is_none());
                 assert_eq!(
                     store(&a_handle, &a)

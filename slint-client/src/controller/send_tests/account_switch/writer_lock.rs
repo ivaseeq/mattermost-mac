@@ -1,5 +1,5 @@
 use super::*;
-use std::{io::ErrorKind, sync::mpsc as thread_channel};
+use std::{io::ErrorKind, sync::mpsc as thread_channel, time::Instant};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switch_check_drafts_retries_contended_source_writer_before_ack() {
@@ -73,20 +73,38 @@ async fn switch_check_drafts_retries_contended_source_writer_before_ack() {
                 // The permit callback runs with the profile-wide updates lock
                 // held. Reject the control write after observing contention.
                 let mut lock_owner = store(&b_handle, &b);
-                let (locked, lock_held) = oneshot::channel();
+                let (locked, mut lock_held) = mpsc::unbounded_channel();
                 let (release, unlock) = thread_channel::channel();
                 let lock_task = tokio::task::spawn_blocking(move || {
-                    assert!(
-                        !lock_owner
-                            .try_set_draft(SAME_ROOM, None, "lock probe", || {
+                    let deadline = Instant::now() + WAIT;
+                    loop {
+                        assert!(
+                            Instant::now() < deadline,
+                            "fixture could not acquire the shared updates lock"
+                        );
+                        match lock_owner.try_set_draft_with_lock_status(
+                            SAME_ROOM,
+                            None,
+                            "lock probe",
+                            || {
                                 locked.send(()).unwrap();
                                 unlock.recv_timeout(WAIT).unwrap();
                                 false
-                            })
-                            .unwrap()
-                    );
+                            },
+                        ) {
+                            Ok(false) => break,
+                            Ok(true) => panic!("fixture lock probe unexpectedly saved a draft"),
+                            Err(local_state::Error::DraftLockBusy) => {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(error) => panic!("fixture lock probe failed: {error:?}"),
+                        }
+                    }
                 });
-                lock_held.await.unwrap();
+                lock_held
+                    .recv()
+                    .await
+                    .expect("fixture did not acquire the lock");
                 assert!(matches!(
                     disk_a.try_set_draft(SAME_ROOM, None, A_NEWER, || panic!("lock was bypassed")),
                     Err(local_state::Error::DraftIo(error)) if error.kind() == ErrorKind::WouldBlock

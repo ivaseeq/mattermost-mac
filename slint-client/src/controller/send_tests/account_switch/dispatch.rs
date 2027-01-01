@@ -1718,7 +1718,10 @@ async fn reopened_dispatcher_restores_selected_account_and_keeps_drafts_isolated
                     Command::Edit(view.epoch, room(), edit(&view, B_DRAFT)),
                 ));
                 let _ = snapshot(&mut events, &b1, |view| view.draft.text == B_DRAFT).await;
-                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(
+                    dispatch.stop(ExitMode::Save).await,
+                    "first Quit after switching to B failed"
+                );
                 assert!(task.await.unwrap().is_none());
                 let index = FakeCatalog.index().unwrap();
                 assert_eq!(index.active.as_ref(), Some(&b_handle));
@@ -1783,7 +1786,10 @@ async fn reopened_dispatcher_restores_selected_account_and_keeps_drafts_isolated
                 assert_eq!(view.draft.text, A_NEWER);
                 assert!(view.channel_delivery.attempt.is_empty());
                 assert!(view.posts.iter().any(|post| post.body == ORIGINAL));
-                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(
+                    dispatch.stop(ExitMode::Save).await,
+                    "Quit after reopening and switching to A failed"
+                );
                 assert!(task.await.unwrap().is_none());
                 for (handle, server, expected) in
                     [(&a_handle, &a, A_NEWER), (&b_handle, &b, B_DRAFT)]

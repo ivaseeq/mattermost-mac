@@ -1079,19 +1079,19 @@ impl Controller {
             #[cfg(test)]
             match &reply {
                 Some(Ok(DraftFence::Saved)) => {}
-                Some(Ok(DraftFence::Retry)) => eprintln!("CheckDrafts: writer requested retry"),
+                Some(Ok(DraftFence::Retry)) => eprintln!("Draft fence: writer requested retry"),
                 Some(Ok(DraftFence::AccountErased(_))) => {
-                    eprintln!("CheckDrafts: writer account erased");
+                    eprintln!("Draft fence: writer account erased");
                 }
-                Some(Err(error)) => eprintln!("CheckDrafts: writer reply failed: {error}"),
-                None => eprintln!("CheckDrafts: writer command channel closed"),
+                Some(Err(error)) => eprintln!("Draft fence: writer reply failed: {error}"),
+                None => eprintln!("Draft fence: writer command channel closed"),
             }
             matches!(reply, Some(Ok(DraftFence::Saved)))
         });
         #[cfg(test)]
         if !ready {
             eprintln!(
-                "CheckDrafts: controller refused (retained_input={}, unwritten_edit={})",
+                "Draft fence: controller refused (retained_input={}, unwritten_edit={})",
                 !self.retained_draft_inputs.is_empty(),
                 !self.unwritten_edits.is_empty()
             );
