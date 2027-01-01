@@ -74,6 +74,25 @@ class DockQuitRunnerTests(unittest.TestCase):
             " Fixture drain skipped because both verified app exits could not be confirmed.",
         )
 
+    def test_dock_ax_diagnostics_are_scoped_and_allowlisted(self):
+        prefix = (b"POSTROOM_DOCK401_STAGE=identity\nPOSTROOM_DOCK401_ORIGINAL_PID=42\n"
+                  b"POSTROOM_DOCK401_STAGE=first_dock_quit\n")
+        for code in dock.DOCK_AX_CODES:
+            with self.subTest(code=code):
+                stderr = prefix + dock.DOCK_AX_PREFIX + code + b"\n" + dock.DOCK_AX_PREFIX + b"private text\n"
+                result = subprocess.CompletedProcess(["driver"], 1, b"", stderr)
+                with patch.object(dock.subprocess, "run", return_value=result):
+                    with self.assertRaises(dock.DockFailure) as failure:
+                        dock.run_driver(["driver"], {})
+                self.assertEqual(
+                    str(failure.exception),
+                    f"Dock Quit failed at first_dock_quit (verified PIDs: 42, unavailable). Dock AX: {code.decode()}.",
+                )
+        self.assertIsNone(dock.diagnostics(prefix + dock.DOCK_AX_PREFIX + b"pressRejected")[2])
+        self.assertIsNone(dock.diagnostics(
+            prefix + dock.DOCK_AX_PREFIX + b"pressRequested\nPOSTROOM_DOCK401_STAGE=first_outcome\n"
+        )[2])
+
     def test_outcomes_keep_separate_meanings_and_allowlist_fields(self):
         for outcome in dock.OUTCOMES:
             with self.subTest(outcome=outcome):

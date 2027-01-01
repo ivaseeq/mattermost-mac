@@ -5,7 +5,12 @@ import Darwin
 import SystemConfiguration
 
 enum DockQuitFailure: String, Error {
-    case environment, candidate, dock, accessibility, tile, menu, quitItem, press
+    case environment, candidate, dock, accessibility, timeoutSetup, foregroundChanged, cancelled
+    case tileMissing, tileURLUnavailable, tileURLMismatch, tileAmbiguous, tileNotRunning, tileSearchLimit
+    case menuAlreadyShown, showMenuActionMissing, showMenuRejected, showMenuOutcomeUnknown
+    case menuMissing, menuAmbiguous, menuIdentity, tileChanged, menuChanged
+    case quitItemMissing, quitItemAmbiguous, quitItemParent, quitItemDisabled, quitItemChanged
+    case pressActionMissing, pressRejected, pressOutcomeUnknown
 }
 
 enum DockQuitAX {
@@ -16,6 +21,23 @@ enum DockQuitAX {
     // confirms AXPress succeeded; the caller must observe the Quit outcome.
     @MainActor
     static func request(pid: pid_t, appURL: URL, executableSHA256: String) async throws {
+        do {
+            try await performRequest(pid: pid, appURL: appURL, executableSHA256: executableSHA256)
+        } catch let failure as DockQuitFailure {
+            report(failure.rawValue)
+            throw failure
+        } catch is CancellationError {
+            report(DockQuitFailure.cancelled.rawValue)
+            throw CancellationError()
+        }
+    }
+
+    private static func report(_ value: String) {
+        FileHandle.standardError.write(Data("POSTROOM_DOCK401_AX=\(value)\n".utf8))
+    }
+
+    @MainActor
+    private static func performRequest(pid: pid_t, appURL: URL, executableSHA256: String) async throws {
         try verifyEnvironment()
         let package = appURL.standardizedFileURL.resolvingSymlinksInPath()
         guard appURL.isFileURL, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
@@ -24,7 +46,7 @@ enum DockQuitAX {
         let launch = try candidateLaunch(pid, package: package, digest: executableSHA256)
         let dockPID = try verifiedDockPID()
         let dock = AXUIElementCreateApplication(dockPID)
-        guard AXUIElementSetMessagingTimeout(dock, 0.5) == .success else { throw DockQuitFailure.accessibility }
+        guard AXUIElementSetMessagingTimeout(dock, 0.5) == .success else { throw DockQuitFailure.timeoutSetup }
         let tile = try findTile(in: dock, dockPID: dockPID, package: package)
         try Task.checkCancellation()
         try verifyEnvironment()
@@ -33,38 +55,58 @@ enum DockQuitAX {
               try candidateLaunch(pid, package: package, digest: executableSHA256) == launch else {
             throw DockQuitFailure.candidate
         }
-        guard try shownMenus(of: tile).isEmpty else { throw DockQuitFailure.menu }
-        guard try actions(of: tile).contains(kAXShowMenuAction as String),
-              AXUIElementPerformAction(tile, kAXShowMenuAction as CFString) == .success else { throw DockQuitFailure.tile }
+        guard try shownMenus(of: tile).isEmpty else { throw DockQuitFailure.menuAlreadyShown }
+        guard try actions(of: tile).contains(kAXShowMenuAction as String) else {
+            throw DockQuitFailure.showMenuActionMissing
+        }
+        report("showMenuRequested")
+        try checkAction(AXUIElementPerformAction(tile, kAXShowMenuAction as CFString),
+                        rejected: .showMenuRejected, uncertain: .showMenuOutcomeUnknown)
 
+        report("showMenuAccepted")
         let deadline = ContinuousClock.now + .seconds(3)
         repeat {
             try verifyEnvironment()
             try checkForeground(pid: pid, dockPID: dockPID)
             let menus = try shownMenus(of: tile)
             if !menus.isEmpty {
-                guard let menu = unique(menus), owns(menu, pid: dockPID),
+                guard let menu = unique(menus) else { throw DockQuitFailure.menuAmbiguous }
+                guard owns(menu, pid: dockPID),
                       try attribute(menu, kAXRoleAttribute) as? String == kAXMenuRole as String else {
-                    throw DockQuitFailure.menu
+                    throw DockQuitFailure.menuIdentity
                 }
                 let item = try quitItem(in: menu, dockPID: dockPID)
-                guard try candidateLaunch(pid, package: package, digest: executableSHA256) == launch,
-                      CFEqual(try findTile(in: dock, dockPID: dockPID, package: package), tile),
-                      let shown = unique(try shownMenus(of: tile)), CFEqual(shown, menu),
-                      CFEqual(try quitItem(in: menu, dockPID: dockPID), item) else {
-                    throw DockQuitFailure.quitItem
+                guard try candidateLaunch(pid, package: package, digest: executableSHA256) == launch else {
+                    throw DockQuitFailure.candidate
+                }
+                guard CFEqual(try findTile(in: dock, dockPID: dockPID, package: package), tile) else {
+                    throw DockQuitFailure.tileChanged
+                }
+                guard let shown = unique(try shownMenus(of: tile)), CFEqual(shown, menu) else {
+                    throw DockQuitFailure.menuChanged
+                }
+                guard CFEqual(try quitItem(in: menu, dockPID: dockPID), item) else {
+                    throw DockQuitFailure.quitItemChanged
                 }
                 try Task.checkCancellation()
                 try verifyEnvironment()
                 try checkForeground(pid: pid, dockPID: dockPID)
-                guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
-                    throw DockQuitFailure.press
-                }
+                report("pressRequested")
+                try checkAction(AXUIElementPerformAction(item, kAXPressAction as CFString),
+                                rejected: .pressRejected, uncertain: .pressOutcomeUnknown)
                 return
             }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
-        throw DockQuitFailure.menu
+        throw DockQuitFailure.menuMissing
+    }
+
+    private static func checkAction(_ result: AXError, rejected: DockQuitFailure, uncertain: DockQuitFailure) throws {
+        switch result {
+        case .success: return
+        case .cannotComplete: throw uncertain
+        default: throw rejected
+        }
     }
 
     static func unique<T>(_ matches: [T]) -> T? { matches.count == 1 ? matches.first : nil }
@@ -135,49 +177,64 @@ enum DockQuitAX {
     @MainActor
     private static func checkForeground(pid: pid_t, dockPID: pid_t) throws {
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        guard foreground == pid || foreground == dockPID, try verifiedDockPID() == dockPID else {
-            throw DockQuitFailure.dock
-        }
+        guard foreground == pid || foreground == dockPID else { throw DockQuitFailure.foregroundChanged }
+        guard try verifiedDockPID() == dockPID else { throw DockQuitFailure.dock }
     }
 
     private static func findTile(in dock: AXUIElement, dockPID: pid_t, package: URL) throws -> AXUIElement {
         var pending = [dock]
         var matches: [AXUIElement] = []
+        var sawApplicationTile = false
+        var sawFileURL = false
         let deadline = ContinuousClock.now + .seconds(3)
         for _ in 0..<512 {
-            guard ContinuousClock.now < deadline else { throw DockQuitFailure.tile }
+            guard ContinuousClock.now < deadline else { throw DockQuitFailure.tileSearchLimit }
             guard let node = pending.popLast() else {
-                guard let tile = unique(matches),
-                      try attribute(tile, kAXIsApplicationRunningAttribute) as? Bool == true else {
-                    throw DockQuitFailure.tile
+                if matches.isEmpty {
+                    if !sawApplicationTile { throw DockQuitFailure.tileMissing }
+                    throw sawFileURL ? DockQuitFailure.tileURLMismatch : DockQuitFailure.tileURLUnavailable
+                }
+                guard let tile = unique(matches) else { throw DockQuitFailure.tileAmbiguous }
+                guard try attribute(tile, kAXIsApplicationRunningAttribute) as? Bool == true else {
+                    throw DockQuitFailure.tileNotRunning
                 }
                 return tile
             }
             guard owns(node, pid: dockPID) else { throw DockQuitFailure.dock }
             let role = try attribute(node, kAXRoleAttribute) as? String
             if role == kAXDockItemRole as String {
-                if matchesTile(role: role, subrole: try attribute(node, kAXSubroleAttribute) as? String,
-                               url: try attribute(node, kAXURLAttribute) as? URL, package: package) {
+                let subrole = try attribute(node, kAXSubroleAttribute) as? String
+                let url = try attribute(node, kAXURLAttribute) as? URL
+                if subrole == kAXApplicationDockItemSubrole as String {
+                    sawApplicationTile = true
+                    sawFileURL = sawFileURL || url?.isFileURL == true
+                }
+                if matchesTile(role: role, subrole: subrole, url: url, package: package) {
                     matches.append(node)
                 }
             } else if role != kAXMenuRole as String {
                 pending.append(contentsOf: try children(of: node))
             }
         }
-        throw DockQuitFailure.tile
+        throw DockQuitFailure.tileSearchLimit
     }
 
     private static func quitItem(in menu: AXUIElement, dockPID: pid_t) throws -> AXUIElement {
         let items = try children(of: menu).filter {
-            guard owns($0, pid: dockPID) else { throw DockQuitFailure.menu }
+            guard owns($0, pid: dockPID) else { throw DockQuitFailure.menuIdentity }
             return isQuit(role: try attribute($0, kAXRoleAttribute) as? String,
                           title: try attribute($0, kAXTitleAttribute) as? String)
         }
-        guard let item = unique(items),
-              let parent = try element(attribute(item, kAXParentAttribute)), CFEqual(parent, menu),
-              canPressQuit(enabled: try attribute(item, kAXEnabledAttribute) as? Bool,
-                           actions: try actions(of: item)) else {
-            throw DockQuitFailure.quitItem
+        guard !items.isEmpty else { throw DockQuitFailure.quitItemMissing }
+        guard let item = unique(items) else { throw DockQuitFailure.quitItemAmbiguous }
+        guard let parent = try element(attribute(item, kAXParentAttribute)), CFEqual(parent, menu) else {
+            throw DockQuitFailure.quitItemParent
+        }
+        let enabled = try attribute(item, kAXEnabledAttribute) as? Bool
+        let itemActions = try actions(of: item)
+        guard enabled == true else { throw DockQuitFailure.quitItemDisabled }
+        guard canPressQuit(enabled: enabled, actions: itemActions) else {
+            throw DockQuitFailure.pressActionMissing
         }
         return item
     }

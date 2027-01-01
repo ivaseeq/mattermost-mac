@@ -40,6 +40,16 @@ STAGES = frozenset({
     b"reopened", b"reopened_dock_quit", b"reopened_exit", b"receipt",
 })
 STAGE_PREFIX = b"POSTROOM_DOCK401_STAGE="
+DOCK_AX_PREFIX = b"POSTROOM_DOCK401_AX="
+DOCK_AX_STAGES = {b"first_dock_quit", b"second_dock_quit", b"reopened_dock_quit"}
+DOCK_AX_CODES = frozenset(b"""
+    environment candidate dock accessibility timeoutSetup foregroundChanged cancelled
+    tileMissing tileURLUnavailable tileURLMismatch tileAmbiguous tileNotRunning tileSearchLimit
+    menuAlreadyShown showMenuActionMissing showMenuRequested showMenuAccepted showMenuRejected showMenuOutcomeUnknown
+    menuMissing menuAmbiguous menuIdentity tileChanged menuChanged
+    quitItemMissing quitItemAmbiguous quitItemParent quitItemDisabled quitItemChanged
+    pressActionMissing pressRequested pressRejected pressOutcomeUnknown
+""".split())
 PID_RECORD = re.compile(rb"POSTROOM_DOCK401_(ORIGINAL|REOPENED)_PID=([1-9][0-9]{0,9})")
 OUTCOMES = ("already_on_disk", "saved_during_quit", "held_restored")
 FAILURES = (RunFailed, OSError, ValueError, TypeError, KeyError, AttributeError,
@@ -47,8 +57,9 @@ FAILURES = (RunFailed, OSError, ValueError, TypeError, KeyError, AttributeError,
 
 
 class DockFailure(RunFailed):
-    def __init__(self, stage, pids=(None, None), *, timed_out=False):
+    def __init__(self, stage, pids=(None, None), dock_ax=None, *, timed_out=False):
         self.stage, self.pids, self.timed_out = stage, pids, timed_out
+        self.dock_ax = dock_ax
         self.drain_blocked = False
         self.drain_failed = False
         self.cleanup_failed = False
@@ -58,6 +69,8 @@ class DockFailure(RunFailed):
         outcome = "timed out" if self.timed_out else "failed"
         original, reopened = (pid if pid is not None else "unavailable" for pid in self.pids)
         report = f"Dock Quit {outcome} at {self.stage} (verified PIDs: {original}, {reopened})."
+        if self.dock_ax is not None:
+            report += f" Dock AX: {self.dock_ax}."
         if self.drain_blocked:
             report += " Fixture drain skipped because both verified app exits could not be confirmed."
         if self.drain_failed:
@@ -88,18 +101,23 @@ def prepare(path):
 
 def diagnostics(stderr):
     stage = "runner_driver_unreported"
+    dock_ax = None
     pids = {b"ORIGINAL": set(), b"REOPENED": set()}
     if isinstance(stderr, bytes):
         for line in stderr.split(b"\n")[:-1]:
             line = line.removesuffix(b"\r")
             if line.startswith(STAGE_PREFIX) and (value := line.removeprefix(STAGE_PREFIX)) in STAGES:
                 stage = value.decode("ascii")
+                dock_ax = None
+            elif (stage.encode("ascii") in DOCK_AX_STAGES and line.startswith(DOCK_AX_PREFIX)
+                  and (value := line.removeprefix(DOCK_AX_PREFIX)) in DOCK_AX_CODES):
+                dock_ax = value.decode("ascii")
             elif match := PID_RECORD.fullmatch(line):
                 kind, raw_pid = match.groups()
                 expected = "identity" if kind == b"ORIGINAL" else "relaunch"
                 if stage == expected and 2 <= (pid := int(raw_pid)) < 2**31:
                     pids[kind].add(pid)
-    return stage, tuple(next(iter(values)) if len(values) == 1 else None for values in pids.values())
+    return stage, tuple(next(iter(values)) if len(values) == 1 else None for values in pids.values()), dock_ax
 
 
 def run_driver(command, env):
@@ -112,9 +130,9 @@ def run_driver(command, env):
         raise DockFailure(*diagnostics(error.stderr), timed_out=True) from None
     except FAILURES:
         raise DockFailure("runner_driver_launch") from None
-    stage, pids = diagnostics(result.stderr)
+    stage, pids, dock_ax = diagnostics(result.stderr)
     if result.returncode:
-        raise DockFailure(stage, pids)
+        raise DockFailure(stage, pids, dock_ax)
     if stage != "receipt":
         raise DockFailure("runner_receipt_stage", pids)
     return result.stdout, pids
