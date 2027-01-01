@@ -63,6 +63,30 @@ def arm(server):
 
 
 class AttachmentCases(unittest.TestCase):
+    def test_attachment_panel_stages_are_allowlisted_without_details(self):
+        prefix = b"POSTROOM_DAILY_STAGE="
+        for stage in (b"attachment_panel_press", b"attachment_panel", b"attachment_panel_open_disabled",
+                      b"attachment_directory", b"attachment_directory_field", b"attachment_directory_confirm",
+                      b"attachment_selection", b"attachment_open_disabled", b"attachment_open_press"):
+            self.assertEqual(driver_diagnostics(prefix + stage + b"\n" + prefix + stage + b" private\n", STAGES),
+                             (stage.decode(), None))
+
+    def test_attachment_panel_discovers_open_before_checking_whether_it_can_press(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Driver.swift"
+            prepare(path)
+            source = path.read_text(encoding="utf-8")
+        discovery = source[source.index('stage("attachment_panel")'):source.index("func requirePanelFocus")]
+        self.assertIn('let open = try button("Open", in: pane)', discovery)
+        self.assertIn('let cancel = try button("Cancel", in: pane)', discovery)
+        self.assertIn("isAction(cancel)", discovery)
+        self.assertNotIn("isAction(open)", discovery)
+        self.assertNotIn("== .actionable", discovery)
+        open_press = source[source.index("func exactSelection"):source.index('stage("attachment_send")')]
+        self.assertIn("guard try exactSelection()", open_press)
+        self.assertIn("openState(current) == .actionable", open_press)
+        self.assertIn("CFEqual(current, open)", open_press)
+
     def test_driver_receives_live_canonical_fixture_file_beside_scenario(self):
         observed = []
         hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",

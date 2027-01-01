@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 SCENARIO = "thread-attachment"
 STAGES = DAILY_DRIVER_STAGES | frozenset(b"""
     attachment_root attachment_panel attachment_selection attachment_send attachment_arm attachment_channel_draft
+    attachment_panel_press attachment_panel_open_disabled attachment_directory attachment_directory_field
+    attachment_directory_confirm attachment_open_disabled attachment_open_press
     attachment_history_channel_unconfirmed attachment_history_post_unconfirmed
     attachment_peer_root_read attachment_fixture_file
 """.split())

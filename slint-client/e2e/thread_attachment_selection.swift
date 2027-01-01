@@ -1,6 +1,20 @@
 import Darwin
 import Foundation
 
+enum ThreadAttachmentOpenState {
+    case disabled, unavailable, actionable
+
+    init(enabled: Bool?, pressable: Bool) {
+        if enabled == false {
+            self = .disabled
+        } else if enabled == true && pressable {
+            self = .actionable
+        } else {
+            self = .unavailable
+        }
+    }
+}
+
 private func attachmentRealPath(_ path: String) -> String? {
     guard let resolved = path.withCString({ realpath($0, nil) }) else { return nil }
     defer { free(resolved) }

@@ -4,6 +4,11 @@ import Foundation
 @main
 struct TestThreadAttachmentSelection {
     static func main() throws {
+        precondition(ThreadAttachmentOpenState(enabled: false, pressable: false) == .disabled)
+        precondition(ThreadAttachmentOpenState(enabled: false, pressable: true) == .disabled)
+        precondition(ThreadAttachmentOpenState(enabled: true, pressable: false) == .unavailable)
+        precondition(ThreadAttachmentOpenState(enabled: nil, pressable: true) == .unavailable)
+        precondition(ThreadAttachmentOpenState(enabled: true, pressable: true) == .actionable)
         let files = FileManager.default
         let scratch = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("postroom-fixture-" + UUID().uuidString)

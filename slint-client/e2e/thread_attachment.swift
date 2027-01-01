@@ -60,6 +60,12 @@ extension PostroomWindow {
             try attachmentUnique(in: root) { $0.named([label]) && isAction($0)
                 && ($0.attribute(kAXEnabledAttribute) as Bool?) == true }
         }
+        func button(_ label: String, in root: AXUIElement) throws -> AXUIElement? {
+            try attachmentUnique(in: root) { $0.role == "AXButton" && $0.named([label]) }
+        }
+        func openState(_ item: AXUIElement) -> ThreadAttachmentOpenState {
+            ThreadAttachmentOpenState(enabled: item.attribute(kAXEnabledAttribute), pressable: isAction(item))
+        }
 
         stage("attachment_root")
         let main = try focusedWindow()
@@ -87,10 +93,15 @@ extension PostroomWindow {
             return try action("Attach file to reply", in: main)
         }
 
-        stage("attachment_panel")
-        try verify()
+        stage("attachment_panel_press")
+        guard CFEqual(try focusedWindow(), main), let currentAttach = try action("Attach file to reply", in: main),
+              CFEqual(currentAttach, attach) else {
+            throw E2EFailure("The verified attachment action changed before the chooser press.")
+        }
         try click(attach)
-        let panel = try await until("the native Open panel", seconds: 6) {
+        stage("attachment_panel")
+        let (panel, initialOpen) = try await until("the native Open panel", seconds: 6) {
+            () -> (AXUIElement, AXUIElement)? in
             let window = try focusedWindow()
             let candidates = CFEqual(window, main)
                 ? try attachmentElements(in: main).filter { $0.role == "AXSheet" }
@@ -98,14 +109,17 @@ extension PostroomWindow {
             guard candidates.count <= 1 else { throw E2EFailure("File panel ownership is ambiguous.") }
             guard let pane = candidates.first, pane.role == "AXSheet" ||
                 (pane.attribute(kAXModalAttribute) as Bool?) == true,
-                  try attachmentUnique(in: pane, { $0.role == "AXButton" && $0.named(["Open"]) && isAction($0) }) != nil,
-                  try attachmentUnique(in: pane, { $0.role == "AXButton" && $0.named(["Cancel"]) && isAction($0) }) != nil else {
-                return nil as AXUIElement?
-            }
-            return pane
+                  let open = try button("Open", in: pane), let cancel = try button("Cancel", in: pane),
+                  isAction(cancel), (cancel.attribute(kAXEnabledAttribute) as Bool?) == true else { return nil }
+            return (pane, open)
         }
+        if openState(initialOpen) == .disabled { stage("attachment_panel_open_disabled") }
         func requirePanelFocus() throws {
             let window = try focusedWindow()
+            guard attachmentOwned(panel), panel.role == "AXSheet" ||
+                (panel.attribute(kAXModalAttribute) as Bool?) == true else {
+                throw E2EFailure("The verified file panel is unavailable.")
+            }
             if CFEqual(window, panel) { return }
             if panel.role == "AXSheet", CFEqual(window, main),
                try attachmentElements(in: main).contains(where: { CFEqual($0, panel) }) {
@@ -114,15 +128,40 @@ extension PostroomWindow {
             if try attachmentElements(in: panel).contains(where: { CFEqual($0, window) }) { return }
             throw E2EFailure("The verified file panel lost focus.")
         }
+        stage("attachment_directory")
         try requirePanelFocus()
-        try key(5, flags: [.maskCommand, .maskShift]) // Go to Folder inside the verified panel.
-        let location = try await until("the file panel location field", seconds: 5) {
-            try requirePanelFocus()
-            return try attachmentUnique(in: panel) { $0.isInput && isFocused($0) }
+        guard let currentOpen = try button("Open", in: panel), CFEqual(currentOpen, initialOpen),
+              let cancel = try button("Cancel", in: panel), isAction(cancel),
+              (cancel.attribute(kAXEnabledAttribute) as Bool?) == true else {
+            throw E2EFailure("The verified file panel controls changed before folder navigation.")
         }
-        try await fill(location, file.deletingLastPathComponent().path)
-        try requirePanelFocus()
-        guard isFocused(location) else { throw E2EFailure("File location field lost focus.") }
+        try key(5, flags: [.maskCommand, .maskShift]) // Go to Folder inside the verified panel.
+        func focusedLocation() throws -> AXUIElement? {
+            try requirePanelFocus()
+            guard let focus: AXUIElement = application.attribute(kAXFocusedUIElementAttribute),
+                  attachmentOwned(focus) else { return nil }
+            return try attachmentUnique(in: panel) { $0.isInput && CFEqual($0, focus) }
+        }
+        stage("attachment_directory_field")
+        let location = try await until("the file panel location field", seconds: 5) {
+            try focusedLocation()
+        }
+        let directory = file.deletingLastPathComponent().path
+        guard let current = try focusedLocation(), CFEqual(current, location),
+              AXUIElementSetAttributeValue(location, kAXValueAttribute as CFString, directory as CFString) == .success else {
+            throw E2EFailure("Could not verify the exact file location field and value.")
+        }
+        func exactLocation() throws -> Bool {
+            guard let readback = try focusedLocation(), CFEqual(readback, location) else {
+                throw E2EFailure("The verified file location field lost focus.")
+            }
+            return (readback.attribute(kAXValueAttribute) as String?) == directory
+        }
+        _ = try await until("the exact folder in the verified panel", seconds: 5) {
+            try exactLocation() ? true : nil
+        }
+        stage("attachment_directory_confirm")
+        guard try exactLocation() else { throw E2EFailure("The verified file location changed.") }
         try key(36)
 
         stage("attachment_selection")
@@ -149,13 +188,21 @@ extension PostroomWindow {
                 && (row.attribute(kAXSelectedAttribute) as Bool?) == true
                 && matchesThreadAttachmentURL(row.attribute(kAXURLAttribute), expected: file)
         }
-        let open = try await until("Open with the exact selected file", seconds: 5) {
-            guard try exactSelection() else { return nil as AXUIElement? }
-            return try action("Open", in: panel)
+        var reportedDisabledOpen = false
+        let open = try await until("Open with the exact selected file", seconds: 5) { () -> AXUIElement? in
+            guard try exactSelection(), let open = try button("Open", in: panel) else { return nil }
+            let state = openState(open)
+            if state == .disabled && !reportedDisabledOpen {
+                stage("attachment_open_disabled")
+                reportedDisabledOpen = true
+            }
+            return state == .actionable ? open : nil
         }
-        guard try exactSelection(), let current = try action("Open", in: panel), CFEqual(current, open) else {
+        guard try exactSelection(), let current = try button("Open", in: panel), CFEqual(current, open),
+              openState(current) == .actionable else {
             throw E2EFailure("The selected fixture file changed before Open.")
         }
+        stage("attachment_open_press")
         try click(open)
 
         stage("attachment_send")
