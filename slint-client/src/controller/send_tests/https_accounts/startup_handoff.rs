@@ -437,19 +437,27 @@ async fn exercise(
             ui.invoke_refresh();
             wait_until(|| !ui.get_signed_in() && !ui.get_busy()).await;
             assert!(crate::BEFORE_MANAGED_VACANCY.with(|hook| hook.borrow().is_none()));
+            // The vacant event clears the old publication and releases the
+            // window before the catalog refresh binds the new Login scope.
+            stage.set("vacant_login_scope_published");
+            wait_until(|| !controls.get_row_publication().is_empty()).await;
+            stage.set("renewed_login_callback");
             ui.invoke_login(
                 server.into(),
                 "alice".into(),
                 "fixture-password-renewed".into(),
             );
-            stage.set("reauthenticated_a_and_retained_offer");
-            let panel = ui.global::<crate::RetainedDrafts>();
+            assert!(
+                ui.get_busy(),
+                "the renewed Login callback must accept the request"
+            );
+            stage.set("renewed_login_exact_selected_generation");
             wait_until(|| {
-                editor_ready(server)
-                    && FakeCatalog.index().unwrap().active.as_ref() == Some(&a2)
-                    && panel.get_channel()
+                ui.get_signed_in() && FakeCatalog.index().unwrap().active.as_ref() == Some(&a2)
             })
             .await;
+            stage.set("renewed_a_editor_ready");
+            wait_until(|| editor_ready(server)).await;
             assert!(ui.get_draft().is_empty());
             assert!(FakeCatalog.load(&account).unwrap().is_none());
             let reopened = FakeCatalog
@@ -457,6 +465,9 @@ async fn exercise(
                 .unwrap()
                 .unwrap();
             assert!(reopened.try_draft(ROOM, None).unwrap().is_empty());
+            stage.set("retained_offer_for_renewed_a");
+            let panel = ui.global::<crate::RetainedDrafts>();
+            wait_until(|| panel.get_channel()).await;
             stage.set("review_exact_empty_editor");
             ui.invoke_review_retained_draft(false);
             wait_until(|| {

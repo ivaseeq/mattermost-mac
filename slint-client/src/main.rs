@@ -3392,7 +3392,13 @@ fn render(
 
     if new_epoch || old.signed_in != view.signed_in {
         ui.global::<Availability>().invoke_close();
-        ui.global::<ComposerTools>().invoke_return_session_changed();
+    }
+    let composer = ui.global::<ComposerTools>();
+    if new_epoch
+        || old.signed_in != view.signed_in
+        || (view.signed_in && !composer.get_return_mode_ready())
+    {
+        composer.invoke_return_session_changed();
     }
     ui.set_signed_in(view.signed_in);
     if let Some(text) = &local_text {
