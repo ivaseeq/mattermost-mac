@@ -731,7 +731,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'aedfff4b059d06d0af4350b27f9a566128c7fe74' &&
+      github.event.before == '6faabd35b47ff7ac9c64fc61a0caae8708930aa5' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&

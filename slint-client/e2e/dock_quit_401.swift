@@ -4,6 +4,10 @@ import Foundation
 private enum Dock401Stage: String {
     case setup, fresh_profile, launch, identity, login, channel, arm, refresh, held
     case edit, release, expiry, expiry_fixture, expiry_focus, expiry_editor, expiry_login
+    case expiry_fixture_io, expiry_fixture_status, expiry_fixture_framing, expiry_fixture_json
+    case expiry_fixture_releasing, expiry_fixture_unexpected, expiry_fixture_failed
+    case expiry_fixture_stopped, expiry_fixture_hold_timeout, expiry_fixture_release_state
+    case expiry_fixture_client_closed, expiry_fixture_write_error, expiry_ax_tree
     case expiry_draft_read, expiry_draft_bytes, expiry_warning
     case first_dock_quit, first_outcome, keep_editing, reauthenticate
     case review, restore, restored_disk, second_dock_quit, exit, disk, relaunch, reopened
@@ -219,16 +223,63 @@ extension MacOSE2E {
         // Preserve the coarse stage for runners that only recognize the original markers.
         stage(.expiry)
         stage(.expiry_fixture)
-        try await state("expired")
+        var fixtureWaitStage = Dock401Stage.expiry_fixture
+        do {
+            _ = try await until("the exact expiry fixture phase", seconds: 8, pollMs: 50) { () -> Bool? in
+                let snapshot: Dock401Control.State
+                fixtureWaitStage = .expiry_fixture_io
+                do {
+                    snapshot = try await fixture.state()
+                } catch let failure as Dock401Control.Failure {
+                    switch failure {
+                    case .status: fixtureWaitStage = .expiry_fixture_status
+                    case .framing: fixtureWaitStage = .expiry_fixture_framing
+                    case .json: fixtureWaitStage = .expiry_fixture_json
+                    case .io: break
+                    }
+                    throw denied
+                }
+                switch snapshot.phase {
+                case "expired":
+                    return true
+                case "releasing":
+                    fixtureWaitStage = .expiry_fixture_releasing
+                    return nil
+                case "failed":
+                    switch snapshot.expiryFailure {
+                    case "stopped": fixtureWaitStage = .expiry_fixture_stopped
+                    case "hold_timeout": fixtureWaitStage = .expiry_fixture_hold_timeout
+                    case "release_state": fixtureWaitStage = .expiry_fixture_release_state
+                    case "client_closed": fixtureWaitStage = .expiry_fixture_client_closed
+                    case "write_error": fixtureWaitStage = .expiry_fixture_write_error
+                    default: fixtureWaitStage = .expiry_fixture_failed
+                    }
+                    throw denied
+                default:
+                    fixtureWaitStage = .expiry_fixture_unexpected
+                    return nil
+                }
+            }
+        } catch {
+            stage(fixtureWaitStage)
+            throw error
+        }
         var loginWaitStage = Dock401Stage.expiry_login
         do {
             _ = try await until("the expired session to return to sign in", seconds: 12) {
                 loginWaitStage = .expiry_focus
                 try foreground(running, ui)
+                loginWaitStage = .expiry_ax_tree
+                guard let windows: [AXUIElement] = ui.application.attribute(kAXWindowsAttribute),
+                      !windows.isEmpty, windows.allSatisfy({ owned($0, ui) }) else { return nil as Bool? }
                 loginWaitStage = .expiry_editor
-                guard ui.find({ isEditor($0, ui) }) == nil else { return nil as Bool? }
+                guard !windows.contains(where: { ui.find({ isEditor($0, ui) }, in: $0) != nil }) else {
+                    return nil as Bool?
+                }
                 loginWaitStage = .expiry_login
-                return ui.find({ $0.isInput && owned($0, ui) && $0.named(serverLabel) }) != nil ? true : nil
+                return windows.contains(where: { window in
+                    ui.find({ $0.isInput && owned($0, ui) && $0.named(serverLabel) }, in: window) != nil
+                }) ? true : nil
             }
         } catch {
             stage(loginWaitStage)
@@ -355,9 +406,11 @@ extension MacOSE2E {
 
 private struct Dock401Control: Sendable {
     enum Action: String, Sendable { case arm, release, state }
+    enum Failure: Error { case io, status, framing, json }
 
     struct State: Decodable {
         let phase: String
+        let expiryFailure: String?
     }
 
     let port: UInt16
@@ -365,7 +418,9 @@ private struct Dock401Control: Sendable {
 
     func state() async throws -> State {
         try await Task.detached {
-            try JSONDecoder().decode(State.self, from: request(.state))
+            let body = try request(.state)
+            guard let state = try? JSONDecoder().decode(State.self, from: body) else { throw Failure.json }
+            return state
         }.value
     }
 
@@ -378,7 +433,7 @@ private struct Dock401Control: Sendable {
               token.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else {
             throw E2EFailure("Invalid Dock Quit fixture input.")
         }
-        let failure = E2EFailure("The Dock Quit control request failed.")
+        let failure = Failure.io
         // One HTTP request over a new numeric loopback socket. No URL loading,
         // proxy discovery, redirects, cookies or credential storage.
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -439,24 +494,26 @@ private struct Dock401Control: Sendable {
             try wait(Int16(POLLIN))
             let length = buffer.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, $0.count, 0) }
             if length < 0 && (errno == EINTR || errno == EAGAIN) { continue }
-            guard length > 0 else { throw failure }
+            guard length > 0 else { throw response.isEmpty ? failure : Failure.framing }
             response.append(contentsOf: buffer.prefix(length))
             if let headers = response.range(of: Data("\r\n\r\n".utf8)) {
                 guard headers.upperBound <= 4096,
                       let lines = String(data: response[..<headers.lowerBound], encoding: .ascii)?
-                        .components(separatedBy: "\r\n"), let line = lines.first else { throw failure }
+                        .components(separatedBy: "\r\n"), let line = lines.first else { throw Failure.framing }
                 let words = line.split(separator: " ", maxSplits: 2)
-                guard words.count == 3, words[0] == "HTTP/1.0" || words[0] == "HTTP/1.1",
-                      words[1] == (action == .state ? "200" : "204") else { throw failure }
+                guard words.count == 3, words[0] == "HTTP/1.0" || words[0] == "HTTP/1.1" else {
+                    throw Failure.framing
+                }
+                guard words[1] == (action == .state ? "200" : "204") else { throw Failure.status }
                 if action != .state { return Data() }
                 let lengths = lines.filter { $0.lowercased().hasPrefix("content-length:") }
                 guard lengths.count == 1, let length = Int(lengths[0].dropFirst("content-length:".count)
-                    .trimmingCharacters(in: .whitespaces)), (1...512).contains(length) else { throw failure }
+                    .trimmingCharacters(in: .whitespaces)), (1...512).contains(length) else { throw Failure.framing }
                 let body = response[headers.upperBound...]
                 if body.count == length { return Data(body) }
-                if body.count > length { throw failure }
+                if body.count > length { throw Failure.framing }
             }
         }
-        throw failure
+        throw Failure.framing
     }
 }

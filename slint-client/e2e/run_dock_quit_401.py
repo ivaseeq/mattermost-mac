@@ -36,6 +36,10 @@ BRANCH = '''        if args.dropFirst().first == "--{scenario}" {{
 STAGES = frozenset({
     b"setup", b"fresh_profile", b"launch", b"identity", b"login", b"channel", b"arm", b"refresh", b"held",
     b"edit", b"release", b"expiry", b"expiry_fixture", b"expiry_focus", b"expiry_editor", b"expiry_login",
+    b"expiry_fixture_io", b"expiry_fixture_status", b"expiry_fixture_framing", b"expiry_fixture_json",
+    b"expiry_fixture_releasing", b"expiry_fixture_unexpected", b"expiry_fixture_failed",
+    b"expiry_fixture_stopped", b"expiry_fixture_hold_timeout", b"expiry_fixture_release_state",
+    b"expiry_fixture_client_closed", b"expiry_fixture_write_error", b"expiry_ax_tree",
     b"expiry_draft_read", b"expiry_draft_bytes", b"expiry_warning",
     b"first_dock_quit", b"first_outcome", b"keep_editing", b"reauthenticate",
     b"review", b"restore", b"restored_disk", b"second_dock_quit", b"exit", b"disk", b"relaunch",

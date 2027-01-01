@@ -5,10 +5,89 @@ import socket
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from dock_quit_401_fixture import DockQuitFixture, DockQuitServer, POSTS
 import dock_quit_401_fixture as dock
+
+
+class DockQuitExpiryDiagnosticsTests(unittest.TestCase):
+    def expiry_exchange(self, expiry_error):
+        fixture = DockQuitFixture()
+        fixture.phase = "ready"
+        held = threading.Event()
+        handling_401 = threading.Event()
+        reply = dock.DockQuitHandler.reply
+        wait_for_release = fixture.unblock.wait
+
+        def wait(timeout):
+            held.set()
+            return wait_for_release(timeout)
+
+        def finish_reply(handler, status, body, token=None):
+            if handler.path == dock.TEAMS and status == 401:
+                handling_401.set()
+                if expiry_error is not None:
+                    raise expiry_error
+            return reply(handler, status, body, token)
+
+        def request(server, method, route, token):
+            with socket.create_connection(server.server_address, timeout=5) as peer:
+                peer.sendall((f"{method} {route} HTTP/1.0\r\nAuthorization: Bearer {token}"
+                              "\r\nContent-Length: 0\r\n\r\n").encode())
+                response = http.client.HTTPResponse(peer)
+                response.begin()
+                return response.status, response.read()
+
+        with patch.object(fixture.unblock, "wait", wait), \
+                patch.object(dock.DockQuitHandler, "reply", finish_reply), DockQuitServer(fixture) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                self.assertEqual(request(server, "POST", dock.ARM, fixture.control_token), (204, b""))
+                with ThreadPoolExecutor(max_workers=1) as task:
+                    pending = task.submit(request, server, "GET", dock.TEAMS, fixture.expiring_token)
+                    try:
+                        self.assertTrue(held.wait(5))
+                        status, payload = request(server, "GET", dock.STATE, fixture.control_token)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(payload)["phase"], "held")
+                        self.assertFalse(handling_401.is_set())
+                        self.assertEqual(request(server, "POST", dock.RELEASE, fixture.control_token), (204, b""))
+                        if expiry_error is None:
+                            status, payload = pending.result(timeout=5)
+                            self.assertEqual(status, 401)
+                            self.assertEqual(json.loads(payload)["status_code"], 401)
+                        else:
+                            with self.assertRaises(http.client.RemoteDisconnected):
+                                pending.result(timeout=5)
+                    finally:
+                        if not pending.done():
+                            fixture.stop()
+                self.assertTrue(handling_401.is_set())
+                status, payload = request(server, "GET", dock.STATE, fixture.control_token)
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"private detail", payload)
+                return fixture, json.loads(payload)
+            finally:
+                fixture.stop()
+                server.shutdown()
+                worker.join()
+
+    def test_expiry_requires_completed_401_write(self):
+        fixture, snapshot = self.expiry_exchange(None)
+        self.assertEqual(snapshot, {"phase": "expired", "messagePostAttempts": 0, "expiryFailure": None})
+        self.assertEqual(fixture.token_a, fixture.renewed_token)
+
+    def test_expiry_report_distinguishes_closed_client_from_other_write_failures(self):
+        for error, reason in ((BrokenPipeError("private detail"), "client_closed"),
+                              (ConnectionResetError("private detail"), "client_closed"),
+                              (OSError("private detail"), "write_error")):
+            with self.subTest(reason=reason):
+                fixture, snapshot = self.expiry_exchange(error)
+                self.assertEqual(snapshot, {"phase": "failed", "messagePostAttempts": 0, "expiryFailure": reason})
+                self.assertEqual(fixture.token_a, fixture.expiring_token)
 
 
 class DockQuitPostObservationTests(unittest.TestCase):

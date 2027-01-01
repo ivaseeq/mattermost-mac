@@ -48,10 +48,16 @@ class DockQuitRunnerTests(unittest.TestCase):
         for stage in (
             "expiry_fixture", "expiry_focus", "expiry_editor", "expiry_login",
             "expiry_draft_read", "expiry_draft_bytes", "expiry_warning",
+            "expiry_fixture_io", "expiry_fixture_status", "expiry_fixture_framing", "expiry_fixture_json",
+            "expiry_fixture_releasing", "expiry_fixture_unexpected", "expiry_fixture_failed",
+            "expiry_fixture_stopped", "expiry_fixture_hold_timeout", "expiry_fixture_release_state",
+            "expiry_fixture_client_closed", "expiry_fixture_write_error", "expiry_ax_tree",
         ):
             with self.subTest(stage=stage):
                 stderr = (b"POSTROOM_DOCK401_STAGE=identity\nPOSTROOM_DOCK401_ORIGINAL_PID=42\n"
-                          + dock.STAGE_PREFIX + stage.encode("ascii") + b"\nprivate stderr")
+                          + dock.STAGE_PREFIX + stage.encode("ascii") + b"\nprivate stderr\n"
+                          + dock.STAGE_PREFIX + b"expiry_fixture_client_closed private detail\n"
+                          + dock.STAGE_PREFIX + b"reopened_exit")
                 result = subprocess.CompletedProcess(["driver"], 1, b"", stderr)
                 with patch.object(dock.subprocess, "run", return_value=result):
                     with self.assertRaises(dock.DockFailure) as failure:

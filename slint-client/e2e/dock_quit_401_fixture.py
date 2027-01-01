@@ -40,6 +40,7 @@ class DockQuitFixture(Fixture):
         self.expiring_token = self.token_a
         self.renewed_token = fixture_id()
         self.phase = "waiting_for_login"
+        self.expiry_failure = None
         self.unblock = threading.Event()
 
     def control_transition(self, path):
@@ -57,6 +58,7 @@ class DockQuitFixture(Fixture):
         with self.lock:
             if self.phase in {"held", "releasing"}:
                 self.phase = "failed"
+                self.expiry_failure = "stopped"
             self.unblock.set()
 
     def reject_message_post(self):
@@ -89,7 +91,8 @@ class DockQuitHandler(Handler):
             if not self.control_authorized():
                 return self.reply(403, {})
             with fixture.lock:
-                snapshot = {"phase": fixture.phase, "messagePostAttempts": fixture.attempts}
+                snapshot = {"phase": fixture.phase, "messagePostAttempts": fixture.attempts,
+                            "expiryFailure": fixture.expiry_failure}
             return self.reply(200, snapshot)
 
         with fixture.lock:
@@ -109,11 +112,17 @@ class DockQuitHandler(Handler):
         with fixture.lock:
             if not released or fixture.phase != "releasing":
                 fixture.phase = "failed"
+                if fixture.expiry_failure is None:
+                    fixture.expiry_failure = "release_state" if released else "hold_timeout"
                 return self.reply(503, {})
             try:
                 self.reply(401, {})
-            except OSError:
+            except OSError as error:
                 fixture.phase = "failed"
+                if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                    fixture.expiry_failure = "client_closed"
+                else:
+                    fixture.expiry_failure = "write_error"
                 return
             fixture.token_a = fixture.renewed_token
             fixture.phase = "expired"
