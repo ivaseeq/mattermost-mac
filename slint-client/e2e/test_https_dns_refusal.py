@@ -11,7 +11,7 @@ from pathlib import Path
 
 from https_startup_gate import (
     CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
-    verify_child_connect_routes,
+    probe_named_child, verify_child_connect_routes,
 )
 
 
@@ -193,6 +193,26 @@ class DNSCertificateRefusalTests(unittest.TestCase):
             finally:
                 if draining is None:
                     manage.__exit__(None, None, None)
+
+    def test_connect_diagnostic_distinguishes_missing_routes_and_keeps_child_error(self):
+        with patch("https_startup_gate.probe"):
+            with self.assertRaisesRegex(RuntimeError, "both exact fixture CONNECT") as failure:
+                probe_named_child("fixture", {}, "fixture", 12345, 12346, "trusted")
+        self.assertEqual(failure.exception.__notes__, [
+            "DNS HTTPS CONNECT: case=trusted A=missing B=missing accepted=0 finished=0 "
+            "refused=none drain=complete request_method_present=no",
+        ])
+
+        primary = RuntimeError("child process failed")
+        with patch("https_startup_gate.probe", side_effect=primary), patch(
+            "https_startup_gate.drain_listener", side_effect=OSError("synthetic drain failure"),
+        ):
+            with self.assertRaises(RuntimeError) as failure:
+                probe_named_child("fixture", {"REQUEST_METHOD": "synthetic"}, "fixture",
+                                  12345, 12346, "trusted")
+        self.assertIs(failure.exception, primary)
+        self.assertIn("drain=failed request_method_present=yes", primary.__notes__[0])
+        self.assertNotIn("synthetic", primary.__notes__[0])
 
     def test_independent_identity_cannot_fill_a_missing_child_route(self):
         attempted = {f"{DNS_B}:12346"}

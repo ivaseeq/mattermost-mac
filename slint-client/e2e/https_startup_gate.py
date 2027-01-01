@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 
 def certificates(root):
@@ -99,71 +99,189 @@ def drain_listener(server):
         server.server_close()
 
 
+def connect_error_class(error):
+    for kind, label in (
+        (ConnectionResetError, "connection_reset"),
+        (BrokenPipeError, "broken_pipe"),
+        (TimeoutError, "timeout"),
+        (ValueError, "value_error"),
+    ):
+        if isinstance(error, kind):
+            return label
+    if isinstance(error, OSError):
+        return {
+            errno.ENOTCONN: "not_connected",
+            errno.EBADF: "bad_descriptor",
+            errno.EINVAL: "invalid_argument",
+            errno.ECONNABORTED: "connection_aborted",
+        }.get(error.errno, "other_os_error")
+    return "other_error"
+
+
+class ConnectProgress:
+    ORDER = ("received", "upstream_connected", "established", "finished")
+
+    def __init__(self):
+        self.routes = {"A": set(), "B": set()}
+        self.accepted = 0
+        self.finished = 0
+        self.refusals = set()
+        self.handler_errors = set()
+        self.lock = Lock()
+
+    def mark(self, slot, stage):
+        with self.lock:
+            self.routes[slot].add(stage)
+
+    def count(self, field):
+        with self.lock:
+            setattr(self, field, getattr(self, field) + 1)
+
+    def refuse(self, reason):
+        with self.lock:
+            self.refusals.add(reason)
+
+    def handler_error(self, slot, kind, site, direction, eof, phase):
+        with self.lock:
+            self.handler_errors.add((slot, kind, site, direction, eof, phase))
+
+    def format(self, *, request_method_present, drained):
+        with self.lock:
+            stages = [
+                f"{slot}={next((step for step in reversed(self.ORDER) if step in self.routes[slot]), 'missing')}"
+                for slot in ("A", "B")
+            ]
+            return " ".join([
+                *stages, f"accepted={self.accepted}", f"finished={self.finished}",
+                f"refused={','.join(sorted(self.refusals)) or 'none'}",
+                f"drain={'complete' if drained else 'failed'}",
+                f"request_method_present={'yes' if request_method_present else 'no'}",
+                *("handler=" + "/".join(error) for error in sorted(self.handler_errors)),
+            ])
+
+
 @contextmanager
-def named_https_proxy(a_port, b_port):
+def named_https_proxy(a_port, b_port, progress=None):
     """Route only the two literal CONNECT authorities to the fixture sockets."""
-    routes = {f"{DNS_A}:{a_port}": a_port, f"{DNS_B}:{b_port}": b_port}
+    routes = {f"{DNS_A}:{a_port}": ("A", a_port), f"{DNS_B}:{b_port}": ("B", b_port)}
+    progress = progress if progress is not None else ConnectProgress()
     attempted = set()
     refused = Event()
+    draining = Event()
 
     class ConnectOnly(BaseHTTPRequestHandler):
         rbufsize = 0
+
+        def __init__(self, *args):
+            self.route_slot = "none"
+            self.step = ("setup", "client")
+            self.eof = set()
+            try:
+                super().__init__(*args)
+            except Exception as error:
+                self.record_failure(connect_error_class(error))
+                raise
+
+        def record_failure(self, kind):
+            eof = "both" if len(self.eof) == 2 else next(iter(self.eof), "none")
+            progress.handler_error(
+                self.route_slot, kind, *self.step, eof,
+                "draining" if draining.is_set() else "serving",
+            )
 
         def log_message(self, *_):
             pass
 
         def send_error(self, *args, **kwargs):
             refused.set()
+            progress.refuse("http_rejected")
             super().send_error(*args, **kwargs)
 
         def setup(self):
             self.request.settimeout(5)
             super().setup()
+            self.step = ("request", "client")
+
+        def finish(self):
+            previous = self.step
+            self.step = ("finish", "client")
+            super().finish()
+            self.step = previous
 
         def do_CONNECT(self):
-            port = routes.get(self.path)
-            if (port is None or self.headers.get_all("Transfer-Encoding")
+            route = routes.get(self.path)
+            if route is None:
+                progress.refuse("wrong_authority")
+            else:
+                self.route_slot = route[0]
+                progress.mark(self.route_slot, "received")
+            if (route is None or self.headers.get_all("Transfer-Encoding")
                     or self.headers.get_all("Content-Length", []) not in ([], ["0"])
                     or self.headers.get_all("Authorization")
                     or self.headers.get_all("Proxy-Authorization")):
                 self.send_error(403)
                 return
+            slot, port = route
+            self.step = ("upstream_connect", "upstream")
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
                 peer.settimeout(5)
                 peer.connect(("127.0.0.1", port))
+                progress.mark(slot, "upstream_connected")
                 attempted.add(self.path)
                 streams = {self.connection: peer, peer: self.connection}
                 try:
+                    self.step = ("connect_response", "client")
                     self.send_response_only(200, "Connection Established")
                     self.end_headers()
+                    progress.mark(slot, "established")
                     while streams:
+                        self.step = ("relay_select", "none")
                         readable, _, _ = select(list(streams), [], [], 5)
                         if not readable:
                             refused.set()
+                            progress.refuse("relay_failed")
+                            self.record_failure("no_readiness")
                             return
                         for source in readable:
+                            origin = "client" if source is self.connection else "upstream"
+                            direction = "client_to_upstream" if source is self.connection else "upstream_to_client"
+                            self.step = ("relay_recv", direction)
                             data = source.recv(65536)
                             target = streams[source]
                             if data:
+                                self.step = ("relay_send", direction)
                                 target.sendall(data)
                             else:
+                                self.eof.add(origin)
                                 del streams[source]
+                                self.step = ("relay_half_close", direction)
                                 try:
                                     target.shutdown(socket.SHUT_WR)
                                 except OSError as error:
                                     # Both reads reached EOF and all sends returned.
                                     if streams or error.errno != errno.ENOTCONN:
                                         raise
-                except (ConnectionResetError, BrokenPipeError, TimeoutError):
+                except (ConnectionResetError, BrokenPipeError, TimeoutError) as error:
                     refused.set()
+                    progress.refuse("relay_failed")
+                    self.record_failure(connect_error_class(error))
                     # The TLS listener still requires the expected alert and SNI.
                     return
+                progress.mark(slot, "finished")
 
     class Proxy(ThreadingHTTPServer):
         daemon_threads = False
 
+        def process_request_thread(self, request, address):
+            progress.count("accepted")
+            try:
+                super().process_request_thread(request, address)
+            finally:
+                progress.count("finished")
+
         def handle_error(self, *_):
             refused.set()
+            progress.refuse("handler_error")
 
     with Proxy(("127.0.0.1", 0), ConnectOnly) as server:
         thread = Thread(target=server.serve_forever)
@@ -171,6 +289,7 @@ def named_https_proxy(a_port, b_port):
         try:
             yield server.server_port, attempted, refused
         finally:
+            draining.set()
             server.shutdown()
             thread.join()
             drain_listener(server)
@@ -280,6 +399,31 @@ def verify_dns_reauth(journal, add_index):
 def verify_child_connect_routes(attempted, refused, a_port, b_port):
     if refused.is_set() or attempted != {f"{DNS_A}:{a_port}", f"{DNS_B}:{b_port}"}:
         raise RuntimeError("DNS HTTPS child did not use both exact fixture CONNECT routes")
+
+
+def probe_named_child(test_binary, env, name, a_port, b_port, case):
+    progress = ConnectProgress()
+    primary = None
+    drained = False
+    try:
+        with named_https_proxy(a_port, b_port, progress) as (port, attempted, refused):
+            try:
+                child = dict(env, HTTPS_PROXY=f"http://127.0.0.1:{port}")
+                probe(test_binary, child, name)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                primary = error
+        drained = True
+        if primary is not None:
+            raise primary
+        verify_child_connect_routes(attempted, refused, a_port, b_port)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        failure = primary or error
+        failure.add_note(f"DNS HTTPS CONNECT: case={case} " + progress.format(
+            request_method_present="REQUEST_METHOD" in env, drained=drained,
+        ))
+        if failure is error:
+            raise
+        raise failure from None
 
 
 def check_renewed_identity(proxy_port, port, root, expected):
@@ -514,10 +658,7 @@ def run(test_binary, mode="dispatch"):
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 if dns:
-                    with named_https_proxy(port, peer) as (proxy_port, attempted, refused):
-                        env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
-                        probe(test_binary, env, name)
-                    verify_child_connect_routes(attempted, refused, port, peer)
+                    probe_named_child(test_binary, env, name, port, peer, case)
                 else:
                     probe(test_binary, env, name)
                 if case == "trusted" and a_renewed.is_set():

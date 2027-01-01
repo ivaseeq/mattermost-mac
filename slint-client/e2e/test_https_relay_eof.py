@@ -8,7 +8,7 @@ from threading import Event, local
 import unittest
 from unittest.mock import patch
 
-from https_startup_gate import DNS_A, named_https_proxy
+from https_startup_gate import ConnectProgress, DNS_A, named_https_proxy
 
 CLIENT_BYTES = b"first\x00from-client\xff" * 128
 UPSTREAM_TAIL = b"after-client-eof\x00from-upstream\xfe" * 128
@@ -22,7 +22,7 @@ def read_to_eof(sock):
 
 
 @contextmanager
-def exchange(*, shutdown_error=None, partial_error=False, idle=False):
+def exchange(*, shutdown_error=None, partial_error=False, idle=False, progress=None):
     eofs = []
     half_closes = []
     entered_select = Event()
@@ -112,7 +112,7 @@ def exchange(*, shutdown_error=None, partial_error=False, idle=False):
         if idle:
             stack.enter_context(patch("https_startup_gate.select", idle_select))
         upstream_port = upstream_address[1]
-        proxy_port, attempted, refused = stack.enter_context(named_https_proxy(upstream_port, 0))
+        proxy_port, attempted, refused = stack.enter_context(named_https_proxy(upstream_port, 0, progress))
         client = stack.enter_context(socket.create_connection(("127.0.0.1", proxy_port), timeout=4))
         route = f"{DNS_A}:{upstream_port}"
         client.sendall(f"CONNECT {route} HTTP/1.1\r\n\r\n".encode())
@@ -177,16 +177,22 @@ class RelayEofTests(unittest.TestCase):
         self.assertTrue(refused.is_set(), "the other EOF had not been observed")
 
     def test_partial_sendall_is_not_a_complete_relay(self):
-        with exchange(partial_error=True) as connection:
+        progress = ConnectProgress()
+        with exchange(partial_error=True, progress=progress) as connection:
             client, upstream, eofs, _, _, _, injected, refused = connection
             client.sendall(CLIENT_BYTES)
             self.assertEqual(read_to_eof(upstream), CLIENT_BYTES[:1])
         self.assertTrue(injected.is_set())
         self.assertEqual(eofs, [])
         self.assertTrue(refused.is_set(), "relay accepted a truncated transfer")
+        self.assertIn(
+            "handler=A/broken_pipe/relay_send/client_to_upstream/none/serving",
+            progress.format(request_method_present=False, drained=True),
+        )
 
     def test_no_readiness_before_eof_is_not_a_complete_relay(self):
-        with exchange(idle=True) as connection:
+        progress = ConnectProgress()
+        with exchange(idle=True, progress=progress) as connection:
             client, _, eofs, _, entered_select, release_select, _, refused = connection
             self.assertTrue(entered_select.wait(3))
             self.assertEqual(eofs, [])
@@ -194,6 +200,10 @@ class RelayEofTests(unittest.TestCase):
             self.assertEqual(read_to_eof(client), b"")
         self.assertEqual(eofs, [])
         self.assertTrue(refused.is_set(), "relay accepted an exit without EOF")
+        self.assertIn(
+            "handler=A/no_readiness/relay_select/none/none/serving",
+            progress.format(request_method_present=False, drained=True),
+        )
 
 
 if __name__ == "__main__":
