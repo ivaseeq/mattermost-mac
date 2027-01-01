@@ -15,6 +15,21 @@ enum ThreadAttachmentOpenState {
     }
 }
 
+struct ThreadAttachmentFolderEvidence {
+    let role: String
+    let modal: Bool
+    let newSurface: Bool
+    let folderLabel: Bool
+    let newField: Bool
+    let focusedInputInside: Bool
+    let searchField: Bool
+
+    var permitsInput: Bool {
+        newSurface && (role == "AXSheet" || (role == "AXWindow" && modal))
+            && folderLabel && newField && focusedInputInside && !searchField
+    }
+}
+
 private func attachmentRealPath(_ path: String) -> String? {
     guard let resolved = path.withCString({ realpath($0, nil) }) else { return nil }
     defer { free(resolved) }

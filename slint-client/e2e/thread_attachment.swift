@@ -22,7 +22,7 @@ extension PostroomWindow {
         return AXUIElementGetPid(item, &owner) == .success && owner == pid
     }
 
-    private func attachmentElements(in root: AXUIElement) throws -> [AXUIElement] {
+    private func attachmentElements(in root: AXUIElement, requireCompleteChildren: Bool = false) throws -> [AXUIElement] {
         var pending = [root]
         var result: [AXUIElement] = []
         while let item = pending.popLast() {
@@ -30,7 +30,22 @@ extension PostroomWindow {
                 throw E2EFailure("Attachment AX scope could not be verified.")
             }
             result.append(item)
-            pending.append(contentsOf: item.children)
+            if requireCompleteChildren {
+                var raw: CFTypeRef?
+                switch AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &raw) {
+                case .success:
+                    guard let children = raw as? [AXUIElement] else {
+                        throw E2EFailure("Go to Folder AX children could not be verified.")
+                    }
+                    pending.append(contentsOf: children)
+                case .attributeUnsupported, .noValue:
+                    break
+                default:
+                    throw E2EFailure("Go to Folder AX children could not be read.")
+                }
+            } else {
+                pending.append(contentsOf: item.children)
+            }
         }
         return result
     }
@@ -135,27 +150,57 @@ extension PostroomWindow {
               (cancel.attribute(kAXEnabledAttribute) as Bool?) == true else {
             throw E2EFailure("The verified file panel controls changed before folder navigation.")
         }
+        let priorElements = try attachmentElements(in: panel, requireCompleteChildren: true)
+        let priorFocus: AXUIElement? = application.attribute(kAXFocusedUIElementAttribute)
+        try requirePanelFocus()
         try key(5, flags: [.maskCommand, .maskShift]) // Go to Folder inside the verified panel.
-        func focusedLocation() throws -> AXUIElement? {
+        func focusedLocation() throws -> (surface: AXUIElement, field: AXUIElement)? {
             try requirePanelFocus()
             guard let focus: AXUIElement = application.attribute(kAXFocusedUIElementAttribute),
-                  attachmentOwned(focus) else { return nil }
-            return try attachmentUnique(in: panel) { $0.isInput && CFEqual($0, focus) }
+                  attachmentOwned(focus), focus.isInput else { return nil }
+            let newField = !priorElements.contains(where: { CFEqual($0, focus) })
+                && !(priorFocus.map { CFEqual($0, focus) } ?? false)
+            let folderLabels = ["Go to Folder", "Go to the folder:"]
+            var surfaces: [AXUIElement] = []
+            let elements = try attachmentElements(in: panel, requireCompleteChildren: true)
+            for candidate in elements where candidate.role == "AXSheet" || candidate.role == "AXWindow" {
+                let newSurface = !priorElements.contains { CFEqual($0, candidate) }
+                guard newSurface else { continue }
+                let inside = try attachmentElements(in: candidate, requireCompleteChildren: true)
+                let focusedInputInside = inside.contains { CFEqual($0, focus) }
+                let evidence = ThreadAttachmentFolderEvidence(
+                    role: candidate.role,
+                    modal: (candidate.attribute(kAXModalAttribute) as Bool?) == true,
+                    newSurface: newSurface,
+                    folderLabel: candidate.named(folderLabels) || inside.contains {
+                        $0.role == "AXStaticText" && folderLabels.contains(where: $0.displays)
+                    } || (focusedInputInside && focus.named(folderLabels)),
+                    newField: newField,
+                    focusedInputInside: focusedInputInside,
+                    searchField: (focus.attribute(kAXSubroleAttribute) as String?) == "AXSearchField"
+                        || focus.named(["Search"])
+                )
+                if evidence.permitsInput { surfaces.append(candidate) }
+            }
+            guard surfaces.count <= 1 else { throw E2EFailure("Go to Folder ownership is ambiguous.") }
+            return surfaces.first.map { ($0, focus) }
         }
         stage("attachment_directory_field")
         let location = try await until("the file panel location field", seconds: 5) {
             try focusedLocation()
         }
         let directory = file.deletingLastPathComponent().path
-        guard let current = try focusedLocation(), CFEqual(current, location),
-              AXUIElementSetAttributeValue(location, kAXValueAttribute as CFString, directory as CFString) == .success else {
+        guard let current = try focusedLocation(),
+              CFEqual(current.surface, location.surface), CFEqual(current.field, location.field),
+              AXUIElementSetAttributeValue(location.field, kAXValueAttribute as CFString, directory as CFString) == .success else {
             throw E2EFailure("Could not verify the exact file location field and value.")
         }
         func exactLocation() throws -> Bool {
-            guard let readback = try focusedLocation(), CFEqual(readback, location) else {
+            guard let readback = try focusedLocation(),
+                  CFEqual(readback.surface, location.surface), CFEqual(readback.field, location.field) else {
                 throw E2EFailure("The verified file location field lost focus.")
             }
-            return (readback.attribute(kAXValueAttribute) as String?) == directory
+            return (readback.field.attribute(kAXValueAttribute) as String?) == directory
         }
         _ = try await until("the exact folder in the verified panel", seconds: 5) {
             try exactLocation() ? true : nil

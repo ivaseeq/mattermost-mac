@@ -4,6 +4,24 @@ import Foundation
 @main
 struct TestThreadAttachmentSelection {
     static func main() throws {
+        func allowsFolderInput(role: String = "AXSheet", modal: Bool = false,
+                               newSurface: Bool = true, folderLabel: Bool = true,
+                               newField: Bool = true, inside: Bool = true, search: Bool = false) -> Bool {
+            ThreadAttachmentFolderEvidence(
+                role: role, modal: modal, newSurface: newSurface, folderLabel: folderLabel,
+                newField: newField, focusedInputInside: inside, searchField: search
+            ).permitsInput
+        }
+        precondition(!allowsFolderInput(newSurface: false, newField: false, search: true))
+        precondition(!allowsFolderInput(role: "AXWindow"))
+        precondition(!allowsFolderInput(role: "AXGroup", modal: true))
+        precondition(!allowsFolderInput(folderLabel: false))
+        precondition(!allowsFolderInput(newField: false))
+        precondition(!allowsFolderInput(inside: false))
+        precondition(!allowsFolderInput(search: true))
+        precondition(allowsFolderInput())
+        precondition(allowsFolderInput(role: "AXWindow", modal: true))
+
         precondition(ThreadAttachmentOpenState(enabled: false, pressable: false) == .disabled)
         precondition(ThreadAttachmentOpenState(enabled: false, pressable: true) == .disabled)
         precondition(ThreadAttachmentOpenState(enabled: true, pressable: false) == .unavailable)
