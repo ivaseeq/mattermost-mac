@@ -109,7 +109,7 @@ jobs:
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'e864d41844d5e09f557ab13e2d983c6ef93b98cc' &&
+      github.event.before == '48de905bc2dae60fef50bf239fc966e0642a7099' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [quit-thread]
+        case: [close-thread]
     env:
       PACKAGE_RUN: '53115289441'
       PACKAGE_ATTEMPT: '1'
