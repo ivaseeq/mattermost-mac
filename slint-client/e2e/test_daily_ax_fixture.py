@@ -2,6 +2,7 @@ import json
 from http.client import HTTPConnection, RemoteDisconnected
 import socket
 from threading import Event, Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,43 @@ from daily_ax_fixture import DailyEvidenceError, DailyServer
 from draft_exit_fixture import Handler
 from run_daily_ax import validate_receipt
 from run_draft_exit import RunFailed
+
+
+class DailyEvidenceReasonsTest(unittest.TestCase):
+    def test_each_gate_has_a_fixed_reason_and_the_success_criteria_are_unchanged(self):
+        checks = {
+            "listenerDrained": True, "partialRequestLines": 0, "incompleteRequestHeaders": 0,
+            "httpParseOrTimeouts": 0, "handlerErrors": 0, "webSocketReadOrProtocolErrors": 0,
+            "armed": True, "armAttempts": 1, "earlyMessagePostAttempts": 0,
+            "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
+            "unknownMessagePostAttempts": 0, "rootStored": True, "replyStored": True,
+            "peerReplyEventEmitted": True, "clientReadReplyFromREST": True,
+        }
+        server = SimpleNamespace(fixture_checks=lambda: checks,
+                                 observation_errors=DailyServer.observation_errors)
+        self.assertEqual(DailyServer.evidence(server), {
+            "sendArmedExactlyOnce": True, "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
+            "exactReplyRoot": True, "peerReplyEventEmitted": True, "clientReadReplyFromREST": True,
+        })
+        for name, expected in checks.items():
+            invalid_values = (False,) if expected is True else (1,) if expected == 0 else (0, 2)
+            for value in invalid_values:
+                with self.subTest(name=name, value=value):
+                    server.fixture_checks = lambda: checks | {name: value}
+                    with self.assertRaises(DailyEvidenceError) as failure:
+                        DailyServer.evidence(server)
+                    self.assertEqual(failure.exception.failed_checks, (name,))
+
+        server.fixture_checks = lambda: checks | {
+            "clientMessagePostAttempts": 2, "peerMessagePostAttempts": 0,
+            "unknownMessagePostAttempts": 1, "clientReadReplyFromREST": False,
+        }
+        with self.assertRaises(DailyEvidenceError) as failure:
+            DailyServer.evidence(server)
+        self.assertEqual(failure.exception.failed_checks, (
+            "clientMessagePostAttempts", "peerMessagePostAttempts",
+            "unknownMessagePostAttempts", "clientReadReplyFromREST",
+        ))
 
 
 class DailyFixtureTest(unittest.TestCase):

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from threading import Thread
 
-from daily_ax_fixture import DailyEvidenceError, DailyServer
+from daily_ax_fixture import DAILY_EVIDENCE_EXPECTED, DailyEvidenceError, DailyServer
 from run_draft_exit import RunFailed, console_environment, preflight, verified_executable
 
 
@@ -57,8 +57,17 @@ def diagnostic_failure(stage, pid=None, *, timed_out=False):
     return DailyFailure(f"Daily AX {outcome} at {stage} ({identity}).")
 
 
-def failure_with_fixture(failure, checks, *, driver_completed, drain_failed=False):
-    observation = {**checks, "driverObservationComplete": driver_completed}
+FIXTURE_CHECK_FIELDS = DAILY_EVIDENCE_EXPECTED.keys() | {
+    "webSocketUpgraded", "webSocketAuthenticated", "cancelledClientGetResponses", "logoutResponses",
+}
+
+
+def failure_with_fixture(failure, checks, *, driver_completed, drain_failed=False, failed_checks=None):
+    observation = {name: value for name, value in checks.items()
+                   if name in FIXTURE_CHECK_FIELDS and type(value) in (bool, int)}
+    observation["driverObservationComplete"] = driver_completed
+    if failed_checks is not None:
+        observation["failedChecks"] = [name for name in DAILY_EVIDENCE_EXPECTED if name in failed_checks]
     encoded = json.dumps(observation, sort_keys=True, separators=(",", ":"))
     cleanup = " Cleanup failed at runner_server_drain." if drain_failed else ""
     return DailyFailure(f"{failure}{cleanup} Fixture checks: {encoded}.")
@@ -160,7 +169,7 @@ def run(args):
                 proof.update(server.evidence(), driverSHA256=args.expected_driver_sha256)
             except DailyEvidenceError as error:
                 raise failure_with_fixture(diagnostic_failure("runner_server_evidence", pid), error.checks,
-                                           driver_completed=True) from None
+                                           driver_completed=True, failed_checks=error.failed_checks) from None
         with failure_phase("runner_summary", pid), args.summary.open("x", encoding="utf-8") as file:
             json.dump(proof, file, sort_keys=True)
             file.write("\n")

@@ -160,14 +160,22 @@ class DailyRunnerPhaseTest(unittest.TestCase):
 
     @patch("run_daily_ax.validate_receipt", return_value={})
     def test_completed_fixture_failure_reports_fixed_checks_and_pid(self, _):
-        self.server.return_value.evidence.side_effect = DailyEvidenceError({
-            "earlyMessagePostAttempts": 1, "listenerDrained": True, "webSocketAuthenticated": False,
-        })
+        fixture_server = self.server.return_value
+
+        def reject_evidence():
+            fixture_server.drain.assert_called_once()
+            raise DailyEvidenceError({
+                "earlyMessagePostAttempts": 1, "listenerDrained": True, "webSocketAuthenticated": False,
+                "private field": 1, "logoutResponses": "private value",
+            }, ("earlyMessagePostAttempts", "private reason"))
+
+        fixture_server.evidence.side_effect = reject_evidence
         with self.assertRaises(DailyFailure) as failure:
             run(self.args)
         self.assertEqual(str(failure.exception),
                          'Daily AX failed at runner_server_evidence (verified PID: 42). Fixture checks: '
-                         '{"driverObservationComplete":true,"earlyMessagePostAttempts":1,"listenerDrained":true,'
+                         '{"driverObservationComplete":true,"earlyMessagePostAttempts":1,'
+                         '"failedChecks":["earlyMessagePostAttempts"],"listenerDrained":true,'
                          '"webSocketAuthenticated":false}.')
         self.server.return_value.drain.assert_called_once()
         self.assertFalse(self.args.summary.exists())

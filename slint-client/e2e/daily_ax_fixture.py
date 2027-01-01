@@ -15,10 +15,31 @@ from draft_exit_fixture import CompleteRequestHandler, Fixture, fixture_id
 from seed import CHANNEL_AUTHOR_POST, CHANNEL_PEER_POST
 
 
+DAILY_OBSERVATION_ERRORS = (
+    "partialRequestLines", "incompleteRequestHeaders", "httpParseOrTimeouts", "handlerErrors",
+    "webSocketReadOrProtocolErrors",
+)
+DAILY_EVIDENCE_EXPECTED = {
+    "listenerDrained": True,
+    **dict.fromkeys(DAILY_OBSERVATION_ERRORS, 0),
+    "armed": True,
+    "armAttempts": 1,
+    "earlyMessagePostAttempts": 0,
+    "clientMessagePostAttempts": 1,
+    "peerMessagePostAttempts": 1,
+    "unknownMessagePostAttempts": 0,
+    "rootStored": True,
+    "replyStored": True,
+    "peerReplyEventEmitted": True,
+    "clientReadReplyFromREST": True,
+}
+
+
 class DailyEvidenceError(ValueError):
-    def __init__(self, checks):
+    def __init__(self, checks, failed_checks):
         super().__init__("The completed fixture did not confirm the daily AX evidence.")
         self.checks = checks
+        self.failed_checks = failed_checks
 
 
 class DailyFixture(Fixture):
@@ -249,8 +270,7 @@ class DailyHandler(CompleteRequestHandler):
 
 class DailyServer(ThreadingHTTPServer):
     daemon_threads = False
-    observation_errors = ("partialRequestLines", "incompleteRequestHeaders", "httpParseOrTimeouts", "handlerErrors",
-                          "webSocketReadOrProtocolErrors")
+    observation_errors = DAILY_OBSERVATION_ERRORS
 
     def __init__(self):
         self.fixture = DailyFixture()
@@ -297,11 +317,9 @@ class DailyServer(ThreadingHTTPServer):
 
     def evidence(self):
         checks = self.fixture_checks()
-        if (not checks["listenerDrained"] or any(checks[name] for name in self.observation_errors)
-                or not checks["armed"] or checks["armAttempts"] != 1 or checks["earlyMessagePostAttempts"]
-                or checks["clientMessagePostAttempts"] != 1 or checks["peerMessagePostAttempts"] != 1
-                or checks["unknownMessagePostAttempts"] or not checks["rootStored"] or not checks["replyStored"]
-                or not checks["peerReplyEventEmitted"] or not checks["clientReadReplyFromREST"]):
-            raise DailyEvidenceError(checks)
+        failed_checks = tuple(name for name, expected in DAILY_EVIDENCE_EXPECTED.items()
+                              if checks.get(name) != expected)
+        if failed_checks:
+            raise DailyEvidenceError(checks, failed_checks)
         return {"sendArmedExactlyOnce": True, "clientMessagePostAttempts": 1, "peerMessagePostAttempts": 1,
                 "exactReplyRoot": True, "peerReplyEventEmitted": True, "clientReadReplyFromREST": True}
