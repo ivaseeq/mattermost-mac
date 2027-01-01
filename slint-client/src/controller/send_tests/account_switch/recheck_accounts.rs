@@ -421,3 +421,158 @@ fn active_503_allows_switch_to_verified_neighbor_but_not_revoked_target() {
         b.finish_and_assert_posts(&[]).await;
     });
 }
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered Login controls"]
+fn expired_login_waits_for_catalog_and_retries_without_losing_credentials() {
+    use crate::{login_form, wire_managed_accounts_recheck};
+    use slint::platform::{Key, WindowEvent};
+    use tokio::sync::oneshot;
+
+    crate::run_add_ui_test(WAIT * 6, async {
+        let a = Server::start("vacant-login-a").await;
+        let (original, renewed) = (session_handle(1, 1), session_handle(1, 2));
+        let profile = SharedProfile::new(vec![(original.clone(), credentials(&a))]);
+        profile.allow_manual_login(
+            renewed.clone(),
+            local_state::SavedSession {
+                login_session: true,
+                ..credentials(&a)
+            },
+        );
+        profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (visit, view) = visit(&dispatch, &mut events, None, &original, &a).await;
+                let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation("en").unwrap();
+                ui.set_server_address(a.origin.clone().into());
+                ui.window().set_size(PhysicalSize::new(640, 500));
+                ui.show().unwrap();
+                ui.window()
+                    .dispatch_event(WindowEvent::WindowActiveChanged(true));
+                let runtime = tokio::runtime::Handle::current();
+                let list = Rc::new(ManagedAccounts::default());
+                let workspace = Rc::new(RefCell::new(None::<ManagedWorkspace>));
+                let shutdown = shutdown::Shutdown::default();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &tokio::sync::mpsc::unbounded_channel().0,
+                    &visit.ports.navigation,
+                );
+                login_form::wire_managed(&ui, &runtime, dispatch.clone(), list.login.clone());
+                wire_managed_accounts_recheck(&ui, &runtime, &dispatch, &workspace, &list);
+                let render = |event| {
+                    apply_managed_event(
+                        &ui,
+                        &runtime,
+                        &dispatch,
+                        &mut workspace.borrow_mut(),
+                        &shutdown,
+                        &list,
+                        event,
+                        #[cfg(target_os = "macos")]
+                        &file_drop,
+                    );
+                };
+                let epoch = view.epoch;
+                render(Event::Foreground(Some(visit.clone())));
+                render(Event::Snapshot(visit.activation.clone(), view));
+                let mut expiry = a.hold_next_directory_401();
+                assert!(dispatch.foreground(&visit.activation, super::Command::Refresh(epoch)));
+                expiry.arrived().await;
+                expiry.release();
+                let vacant = loop {
+                    let event = events.recv().await.unwrap();
+                    if matches!(event, Event::Foreground(None)) {
+                        break event;
+                    }
+                    render(event);
+                };
+                let (release, held) = oneshot::channel();
+                let held = RefCell::new(Some(held));
+                list.refresh_gate.replace(Some(Box::new(move |refresh| {
+                    if refresh.activation.is_none() {
+                        held.borrow_mut().take()
+                    } else {
+                        None
+                    }
+                })));
+                render(vacant);
+                assert!(!ui.get_signed_in());
+                let frame = || mock_elapsed_time(Duration::from_millis(32));
+                let press = |key: Key| {
+                    ui.window()
+                        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+                    ui.window()
+                        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+                    frame();
+                };
+                let type_text = |text: &str| {
+                    for character in text.chars() {
+                        ui.window().dispatch_event(WindowEvent::KeyPressed {
+                            text: character.to_string().into(),
+                        });
+                    }
+                    frame();
+                };
+                let find_button = |label| {
+                    ElementHandle::find_by_accessible_label(&ui, label)
+                        .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+                };
+                let button = |label| find_button(label).expect("Login control is rendered");
+                frame();
+                press(Key::Return); // Server address → username.
+                type_text("fixture");
+                press(Key::Return); // Username → password.
+                type_text("synthetic-password");
+                let mut login = a.hold_next_login();
+                assert_eq!(button("Sign in").accessible_enabled(), Some(false));
+                button("Sign in").invoke_accessible_default_action();
+                press(Key::Return);
+                assert!(!list.login.borrow().has_attempt());
+
+                profile.set_index_available(false);
+                release.send(()).unwrap();
+                while find_button("Retry saved sign-ins").is_none() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    frame();
+                }
+                assert_eq!(button("Sign in").accessible_enabled(), Some(false));
+                assert_eq!(
+                    button("Retry saved sign-ins").accessible_enabled(),
+                    Some(true)
+                );
+                assert!(!list.login.borrow().has_attempt());
+                profile.set_index_available(true);
+                button("Retry saved sign-ins").invoke_accessible_default_action();
+                while button("Sign in").accessible_enabled() != Some(true) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    frame();
+                }
+                assert_eq!(button("Sign in").accessible_enabled(), Some(true));
+                button("Sign in").invoke_accessible_default_action();
+                login.arrived().await;
+                login.release();
+                while !ui.get_signed_in()
+                    || FakeCatalog.index().unwrap().active.as_ref() != Some(&renewed)
+                {
+                    while let Ok(event) = events.try_recv() {
+                        render(event);
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    frame();
+                }
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+    });
+}

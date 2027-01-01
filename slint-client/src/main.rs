@@ -1424,6 +1424,7 @@ struct AddOffer {
     revision: u64,
 }
 
+#[derive(Clone)]
 struct AccountsRefresh {
     publication: u64,
     scope: account_dispatch::ExitScope,
@@ -1588,6 +1589,8 @@ impl ManagedAccounts {
         }
         let activation = foreground.map(|visit| visit.activation.clone());
         let scope = dispatch.exit_scope(activation.as_ref())?;
+        ui.set_login_catalog_pending(activation.is_none());
+        ui.set_login_catalog_retry(false);
         let verified_name = foreground.and_then(|visit| {
             let slot = visit.ports.slot.lock().unwrap();
             slot.as_ref()
@@ -1616,6 +1619,7 @@ impl ManagedAccounts {
             return;
         };
         let (window, dispatch, list) = (ui.as_weak(), dispatch.clone(), self.clone());
+        let failed_refresh = refresh.clone();
         #[cfg(not(test))]
         let rows = runtime.spawn(refresh.read());
         #[cfg(test)]
@@ -1634,9 +1638,8 @@ impl ManagedAccounts {
             })
         };
         let _ = slint::spawn_local(async move {
-            if let Ok((refresh, result)) = rows.await
-                && let Some(ui) = window.upgrade()
-            {
+            let (refresh, result) = rows.await.unwrap_or((failed_refresh, None));
+            if let Some(ui) = window.upgrade() {
                 list.publish_refresh(&ui, &dispatch, refresh, result);
             }
         });
@@ -1665,6 +1668,11 @@ impl ManagedAccounts {
         else {
             if !self.login.borrow().is_add() {
                 self.login.borrow_mut().clear(ui);
+            }
+            if refresh.activation.is_none() {
+                ui.set_login_catalog_pending(false);
+                ui.set_login_catalog_retry(true);
+                ui.set_error_text("Couldn’t load saved sign-ins.".into());
             }
             ui.global::<Accounts>().set_rows(ModelRc::default());
             ui.global::<Accounts>().set_tabs(ModelRc::default());
@@ -1717,6 +1725,7 @@ impl ManagedAccounts {
                 || rows
                     .iter()
                     .any(|account| account.row.state == "unavailable"));
+        let vacant = refresh.activation.is_none();
         if self.projection.borrow_mut().publish(
             ui,
             accounts::Frame {
@@ -1731,6 +1740,10 @@ impl ManagedAccounts {
             },
         ) {
             ui.global::<Accounts>().set_recheck_available(recheck);
+            if vacant {
+                ui.set_login_catalog_pending(false);
+                ui.set_login_catalog_retry(false);
+            }
         }
     }
 }
@@ -1806,6 +1819,8 @@ fn apply_managed_event(
     ) {
         return;
     }
+    ui.set_login_catalog_pending(next.is_none());
+    ui.set_login_catalog_retry(false);
     #[cfg(target_os = "macos")]
     file_drop.unbind();
     #[cfg(test)]
@@ -2355,6 +2370,23 @@ fn wire_managed_accounts_recheck(
 ) {
     let (window, runtime, dispatch) = (ui.as_weak(), runtime.clone(), dispatch.clone());
     let (workspace, accounts) = (workspace.clone(), accounts.clone());
+    {
+        let (window, runtime, dispatch) = (window.clone(), runtime.clone(), dispatch.clone());
+        let (workspace, accounts) = (workspace.clone(), accounts.clone());
+        ui.on_retry_login_catalog(move || {
+            let Some(ui) = window.upgrade() else { return };
+            if ui.get_login_catalog_retry()
+                && !ui.get_signed_in()
+                && !ui.get_busy()
+                && !ui.get_checking_drafts()
+                && !ui.get_exit_warning_open()
+                && workspace.borrow().is_none()
+            {
+                ui.set_error_text("".into());
+                accounts.refresh(&ui, &runtime, &dispatch, None);
+            }
+        });
+    }
     ui.global::<Accounts>().on_recheck(move || {
         let Some(ui) = window.upgrade() else { return };
         if !ui.get_accounts_open()

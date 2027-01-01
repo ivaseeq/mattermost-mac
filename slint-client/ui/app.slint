@@ -233,6 +233,9 @@ export component Postroom inherits Window {
     in property <DeliveryState> channel-delivery;
     in property <DeliveryState> thread-delivery;
 
+    in property <bool> login-catalog-pending;
+    in property <bool> login-catalog-retry;
+    callback retry-login-catalog();
     callback login(string, string, string);
     callback verify-code(string);
     callback cancel-verification();
@@ -684,6 +687,9 @@ export component Postroom inherits Window {
             height: parent.height;
             visible: !root.signed-in;
             busy: root.busy;
+            catalog-pending: root.login-catalog-pending;
+            catalog-retry: root.login-catalog-retry;
+            retry-catalog => { root.retry-login-catalog(); }
             error-text: Feedback.error(root.error-text);
             status-text: Feedback.status(root.status-text);
             mfa-required: root.mfa-required;

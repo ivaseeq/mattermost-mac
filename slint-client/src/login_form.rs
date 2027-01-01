@@ -363,7 +363,10 @@ impl ManagedForm {
         let visible = if self.is_add() {
             ui.get_account_add_open() && ui.get_signed_in() && !ui.get_account_add_busy()
         } else {
-            !ui.get_signed_in() && !ui.get_busy()
+            !ui.get_signed_in()
+                && !ui.get_busy()
+                && !ui.get_login_catalog_pending()
+                && !ui.get_login_catalog_retry()
         };
         self.screen.is_some() && visible && !ui.get_checking_drafts() && !ui.get_exit_warning_open()
     }
