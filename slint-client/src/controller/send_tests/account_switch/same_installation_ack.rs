@@ -233,3 +233,104 @@ async fn same_installation_sign_out_erases_only_a_with_pending_sends() {
     .await
     .expect("same-installation sign-out regression timed out");
 }
+
+#[tokio::test]
+async fn same_installation_sign_out_preserves_b_background_writer_and_last_edit() {
+    const B_LAST: &str = "B last edit before switching to A";
+
+    timeout(WAIT * 4, async {
+        let server = Server::start("same-installation-sign-out-writer-a-token").await;
+        server.state.lock().unwrap().second_user = Some((B_TOKEN, B_USER, "fixture-b"));
+        let a = session_handle(1, 1);
+        let b = session_handle(2, 1);
+        let profile = SharedProfile::new(vec![
+            (a.clone(), credentials(&server)),
+            (
+                b.clone(),
+                SavedSession {
+                    user_id: B_USER.into(),
+                    token: B_TOKEN.into(),
+                    ..credentials(&server)
+                },
+            ),
+        ]);
+        profile
+            .scope(async {
+                let mut a_disk = store(&a, &server);
+                a_disk.set_draft(SAME_ROOM, None, A_NEWER).unwrap();
+                let mut b_disk = FakeCatalog
+                    .open_local_state(&b, &server.origin, B_USER)
+                    .unwrap()
+                    .unwrap();
+                b_disk.set_draft(SAME_ROOM, None, B_DRAFT).unwrap();
+
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (b1, view) = visit(&dispatch, &mut events, None, &b, &server).await;
+                assert_user(&b1, B_USER);
+                let view = wait_for_confirmed_history(&mut events, &b1, view).await;
+                assert_eq!(view.draft.text, B_DRAFT);
+                let (pause, paused) = oneshot::channel();
+                assert!(
+                    b1.ports
+                        .draft_check_pause
+                        .lock()
+                        .unwrap()
+                        .replace(pause)
+                        .is_none()
+                );
+                assert!(dispatch.check_drafts().await);
+                let resume_writer = paused.await.unwrap();
+
+                let last = edit(&view, B_LAST);
+                assert!(dispatch.foreground(
+                    &b1.activation,
+                    Command::Edit(view.epoch, room(), last.clone())
+                ));
+                snapshot(&mut events, &b1, |view| {
+                    view.draft.edit == last.edit && view.draft.text == last.text
+                })
+                .await;
+                assert_eq!(b_disk.try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
+
+                let (a1, view) = visit(&dispatch, &mut events, Some(&b1), &a, &server).await;
+                assert_user(&a1, SAME_USER);
+                let view = wait_for_confirmed_history(&mut events, &a1, view).await;
+                assert_eq!(view.draft.text, A_NEWER);
+                assert!(dispatch.foreground(&a1.activation, Command::SignOut(view.epoch)));
+                loop {
+                    if let Event::Foreground(None) = event(&mut events).await {
+                        break;
+                    }
+                }
+                assert_eq!(FakeCatalog.index().unwrap().profiles, [b.clone()]);
+                assert!(matches!(
+                    a_disk.try_draft(SAME_ROOM, None),
+                    Err(local_state::Error::AccountErased)
+                ));
+
+                let (b2, returned) = visit(&dispatch, &mut events, None, &b, &server).await;
+                assert_user(&b2, B_USER);
+                assert_ne!(b2.activation, b1.activation);
+                assert_eq!(b2.activation.worker_id(), b1.activation.worker_id());
+                assert_eq!(returned.draft.edit, last.edit);
+                assert_eq!(returned.draft.text, B_LAST);
+                assert_eq!(b_disk.try_draft(SAME_ROOM, None).unwrap(), B_DRAFT);
+
+                resume_writer.send(()).unwrap();
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                let reopened = FakeCatalog
+                    .open_local_state(&b, &server.origin, B_USER)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(reopened.try_draft(SAME_ROOM, None).unwrap(), B_LAST);
+            })
+            .await;
+        server.finish_and_assert_posts(&[]).await;
+    })
+    .await
+    .expect("same-installation background writer sign-out regression timed out");
+}
