@@ -502,6 +502,8 @@ export component Postroom inherits Window {
         ThreadInbox.context(root.selected-team, root.thread-root);
     }
 
+    callback thread-opener-focus-current() -> bool;
+
     public function cancel-thread-opener-focus() {
         timeline.cancel-focus-post();
     }
@@ -1473,6 +1475,7 @@ export component Postroom inherits Window {
                                     root.opened-post = row;
                                     root.open-thread(row.id);
                                 }
+                                post-focus-current => { root.thread-opener-focus-current() }
                                 find-post-row(id) => { root.find-post-row(root.posts, id); }
                                 save-position(room, offset) => { root.save-reading-position(room, offset); }
                                 restore-position(room) => { root.restore-reading-position(room) }

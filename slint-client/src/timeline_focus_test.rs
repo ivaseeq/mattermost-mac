@@ -1,6 +1,6 @@
 use crate::{
-    Navigation, PostLine, PostRow, Postroom, Snapshot, Ui, Visibility, controller::Command,
-    workspace::Selection,
+    Navigation, NavigationHistory, PostLine, PostRow, Postroom, Snapshot, Ui, Visibility,
+    controller::Command, navigation_history::Address, workspace::Selection,
 };
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use i_slint_core::{accessibility::AccessibleStringProperty, window::WindowInner};
@@ -32,6 +32,7 @@ impl Fixture {
         let visibility = Visibility::default();
         let (sender, commands) = mpsc::unbounded_channel();
         crate::wire_callbacks(&ui, &state, &sender, &navigation, &visibility);
+        crate::navigation_history::wire(&ui, &state, &sender, &navigation);
         ui.show().unwrap();
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -45,6 +46,11 @@ impl Fixture {
     }
 
     fn show(&self, view: &Snapshot) {
+        self.render(view);
+        Self::settle();
+    }
+
+    fn render(&self, view: &Snapshot) {
         crate::render(
             &self.ui,
             &self.state,
@@ -52,7 +58,6 @@ impl Fixture {
             &self.visibility,
             Arc::new(view.clone()),
         );
-        Self::settle();
     }
 
     fn settle() {
@@ -243,6 +248,112 @@ fn escape_restores_compact_thread_opener_after_managed_loading_frames() {
         fixture.commands.try_recv(),
         Ok(Command::OpenThread(1, 3, room, id)) if room == "room" && id == "post-1"
     ));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+fn open_compact_thread(fixture: &mut Fixture) -> Snapshot {
+    let mut view = channel(vec![post(1), post(2)]);
+    view.history_address = Some(Address {
+        team: "team".into(),
+        room: "room".into(),
+        thread: None,
+        context: None,
+    });
+    fixture.show(&view);
+    fixture
+        .label("Open thread by Post 1")
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::OpenThread(1, 1, room, id)) if room == "room" && id == "post-1"
+    ));
+    view.intent = 1;
+    view.selection.thread(Some("post-1".into()));
+    view.history_address.as_mut().unwrap().thread = view.selection.root.clone();
+    fixture.show(&view);
+    fixture
+        .label("Reply message")
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(fixture.focus_label().as_deref(), Some("Reply message"));
+    view
+}
+
+fn closed_channel(mut view: Snapshot) -> Snapshot {
+    view.intent = 2;
+    view.selection.thread(None);
+    view.history_address.as_mut().unwrap().thread = None;
+    view
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn two_escapes_before_close_snapshot_preserve_exact_thread_opener() {
+    let mut fixture = Fixture::new(900);
+    let view = open_compact_thread(&mut fixture);
+
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+    // The controller reply is still held, and the same editor gets another Escape.
+    assert_eq!(fixture.focus_label().as_deref(), Some("Reply message"));
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    fixture.show(&loading(2));
+    fixture.show(&closed_channel(view));
+    assert_eq!(
+        fixture.focus_label().as_deref(),
+        Some("Open thread by Post 1")
+    );
+    fixture.press(Key::Return);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::OpenThread(1, 3, room, id)) if room == "room" && id == "post-1"
+    ));
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn history_back_before_thread_opener_timer_cancels_stale_focus() {
+    let mut fixture = Fixture::new(900);
+    let view = open_compact_thread(&mut fixture);
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+
+    fixture.render(&closed_channel(view));
+    mock_elapsed_time(Duration::from_millis(1));
+    let history = fixture.ui.global::<NavigationHistory>();
+    assert!(history.get_can_back());
+    assert_ne!(
+        fixture.focus_label().as_deref(),
+        Some("Open thread by Post 1")
+    );
+    assert!(history.invoke_step(false));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::VisitHistory(1, 3, address, _)) if address.thread.as_deref() == Some("post-1")
+    ));
+
+    // The Back reply is still held while the original 30 ms timer becomes due.
+    Fixture::settle();
+    assert!(fixture.ui.get_thread_root().is_empty());
+    assert_ne!(
+        fixture.focus_label().as_deref(),
+        Some("Open thread by Post 1")
+    );
     assert!(matches!(
         fixture.commands.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)

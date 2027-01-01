@@ -497,6 +497,7 @@ export component MessageList inherits Rectangle {
 
     callback open-thread(PostRow);
     callback find-post-row(string) -> int;
+    callback post-focus-current() -> bool;
     callback download-file(string);
     callback save-position(string, float);
     callback restore-position(string) -> float;
@@ -703,7 +704,7 @@ export component MessageList inherits Rectangle {
             self.running = false;
             let id = root.pending-focus-id;
             root.pending-focus-id = "";
-            if id == "" || root.address != root.focus-address { return; }
+            if id == "" || root.address != root.focus-address || !root.post-focus-current() { return; }
             // History may have changed while the thread was open. Resolve the
             // opener against the current model before mounting its row.
             let index = root.find-post-row(id);

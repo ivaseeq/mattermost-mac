@@ -2553,6 +2553,15 @@ fn wire_callbacks(
     visibility: &Visibility,
 ) {
     ui.on_find_post_row(find_post_row);
+    ui.on_thread_opener_focus_current({
+        let (state, navigation) = (state.clone(), navigation.clone());
+        move || {
+            let state = state.lock().unwrap();
+            state.view.signed_in
+                && !state.switching_account
+                && state.view.intent == navigation.load(Ordering::Acquire)
+        }
+    });
     rich_body::reading::wire(ui, state, navigation, visibility);
     forward::wire(ui, state, commands, navigation, visibility);
     ui.on_cancel_upload({
@@ -2682,10 +2691,13 @@ fn wire_callbacks(
                 return;
             }
             let view = current.view.clone();
+            // The displayed thread can outlive its first close request.
+            if view.intent != navigation.load(Ordering::Acquire) {
+                return;
+            }
             let opener = current.thread_opener.take().filter(|opener| {
                 opener.epoch == view.epoch
                     && opener.intent == view.intent
-                    && opener.intent == navigation.load(Ordering::Acquire)
                     && opener.thread == view.selection.root
                     && !opener.closing
             });
