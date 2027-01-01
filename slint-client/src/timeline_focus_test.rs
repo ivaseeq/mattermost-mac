@@ -254,7 +254,7 @@ fn escape_restores_compact_thread_opener_after_managed_loading_frames() {
     ));
 }
 
-fn open_compact_thread(fixture: &mut Fixture) -> Snapshot {
+fn open_first_thread(fixture: &mut Fixture) -> Snapshot {
     let mut view = channel(vec![post(1), post(2)]);
     view.history_address = Some(Address {
         team: "team".into(),
@@ -294,7 +294,7 @@ fn closed_channel(mut view: Snapshot) -> Snapshot {
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
 fn two_escapes_before_close_snapshot_preserve_exact_thread_opener() {
     let mut fixture = Fixture::new(900);
-    let view = open_compact_thread(&mut fixture);
+    let view = open_first_thread(&mut fixture);
 
     fixture.press(Key::Escape);
     assert!(matches!(
@@ -326,7 +326,7 @@ fn two_escapes_before_close_snapshot_preserve_exact_thread_opener() {
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
 fn history_back_before_thread_opener_timer_cancels_stale_focus() {
     let mut fixture = Fixture::new(900);
-    let view = open_compact_thread(&mut fixture);
+    let view = open_first_thread(&mut fixture);
     fixture.press(Key::Escape);
     assert!(matches!(
         fixture.commands.try_recv(),
@@ -358,4 +358,53 @@ fn history_back_before_thread_opener_timer_cancels_stale_focus() {
         fixture.commands.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn escape_closes_visible_thread_while_another_thread_open_is_pending() {
+    let mut fixture = Fixture::new(1180);
+    let view = open_first_thread(&mut fixture);
+
+    fixture
+        .label("Open thread by Post 2")
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::OpenThread(1, 2, room, id)) if room == "room" && id == "post-2"
+    ));
+    assert_eq!(fixture.ui.get_thread_root(), "post-1");
+    fixture
+        .label("Reply message")
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(fixture.focus_label().as_deref(), Some("Reply message"));
+
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 3, id)) if id == "post-1"
+    ));
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    let mut stale_open = view.clone();
+    stale_open.intent = 2;
+    stale_open.selection.thread(Some("post-2".into()));
+    stale_open.history_address.as_mut().unwrap().thread = stale_open.selection.root.clone();
+    fixture.show(&stale_open);
+    assert_eq!(fixture.ui.get_thread_root(), "post-1");
+
+    let mut closed = closed_channel(view);
+    closed.intent = 3;
+    fixture.show(&closed);
+    assert!(fixture.ui.get_thread_root().is_empty());
+    assert_ne!(
+        fixture.focus_label().as_deref(),
+        Some("Open thread by Post 2")
+    );
 }

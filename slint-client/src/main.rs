@@ -143,8 +143,24 @@ struct UiState {
     anchors: HashMap<String, StoredAnchor>,
     navigation_history: navigation_history::History,
     thread_opener: Option<ThreadOpener>,
+    pending_thread_close: Option<ThreadClose>,
     forward: Option<forward::Active>,
     forward_serial: u64,
+}
+
+struct ThreadClose {
+    epoch: u64,
+    intent: u64,
+    selection: workspace::Selection,
+}
+
+impl ThreadClose {
+    fn matches(&self, view: &Snapshot, intent: u64) -> bool {
+        view.signed_in
+            && self.epoch == view.epoch
+            && self.intent == intent
+            && self.selection == view.selection
+    }
 }
 
 struct ThreadOpener {
@@ -2691,8 +2707,15 @@ fn wire_callbacks(
                 return;
             }
             let view = current.view.clone();
-            // The displayed thread can outlive its first close request.
-            if view.intent != navigation.load(Ordering::Acquire) {
+            let Some(root) = view.selection.root.clone() else {
+                return;
+            };
+            let intent = navigation.load(Ordering::Acquire);
+            if current
+                .pending_thread_close
+                .as_ref()
+                .is_some_and(|close| close.matches(&view, intent))
+            {
                 return;
             }
             let opener = current.thread_opener.take().filter(|opener| {
@@ -2702,17 +2725,22 @@ fn wire_callbacks(
                     && !opener.closing
             });
             drop(current);
-            if let Some(root) = view.selection.root.clone() {
-                let intent = next_ui_navigation(&window, &navigation);
-                if commands
-                    .send(Command::CloseThread(view.epoch, intent, root))
-                    .is_ok()
-                    && let Some(mut opener) = opener
-                {
+            let intent = next_ui_navigation(&window, &navigation);
+            if commands
+                .send(Command::CloseThread(view.epoch, intent, root))
+                .is_ok()
+            {
+                let mut current = state.lock().unwrap();
+                current.pending_thread_close = Some(ThreadClose {
+                    epoch: view.epoch,
+                    intent,
+                    selection: view.selection.clone(),
+                });
+                current.thread_opener = opener.map(|mut opener| {
                     opener.intent = intent;
                     opener.closing = true;
-                    state.lock().unwrap().thread_opener = Some(opener);
-                }
+                    opener
+                });
             }
         }
     });
@@ -3408,6 +3436,9 @@ fn render(
             shown.text.clone()
         }
     });
+    current
+        .pending_thread_close
+        .take_if(|close| !close.matches(&view, intent));
     let focus_thread_opener = ThreadOpener::observe(&mut current.thread_opener, &view, intent);
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
