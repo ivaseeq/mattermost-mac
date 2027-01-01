@@ -3,16 +3,18 @@
 from contextlib import contextmanager
 import http.client
 import json
+import os
 from threading import Thread
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from draft_exit_fixture import Handler
-from run_daily_ax import driver_diagnostics
-from run_thread_attachment import PROOF, STAGES, RunFailed, prepare, validate_receipt
+from run_daily_ax import DailyFailure, driver_diagnostics
+from run_thread_attachment import HERE, PROOF, STAGES, RunFailed, prepare, run, validate_receipt
 from thread_attachment_fixture import AttachmentHandler, AttachmentServer, attachment_clock_ns
 
 
@@ -61,6 +63,32 @@ def arm(server):
 
 
 class AttachmentCases(unittest.TestCase):
+    def test_driver_receives_live_canonical_fixture_file_beside_scenario(self):
+        observed = []
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                  "RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64"}
+        args = SimpleNamespace(driver=HERE, app=HERE, confirmed_home=HERE, confirmed_uid=os.getuid(),
+                               expected_executable_sha256="b" * 64, expected_driver_sha256="c" * 64)
+
+        def fake_driver(command, env, *, stages):
+            attachment = Path(env["MM_TEST_ATTACHMENT_FILE"])
+            scenario = command[2]
+            self.assertEqual(attachment, attachment.resolve(strict=True))
+            self.assertEqual(attachment.parent, scenario.parent)
+            self.assertEqual(attachment.parent.stat().st_mode & 0o777, 0o700)
+            self.assertTrue(attachment.is_file())
+            self.assertTrue(attachment.read_bytes())
+            observed.append(attachment)
+            raise DailyFailure("Synthetic driver stopped before the chooser.")
+
+        with patch.dict(os.environ, hosted), \
+                patch("run_thread_attachment.preflight"), patch("run_thread_attachment.verified_executable"), \
+                patch("run_thread_attachment.run_driver", side_effect=fake_driver), \
+                self.assertRaisesRegex(DailyFailure, "Synthetic driver stopped"):
+            run(args)
+        self.assertEqual(len(observed), 1)
+        self.assertFalse(observed[0].exists())
+
     def test_only_exact_author_history_with_completed_seed_response_is_observed(self):
         def history(server, channel, token):
             connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
@@ -105,7 +133,7 @@ class AttachmentCases(unittest.TestCase):
         self.assertEqual(source.count('try await ui.wait("seeded channel history")'), 1)
         self.assertIn("ui.reportAttachmentHistoryFailure(channel: scenario.channel)\n            throw error", source)
         self.assertLess(source.index("attachment_peer_root_read"), source.index("let roots = try await peer.posts"))
-        self.assertLess(source.index("attachment_fixture_file"), source.index("guard path.isFileURL"))
+        self.assertLess(source.index("attachment_fixture_file"), source.index("guard let path = verifiedThreadAttachmentFile"))
         for stage in (b"attachment_history_channel_unconfirmed", b"attachment_history_post_unconfirmed",
                       b"attachment_peer_root_read", b"attachment_fixture_file"):
             marker = b"POSTROOM_DAILY_STAGE="

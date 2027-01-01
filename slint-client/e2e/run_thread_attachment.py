@@ -33,7 +33,6 @@ BRANCH = """        if dailyAXOnly {
             }
             let rootID = try required("MM_TEST_ATTACHMENT_ROOT")
             let rootText = try required("MM_TEST_ATTACHMENT_ROOT_TEXT")
-            let path = URL(fileURLWithPath: try required("MM_TEST_ATTACHMENT_FILE"))
             FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=attachment_peer_root_read\\n".utf8))
             let roots = try await peer.posts(in: scenario.channelID).filter {
                 $0.id == rootID && $0.channel_id == scenario.channelID &&
@@ -41,9 +40,8 @@ BRANCH = """        if dailyAXOnly {
             }
             guard roots.count == 1 else { throw E2EFailure("Expected the exact seeded root.") }
             FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=attachment_fixture_file\\n".utf8))
-            guard path.isFileURL,
-                  path.standardizedFileURL.resolvingSymlinksInPath() == path,
-                  (try path.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+            guard let path = verifiedThreadAttachmentFile(try required("MM_TEST_ATTACHMENT_FILE"),
+                      scratch: (args[2] as NSString).deletingLastPathComponent) else {
                 throw E2EFailure("Expected the exact seeded root and private fixture file.")
             }
             func verifyAttachmentProcess() throws {

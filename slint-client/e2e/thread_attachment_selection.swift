@@ -1,9 +1,30 @@
+import Darwin
 import Foundation
+
+private func attachmentRealPath(_ path: String) -> String? {
+    guard let resolved = path.withCString({ realpath($0, nil) }) else { return nil }
+    defer { free(resolved) }
+    return String(validatingUTF8: resolved)
+}
+
+func verifiedThreadAttachmentFile(_ path: String, scratch: String) -> URL? {
+    guard path.hasPrefix("/"), scratch.hasPrefix("/"),
+          (path as NSString).deletingLastPathComponent == scratch,
+          attachmentRealPath(scratch) == scratch, attachmentRealPath(path) == path else { return nil }
+    let url = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.resolvingSymlinksInPath()
+    // Darwin Foundation can strip /private from the POSIX spelling of the same file.
+    guard attachmentRealPath(url.path) == path,
+          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+    return url
+}
 
 func matchesThreadAttachmentURL(_ observed: URL?, expected: URL) -> Bool {
     guard let observed, observed.isFileURL, expected.isFileURL,
           observed.host == nil || observed.host == "",
           observed.user == nil, observed.password == nil, observed.port == nil,
-          observed.query == nil, observed.fragment == nil else { return false }
-    return observed == expected && observed == observed.standardizedFileURL.resolvingSymlinksInPath()
+          observed.query == nil, observed.fragment == nil,
+          let realPath = attachmentRealPath(expected.path),
+          (observed.path == expected.path || observed.path == realPath),
+          attachmentRealPath(observed.path) == realPath else { return false }
+    return observed.standardizedFileURL.resolvingSymlinksInPath() == expected
 }

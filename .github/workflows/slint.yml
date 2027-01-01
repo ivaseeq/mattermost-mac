@@ -698,7 +698,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '5fe071849f74db15e7117b3288f5ec02408305cc' &&
+      github.event.before == '0cbf9fd288b7af901e8ec81e08979a4dd8ffeca8' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -708,7 +708,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Native thread outbox recovery after a lost response
+    name: Native thread attachment
     runs-on: macos-26
     timeout-minutes: 12
     permissions:
@@ -730,7 +730,8 @@ jobs:
       - *confirm_fresh_macos_console
       - *checkout_native_harness
       - *verify_native_package
-      - name: Run one F03.outbox case on the verified ZIP
+      - name: Run one thread attachment case on the verified ZIP
+        id: thread_attachment
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -738,38 +739,36 @@ jobs:
           set -euo pipefail
           umask 077
           scratch="$RUNNER_TEMP/postroom-draft-exit"
-          python3 -IB slint-client/e2e/verify_ordinary_zip.py F03.outbox 5fe071849f74db15e7117b3288f5ec02408305cc
+          python3 -IB slint-client/e2e/verify_ordinary_zip.py thread-attachment 0cbf9fd288b7af901e8ec81e08979a4dd8ffeca8
           confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
           confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
           harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_outbox_thread.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
-            echo 'F03.outbox failed at driver_prepare.' >&2
+          if ! python3 -EB slint-client/e2e/run_thread_attachment.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'Thread attachment failed at driver_prepare (verified PID: unavailable).' >&2
             exit 1
           fi
           if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'F03.outbox failed at driver_build.' >&2
+            echo 'Thread attachment failed at driver_build (verified PID: unavailable).' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          if ! python3 -EB slint-client/e2e/run_outbox_thread.py run \
+          python3 -EB slint-client/e2e/run_thread_attachment.py run \
             --app "$scratch/Postroom.app" --driver "$driver" \
             --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
             --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/outbox-thread.json" --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/outbox-thread-run.log" 2>&1; then
-            echo 'F03.outbox failed at native_run.' >&2
-            exit 1
-          fi
+            --summary "$scratch/thread-attachment.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/thread-attachment-run.log"
           if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
-            def valid_pid: type == "number" and . >= 2 and . < 2147483648 and . == floor;
             select(length == 1) | .[0] |
-            select(.scenario == "outbox-thread" and
+            select(.scenario == "thread-attachment" and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
-              (.oldPID | valid_pid) and (.newPID | valid_pid) and .oldPID != .newPID and
-              .pendingSurvivedFirstQuit == true and .confirmedWithoutRetry == true and
-              .newerDraftRestored == true and .sameReplyReadIndependently == true and
-              .clientMessagePostAttempts == 1) |
+              (.pid | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
+              .channelDraftVisible == true and .channelDraftOnDisk == true and
+              .uploadAttempts == 1 and .replyPostAttempts == 1 and
+              .sendArmedExactlyOnce == true and .independentPeerRead == true and
+              .exactRoot == true and .postObservedAfterPressStarted == true) |
             {
               harnessSHA: $harness,
               package: {
@@ -781,20 +780,24 @@ jobs:
                 executableSHA256: .executableSHA256, executablePath: "Postroom.app/Contents/MacOS/postroom"
               },
               evidence: {
-                scenario, oldPID, newPID, driverSHA256, clientMessagePostAttempts,
-                pendingSurvivedFirstQuit, confirmedWithoutRetry, newerDraftRestored,
-                sameReplyReadIndependently
+                scenario, pid, driverSHA256, channelDraftVisible, channelDraftOnDisk,
+                uploadAttempts, replyPostAttempts, sendArmedExactlyOnce, independentPeerRead,
+                exactRoot, postObservedAfterPressStarted
               }
             }
-          ' "$scratch/outbox-thread.json" >"$scratch/verified-outbox-thread.json" 2>/dev/null; then
-            echo 'F03.outbox failed at workflow_receipt.' >&2
+          ' "$scratch/thread-attachment.json" >"$scratch/verified-thread-attachment.json" 2>/dev/null; then
+            echo 'Thread attachment failed at workflow_receipt (verified PID: unavailable).' >&2
             exit 1
           fi
           {
-            printf '%s\n' '### F03.outbox evidence' '```json'
-            jq . "$scratch/verified-outbox-thread.json"
+            printf '%s\n' '### Thread attachment evidence' '```json'
+            jq . "$scratch/verified-thread-attachment.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a preparation failure
+        if: failure() && steps.thread_attachment.outcome == 'skipped'
+        run: |
+          echo 'Thread attachment failed at workflow_preparation (verified PID: unavailable).' >&2
 
   live-linux:
     if: >-
