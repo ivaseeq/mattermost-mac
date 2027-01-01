@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { RetainedDrafts, RetainedDraftPane } from "retained_drafts.slint";
 import { Feedback } from "feedback.slint";
 import { ExitWarning } from "exit_warning.slint";
@@ -156,6 +157,10 @@ export component Postroom inherits Window {
     in property <string> team-label;
     in property <string> channel-name;
     in property <string> status-text;
+    in property <bool> workspace-withheld;
+    in property <bool> local-editor;
+    in property <bool> local-reply;
+    in-out property <string> local-draft;
     in property <string> error-text;
     in-out property <string> file-chooser-feedback;
     callback cancel-file-drop();
@@ -228,6 +233,9 @@ export component Postroom inherits Window {
     in property <DeliveryState> channel-delivery;
     in property <DeliveryState> thread-delivery;
 
+    in property <bool> login-catalog-pending;
+    in property <bool> login-catalog-retry;
+    callback retry-login-catalog();
     callback login(string, string, string);
     callback verify-code(string);
     callback cancel-verification();
@@ -240,6 +248,7 @@ export component Postroom inherits Window {
     callback find-post-row([PostRow], string) -> int;
     callback send-reply(string);
     callback change-draft(string, bool);
+    callback change-local-draft(string);
     callback refresh();
     callback sign-out();
     in property <bool> supports-notifications;
@@ -335,7 +344,6 @@ export component Postroom inherits Window {
             ThreadInbox.context(root.selected-team, root.thread-root);
         }
     }
-    private property <string> thread-opener;
     private property <string> action-focus;
     out property <bool> retained-draft-open: retained-draft-overlay.is-open;
     callback retained-draft-opening();
@@ -444,13 +452,15 @@ export component Postroom inherits Window {
 
     out property <bool> appearance-open: appearance-overlay.is-open;
 
-    out property <bool> channel-readable: root.signed-in && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
+    out property <bool> channel-readable: root.signed-in && !root.workspace-withheld
+        && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && !root.channel-panel-open
         && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
         && (root.thread-root == "" || root.docked-thread)
         && timeline.at-latest;
-    out property <bool> notification-thread-readable: root.signed-in && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
+    out property <bool> notification-thread-readable: root.signed-in && !root.workspace-withheld
+        && !root.retained-draft-open && !root.accounts-open && !root.exit-warning-open && !root.reading-open && !root.forward-open && root.thread-root != ""
         && !root.channel-panel-open && !PostActions.visible && PostActions.mutation-mode == ""
         && !ThreadInbox.visible && !Drafts.visible && MediaPreview.file == "" && !quick-switch-overlay.is-open
         && !root.appearance-open && !(root.compact && root.sidebar-open)
@@ -483,7 +493,6 @@ export component Postroom inherits Window {
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         root.opened-post = { };
-        root.thread-opener = "";
     }
 
     changed thread-root => {
@@ -491,9 +500,24 @@ export component Postroom inherits Window {
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         ThreadInbox.context(root.selected-team, root.thread-root);
-        if root.thread-root == "" && root.thread-opener != "" {
-            timeline.focus-post(root.thread-opener);
-            root.thread-opener = "";
+    }
+
+    callback thread-opener-focus-current() -> bool;
+    callback thread-opener-focus-owned() -> bool;
+    callback abandon-thread-opener-focus();
+
+    function can-restore-thread-opener-focus() -> bool {
+        return root.posting-editors-visible && !root.startup-handoff-blocked && !root.workspace-withheld
+            && root.thread-root == "" && root.thread-opener-focus-owned() && root.thread-opener-focus-current();
+    }
+
+    public function cancel-thread-opener-focus() {
+        timeline.cancel-focus-post();
+    }
+
+    public function focus-thread-opener(id: string) {
+        if root.can-restore-thread-opener-focus() {
+            timeline.focus-post(id);
         }
     }
 
@@ -552,6 +576,8 @@ export component Postroom inherits Window {
 
     public function open-accounts() {
         if root.can-open-accounts {
+            root.abandon-thread-opener-focus();
+            timeline.cancel-pending-focus-post();
             root.accounts-restoring-source = false;
             root.accounts-opening();
             accounts-overlay.show();
@@ -676,6 +702,9 @@ export component Postroom inherits Window {
             height: parent.height;
             visible: !root.signed-in;
             busy: root.busy;
+            catalog-pending: root.login-catalog-pending;
+            catalog-retry: root.login-catalog-retry;
+            retry-catalog => { root.retry-login-catalog(); }
             error-text: Feedback.error(root.error-text);
             status-text: Feedback.status(root.status-text);
             mfa-required: root.mfa-required;
@@ -777,10 +806,76 @@ export component Postroom inherits Window {
             }
         }
 
+        if root.signed-in && root.workspace-withheld && !root.account-add-open : reconnect-panel := VerticalLayout {
+            private property <bool> manager-open: root.accounts-open;
+            private property <bool> restore-accounts-focus;
+            changed manager-open => {
+                if !self.manager-open && self.restore-accounts-focus {
+                    self.restore-accounts-focus = false;
+                    // PopupWindow has finished closing and the opener can take focus again.
+                    if accounts-opener.enabled { accounts-opener.take-focus(); }
+                }
+            }
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: Feedback.status(root.status-text);
+                    color: Paper.ink;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+                accounts-opener := ActionButton {
+                    text: @tr("Accounts…");
+                    a11y-label: @tr("Accounts");
+                    enabled: root.can-open-accounts;
+                    clicked => {
+                        if root.can-open-accounts {
+                            reconnect-panel.restore-accounts-focus = true;
+                            root.open-accounts();
+                        }
+                    }
+                }
+            }
+            if root.error-text != "" : Text {
+                text: Feedback.error(root.error-text);
+                color: Paper.muted;
+                wrap: word-wrap;
+            }
+            if root.local-editor : VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Draft only. Sending is unavailable.");
+                    color: Paper.muted;
+                }
+                editor-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, offline-input.preferred-height + 3px);
+                    offline-input := TextInput {
+                        width: editor-scroll.visible-width;
+                        height: editor-scroll.content-height;
+                        text <=> root.local-draft;
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Paper.ink;
+                        font-size: 15px;
+                        accessible-label: root.local-reply ? @tr("Reply message") : @tr("Message");
+                        accessible-id: root.local-reply ? "reply-draft-editor" : "channel-draft-editor";
+                        edited => { root.change-local-draft(self.text); }
+                        init => { if !root.accounts-open { self.focus(); } }
+                    }
+                }
+            }
+        }
+
         workspace := Rectangle {
             width: parent.width;
             height: parent.height;
-            visible: root.signed-in && !root.account-add-open;
+            visible: root.signed-in && !root.account-add-open && !root.workspace-withheld;
 
             HorizontalLayout {
                 x: 0px;
@@ -1387,9 +1482,9 @@ export component Postroom inherits Window {
                                 threading: true;
                                 open-thread(row) => {
                                     root.opened-post = row;
-                                    root.thread-opener = row.id;
                                     root.open-thread(row.id);
                                 }
+                                post-focus-current => { root.can-restore-thread-opener-focus() }
                                 find-post-row(id) => { root.find-post-row(root.posts, id); }
                                 save-position(room, offset) => { root.save-reading-position(room, offset); }
                                 restore-position(room) => { root.restore-reading-position(room) }

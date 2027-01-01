@@ -1,4 +1,6 @@
 use super::*;
+#[path = "discard_publication_test.rs"]
+mod discard_publication_test;
 #[path = "expired_worker_tests.rs"]
 pub(crate) mod expired_worker_tests;
 #[path = "../shutdown/add_rollback.rs"]
@@ -160,6 +162,7 @@ async fn refused_reauth_and_cancelled_manual_sign_in_preserve_b() {
 fn dispatcher() -> Dispatcher<fn(&Activation) -> ForegroundPorts> {
     Dispatcher {
         runtime: AccountRuntime::default(),
+        draft_publication: DraftPublication::default(),
         tasks: Vec::new(),
         add_rollbacks: Vec::new(),
         pending_add_rollbacks: Vec::new(),
@@ -481,8 +484,8 @@ fn install_for_key(
     id
 }
 
-#[tokio::test]
-async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
+#[test]
+fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
     use crate::{
         Accounts, AddOffer, ManagedAccounts, ManagedWorkspace, Postroom, UiState,
         notifications::{Alerts, Presenter},
@@ -514,11 +517,12 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         fn badge(&self, _: u64) {}
     }
 
-    i_slint_backend_testing::init_no_event_loop();
-    timeout(WAIT, async {
+    crate::run_add_ui_test(WAIT, async {
         let mut dispatcher = dispatcher();
+        let origin = |account| format!("https://{account}.fixture.invalid/");
         let mut install = |account| {
-            let key = AccountKey::new(format!("https://{account}.fixture.invalid"), "same-user");
+            let server = origin(account);
+            let key = AccountKey::new(server.clone(), "same-user");
             let id = dispatcher
                 .runtime
                 .reserve(key, Some(handle(account)))
@@ -540,6 +544,24 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
                         WorkerCommand::Deactivate(_, reply) => {
                             drop(notifications.take().expect("detached visit held no sender"));
                             reply.send(true).unwrap();
+                        }
+                        WorkerCommand::Foreground(
+                            _,
+                            Command::CancelPendingNavigation {
+                                epoch,
+                                intent,
+                                reply,
+                            },
+                        ) => {
+                            reply
+                                .send(Some(crate::Snapshot {
+                                    signed_in: true,
+                                    server: server.clone(),
+                                    epoch,
+                                    intent,
+                                    ..Default::default()
+                                }))
+                                .unwrap();
                         }
                         WorkerCommand::CheckDrafts(reply) => reply.send(true).unwrap(),
                         WorkerCommand::Stop(ExitMode::Save, reply) => {
@@ -568,18 +590,21 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
 
         let ui = Postroom::new().unwrap();
         ui.show().unwrap();
-        ui.set_signed_in(true);
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(35));
         let presenter = Rc::new(MockPresenter::default());
         let alerts = Rc::new(Alerts::for_test(presenter.clone()));
         let accounts = Rc::new(ManagedAccounts {
             alerts: Some(alerts.clone()),
             ..Default::default()
         });
-        let workspace = |foreground: &Foreground| ManagedWorkspace {
+        let workspace = |foreground: &Foreground, account| ManagedWorkspace {
             foreground: foreground.clone().into(),
             state: Arc::new(Mutex::new(UiState {
                 adding_account: accounts.login.borrow().add_gate(),
+                view: Arc::new(crate::Snapshot {
+                    signed_in: true,
+                    server: origin(account),
+                    ..Default::default()
+                }),
                 ..Default::default()
             })),
         };
@@ -590,7 +615,26 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             .unwrap();
         let a1 = dispatcher.foreground.clone().unwrap();
         assert!(a1.ports.notifications.is_none());
-        let first = Rc::new(RefCell::new(Some(workspace(&a1))));
+        let active = ManagedWorkspace {
+            foreground: a1.clone().into(),
+            state: Arc::new(Mutex::new(UiState {
+                adding_account: accounts.login.borrow().add_gate(),
+                ..Default::default()
+            })),
+        };
+        let expected_server = origin(1);
+        active.render(
+            &ui,
+            &router,
+            &a1.activation,
+            Arc::new(crate::Snapshot {
+                signed_in: true,
+                server: expected_server.clone(),
+                ..Default::default()
+            }),
+        );
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(35));
+        let first = Rc::new(RefCell::new(Some(active)));
         accounts.bind_notifications(&ui, &router, first.borrow().as_ref());
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
@@ -599,17 +643,31 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         assert_eq!(alerts.receiver_is_closed_for_test(), Some(false));
         assert!(router.take_notifications(&a1.activation).is_none());
 
-        wire_managed_add(&ui, router.clone(), first.clone(), accounts.clone());
+        wire_managed_add(
+            &ui,
+            &tokio::runtime::Handle::current(),
+            router.clone(),
+            first.clone(),
+            accounts.clone(),
+        );
         accounts.add_offer.replace(Some(AddOffer {
             source: a1.activation.clone(),
             scope: router.exit_scope(Some(&a1.activation)).unwrap(),
             handle: a1.handle.clone(),
             revision: 1,
         }));
+        let controls = ui.global::<Accounts>();
+        controls.set_can_add(true);
+        assert!(
+            controls.get_add_enabled(),
+            "the synthetic A visit must be ready for Add"
+        );
         ui.invoke_open_accounts();
         assert!(ui.get_accounts_open());
+        assert_eq!(ui.get_server_address().as_str(), expected_server.as_str());
         let before_add = presenter.clears.get();
         ui.global::<Accounts>().invoke_add_account();
+        crate::wait_for_add_form(&ui).await;
         assert!(ui.get_account_add_open());
         assert_eq!(presenter.clears.get(), before_add + 1);
         ui.global::<Accounts>().invoke_add_account();
@@ -643,7 +701,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         let b1 = dispatcher.foreground.clone().unwrap();
         assert_eq!(alerts.receiver_is_closed_for_test(), Some(true));
         assert!(router.take_notifications(&a1.activation).is_none());
-        accounts.bind_notifications(&ui, &router, Some(&workspace(&b1)));
+        accounts.bind_notifications(&ui, &router, Some(&workspace(&b1, 2)));
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
             Some(&b1.activation)
@@ -661,7 +719,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         assert_ne!(a1.activation, a2.activation);
         assert!(router.take_notifications(&a1.activation).is_none());
         assert!(router.take_notifications(&b1.activation).is_none());
-        accounts.bind_notifications(&ui, &router, Some(&workspace(&a2)));
+        accounts.bind_notifications(&ui, &router, Some(&workspace(&a2, 1)));
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
             Some(&a2.activation)
@@ -673,9 +731,7 @@ async fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         alerts.shutdown();
         assert!(alerts.bound_activation_for_test().is_none());
         ui.hide().unwrap();
-    })
-    .await
-    .expect("notification visit handoff timed out");
+    });
 }
 
 #[tokio::test]
@@ -1041,7 +1097,32 @@ async fn failed_join_does_not_release_the_account_reservation() {
 
 #[tokio::test]
 async fn discard_preserves_foreground_when_another_worker_already_failed_its_join() {
+    use crate::{
+        draft_io::DraftWriter,
+        workspace::{Destination, Draft},
+    };
+
     let mut dispatcher = dispatcher();
+    let profile = tempfile::tempdir().unwrap();
+    let open = || {
+        local_state::LocalState::open_at(profile.path(), "https://2.fixture.invalid", "same-user")
+            .unwrap()
+    };
+    open().set_draft("room", None, "saved draft").unwrap();
+    let writer = dispatcher
+        .draft_publication
+        .sync_scope(|| DraftWriter::start(open(), || {}).unwrap());
+    let release_editor = writer.pause();
+    assert!(writer.edit(
+        Destination {
+            room: "room".into(),
+            root: None,
+        },
+        Draft {
+            edit: 1,
+            text: "last foreground edit".into(),
+        },
+    ));
     let b = install(&mut dispatcher, 2, None, None);
     dispatcher
         .handoff(&b, handle(2), SwitchTicket::default(), || Ok(Some(())))
@@ -1072,6 +1153,16 @@ async fn discard_preserves_foreground_when_another_worker_already_failed_its_joi
     assert!(!dispatcher.stop_all(ExitMode::DiscardUnwritten).await);
     assert!(route_is_current(&dispatcher.route, &visit));
     assert!(dispatcher.runtime.foreground(&visit).is_some());
+    release_editor.send(()).unwrap();
+    assert!(
+        writer.fence(),
+        "a refused Discard must leave the live writer usable"
+    );
+    assert!(writer.finish(ExitMode::Save));
+    assert_eq!(
+        open().try_draft("room", None).unwrap(),
+        "last foreground edit"
+    );
     assert_eq!(
         dispatcher.runtime.reserve(a_key, Some(generation(1, 2))),
         Err(a)
@@ -1341,3 +1432,6 @@ async fn cancelled_ready_start_joins_before_the_replacement_generation_launches(
     );
     assert!(dispatcher.stop_all(ExitMode::Save).await);
 }
+
+#[path = "add_pending_edit_test.rs"]
+mod add_pending_edit_test;

@@ -75,6 +75,7 @@ export global Feedback {
     }
 
     public pure function error(value: string) -> string {
+        if value == "Couldn’t load saved sign-ins." { return @tr("Couldn’t load saved sign-ins."); }
         if value == "The search results are no longer available." { return @tr("The search results are no longer available."); }
         if value == "Couldn’t save a draft to disk. The text is still in the editor." { return @tr("Couldn’t save a draft to disk. The text is still in the editor."); }
         if value == "A controller still owns this account’s drafts." {

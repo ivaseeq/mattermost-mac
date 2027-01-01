@@ -41,6 +41,7 @@ pub enum Error {
     DataDirectoryUnavailable,
     InvalidScope,
     DraftIo(io::Error),
+    DraftLockBusy,
     AccountErased,
     InvalidLocalRecord,
     InvalidPendingSend,
@@ -71,6 +72,7 @@ impl fmt::Display for Error {
                 f.write_str("A server, account, and conversation are required to store drafts.")
             }
             Self::DraftIo(err) => write!(f, "Could not access local drafts: {err}"),
+            Self::DraftLockBusy => f.write_str("The local draft storage lock is busy."),
             Self::AccountErased => f.write_str("This account’s local storage was erased."),
             Self::InvalidLocalRecord => {
                 f.write_str("Postroom could not read a saved draft or send attempt.")

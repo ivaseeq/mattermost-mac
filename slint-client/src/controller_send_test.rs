@@ -1,5 +1,7 @@
 #[path = "controller/send_tests/account_switch.rs"]
 mod account_switch;
+#[path = "controller/send_tests/https_accounts.rs"]
+mod https_accounts;
 #[path = "controller/send_tests/owner_transfer.rs"]
 mod owner_transfer;
 #[path = "controller/send_tests/retained_visibility.rs"]
@@ -13,11 +15,11 @@ use tokio::{
     time::timeout,
 };
 
-const WAIT: Duration = Duration::from_secs(5);
-const ROOM: &str = "test-room";
-const USER: &str = "isolated-user";
+pub(super) const WAIT: Duration = Duration::from_secs(5);
+pub(super) const ROOM: &str = "test-room";
+pub(super) const USER: &str = "isolated-user";
 
-async fn request(stream: &mut TcpStream) -> (String, String) {
+pub(super) async fn request(stream: &mut TcpStream) -> (String, String) {
     let (headers, body) = request_with_headers(stream).await;
     (headers.lines().next().unwrap().to_owned(), body)
 }
@@ -100,7 +102,7 @@ async fn quit_fixture_permits_only_empty_eof_during_drain() {
     assert_eq!(body, "ab");
 }
 
-async fn json_reply(mut stream: TcpStream, body: Value) {
+pub(super) async fn json_reply(mut stream: TcpStream, body: Value) {
     let body = body.to_string();
     stream.write_all(format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1061,7 +1063,7 @@ async fn accepted_reply_with_lost_response_survives_restart_without_duplicate_or
     .unwrap();
 }
 
-async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Controller {
+pub(super) async fn sending_controller(addr: &str, open: impl Fn() -> LocalState) -> Controller {
     let mut controller = Controller {
         client: Some(
             timeout(WAIT, Client::resume(addr, "synthetic-token"))
@@ -2634,7 +2636,7 @@ pub(super) mod credentials {
     pub(crate) struct SharedProfile(Arc<SharedProfileInner>);
 
     struct SharedProfileInner {
-        directory: tempfile::TempDir,
+        directory: Arc<tempfile::TempDir>,
         selection: Mutex<Selection>,
         temporary: Mutex<Option<(String, String)>>,
         after_index_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -2707,12 +2709,36 @@ pub(super) mod credentials {
         static SHARED_PROFILE: SharedProfile;
     }
 
+    thread_local! {
+        static SLINT_CALLBACK_PROFILE: RefCell<Option<SharedProfile>> = const { RefCell::new(None) };
+    }
+
     impl SharedProfile {
         fn is_loopback(saved: &SavedSession) -> bool {
+            Self::is_loopback_fixture(saved, "POSTROOM_TEST_HTTPS_INSTALLATION")
+        }
+
+        fn is_loopback_fixture(saved: &SavedSession, https_installation: &str) -> bool {
             let url = url::Url::parse(&saved.server).unwrap();
-            url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.port().is_some()
+            let fixture = match (url.scheme(), url.host_str()) {
+                ("https", Some("postroom-a.localhost" | "postroom-b.localhost")) => {
+                    url.port().is_some_and(|port| port >= 1024)
+                        && url.path() == "/mattermost"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && std::env::var(https_installation).as_deref() == Ok(saved.server.as_str())
+                }
+                ("http", Some("127.0.0.1")) => url.port().is_some(),
+                ("https", Some("localhost" | "127.0.0.1")) => {
+                    url.port().is_some_and(|port| port >= 1024)
+                        && url.path() == "/mattermost"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && std::env::var(https_installation).as_deref() == Ok(saved.server.as_str())
+                }
+                _ => false,
+            };
+            fixture
                 && url.username().is_empty()
                 && url.password().is_none()
                 && !saved.token.is_empty()
@@ -2723,8 +2749,45 @@ pub(super) mod credentials {
                 entries.iter().all(|(_, saved)| Self::is_loopback(saved)),
                 "shared test credentials must address explicit loopback fixtures"
             );
+            Self::with_catalog(Arc::new(tempfile::tempdir().unwrap()), entries, None, 0)
+        }
+
+        // Keep the draft directory but rebuild the fake catalog's mutable state.
+        pub(in crate::controller) fn reopen_catalog(&self) -> Self {
+            let state = self.0.selection.lock().unwrap();
+            assert!(state.profiles.current_known && state.manual_login.is_none());
+            let entries = state
+                .profiles
+                .entries
+                .iter()
+                .map(|(handle, saved)| {
+                    (
+                        handle.clone(),
+                        SavedSession {
+                            server: saved.server.clone(),
+                            user_id: saved.user_id.clone(),
+                            token: saved.token.clone(),
+                            login_session: saved.login_session,
+                        },
+                    )
+                })
+                .collect();
+            Self::with_catalog(
+                self.0.directory.clone(),
+                entries,
+                state.profiles.active.clone(),
+                state.revision,
+            )
+        }
+
+        fn with_catalog(
+            directory: Arc<tempfile::TempDir>,
+            entries: Vec<(SessionHandle, SavedSession)>,
+            active: Option<SessionHandle>,
+            revision: u64,
+        ) -> Self {
             Self(Arc::new(SharedProfileInner {
-                directory: tempfile::tempdir().unwrap(),
+                directory,
                 temporary: Mutex::new(None),
                 after_index_snapshot: Mutex::new(None),
                 unreadable_once: Mutex::new(None),
@@ -2732,12 +2795,12 @@ pub(super) mod credentials {
                 add_rollback_unavailable: Default::default(),
                 selection: Mutex::new(Selection {
                     profiles: SavedProfiles {
-                        active: None,
+                        active,
                         entries,
                         current_known: true,
                         uncertain: None,
                     },
-                    revision: 0,
+                    revision,
                     reauth_index_fault: ReauthIndexFault::default(),
                     manual_login: None,
                     sign_outs: Default::default(),
@@ -2779,6 +2842,68 @@ pub(super) mod credentials {
             let mut state = self.0.selection.lock().unwrap();
             assert!(state.manual_login.is_none());
             state.manual_login = Some((handle, saved));
+        }
+
+        pub(in crate::controller) fn allow_second_https_fixture_login(
+            &self,
+            handle: SessionHandle,
+            saved: SavedSession,
+        ) {
+            assert!(Self::is_loopback_fixture(
+                &saved,
+                "POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"
+            ));
+            let mut state = self.0.selection.lock().unwrap();
+            let [(_, source)] = state.profiles.entries.as_slice() else {
+                panic!("the two-installation fixture starts with one saved account");
+            };
+            for entry in [source, &saved] {
+                let address = url::Url::parse(&entry.server).unwrap();
+                assert_eq!(address.scheme(), "https");
+                assert!(crate::login_form::handoff_installation(&entry.server));
+            }
+            assert_ne!(source.server, saved.server);
+            assert!(state.manual_login.is_none());
+            state.manual_login = Some((handle, saved));
+        }
+
+        /// Slint polls its event listener separately from the scenario future.
+        /// Carry the fixture into jobs that listener starts in the TLS child.
+        pub(in crate::controller) async fn scope_two_installation_slint<T>(
+            &self,
+            work: impl Future<Output = T>,
+        ) -> T {
+            assert_eq!(
+                std::env::var("POSTROOM_TEST_TLS_TRUST").as_deref(),
+                Ok("trusted")
+            );
+            let _binding = self.bind_slint_callbacks();
+            self.scope(work).await
+        }
+
+        pub(in crate::controller) fn bind_first_loopback_login_slint(&self) -> impl Drop {
+            {
+                let selection = self.0.selection.lock().unwrap();
+                assert!(selection.profiles.entries.is_empty());
+                let (_, expected) = selection.manual_login.as_ref().unwrap();
+                assert!(expected.server.starts_with("http://") && Self::is_loopback(expected));
+            }
+            self.bind_slint_callbacks()
+        }
+
+        fn bind_slint_callbacks(&self) -> impl Drop {
+            struct ThreadBinding(std::marker::PhantomData<std::rc::Rc<()>>);
+            impl Drop for ThreadBinding {
+                fn drop(&mut self) {
+                    drop(SLINT_CALLBACK_PROFILE.with(|profile| profile.borrow_mut().take()));
+                }
+            }
+            SLINT_CALLBACK_PROFILE.with(|profile| {
+                let mut profile = profile.borrow_mut();
+                assert!(profile.is_none());
+                *profile = Some(self.clone());
+            });
+            ThreadBinding(std::marker::PhantomData)
         }
 
         /// Carry this fixture into a task that reads and verifies remembered accounts.
@@ -2852,9 +2977,13 @@ pub(super) mod credentials {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match SHARED_PROFILE.try_with(Clone::clone) {
-            Ok(profile) => profile.spawn(work),
-            Err(_) => tokio::spawn(work),
+        let profile = SHARED_PROFILE
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(|| SLINT_CALLBACK_PROFILE.with(|profile| profile.borrow().clone()));
+        match profile {
+            Some(profile) => profile.spawn(work),
+            None => tokio::spawn(work),
         }
     }
 

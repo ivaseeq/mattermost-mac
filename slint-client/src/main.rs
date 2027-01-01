@@ -137,12 +137,78 @@ struct UiState {
     file_dialog: file_portal::DialogGate,
     edit: u64,
     pending: HashMap<Destination, Draft>,
+    forwarded_edits: HashMap<Destination, u64>,
     draft_display: controller::draft_handoff::DraftDisplay,
     positions: HashMap<String, f32>,
     anchors: HashMap<String, StoredAnchor>,
     navigation_history: navigation_history::History,
+    thread_opener: Option<ThreadOpener>,
+    pending_thread_close: Option<ThreadClose>,
     forward: Option<forward::Active>,
     forward_serial: u64,
+}
+
+struct ThreadClose {
+    epoch: u64,
+    intent: u64,
+    selection: workspace::Selection,
+}
+
+impl ThreadClose {
+    fn matches(&self, view: &Snapshot, intent: u64) -> bool {
+        view.signed_in
+            && self.epoch == view.epoch
+            && self.intent == intent
+            && self.selection == view.selection
+    }
+}
+
+struct ThreadOpener {
+    epoch: u64,
+    intent: u64,
+    team: String,
+    room: String,
+    post: String,
+    thread: Option<String>,
+    closing: bool,
+}
+
+impl ThreadOpener {
+    fn observe(pending: &mut Option<Self>, view: &Snapshot, intent: u64) -> Option<String> {
+        let mut opener = pending.take()?;
+        if opener.epoch != view.epoch
+            || opener.intent != intent
+            || !view.signed_in
+            || view.workspace_withheld
+            || view.denied_rooms.contains_key(&opener.room)
+        {
+            return None;
+        }
+        // Managed navigation can temporarily publish an empty workspace while
+        // the worker checks the selected conversation.
+        if view.intent != intent
+            || (view.busy && view.server.is_empty() && view.selection.room.is_none())
+        {
+            *pending = Some(opener);
+            return None;
+        }
+        if view.selection.team != opener.team || view.selection.room.as_ref() != Some(&opener.room)
+        {
+            return None;
+        }
+        if opener.closing {
+            return (view.selection.root.is_none()
+                && view.posts.iter().any(|post| post.id == opener.post))
+            .then_some(opener.post);
+        }
+        if let Some(thread) = &view.selection.root
+            && opener.thread.as_ref().is_none_or(|opened| opened == thread)
+        {
+            opener.thread = Some(thread.clone());
+            *pending = Some(opener);
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,13 +265,35 @@ impl UiState {
             return None;
         }
         let key = self.view.selection.destination(reply)?;
+        Some(self.record_edit(key, text))
+    }
+
+    fn record_edit(&mut self, key: Destination, text: String) -> (u64, Destination, Draft) {
         self.edit += 1;
         let draft = Draft {
             text,
             edit: self.edit,
         };
         self.pending.insert(key.clone(), draft.clone());
-        Some((self.view.epoch, key, draft))
+        (self.view.epoch, key, draft)
+    }
+
+    fn forward_pending_edits(
+        &mut self,
+        dispatch: &account_dispatch::Handle,
+        activation: &account_runtime::Activation,
+    ) -> bool {
+        let epoch = self.view.epoch;
+        self.pending.iter().all(|(destination, draft)| {
+            queue_managed_edit(
+                dispatch,
+                activation,
+                &mut self.forwarded_edits,
+                epoch,
+                destination,
+                draft,
+            )
+        })
     }
 
     fn draft_text(&mut self, view: &Snapshot, reply: bool) -> String {
@@ -222,8 +310,34 @@ impl UiState {
                 return pending.text.clone();
             }
             self.pending.remove(&key);
+            self.forwarded_edits.remove(&key);
         }
         saved.text.clone()
+    }
+}
+
+fn queue_managed_edit(
+    dispatch: &account_dispatch::Handle,
+    activation: &account_runtime::Activation,
+    forwarded: &mut HashMap<Destination, u64>,
+    epoch: u64,
+    destination: &Destination,
+    draft: &Draft,
+) -> bool {
+    if forwarded
+        .get(destination)
+        .is_some_and(|revision| *revision >= draft.edit)
+    {
+        return true;
+    }
+    if dispatch.foreground(
+        activation,
+        Command::Edit(epoch, destination.clone(), draft.clone()),
+    ) {
+        forwarded.insert(destination.clone(), draft.edit);
+        true
+    } else {
+        false
     }
 }
 
@@ -582,7 +696,8 @@ fn startup_handoff_ready(view: &Snapshot, preview: bool) -> bool {
     view.signed_in
         && !view.busy
         && (preview
-            || (view.resumed_remembered.is_some() && login_form::numeric_loopback(&view.server)))
+            || (view.resumed_remembered.is_some()
+                && login_form::handoff_installation(&view.server)))
 }
 
 #[cfg(test)]
@@ -608,8 +723,8 @@ async fn startup_handoff_selection(
         return Ok(Some(StartupAdmission::Preview));
     }
 
-    // Ordinary startup only hands off isolated loopback accounts. Keep the existing
-    // legacy route for other catalogs until managed visibility and alerts are wired.
+    // Keep unsupported catalogs on the existing route. Handoff still requires
+    // the same selected generation and exact confirmed installation.
     #[cfg(not(test))]
     let loaded = tokio::task::spawn_blocking(accounts::startup_rows)
         .await
@@ -623,9 +738,11 @@ async fn startup_handoff_selection(
     if view.resumed_remembered.as_ref() != Some(active) {
         return Ok(None);
     }
-    let supported = match index.profiles.as_slice() {
-        [_] => true,
-        [first, second] => first != second,
+    let supported = match (index.profiles.as_slice(), rows.as_slice()) {
+        ([_], [only]) => login_form::handoff_installation(only.row.server.as_str()),
+        ([first, second], [left, right]) if first != second => {
+            login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
+        }
         _ => false,
     };
     let admitted = supported
@@ -634,9 +751,6 @@ async fn startup_handoff_selection(
             .profiles
             .iter()
             .all(|handle| rows.iter().filter(|row| &row.handle == handle).count() == 1)
-        && rows
-            .iter()
-            .all(|row| login_form::numeric_loopback(row.row.server.as_str()))
         && rows
             .iter()
             .any(|row| &row.handle == active && row.row.server.as_str() == view.server);
@@ -712,6 +826,8 @@ where
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    shutdown::initialize_application();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -911,6 +1027,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(shutdown::DrainError::Join);
         controller.and(appearance)
     });
+    #[cfg(target_os = "macos")]
+    shutdown::bind_dock_quit(&ui);
     let result = ui.run();
     reader.stop();
     #[cfg(target_os = "macos")]
@@ -1048,9 +1166,20 @@ fn wire_workspace(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let epoch = state.lock().unwrap().view.epoch;
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let epoch = state.view.epoch;
+            let source = state.view.selection.clone();
+            drop(state);
             let intent = next_ui_navigation(&window, &navigation);
-            let _ = commands.send(Command::OpenOriginal(epoch, intent, id, true));
+            let _ = commands.send(Command::OpenFollowedThread {
+                epoch,
+                intent,
+                source,
+                root: id,
+            });
         }
     });
     composer::wire(ui, runtime.clone(), slot.clone(), state.clone());
@@ -1134,6 +1263,7 @@ impl ManagedWorkspace {
         let (commands, mut receive) = mpsc::unbounded_channel();
         let router = dispatch.clone();
         let activation = foreground.activation.clone();
+        let edit_state = state.clone();
         runtime.spawn(async move {
             while let Some(command) = receive.recv().await {
                 match command {
@@ -1144,6 +1274,22 @@ impl ManagedWorkspace {
                     }
                     Command::CheckDrafts(reply) => {
                         let _ = reply.send(router.check_drafts().await);
+                    }
+                    Command::Edit(epoch, destination, draft) => {
+                        let mut state = edit_state.lock().unwrap();
+                        if !adding_account.load(Ordering::Acquire)
+                            && state.view.epoch == epoch
+                            && state.pending.contains_key(&destination)
+                        {
+                            queue_managed_edit(
+                                &router,
+                                &activation,
+                                &mut state.forwarded_edits,
+                                epoch,
+                                &destination,
+                                &draft,
+                            );
+                        }
                     }
                     _ => {
                         if !adding_account.load(Ordering::Acquire) {
@@ -1174,6 +1320,11 @@ impl ManagedWorkspace {
         view: Arc<Snapshot>,
     ) {
         if &self.foreground.activation == activation && dispatch.is_foreground(activation) {
+            // A navigation in progress can keep the previous frame visible
+            // even after the worker starts withholding its workspace.
+            if !workspace_ready_for_account_add(&view) {
+                ui.global::<Accounts>().set_workspace_ready(false);
+            }
             let ports = &self.foreground.ports;
             render(ui, &self.state, &ports.navigation, &ports.visibility, view);
         }
@@ -1264,6 +1415,11 @@ impl ManagedWorkspace {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_MANAGED_VACANCY: RefCell<Option<fn(&Postroom)>> = const { RefCell::new(None) };
+}
+
 fn retire_workspace(ui: &Postroom, state: &Ui, ports: &controller::runtime::ForegroundPorts) {
     let epoch = {
         let mut state = state.lock().unwrap();
@@ -1318,8 +1474,14 @@ struct ManagedAccounts {
     expected_pair: RefCell<Option<[local_state::SessionHandle; 2]>>,
     add_offer: RefCell<Option<AddOffer>>,
     recover_startup_selection: Cell<bool>,
+    #[cfg(test)]
+    refresh_gate: RefCell<Option<Box<AccountsRefreshGate>>>,
 }
 
+#[cfg(test)]
+type AccountsRefreshGate = dyn Fn(&AccountsRefresh) -> Option<tokio::sync::oneshot::Receiver<()>>;
+
+#[derive(Clone, PartialEq, Eq)]
 struct AddOffer {
     source: account_runtime::Activation,
     scope: account_dispatch::ExitScope,
@@ -1327,6 +1489,7 @@ struct AddOffer {
     revision: u64,
 }
 
+#[derive(Clone)]
 struct AccountsRefresh {
     publication: u64,
     scope: account_dispatch::ExitScope,
@@ -1340,9 +1503,10 @@ struct AccountsRefresh {
 struct RefreshedAccounts {
     index: local_state::SessionIndex,
     rows: Vec<accounts::Account<local_state::SessionHandle>>,
-    verified_pair: Option<[local_state::SessionHandle; 2]>,
+    switchable_pair: Option<[local_state::SessionHandle; 2]>,
     can_add: bool,
     can_restore: bool,
+    incomplete: bool,
 }
 
 impl AccountsRefresh {
@@ -1368,24 +1532,35 @@ impl AccountsRefresh {
         index: local_state::SessionIndex,
         mut rows: Vec<accounts::Account<local_state::SessionHandle>>,
     ) -> RefreshedAccounts {
+        let incomplete = rows.len() != index.profiles.len();
         // A failed startup transfer leaves a safe, vacant dispatcher. Offer
         // only the catalog's selected row, using the normal verified Switch.
         let can_restore = self.recover_startup_selection
             && self.activation.is_none()
             && matches!(index.profiles.as_slice(), [_] | [_, _])
             && rows.len() == index.profiles.len()
-            && rows
-                .iter()
-                .all(|row| login_form::numeric_loopback(row.row.server.as_str()))
+            && match rows.as_slice() {
+                [only] => login_form::handoff_installation(only.row.server.as_str()),
+                [left, right] => {
+                    login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
+                }
+                _ => false,
+            }
             && index.active.as_ref().is_some_and(|handle| {
                 index.profiles.contains(handle) && rows.iter().any(|row| &row.handle == handle)
             });
         if can_restore {
             rows.retain(|row| Some(&row.handle) == index.active.as_ref());
         }
-        let mut verified_pair = None;
+        let mut switchable_pair = None;
         if self.active.is_some() && self.active != index.active {
             rows.clear();
+        } else if incomplete && self.active.is_some() {
+            for row in &mut rows {
+                if Some(&row.handle) != self.active.as_ref() {
+                    row.row.state = "unavailable".into();
+                }
+            }
         } else if let Some(active) = self.active.as_ref()
             && let [first, second] = index.profiles.as_slice()
             && self
@@ -1394,7 +1569,7 @@ impl AccountsRefresh {
                 .is_none_or(|pair| pair.contains(first) && pair.contains(second))
             && accounts::verify_handoff_pair(&index, &mut rows, active).await
         {
-            verified_pair = Some([first.clone(), second.clone()]);
+            switchable_pair = Some([first.clone(), second.clone()]);
         }
         let can_add = if let (Some(active), [only], [row]) = (
             self.active.as_ref(),
@@ -1404,7 +1579,7 @@ impl AccountsRefresh {
             && active == only
             && &row.handle == active
             && index.active.as_ref() == Some(active)
-            && login_form::numeric_loopback(row.row.server.as_str())
+            && login_form::handoff_installation(row.row.server.as_str())
         {
             matches!(
                 account_dispatch::verify_remembered(
@@ -1418,9 +1593,10 @@ impl AccountsRefresh {
         RefreshedAccounts {
             index,
             rows,
-            verified_pair,
+            switchable_pair,
             can_add,
             can_restore,
+            incomplete,
         }
     }
 }
@@ -1459,6 +1635,7 @@ impl ManagedAccounts {
         );
         self.add_offer.replace(None);
         ui.global::<Accounts>().set_can_add(false);
+        ui.global::<Accounts>().set_recheck_available(false);
         self.projection.borrow_mut().set_busy(ui, true);
     }
 
@@ -1477,6 +1654,8 @@ impl ManagedAccounts {
         }
         let activation = foreground.map(|visit| visit.activation.clone());
         let scope = dispatch.exit_scope(activation.as_ref())?;
+        ui.set_login_catalog_pending(activation.is_none());
+        ui.set_login_catalog_retry(false);
         let verified_name = foreground.and_then(|visit| {
             let slot = visit.ports.slot.lock().unwrap();
             slot.as_ref()
@@ -1505,17 +1684,27 @@ impl ManagedAccounts {
             return;
         };
         let (window, dispatch, list) = (ui.as_weak(), dispatch.clone(), self.clone());
+        let failed_refresh = refresh.clone();
         #[cfg(not(test))]
         let rows = runtime.spawn(refresh.read());
         #[cfg(test)]
         let rows = {
             let _entered = runtime.enter();
-            controller::spawn_with_test_catalog(refresh.read())
+            let gate = self
+                .refresh_gate
+                .borrow()
+                .as_ref()
+                .and_then(|gate| gate(&refresh));
+            controller::spawn_with_test_catalog(async move {
+                if let Some(release) = gate {
+                    release.await.expect("Accounts refresh gate dropped");
+                }
+                refresh.read().await
+            })
         };
         let _ = slint::spawn_local(async move {
-            if let Ok((refresh, result)) = rows.await
-                && let Some(ui) = window.upgrade()
-            {
+            let (refresh, result) = rows.await.unwrap_or((failed_refresh, None));
+            if let Some(ui) = window.upgrade() {
                 list.publish_refresh(&ui, &dispatch, refresh, result);
             }
         });
@@ -1536,17 +1725,25 @@ impl ManagedAccounts {
         let Some(RefreshedAccounts {
             index,
             mut rows,
-            verified_pair,
+            switchable_pair,
             can_add,
             can_restore,
+            incomplete,
         }) = result
         else {
             if !self.login.borrow().is_add() {
                 self.login.borrow_mut().clear(ui);
             }
+            if refresh.activation.is_none() {
+                ui.set_login_catalog_pending(false);
+                ui.set_login_catalog_retry(true);
+                ui.set_error_text("Couldn’t load saved sign-ins.".into());
+            }
             ui.global::<Accounts>().set_rows(ModelRc::default());
             ui.global::<Accounts>().set_tabs(ModelRc::default());
             ui.global::<Accounts>().set_busy(false);
+            ui.global::<Accounts>()
+                .set_recheck_available(refresh.active.is_some());
             return;
         };
         if can_restore {
@@ -1554,13 +1751,15 @@ impl ManagedAccounts {
                 "The saved sign-in changed. Open Accounts to restore your saved workspace.".into(),
             );
         }
-        let switches_enabled = verified_pair.is_some();
+        let switches_enabled = switchable_pair.is_some();
         if switches_enabled {
-            self.expected_pair.replace(verified_pair);
-        } else if let Some(name) = refresh.verified_name
-            && let Some(row) = rows
-                .iter_mut()
-                .find(|row| Some(&row.handle) == refresh.active.as_ref())
+            self.expected_pair.replace(switchable_pair);
+        }
+        if let Some(name) = refresh.verified_name
+            && let Some(row) = rows.iter_mut().find(|row| {
+                Some(&row.handle) == refresh.active.as_ref()
+                    && (!switches_enabled || row.row.state == "unavailable")
+            })
         {
             row.row.login = name.as_str().into();
             row.row.label = name.into();
@@ -1586,7 +1785,13 @@ impl ManagedAccounts {
             }));
             ui.global::<Accounts>().set_can_add(true);
         }
-        self.projection.borrow_mut().publish(
+        let recheck = refresh.active.is_some()
+            && (incomplete
+                || rows
+                    .iter()
+                    .any(|account| account.row.state == "unavailable"));
+        let vacant = refresh.activation.is_none();
+        if self.projection.borrow_mut().publish(
             ui,
             accounts::Frame {
                 publication: refresh.publication,
@@ -1598,7 +1803,13 @@ impl ManagedAccounts {
                 busy: !switches_enabled && !can_restore,
                 accounts: rows,
             },
-        );
+        ) {
+            ui.global::<Accounts>().set_recheck_available(recheck);
+            if vacant {
+                ui.set_login_catalog_pending(false);
+                ui.set_login_catalog_retry(false);
+            }
+        }
     }
 }
 
@@ -1673,8 +1884,19 @@ fn apply_managed_event(
     ) {
         return;
     }
+    ui.set_login_catalog_pending(next.is_none());
+    ui.set_login_catalog_retry(false);
     #[cfg(target_os = "macos")]
     file_drop.unbind();
+    #[cfg(test)]
+    if next.is_none() && workspace.is_some() {
+        BEFORE_MANAGED_VACANCY.with(|hook| {
+            let callback = hook.borrow_mut().take();
+            if let Some(callback) = callback {
+                callback(ui);
+            }
+        });
+    }
     if let Some(previous) = workspace.take() {
         previous.detach(ui);
     }
@@ -1936,13 +2158,70 @@ async fn wire_managed_accounts(
         return false;
     }
     login_form::wire_managed(ui, runtime, dispatch.clone(), accounts.login.clone());
-    wire_managed_add(ui, dispatch.clone(), workspace.clone(), accounts.clone());
+    wire_managed_add(
+        ui,
+        runtime,
+        dispatch.clone(),
+        workspace.clone(),
+        accounts.clone(),
+    );
+    wire_managed_accounts_recheck(ui, runtime, &dispatch, &workspace, &accounts);
     wire_managed_switch(ui, dispatch, workspace, accounts);
     true
 }
 
+struct AddOpening(Option<Arc<AtomicBool>>);
+
+impl Drop for AddOpening {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+fn run_add_ui_test(
+    wait: std::time::Duration,
+    test: impl std::future::Future<Output = ()> + 'static,
+) {
+    if !slint_event_loop_test::enter() {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let completed = Rc::new(Cell::new(false));
+    let finished = completed.clone();
+    slint::spawn_local(async move {
+        finished.set(tokio::time::timeout(wait, test).await.is_ok());
+        slint::quit_event_loop().unwrap();
+    })
+    .unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+    assert!(completed.get(), "Add account scenario did not complete");
+}
+
+#[cfg(test)]
+async fn wait_for_add_form(ui: &Postroom) {
+    while !ui.get_account_add_open() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(32));
+    }
+}
+
+fn workspace_ready_for_account_add(view: &Snapshot) -> bool {
+    // During restore the worker publishes a signed-in placeholder without
+    // a server. A confirmed workspace need not have a selected channel.
+    view.signed_in && !view.busy && !view.server.is_empty()
+}
+
 fn wire_managed_add(
     ui: &Postroom,
+    runtime: &tokio::runtime::Handle,
     dispatch: account_dispatch::Handle,
     workspace: Rc<RefCell<Option<ManagedWorkspace>>>,
     accounts: Rc<ManagedAccounts>,
@@ -1973,80 +2252,165 @@ fn wire_managed_add(
             });
     }
     let controls = ui.global::<Accounts>();
+    controls.set_workspace_ready(workspace.borrow().as_ref().is_some_and(|active| {
+        let state = active.state.lock().unwrap();
+        !state.switching_account && workspace_ready_for_account_add(&state.view)
+    }));
     controls.on_add_account({
         let window = ui.as_weak();
+        let runtime = runtime.clone();
         let accounts = accounts.clone();
+        let workspace = workspace.clone();
+        let dispatch = dispatch.clone();
         move || {
             let Some(ui) = window.upgrade() else { return };
             let (offer, current) = (accounts.add_offer.borrow(), workspace.borrow());
             let (Some(offer), Some(active)) = (offer.as_ref(), current.as_ref()) else {
                 return;
             };
-            if !ui.get_accounts_open()
+            if !ui.global::<Accounts>().get_add_enabled()
+                || !ui.get_accounts_open()
                 || ui.get_account_add_open()
+                || !ui.get_signed_in()
+                || ui.get_checking_drafts()
+                || ui.get_exit_warning_open()
                 || active.foreground.activation != offer.source
                 || active.foreground.remembered.as_ref() != Some(&offer.handle)
                 || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
             {
                 return;
             }
+            let gate = accounts.login.borrow().add_gate();
+            if gate.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let opening = AddOpening(Some(gate));
+            let epoch = {
+                let mut state = active.state.lock().unwrap();
+                // Edit and cancellation use the same A worker queue.
+                if state.switching_account
+                    || !state.view.signed_in
+                    || !state.forward_pending_edits(&dispatch, &offer.source)
+                {
+                    return;
+                }
+                state.view.epoch
+            };
+            let navigation = active.foreground.ports.navigation.clone();
+            let intent = next_navigation(&navigation);
+            active.clear_visibility();
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if !dispatch.foreground(
+                &offer.source,
+                Command::CancelPendingNavigation {
+                    epoch,
+                    intent,
+                    reply,
+                },
+            ) {
+                return;
+            }
 
-            let workspace = Rc::downgrade(&workspace);
-            let router = dispatch.clone();
-            let source_handle = offer.handle.clone();
-            let opened = accounts.login.borrow_mut().open_add(
-                &ui,
-                &dispatch,
-                offer.source.clone(),
-                offer.handle.clone(),
-                offer.revision,
-                move |visit, freeze| {
-                    if !router.is_foreground(visit) {
-                        return false;
-                    }
-                    let Some(workspace) = workspace.upgrade() else {
-                        return false;
-                    };
-                    let Ok(workspace) = workspace.try_borrow() else {
-                        return false;
-                    };
-                    let Some(active) = workspace.as_ref().filter(|active| {
-                        &active.foreground.activation == visit
-                            && active.foreground.remembered.as_ref() == Some(&source_handle)
-                    }) else {
-                        return false;
-                    };
+            let window = window.clone();
+            let offer = offer.clone();
+            let workspace = workspace.clone();
+            let accounts = accounts.clone();
+            let dispatch = dispatch.clone();
+            let result = {
+                let _entered = runtime.enter();
+                tokio::time::timeout(std::time::Duration::from_secs(2), result)
+            };
+            let _ = slint::spawn_local(async move {
+                let mut opening = opening;
+                let Ok(Ok(Some(settled))) = result.await else {
+                    return;
+                };
+                let Some(ui) = window.upgrade() else { return };
+                if !ui.get_accounts_open()
+                    || settled.epoch != epoch
+                    || settled.intent != intent
+                    || !settled.signed_in
+                    || navigation.load(Ordering::Acquire) != intent
+                    || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
+                    || accounts.add_offer.borrow().as_ref() != Some(&offer)
+                {
+                    return;
+                }
+                let current = workspace.borrow();
+                let Some(active) = current.as_ref().filter(|active| {
+                    active.foreground.activation == offer.source
+                        && active.foreground.remembered.as_ref() == Some(&offer.handle)
+                }) else {
+                    return;
+                };
+                let is_settled = || {
+                    let state = active.state.lock().unwrap();
+                    state.view.signed_in && state.view.epoch == epoch && state.view.intent == intent
+                };
+                // The normal event stream may have delivered the current frame
+                // while this reply was queued on the UI thread.
+                if !is_settled() {
+                    active.render(&ui, &dispatch, &offer.source, Arc::new(settled));
+                }
+                if !is_settled()
+                    || !ui.get_accounts_open()
+                    || navigation.load(Ordering::Acquire) != intent
+                    || dispatch.exit_scope(Some(&offer.source)) != Some(offer.scope)
+                {
+                    return;
+                }
 
-                    // A restored worker can start another attempt under its new
-                    // visit. An old failure never unfreezes that new visit.
-                    let mut state = active.state.lock().unwrap();
-                    if !freeze {
-                        state.switching_account = false;
-                        return true;
-                    }
-                    if state.switching_account || !state.view.signed_in {
-                        return false;
-                    }
-                    for (destination, draft) in &state.pending {
-                        if !router.foreground(
-                            visit,
-                            Command::Edit(state.view.epoch, destination.clone(), draft.clone()),
-                        ) {
+                let source_workspace = Rc::downgrade(&workspace);
+                let router = dispatch.clone();
+                let source_handle = offer.handle.clone();
+                let opened = accounts.login.borrow_mut().open_add(
+                    &ui,
+                    &dispatch,
+                    offer.source,
+                    offer.handle,
+                    offer.revision,
+                    move |visit, freeze| {
+                        if !router.is_foreground(visit) {
                             return false;
                         }
+                        let Some(workspace) = source_workspace.upgrade() else {
+                            return false;
+                        };
+                        let Ok(workspace) = workspace.try_borrow() else {
+                            return false;
+                        };
+                        let Some(active) = workspace.as_ref().filter(|active| {
+                            &active.foreground.activation == visit
+                                && active.foreground.remembered.as_ref() == Some(&source_handle)
+                        }) else {
+                            return false;
+                        };
+                        let mut state = active.state.lock().unwrap();
+                        if !freeze {
+                            state.switching_account = false;
+                            return true;
+                        }
+                        if state.switching_account
+                            || !state.view.signed_in
+                            || !state.forward_pending_edits(&router, visit)
+                        {
+                            return false;
+                        }
+                        state.switching_account = true;
+                        true
+                    },
+                );
+                if opened {
+                    // ManagedForm now owns the gate through completion or cancel.
+                    drop(opening.0.take());
+                    if let Some(alerts) = &accounts.alerts {
+                        alerts.invalidate_before_switch(&ui);
                     }
-                    state.switching_account = true;
-                    true
-                },
-            );
-            if opened {
-                if let Some(alerts) = &accounts.alerts {
-                    alerts.invalidate_before_switch(&ui);
+                    active.clear_visibility();
+                    #[cfg(target_os = "macos")]
+                    ui.invoke_cancel_file_drop();
                 }
-                active.clear_visibility();
-                #[cfg(target_os = "macos")]
-                ui.invoke_cancel_file_drop();
-            }
+            });
         }
     });
     controls.on_cancel_add({
@@ -2058,6 +2422,52 @@ fn wire_managed_add(
             {
                 accounts.login.borrow_mut().cancel_add(&ui);
             }
+        }
+    });
+}
+
+fn wire_managed_accounts_recheck(
+    ui: &Postroom,
+    runtime: &tokio::runtime::Handle,
+    dispatch: &account_dispatch::Handle,
+    workspace: &Rc<RefCell<Option<ManagedWorkspace>>>,
+    accounts: &Rc<ManagedAccounts>,
+) {
+    let (window, runtime, dispatch) = (ui.as_weak(), runtime.clone(), dispatch.clone());
+    let (workspace, accounts) = (workspace.clone(), accounts.clone());
+    {
+        let (window, runtime, dispatch) = (window.clone(), runtime.clone(), dispatch.clone());
+        let (workspace, accounts) = (workspace.clone(), accounts.clone());
+        ui.on_retry_login_catalog(move || {
+            let Some(ui) = window.upgrade() else { return };
+            if ui.get_login_catalog_retry()
+                && !ui.get_signed_in()
+                && !ui.get_busy()
+                && !ui.get_checking_drafts()
+                && !ui.get_exit_warning_open()
+                && workspace.borrow().is_none()
+            {
+                ui.set_error_text("".into());
+                accounts.refresh(&ui, &runtime, &dispatch, None);
+            }
+        });
+    }
+    ui.global::<Accounts>().on_recheck(move || {
+        let Some(ui) = window.upgrade() else { return };
+        if !ui.get_accounts_open()
+            || ui.get_account_add_open()
+            || ui.get_checking_drafts()
+            || ui.get_exit_warning_open()
+            || !ui.global::<Accounts>().get_recheck_available()
+        {
+            return;
+        }
+        let current = workspace.borrow();
+        let Some(active) = current.as_ref() else {
+            return;
+        };
+        if !active.state.lock().unwrap().switching_account {
+            accounts.refresh(&ui, &runtime, &dispatch, Some(&active.foreground));
         }
     });
 }
@@ -2096,6 +2506,7 @@ fn next_navigation(navigation: &Navigation) -> u64 {
 fn next_ui_navigation(window: &slint::Weak<Postroom>, navigation: &Navigation) -> u64 {
     let intent = next_navigation(navigation);
     if let Some(ui) = window.upgrade() {
+        ui.invoke_cancel_thread_opener_focus();
         rich_body::reading::close(&ui);
         retained_drafts::invalidate(&ui);
         forward::close(&ui);
@@ -2110,7 +2521,12 @@ fn open_action_result(
     navigation: &Navigation,
     id: String,
 ) {
-    let epoch = state.lock().unwrap().view.epoch;
+    let state = state.lock().unwrap();
+    if state.adding_account.load(Ordering::Acquire) {
+        return;
+    }
+    let epoch = state.view.epoch;
+    drop(state);
     let intent = next_navigation(navigation);
     rich_body::reading::close(ui);
     let sent = commands
@@ -2153,6 +2569,44 @@ fn wire_callbacks(
     visibility: &Visibility,
 ) {
     ui.on_find_post_row(find_post_row);
+    let thread_close_focus = Rc::new(RefCell::new(None));
+    ui.on_abandon_thread_opener_focus({
+        let thread_close_focus = thread_close_focus.clone();
+        move || {
+            thread_close_focus.borrow_mut().take();
+        }
+    });
+    ui.on_thread_opener_focus_owned({
+        let (window, thread_close_focus) = (ui.as_weak(), thread_close_focus.clone());
+        move || {
+            let Some(ui) = window.upgrade() else {
+                return false;
+            };
+            let focus = i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow();
+            let mut original = thread_close_focus.borrow_mut();
+            // The closed thread's focus can disappear when its items unmount.
+            // A different live item owns focus and retires this return.
+            if !original
+                .as_ref()
+                .is_some_and(|item| focus.upgrade().is_none() || item == &*focus)
+            {
+                original.take();
+                return false;
+            }
+            true
+        }
+    });
+    ui.on_thread_opener_focus_current({
+        let (state, navigation) = (state.clone(), navigation.clone());
+        move || {
+            let state = state.lock().unwrap();
+            state.view.signed_in
+                && !state.switching_account
+                && state.view.intent == navigation.load(Ordering::Acquire)
+        }
+    });
     rich_body::reading::wire(ui, state, navigation, visibility);
     forward::wire(ui, state, commands, navigation, visibility);
     ui.on_cancel_upload({
@@ -2189,7 +2643,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let epoch = state.lock().unwrap().view.epoch;
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let epoch = state.view.epoch;
+            drop(state);
             let _ = commands.send(Command::SelectTeam(
                 epoch,
                 next_ui_navigation(&window, &navigation),
@@ -2201,7 +2660,12 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let displayed = Arc::clone(&state.lock().unwrap().view);
+            let state = state.lock().unwrap();
+            if state.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let displayed = Arc::clone(&state.view);
+            drop(state);
             let _ = commands.send(Command::SelectRoom(
                 displayed.epoch,
                 next_ui_navigation(&window, &navigation),
@@ -2233,14 +2697,33 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let view = state.lock().unwrap().view.clone();
+            let current = state.lock().unwrap();
+            if current.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let view = current.view.clone();
+            drop(current);
             if let Some(room) = view.selection.room.clone() {
-                let _ = commands.send(Command::OpenThread(
-                    view.epoch,
-                    next_ui_navigation(&window, &navigation),
-                    room,
-                    id.into(),
-                ));
+                let intent = next_ui_navigation(&window, &navigation);
+                let opener = view
+                    .posts
+                    .iter()
+                    .any(|post| post.id == id.as_str())
+                    .then(|| ThreadOpener {
+                        epoch: view.epoch,
+                        intent,
+                        team: view.selection.team.clone(),
+                        room: room.clone(),
+                        post: id.to_string(),
+                        thread: None,
+                        closing: false,
+                    });
+                if commands
+                    .send(Command::OpenThread(view.epoch, intent, room, id.into()))
+                    .is_ok()
+                {
+                    state.lock().unwrap().thread_opener = opener;
+                }
             }
         }
     });
@@ -2248,13 +2731,52 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move || {
-            let view = state.lock().unwrap().view.clone();
-            if let Some(root) = view.selection.root.clone() {
-                let _ = commands.send(Command::CloseThread(
-                    view.epoch,
-                    next_ui_navigation(&window, &navigation),
-                    root,
-                ));
+            let mut current = state.lock().unwrap();
+            if current.adding_account.load(Ordering::Acquire) {
+                return;
+            }
+            let view = current.view.clone();
+            let Some(root) = view.selection.root.clone() else {
+                return;
+            };
+            let intent = navigation.load(Ordering::Acquire);
+            if current
+                .pending_thread_close
+                .as_ref()
+                .is_some_and(|close| close.matches(&view, intent))
+            {
+                return;
+            }
+            let opener = current.thread_opener.take().filter(|opener| {
+                opener.epoch == view.epoch
+                    && opener.intent == view.intent
+                    && opener.thread == view.selection.root
+                    && !opener.closing
+            });
+            drop(current);
+            let original_focus = window.upgrade().map(|ui| {
+                i_slint_core::window::WindowInner::from_pub(ui.window())
+                    .focus_item
+                    .borrow()
+                    .clone()
+            });
+            let intent = next_ui_navigation(&window, &navigation);
+            if commands
+                .send(Command::CloseThread(view.epoch, intent, root))
+                .is_ok()
+            {
+                let mut current = state.lock().unwrap();
+                current.pending_thread_close = Some(ThreadClose {
+                    epoch: view.epoch,
+                    intent,
+                    selection: view.selection.clone(),
+                });
+                current.thread_opener = opener.map(|mut opener| {
+                    *thread_close_focus.borrow_mut() = original_focus;
+                    opener.intent = intent;
+                    opener.closing = true;
+                    opener
+                });
             }
         }
     });
@@ -2268,6 +2790,23 @@ fn wire_callbacks(
                 return;
             }
             if let Some((epoch, key, draft)) = state.lock().unwrap().edit(text.into(), reply) {
+                let _ = commands.send(Command::Edit(epoch, key, draft));
+            }
+        }
+    });
+    ui.on_change_local_draft({
+        let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
+        move |text| {
+            let mut state = state.lock().unwrap();
+            if state.switching_account
+                || state.adding_account.load(Ordering::Acquire)
+                || state.view.intent != navigation.load(Ordering::Acquire)
+            {
+                return;
+            }
+            if let Some((destination, _)) = &state.view.local_editor {
+                let destination = destination.clone();
+                let (epoch, key, draft) = state.record_edit(destination, text.into());
                 let _ = commands.send(Command::Edit(epoch, key, draft));
             }
         }
@@ -2833,6 +3372,14 @@ fn render(
             }));
     let intent = navigation.load(Ordering::Acquire);
     let pending_navigation = !new_epoch && view.intent != intent;
+    let view = if pending_navigation && view.local_editor.is_some() {
+        Arc::new(Snapshot {
+            local_editor: None,
+            ..(*view).clone()
+        })
+    } else {
+        view
+    };
     let close_reader = rich_body::reading::should_close(ui, displayed, &view, intent);
     let redact = pending_navigation
         && membership_changed
@@ -2849,7 +3396,7 @@ fn render(
                     .rooms
                     .iter()
                     .any(|room| view.denied_rooms.contains_key(&room.id))));
-    if pending_navigation && !redact {
+    if pending_navigation && !redact && !view.workspace_withheld {
         drop(current);
         forward::retire_pending(ui, state, &view, intent);
         suspend_search_return(ui);
@@ -2880,7 +3427,7 @@ fn render(
         }
         return;
     }
-    let view = if redact {
+    let view = if redact && !view.workspace_withheld {
         Arc::new(workspace_after_revocation(
             &current.view,
             &view,
@@ -2897,6 +3444,7 @@ fn render(
     }
     if new_epoch {
         current.pending.clear();
+        current.forwarded_edits.clear();
         current.positions.clear();
         current.anchors.clear();
         current.navigation_history = navigation_history::History::default();
@@ -2910,10 +3458,40 @@ fn render(
         !pending_navigation,
     );
     current.edit = current.edit.max(view.draft.edit).max(view.reply_draft.edit);
+    let local_text = view.local_editor.as_ref().map(|(key, shown)| {
+        current.edit = current.edit.max(shown.edit);
+        if let Some(pending) = current
+            .pending
+            .get(key)
+            .filter(|pending| pending.edit > shown.edit)
+        {
+            pending.text.clone()
+        } else {
+            current.pending.remove(key);
+            current.forwarded_edits.remove(key);
+            shown.text.clone()
+        }
+    });
+    current
+        .pending_thread_close
+        .take_if(|close| !close.matches(&view, intent));
+    if current
+        .thread_opener
+        .as_ref()
+        .is_some_and(|opener| opener.closing)
+        && !ui.invoke_thread_opener_focus_owned()
+    {
+        current.thread_opener = None;
+    }
+    let focus_thread_opener = ThreadOpener::observe(&mut current.thread_opener, &view, intent);
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    if new_epoch || !view.signed_in || old.intent != view.intent || old.selection != view.selection
+    {
+        ui.invoke_cancel_thread_opener_focus();
+    }
     let focus_forward_editor = forward::take_prepared(ui, state, &view, intent);
     if new_epoch {
         ui.global::<NavigationHistory>()
@@ -3014,14 +3592,36 @@ fn render(
 
     if new_epoch || old.signed_in != view.signed_in {
         ui.global::<Availability>().invoke_close();
-        ui.global::<ComposerTools>().invoke_return_session_changed();
+    }
+    let composer = ui.global::<ComposerTools>();
+    if new_epoch
+        || old.signed_in != view.signed_in
+        || (view.signed_in && !composer.get_return_mode_ready())
+    {
+        composer.invoke_return_session_changed();
     }
     ui.set_signed_in(view.signed_in);
+    if let Some(text) = &local_text {
+        if ui.get_local_draft().as_str() != text.as_str() {
+            ui.set_local_draft(text.as_str().into());
+        }
+    } else {
+        ui.set_local_draft("".into());
+    }
+    ui.set_local_reply(
+        view.local_editor
+            .as_ref()
+            .is_some_and(|(key, _)| key.root.is_some()),
+    );
+    ui.set_local_editor(local_text.is_some());
+    ui.set_workspace_withheld(view.workspace_withheld);
     ui.set_reader_access(view.post_access_online);
     channel_directory::render(ui, &view, &old);
     sidebar_categories::render(ui, &view, &old, pending_navigation);
     let switching_account = state.lock().unwrap().switching_account;
     ui.set_busy(view.busy || switching_account);
+    ui.global::<Accounts>()
+        .set_workspace_ready(!switching_account && workspace_ready_for_account_add(&view));
     ui.set_history_visible(view.history_visible);
     ui.set_history_loading(view.history_loading);
     ui.set_history_can_load(view.history_can_load);
@@ -3162,6 +3762,9 @@ fn render(
         });
     }
     navigation_history::update_controls(ui, state, history_restore);
+    if let Some(post) = focus_thread_opener {
+        ui.invoke_focus_thread_opener(post.into());
+    }
 }
 
 fn post_row(post: &PostLine) -> PostRow {

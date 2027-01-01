@@ -6,7 +6,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, DirBuilder, File, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -329,7 +329,40 @@ impl LocalState {
     /// Replace only the editable draft. An attempted send keeps its original
     /// copy of the text and file IDs, even if the editor changes again.
     pub fn set_draft(&mut self, room: &str, root: Option<&str>, text: &str) -> Result<()> {
-        self.update_draft(room, root, None, text).map(|_| ())
+        self.update_draft(room, root, None, text, Self::lock_active, || true)
+            .map(|_| ())
+    }
+
+    /// Attempt an editor write without waiting for the storage lock. A busy
+    /// lock is an I/O error with kind WouldBlock. A denied publication returns
+    /// false. Once permitted, the rename or unlink may complete after a cancel.
+    pub fn try_set_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        text: &str,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        self.try_set_draft_with_lock_status(room, root, text, permit_publication)
+            .map_err(legacy_lock_error)
+    }
+
+    /// Like `try_set_draft`, with a distinct error for contention at lock acquisition.
+    pub fn try_set_draft_with_lock_status(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        text: &str,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        self.update_draft(
+            room,
+            root,
+            None,
+            text,
+            Self::try_lock_active,
+            permit_publication,
+        )
     }
 
     /// Recover edits made without a working writer. Compare under the same
@@ -341,7 +374,26 @@ impl LocalState {
         original: &str,
         text: &str,
     ) -> Result<bool> {
-        self.update_draft(room, root, Some(original), text)
+        self.update_draft(room, root, Some(original), text, Self::lock_active, || true)
+    }
+
+    /// Recover against the original draft without waiting for another lock holder.
+    pub fn try_recover_draft(
+        &mut self,
+        room: &str,
+        root: Option<&str>,
+        original: &str,
+        text: &str,
+    ) -> Result<bool> {
+        self.update_draft(
+            room,
+            root,
+            Some(original),
+            text,
+            Self::try_lock_active,
+            || true,
+        )
+        .map_err(legacy_lock_error)
     }
 
     fn update_draft(
@@ -350,21 +402,31 @@ impl LocalState {
         root: Option<&str>,
         expected: Option<&str>,
         text: &str,
+        lock: impl FnOnce(&Self) -> Result<File>,
+        permit_publication: impl FnOnce() -> bool,
     ) -> Result<bool> {
         let path = self.path(room, root)?;
-        let _lock = self.lock_active()?;
+        let _lock = lock(self)?;
         let mut state = self.read_destination(&path)?;
         if state.draft == text {
-            return Ok(true);
+            // Another handle may see a rename or unlink before its directory
+            // sync succeeds. Confirm the directory before acknowledging a retry.
+            if !permit_publication() {
+                return Ok(false);
+            }
+            sync_directory(&self.directory)?;
+        } else {
+            if expected.is_some_and(|value| state.draft != value) {
+                return Ok(false);
+            }
+            if let Some(attempt) = &mut state.pending {
+                attempt.preserve_draft = true;
+            }
+            state.draft = text.to_owned();
+            if !self.write_destination_if(&path, &state, permit_publication)? {
+                return Ok(false);
+            }
         }
-        if expected.is_some_and(|value| state.draft != value) {
-            return Ok(false);
-        }
-        if let Some(attempt) = &mut state.pending {
-            attempt.preserve_draft = true;
-        }
-        state.draft = text.to_owned();
-        self.write_destination(&path, &state)?;
         if !text.trim().is_empty() {
             self.index_draft_after_write(room, root, &path);
         }
@@ -430,7 +492,20 @@ impl LocalState {
     }
 
     pub(crate) fn lock_active(&self) -> Result<File> {
-        let lock = lock_storage(&self.drafts_root)?;
+        self.check_generation(lock_storage(&self.drafts_root)?)
+    }
+
+    fn try_lock_active(&self) -> Result<File> {
+        let lock = open_storage_lock(&self.drafts_root)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Error::DraftLockBusy),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+        self.check_generation(lock)
+    }
+
+    fn check_generation(&self, lock: File) -> Result<File> {
         match fs::read_to_string(self.directory.join(GENERATION_FILE)) {
             Ok(generation) if generation == self.generation => Ok(lock),
             Ok(_) => Err(Error::AccountErased),
@@ -467,10 +542,22 @@ impl LocalState {
     }
 
     pub(crate) fn write_destination(&self, path: &Path, state: &DestinationState) -> Result<()> {
+        self.write_destination_if(path, state, || true).map(|_| ())
+    }
+
+    fn write_destination_if(
+        &self,
+        path: &Path,
+        state: &DestinationState,
+        permit_publication: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         if state.pending.is_none() && state.draft.is_empty() {
+            if !permit_publication() {
+                return Ok(false);
+            }
             return match fs::remove_file(path) {
-                Ok(()) => sync_directory(&self.directory),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Ok(()) => sync_directory(&self.directory).map(|_| true),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
                 Err(err) => Err(err.into()),
             };
         }
@@ -484,8 +571,13 @@ impl LocalState {
         } else {
             pending.write_all(state.draft.as_bytes())?;
         }
-        persist_file(pending, path)?;
-        sync_directory(&self.directory)
+        pending.as_file().sync_all()?;
+        if !permit_publication() {
+            return Ok(false);
+        }
+        pending.persist(path).map_err(|error| error.error)?;
+        sync_directory(&self.directory)?;
+        Ok(true)
     }
 }
 
@@ -538,9 +630,22 @@ impl DraftErasure {
     }
 }
 
+fn legacy_lock_error(error: Error) -> Error {
+    match error {
+        Error::DraftLockBusy => io::Error::from(TryLockError::WouldBlock).into(),
+        other => other,
+    }
+}
+
 // This lock stays outside account directories so the same lock coordinates
 // any active reader, read-modify-write operation, and explicit erasure.
 pub(crate) fn lock_storage(root: &Path) -> Result<File> {
+    let lock = open_storage_lock(root)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_storage_lock(root: &Path) -> Result<File> {
     let mut options = File::options();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -548,9 +653,7 @@ pub(crate) fn lock_storage(root: &Path) -> Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let lock = options.open(root.join(".updates.lock"))?;
-    lock.lock()?;
-    Ok(lock)
+    Ok(options.open(root.join(".updates.lock"))?)
 }
 
 const GENERATION_FILE: &str = ".generation";
@@ -745,6 +848,149 @@ mod tests {
         let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
         assert!(editor.set_send_on_return(true).is_err());
         assert!(!fresh.send_on_return().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_requires_directory_sync_after_draft_publication() {
+        let base = tempdir().unwrap();
+        let mut store =
+            LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        let directory = store.directory.clone();
+        let fail_next_sync = || {
+            FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                assert!(failure.replace(Some(directory.clone())).is_none());
+            });
+        };
+
+        for (room, text) in [("replace", "exact new draft"), ("remove", "")] {
+            store.set_draft(room, None, "previous draft").unwrap();
+            let path = store.path(room, None).unwrap();
+            for _ in 0..2 {
+                fail_next_sync();
+                assert!(matches!(
+                    store.try_set_draft_with_lock_status(room, None, text, || true),
+                    Err(Error::DraftIo(error)) if error.to_string()
+                        == "fixture draft directory sync failed after rename"
+                ));
+                assert_eq!(store.try_draft(room, None).unwrap(), text);
+                assert_eq!(path.exists(), !text.is_empty());
+            }
+            assert!(
+                store
+                    .try_set_draft_with_lock_status(room, None, text, || true)
+                    .unwrap()
+            );
+            assert_eq!(store.try_draft(room, None).unwrap(), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn independently_opened_draft_retry_requires_directory_sync() {
+        let server = "https://example.invalid";
+        for open_before_failure in [true, false] {
+            for text in ["exact replacement", ""] {
+                let base = tempdir().unwrap();
+                let mut writer = LocalState::open_at(base.path(), server, "viewer").unwrap();
+                writer.set_draft("room", None, "previous draft").unwrap();
+                let open = || LocalState::open_existing_at(base.path(), server, "viewer").unwrap();
+                let peer = open_before_failure.then(open);
+                let fail_next_sync = || {
+                    FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                        assert!(failure.replace(Some(writer.directory.clone())).is_none());
+                    });
+                };
+
+                fail_next_sync();
+                assert!(matches!(
+                    writer.try_set_draft_with_lock_status("room", None, text, || true),
+                    Err(Error::DraftIo(_))
+                ));
+                let mut peer = peer.unwrap_or_else(open);
+                assert_eq!(writer.generation, peer.generation);
+                assert_eq!(peer.try_draft("room", None).unwrap(), text);
+
+                FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                    assert!(failure.replace(Some(peer.directory.clone())).is_none());
+                });
+                assert!(matches!(
+                    peer.try_set_draft_with_lock_status("room", None, text, || true),
+                    Err(Error::DraftIo(_))
+                ));
+                assert!(
+                    peer.try_set_draft_with_lock_status("room", None, text, || true)
+                        .unwrap()
+                );
+                assert_eq!(open().try_draft("room", None).unwrap(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_draft_publication_preserves_the_previous_record() {
+        let base = tempdir().unwrap();
+        let mut editor =
+            LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        editor.set_draft("room", None, "saved").unwrap();
+        let path = editor.path("room", None).unwrap();
+        for draft in ["replacement", ""] {
+            let mut checked = false;
+            assert!(
+                !editor
+                    .try_set_draft("room", None, draft, || {
+                        assert_eq!(fs::read(&path).unwrap(), b"saved");
+                        checked = true;
+                        false
+                    })
+                    .unwrap()
+            );
+            assert!(checked);
+            assert_eq!(fs::read(&path).unwrap(), b"saved");
+        }
+        assert!(
+            editor
+                .try_set_draft("room", None, "replacement", || true)
+                .unwrap()
+        );
+        assert_eq!(editor.try_draft("room", None).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn try_recovery_respects_a_held_lock_and_compares_before_writing() {
+        let base = tempdir().unwrap();
+        let open =
+            || LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        let mut editor = open();
+        let mut peer = open();
+        peer.set_draft("room", None, "original").unwrap();
+        let lock = lock_storage(&peer.drafts_root).unwrap();
+        assert!(matches!(
+            editor.try_recover_draft("room", None, "original", "retained"),
+            Err(Error::DraftIo(error)) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+        drop(lock);
+        assert_eq!(peer.try_draft("room", None).unwrap(), "original");
+        peer.set_draft("room", None, "newer").unwrap();
+        assert!(
+            !editor
+                .try_recover_draft("room", None, "original", "retained")
+                .unwrap()
+        );
+        assert_eq!(peer.try_draft("room", None).unwrap(), "newer");
+        assert!(
+            editor
+                .try_recover_draft("room", None, "newer", "retained")
+                .unwrap()
+        );
+        assert_eq!(peer.try_draft("room", None).unwrap(), "retained");
+        peer.erase_account().unwrap();
+        let fresh = open();
+        assert!(matches!(
+            editor.try_recover_draft("room", None, "", "stale"),
+            Err(Error::AccountErased)
+        ));
+        assert_eq!(fresh.try_draft("room", None).unwrap(), "");
     }
 
     #[test]

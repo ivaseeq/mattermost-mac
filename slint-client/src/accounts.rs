@@ -74,7 +74,7 @@ pub(crate) fn read_remembered_rows(
     Ok((index, rows))
 }
 
-/// Probe the exact pair before enabling the isolated handoff scenario. The
+/// Probe the exact pair before enabling account switching. The
 /// verification proofs are dropped here. Selection still verifies at click time.
 pub(crate) async fn verify_handoff_pair(
     index: &SessionIndex,
@@ -89,8 +89,7 @@ pub(crate) async fn verify_handoff_pair(
         || index.active.as_ref() != Some(source)
         || ![&left.handle, &right.handle].contains(&first)
         || ![&left.handle, &right.handle].contains(&second)
-        || !loopback_origin(left.row.server.as_str())
-        || !loopback_origin(right.row.server.as_str())
+        || !crate::login_form::handoff_pair(left.row.server.as_str(), right.row.server.as_str())
     {
         return false;
     }
@@ -98,29 +97,27 @@ pub(crate) async fn verify_handoff_pair(
         verify_remembered(handle, Some(source.clone()), index.active_revision)
     };
     let (a, b) = tokio::join!(verify(left.handle.clone()), verify(right.handle.clone()));
-    let (Ok(Some(a)), Ok(Some(b))) = (a, b) else {
-        return false;
-    };
-    if a.target != left.handle || b.target != right.handle {
-        return false;
-    }
-    for (row, verified) in [(left, a), (right, b)] {
-        row.row.label = verified.account.username().into();
-        row.row.login = row.row.label.clone();
-    }
-    true
-}
-
-fn loopback_origin(server: &str) -> bool {
-    let Ok(url) = url::Url::parse(server) else {
-        return false;
-    };
-    matches!(url.scheme(), "http" | "https")
-        && match url.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            _ => false,
+    let temporarily_unavailable = mm_client::Error::Http(503u16.try_into().unwrap()).to_string();
+    let mut switch_available = true;
+    for (row, result) in [(left, a), (right, b)] {
+        match result {
+            Ok(Some(verified)) if verified.target == row.handle => {
+                row.row.label = verified.account.username().into();
+                row.row.login = row.row.label.clone();
+            }
+            // The exact current worker and selected generation are still the
+            // source of the switch. A 503 on that source cannot authorize a
+            // target, but it need not block an independently verified target.
+            Err(error) if &row.handle == source && error == temporarily_unavailable => {
+                row.row.state = "unavailable".into();
+            }
+            _ => {
+                row.row.state = "unavailable".into();
+                switch_available = false;
+            }
         }
+    }
+    switch_available
 }
 
 /// One coherent publication from the registry and the workspace owner.
@@ -213,9 +210,9 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
 
     /// Publish only registry-backed rows after checking the registry foreground.
     /// A switch does not change the active row until the workspace owner publishes it.
-    pub(crate) fn publish(&mut self, ui: &Postroom, frame: Frame<H, F>) {
+    pub(crate) fn publish(&mut self, ui: &Postroom, frame: Frame<H, F>) -> bool {
         if !self.replace(frame) {
-            return;
+            return false;
         }
         let frame = self.frame.as_ref().unwrap();
         let accounts = ui.global::<Accounts>();
@@ -231,16 +228,24 @@ impl<H: Clone + Eq, F: Clone + Eq> Projection<H, F> {
             .take(2)
             .cloned()
             .collect();
-        accounts.set_busy(frame.busy);
         accounts.set_rows(ModelRc::new(VecModel::from(rows)));
         accounts.set_tabs(ModelRc::new(VecModel::from(tabs)));
+        accounts.set_row_publication(frame.publication.to_string().into());
+        accounts.set_busy(frame.busy);
+        true
     }
 
     pub(crate) fn set_busy(&mut self, ui: &Postroom, busy: bool) {
         if let Some(frame) = &mut self.frame {
             frame.busy = busy;
         }
-        ui.global::<Accounts>().set_busy(busy);
+        let accounts = ui.global::<Accounts>();
+        if busy {
+            // Retain the previous labels while verification is pending, but
+            // retire any manager selection tied to that publication.
+            accounts.set_row_publication("".into());
+        }
+        accounts.set_busy(busy);
     }
 }
 

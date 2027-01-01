@@ -6,6 +6,9 @@ import { Paper } from "theme.slint";
 
 export component SignInScreen inherits Rectangle {
     in property <bool> busy;
+    in property <bool> catalog-pending;
+    in property <bool> catalog-retry;
+    callback retry-catalog();
     in property <string> error-text;
     in property <string> status-text;
     in property <bool> mfa-required;
@@ -69,7 +72,7 @@ export component SignInScreen inherits Rectangle {
     }
 
     function submit() {
-        if root.busy { return; }
+        if root.busy || root.catalog-pending || root.catalog-retry { return; }
         if root.mfa-required && root.valid-verification {
             root.verify-code(root.verification-digits);
             root.verification = "";
@@ -306,9 +309,22 @@ export component SignInScreen inherits Rectangle {
                         a11y-label: root.mfa-required ? @tr("Verify and sign in") : @tr("Sign in");
                         height: root.short-window ? 40px : 43px;
                         emphasized: true;
-                        enabled: !root.busy && (root.mfa-required ? root.valid-verification :
+                        enabled: !root.busy && !root.catalog-pending && !root.catalog-retry
+                            && (root.mfa-required ? root.valid-verification :
                             server.value != "" && secret.value != "" && (root.use-token || username.value != ""));
                         clicked => { root.submit(); }
+                    }
+
+                    if root.catalog-pending : Text {
+                        text: @tr("Checking saved sign-ins…");
+                        color: Paper.muted;
+                        wrap: word-wrap;
+                    }
+
+                    if root.catalog-retry : ActionButton {
+                        text: @tr("Retry saved sign-ins");
+                        enabled: !root.busy;
+                        clicked => { root.retry-catalog(); }
                     }
 
                     if root.mfa-required : ActionButton {

@@ -1,9 +1,23 @@
 #[path = "add_installation.rs"]
 mod add_installation;
+#[path = "quit_retry.rs"]
+mod quit_retry;
 #[path = "reauth.rs"]
 mod reauth;
+#[path = "recheck_accounts.rs"]
+mod recheck_accounts;
+#[path = "reconnect_accounts.rs"]
+mod reconnect_accounts;
 #[path = "rendered_workflow.rs"]
 mod rendered_workflow;
+#[path = "stale_vacant_login.rs"]
+mod stale_vacant_login;
+#[path = "system_quit_401.rs"]
+mod system_quit_401;
+#[path = "system_quit_writer_lock.rs"]
+mod system_quit_writer_lock;
+#[path = "writer_lock.rs"]
+mod writer_lock;
 
 use super::{A_NEWER, B_DRAFT, ORIGINAL, SAME_ROOM, SAME_USER, Server, WAIT, assert_drafts};
 use crate::{
@@ -160,116 +174,256 @@ async fn background_401_retires_only_a_before_a_b_a_returns() {
     exercise_switch(LateResponse::Unauthorized).await;
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
-async fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
+fn reconnect_local_callback_keeps_queued_edit_with_its_original_activation() {
+    use crate::{ManagedWorkspace, Postroom};
+    use slint::ComponentHandle;
+    use std::sync::atomic::AtomicBool;
+
+    crate::run_add_ui_test(WAIT * 4, async {
+        let a = Server::start("reconnect-callback-a").await;
+        let b = Server::start("reconnect-callback-b").await;
+        let a_handle = session_handle(1, 1);
+        let b_handle = session_handle(2, 1);
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        profile
+            .scope(async {
+                const A_LAST: &str = "A entered this during reconnect";
+                store(&a_handle, &a)
+                    .set_draft(SAME_ROOM, None, ORIGINAL)
+                    .unwrap();
+                store(&b_handle, &b)
+                    .set_draft(SAME_ROOM, None, B_DRAFT)
+                    .unwrap();
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, shown) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let ui = Postroom::new().unwrap();
+                ui.show().unwrap();
+                let runtime = tokio::runtime::Handle::current();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &mpsc::unbounded_channel().0,
+                    &a1.ports.navigation,
+                );
+                let active = ManagedWorkspace::attach(
+                    &ui,
+                    &runtime,
+                    &dispatch,
+                    a1.clone().into(),
+                    Arc::new(AtomicBool::new(false)),
+                    #[cfg(target_os = "macos")]
+                    &file_drop,
+                )
+                .unwrap();
+                active.render(&ui, &dispatch, &a1.activation, shown.clone());
+                active.render(
+                    &ui,
+                    &dispatch,
+                    &a1.activation,
+                    Arc::new(Snapshot {
+                        epoch: shown.epoch,
+                        intent: shown.intent,
+                        membership_revision: shown.membership_revision,
+                        signed_in: true,
+                        workspace_withheld: true,
+                        local_editor: Some((room(), shown.draft.clone())),
+                        ..Snapshot::default()
+                    }),
+                );
+                assert_eq!(ui.get_local_draft().as_str(), ORIGINAL);
+                ui.invoke_change_local_draft(A_LAST.into());
+                let stale = {
+                    let mut state = active.state.lock().unwrap();
+                    let accepted = state.pending[&room()].clone();
+                    assert_eq!(accepted.text, A_LAST);
+                    assert!(state.forward_pending_edits(&dispatch, &a1.activation));
+                    Draft {
+                        text: "obsolete A callback".into(),
+                        edit: accepted.edit + 1,
+                    }
+                };
+                let (b1, shown_b) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
+                crate::retire_workspace(&ui, &active.state, &a1.ports);
+                let active_b = ManagedWorkspace::attach(
+                    &ui,
+                    &runtime,
+                    &dispatch,
+                    b1.clone().into(),
+                    Arc::new(AtomicBool::new(false)),
+                    #[cfg(target_os = "macos")]
+                    &file_drop,
+                )
+                .unwrap();
+                active_b.render(&ui, &dispatch, &b1.activation, shown_b);
+                assert_eq!(ui.get_draft().as_str(), B_DRAFT);
+                ui.invoke_change_local_draft("late at B's normal editor".into());
+                assert!(active_b.state.lock().unwrap().pending.is_empty());
+                assert!(!dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(shown.epoch, room(), stale.clone())
+                ));
+
+                let (a2, shown_a2) = visit(&dispatch, &mut events, Some(&b1), &a_handle, &a).await;
+                assert_ne!(a1.activation, a2.activation);
+                assert_eq!(shown_a2.draft.text, A_LAST);
+                assert!(
+                    !dispatch.foreground(&a1.activation, Command::Edit(shown.epoch, room(), stale))
+                );
+                assert!(dispatch.check_drafts().await);
+                assert_eq!(
+                    store(&a_handle, &a).try_draft(SAME_ROOM, None).unwrap(),
+                    A_LAST
+                );
+                assert_eq!(
+                    store(&b_handle, &b).try_draft(SAME_ROOM, None).unwrap(),
+                    B_DRAFT
+                );
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    });
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered account controls"]
+fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
     use crate::{Accounts, ManagedAccounts, ManagedWorkspace, Postroom, UiState, login_form};
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
     use slint::{ComponentHandle, PhysicalSize};
     use std::{
         cell::RefCell,
-        collections::HashMap,
         rc::Rc,
         sync::{Mutex, atomic::Ordering},
     };
 
-    i_slint_backend_testing::init_no_event_loop();
-    let a = Server::start("verified-add-a-token").await;
-    let a_handle = session_handle(1, 1);
-    let profile = SharedProfile::new(vec![(a_handle.clone(), credentials(&a))]);
-    profile
-        .scope(async {
-            let (dispatch, mut events, task) =
-                account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
-                    ForegroundPorts::default()
-                });
-            let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
-            let ui = Postroom::new().unwrap();
-            slint::select_bundled_translation("en").unwrap();
-            ui.window().set_size(PhysicalSize::new(640, 500));
-            ui.show().unwrap();
-            ui.set_signed_in(true);
-            assert!(!ui.global::<Accounts>().get_can_add());
+    crate::run_add_ui_test(WAIT * 3, async {
+        let a = Server::start("verified-add-a-token").await;
+        let a_handle = session_handle(1, 1);
+        let profile = SharedProfile::new(vec![(a_handle.clone(), credentials(&a))]);
+        profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let ui = Postroom::new().unwrap();
+                slint::select_bundled_translation("en").unwrap();
+                ui.window().set_size(PhysicalSize::new(640, 500));
+                ui.show().unwrap();
+                assert!(!ui.global::<Accounts>().get_can_add());
 
-            let list = Rc::new(ManagedAccounts::default());
-            let gate = list.login.borrow().add_gate();
-            let state = Arc::new(Mutex::new(UiState {
-                adding_account: gate.clone(),
-                pending: HashMap::from([(room(), edit(&view, A_NEWER))]),
-                view,
-                ..Default::default()
-            }));
-            let workspace = Rc::new(RefCell::new(Some(ManagedWorkspace {
-                foreground: a1.clone().into(),
-                state: state.clone(),
-            })));
-            let refresh = list
-                .begin_refresh(
+                let list = Rc::new(ManagedAccounts::default());
+                let gate = list.login.borrow().add_gate();
+                let state = Arc::new(Mutex::new(UiState {
+                    adding_account: gate.clone(),
+                    ..Default::default()
+                }));
+                let active = ManagedWorkspace {
+                    foreground: a1.clone().into(),
+                    state: state.clone(),
+                };
+                let pending = edit(&view, A_NEWER);
+                active.render(&ui, &dispatch, &a1.activation, view);
+                // Keep the final edit queued in the UI for the Add callback to forward.
+                state.lock().unwrap().pending.insert(room(), pending);
+                let workspace = Rc::new(RefCell::new(Some(active)));
+                let refresh = list
+                    .begin_refresh(
+                        &ui,
+                        &dispatch,
+                        Some(&workspace.borrow().as_ref().unwrap().foreground),
+                    )
+                    .unwrap();
+                let (refresh, verified) = profile.spawn(refresh.read()).await.unwrap();
+                list.publish_refresh(&ui, &dispatch, refresh, verified);
+
+                login_form::wire_managed(
                     &ui,
-                    &dispatch,
-                    Some(&workspace.borrow().as_ref().unwrap().foreground),
-                )
-                .unwrap();
-            let (refresh, verified) = profile.spawn(refresh.read()).await.unwrap();
-            list.publish_refresh(&ui, &dispatch, refresh, verified);
-
-            login_form::wire_managed(
-                &ui,
-                &tokio::runtime::Handle::current(),
-                dispatch.clone(),
-                list.login.clone(),
-            );
-            crate::wire_managed_add(&ui, dispatch.clone(), workspace, list.clone());
-            let action = |name| {
+                    &tokio::runtime::Handle::current(),
+                    dispatch.clone(),
+                    list.login.clone(),
+                );
+                crate::wire_managed_add(
+                    &ui,
+                    &tokio::runtime::Handle::current(),
+                    dispatch.clone(),
+                    workspace,
+                    list.clone(),
+                );
+                let action = |name| {
+                    mock_elapsed_time(Duration::from_millis(35));
+                    ElementHandle::find_by_accessible_label(&ui, name)
+                        .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+                        .unwrap_or_else(|| panic!("missing account action {name}"))
+                };
+                // Let the initial signed-in transition settle before opening a popup.
                 mock_elapsed_time(Duration::from_millis(35));
-                ElementHandle::find_by_accessible_label(&ui, name)
-                    .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
-                    .unwrap_or_else(|| panic!("missing account action {name}"))
-            };
-            // Let the initial signed-in transition settle before opening a popup.
-            mock_elapsed_time(Duration::from_millis(35));
-            assert!(
-                ui.global::<Accounts>().get_can_add(),
-                "A did not publish an Add offer"
-            );
-            ui.invoke_open_accounts();
-            assert!(ui.get_accounts_open(), "Accounts did not open for A");
-            let add = action("Add account");
-            assert_eq!(add.accessible_enabled(), Some(true));
-            add.invoke_accessible_default_action();
-            assert!(ui.get_account_add_open());
-            assert!(gate.load(Ordering::Acquire));
-            assert!(!ui.get_channel_readable());
-            assert!(!ui.get_notification_thread_readable());
-            assert!(
-                state
-                    .lock()
-                    .unwrap()
-                    .edit("hidden input".into(), false)
-                    .is_none()
-            );
-            ui.invoke_login(
-                "http://localhost:9".into(),
-                "fixture".into(),
-                "synthetic-password".into(),
-            );
-            assert!(!list.login.borrow().has_attempt());
-            assert!(!ui.get_account_add_error().is_empty());
-            action("Back to accounts").invoke_accessible_default_action();
+                assert!(
+                    ui.global::<Accounts>().get_can_add(),
+                    "A did not publish an Add offer"
+                );
+                ui.invoke_open_accounts();
+                assert!(ui.get_accounts_open(), "Accounts did not open for A");
+                let add = action("Add account");
+                assert_eq!(add.accessible_enabled(), Some(true));
+                assert_eq!(ui.get_server_address().as_str(), a.origin);
+                add.invoke_accessible_default_action();
+                crate::wait_for_add_form(&ui).await;
+                assert!(ui.get_account_add_open());
+                assert!(gate.load(Ordering::Acquire));
+                assert!(!ui.get_channel_readable());
+                assert!(!ui.get_notification_thread_readable());
+                assert!(
+                    state
+                        .lock()
+                        .unwrap()
+                        .edit("hidden input".into(), false)
+                        .is_none()
+                );
+                ui.invoke_login(
+                    "http://localhost:9".into(),
+                    "fixture".into(),
+                    "synthetic-password".into(),
+                );
+                assert!(!list.login.borrow().has_attempt());
+                assert!(!ui.get_account_add_error().is_empty());
+                action("Back to accounts").invoke_accessible_default_action();
 
-            assert!(!ui.get_account_add_open());
-            assert!(ui.get_accounts_open());
-            assert!(!gate.load(Ordering::Acquire));
-            assert!(dispatch.is_foreground(&a1.activation));
-            assert_eq!(FakeCatalog.index().unwrap().active, Some(a_handle));
-            assert_eq!(state.lock().unwrap().pending[&room()].text, A_NEWER);
-            assert!(dispatch.stop(ExitMode::Save).await);
-            assert!(task.await.unwrap().is_none());
-            a.assert_posts(&[]);
-            ui.hide().unwrap();
-        })
-        .await;
-    a.finish_and_assert_posts(&[]).await;
+                assert!(!ui.get_account_add_open());
+                assert!(ui.get_accounts_open());
+                assert!(!gate.load(Ordering::Acquire));
+                assert!(dispatch.is_foreground(&a1.activation));
+                assert_eq!(
+                    FakeCatalog.index().unwrap().active.as_ref(),
+                    Some(&a_handle)
+                );
+                assert_eq!(ui.get_draft().as_str(), A_NEWER);
+                assert!(dispatch.check_drafts().await);
+                assert_eq!(
+                    store(&a_handle, &a).try_draft(SAME_ROOM, None).unwrap(),
+                    A_NEWER
+                );
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+    });
 }
 
 #[test]
@@ -382,7 +536,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                     list.publish_refresh(&ui, &dispatch, refresh, verified);
                     let workspace = Rc::new(RefCell::new(Some(active)));
                     login_form::wire_managed(&ui, &handle, dispatch.clone(), list.login.clone());
-                    crate::wire_managed_add(&ui, dispatch.clone(), workspace.clone(), list.clone());
+                    crate::wire_managed_add(&ui, &handle, dispatch.clone(), workspace.clone(), list.clone());
                     wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), list.clone());
 
                     // Rendering A schedules the signed-in handler on the first frame.
@@ -399,6 +553,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                         .expect("Accounts has no Add button");
                     assert_eq!(add.accessible_enabled(), Some(true));
                     add.invoke_accessible_default_action();
+                    crate::wait_for_add_form(&ui).await;
                     assert!(ui.get_account_add_open());
                     assert!(!ui.get_channel_readable());
                     mock_elapsed_time(Duration::from_millis(35));
@@ -484,6 +639,7 @@ fn exercise_isolated_add_form(cases: &'static [(bool, bool, bool)]) {
                     assert!(workspace.borrow().as_ref().unwrap().state.lock().unwrap()
                         .edit(A_NEWER.into(), false).is_some());
                     press("\n");
+                    crate::wait_for_add_form(&ui).await;
                     assert!(ui.get_account_add_open());
                     assert_eq!(focused_label().as_deref(), Some("Server address"));
                     let mut login = b.hold_next_login();
@@ -1505,6 +1661,162 @@ async fn late_manual_login_preserves_switch(same_visit: bool) {
     })
     .await
     .expect("late manual login regression timed out");
+}
+
+#[tokio::test]
+async fn reopened_dispatcher_restores_selected_account_and_keeps_drafts_isolated() {
+    timeout(WAIT * 6, async {
+        let a = Server::start("dispatcher-reopen-a-token").await;
+        let b = Server::start("dispatcher-reopen-b-token").await;
+        let (a_handle, b_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        let (a_worker, b_worker, address, revision) = profile
+            .scope(async {
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let view = wait_for_confirmed_history(&mut events, &a1, view).await;
+                let mut ack = a.hold_next_ack();
+                let sent = edit(&view, ORIGINAL);
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Send(view.epoch, room(), sent.clone(), vec![]),
+                ));
+                ack.arrived().await;
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(
+                        view.epoch,
+                        room(),
+                        Draft {
+                            edit: sent.edit + 1,
+                            text: A_NEWER.into()
+                        },
+                    ),
+                ));
+                let _ = snapshot(&mut events, &a1, |view| {
+                    view.draft.text == A_NEWER && !view.channel_delivery.attempt.is_empty()
+                })
+                .await;
+                ack.release();
+                let _ = snapshot(&mut events, &a1, |view| {
+                    view.draft.text == A_NEWER && view.channel_delivery.attempt.is_empty()
+                })
+                .await;
+                a.reveal_acked_post();
+
+                let (b1, view) = visit(&dispatch, &mut events, Some(&a1), &b_handle, &b).await;
+                let view = wait_for_confirmed_history(&mut events, &b1, view).await;
+                assert!(view.draft.text.is_empty());
+                assert!(dispatch.foreground(
+                    &b1.activation,
+                    Command::Edit(view.epoch, room(), edit(&view, B_DRAFT)),
+                ));
+                let _ = snapshot(&mut events, &b1, |view| view.draft.text == B_DRAFT).await;
+                assert!(
+                    dispatch.stop(ExitMode::Save).await,
+                    "first Quit after switching to B failed"
+                );
+                assert!(task.await.unwrap().is_none());
+                let index = FakeCatalog.index().unwrap();
+                assert_eq!(index.active.as_ref(), Some(&b_handle));
+                (
+                    a1.activation.worker_id().clone(),
+                    b1.activation.worker_id().clone(),
+                    view.history_address.clone().unwrap(),
+                    index.active_revision,
+                )
+            })
+            .await;
+
+        // Create fresh catalog and dispatcher state. Only the saved account
+        // selection, synthetic credentials and real draft files carry over.
+        let reopened = profile.reopen_catalog();
+        drop(profile);
+        reopened
+            .scope(async {
+                let index = FakeCatalog.index().unwrap();
+                assert_eq!(index.profiles, [a_handle.clone(), b_handle.clone()]);
+                assert_eq!(index.active.as_ref(), Some(&b_handle));
+                assert_eq!(index.active_revision, revision);
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let mut verify = b.hold_next_resume();
+                assert!(
+                    dispatch
+                        .switch(Selection {
+                            target: index.active.clone().unwrap(),
+                            expected: index.active,
+                            revision: index.active_revision,
+                            foreground: None,
+                        })
+                        .is_some()
+                );
+                verify.arrived().await;
+                while let Ok(frame) = events.try_recv() {
+                    assert!(!matches!(
+                        frame,
+                        Event::Foreground(Some(_)) | Event::Snapshot(..)
+                    ));
+                }
+                verify.release();
+                let b2 = loop {
+                    if let Event::Foreground(Some(active)) = event(&mut events).await {
+                        break active;
+                    }
+                };
+                assert_eq!(b2.handle, b_handle);
+                assert_ne!(b2.activation.worker_id(), &b_worker);
+                let view = snapshot(&mut events, &b2, |view| view.history_address.is_some()).await;
+                assert_eq!(view.server, b.origin);
+                assert_eq!(view.history_address.as_ref(), Some(&address));
+                assert_eq!(view.draft.text, B_DRAFT);
+                assert_eq!(FakeCatalog.index().unwrap().active_revision, revision);
+
+                let (a2, view) = visit(&dispatch, &mut events, Some(&b2), &a_handle, &a).await;
+                assert_ne!(a2.activation.worker_id(), &a_worker);
+                let view = wait_for_confirmed_history(&mut events, &a2, view).await;
+                assert_eq!(view.draft.text, A_NEWER);
+                assert!(view.channel_delivery.attempt.is_empty());
+                assert!(view.posts.iter().any(|post| post.body == ORIGINAL));
+                assert!(
+                    dispatch.stop(ExitMode::Save).await,
+                    "Quit after reopening and switching to A failed"
+                );
+                assert!(task.await.unwrap().is_none());
+                for (handle, server, expected) in
+                    [(&a_handle, &a, A_NEWER), (&b_handle, &b, B_DRAFT)]
+                {
+                    let disk = store(handle, server);
+                    assert_eq!(disk.try_draft(SAME_ROOM, None).unwrap(), expected);
+                    assert!(disk.pending_sends().unwrap().is_empty());
+                }
+            })
+            .await;
+        a.finish_and_assert_posts(&[ORIGINAL]).await;
+        b.finish_and_assert_posts(&[]).await;
+    })
+    .await
+    .expect("dispatcher reopen regression timed out");
+}
+
+async fn wait_for_confirmed_history(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    foreground: &Foreground,
+    view: Arc<Snapshot>,
+) -> Arc<Snapshot> {
+    if view.history_address.is_some() {
+        view
+    } else {
+        snapshot(events, foreground, |view| view.history_address.is_some()).await
+    }
 }
 
 #[tokio::test]

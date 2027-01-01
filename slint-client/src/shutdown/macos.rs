@@ -1,12 +1,113 @@
-//! Send the standard app menu's Quit action through the window close check.
+//! Route the app menu and Dock Quit through the window close check.
 //! winit retains its application delegate and owns event loop termination.
 use super::Postroom;
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::AnyObject, sel,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::{Allocated, Retained, autoreleasepool},
+    runtime::AnyObject,
+    sel,
 };
-use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSApplication, NSMenuItem};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_app_kit::{
+    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSMenuItem, NSResponder,
+    NSRunningApplication,
+};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSObjectProtocol, NSString,
+};
+use slint::ComponentHandle;
+use std::cell::RefCell;
+
+define_class!(
+    #[unsafe(super(NSApplication, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RefCell<Option<slint::Weak<Postroom>>>]
+    struct PostroomApplication;
+
+    impl PostroomApplication {
+        #[unsafe(method_id(init))]
+        fn init(this: Allocated<Self>) -> Option<Retained<Self>> {
+            let this = this.set_ivars(RefCell::new(None));
+            // SAFETY: Complete initialization on the main thread.
+            unsafe { msg_send![super(this), init] }
+        }
+
+        #[unsafe(method(terminate:))]
+        fn terminate(&self, sender: Option<&AnyObject>) {
+            if is_dock_quit() {
+                let queued = self.ivars().borrow().as_ref().is_some_and(|window| {
+                    window
+                        .upgrade_in_event_loop(|ui| ui.invoke_request_quit())
+                        .is_ok()
+                });
+                if !queued {
+                    eprintln!("Couldn’t queue the draft check for Dock Quit. Postroom is still open.");
+                }
+                // A failed handoff cannot authorize AppKit to close the window.
+                return;
+            }
+            // SAFETY: Forward all other termination requests to AppKit unchanged.
+            unsafe { msg_send![super(self), terminate: sender] }
+        }
+    }
+);
+
+fn is_dock_quit() -> bool {
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    // SAFETY: AppKit owns the current event. Read it synchronously on this
+    // thread and use a raw return type so objc2 does not retain the descriptor.
+    let event: *const NSAppleEventDescriptor = unsafe { msg_send![&*manager, currentAppleEvent] };
+    if event.is_null() {
+        return false;
+    }
+    // SAFETY: These NSAppleEventDescriptor methods return four-byte codes
+    // or an optional object. Reading the current event does not replace its handler.
+    let (class, id, reason, sender): (
+        u32,
+        u32,
+        Option<Retained<NSAppleEventDescriptor>>,
+        Option<Retained<NSAppleEventDescriptor>>,
+    ) = unsafe {
+        (
+            msg_send![event, eventClass],
+            msg_send![event, eventID],
+            msg_send![event, paramDescriptorForKeyword: u32::from_be_bytes(*b"why?")],
+            msg_send![event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")],
+        )
+    };
+    class == u32::from_be_bytes(*b"aevt")
+        && id == u32::from_be_bytes(*b"quit")
+        && reason.is_none()
+        && sender
+            .and_then(|sender| {
+                NSRunningApplication::runningApplicationWithProcessIdentifier(sender.int32Value())
+            })
+            .and_then(|app| app.bundleIdentifier())
+            .is_some_and(|id| id.isEqualToString(objc2_foundation::ns_string!("com.apple.dock")))
+}
+
+pub(crate) fn initialize_application() {
+    let Some(_main) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: Ask AppKit for the shared instance on the main thread, before
+    // Slint creates the event loop. AppKit may return an existing base instance.
+    autoreleasepool(|_| {
+        let _: Retained<NSApplication> =
+            unsafe { msg_send![PostroomApplication::class(), sharedApplication] };
+    });
+}
+
+pub(crate) fn bind_dock_quit(window: &Postroom) {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    if let Ok(app) = app.downcast::<PostroomApplication>() {
+        app.ivars().replace(Some(window.as_weak()));
+    } else {
+        eprintln!("The application was initialized before Dock Quit could be guarded.");
+    }
+}
 
 define_class!(
     // NSObject has no additional subclassing requirements. Menu actions are

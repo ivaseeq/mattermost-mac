@@ -19,6 +19,8 @@ use tokio::task::JoinError;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::{bind_dock_quit, initialize_application};
 
 #[derive(Clone, Default)]
 pub(super) struct ExitCheck {
@@ -131,12 +133,20 @@ pub(super) fn wire_managed_exit(
     shutdown.legacy_disarmed.store(true, Ordering::Release);
     ui.set_checking_drafts(false);
 
+    let deferred_save = shutdown.deferred_save.clone();
     let warning = Rc::new(DiscardApproval(Cell::new(None)));
     let window = ui.as_weak();
     let approval = warning.clone();
     let request = Rc::new(move |mode| {
         let Some(ui) = window.upgrade() else { return };
-        if ui.get_checking_drafts() || ui.get_exit_warning_open() || !route.is_current() {
+        if ui.get_checking_drafts() || ui.get_exit_warning_open() {
+            return;
+        }
+        if !route.is_current() {
+            if mode == ExitMode::Save && route.owner.is_some() {
+                // Retry only on the exact vacant route that receives the old frame.
+                deferred_save.set(route.dispatch.exit_scope(None));
+            }
             return;
         }
         if route
@@ -202,6 +212,9 @@ pub(super) fn wire_managed_exit(
             request(ExitMode::DiscardUnwritten);
         }
     });
+    if shutdown.deferred_save.take() == Some(scope) && active.is_none() {
+        ui.invoke_request_quit();
+    }
 }
 
 fn reject_managed_exit(ui: &Postroom, state: Option<&Ui>, was_busy: bool, catalog_error: bool) {
@@ -361,6 +374,7 @@ pub(super) struct Shutdown {
     error: Cell<Option<DrainError>>,
     managed: Cell<Option<(ManagedExit, tokio::runtime::Handle)>>,
     managed_stopped: Rc<Cell<bool>>,
+    deferred_save: Rc<Cell<Option<account_dispatch::ExitScope>>>,
     legacy_disarmed: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
     menu: std::cell::OnceCell<macos::QuitMenu>,

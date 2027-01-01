@@ -30,7 +30,7 @@ jobs:
     needs: live-linux
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.os == 'macos-26' && 55 || 35 }}
     strategy:
       fail-fast: false
       matrix:

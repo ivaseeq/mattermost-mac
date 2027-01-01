@@ -6,15 +6,15 @@ use super::session_binding::{self, Catalog};
 #[cfg(test)]
 use super::spawn_with_test_catalog as spawn_account_worker;
 use super::{
-    Client, ClientSlot, Command, Controller, DraftWriter, Navigation, ReadOrder, RuntimeBinding,
-    Snapshot, Visibility, draft_handoff, open_sessions, posting_access,
+    Client, ClientSlot, Command, Controller, DraftWriter, ForegroundNavigation, Navigation,
+    ReadOrder, RuntimeBinding, Snapshot, Visibility, draft_handoff, open_sessions, posting_access,
     session_binding::switch::{PreparedSwitch, SwitchSelection},
 };
-use crate::draft_io::{DraftFence, ExitMode};
+use crate::draft_io::{DraftFence, DraftPublication, ExitMode};
 use local_state::{SavedSession, SessionHandle};
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[cfg(not(test))]
 use tokio::spawn as spawn_account_worker;
@@ -416,6 +416,9 @@ pub(crate) fn prepare_manual_account(
 #[cfg(test)]
 pub(crate) type DeactivateBarrier = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
+#[cfg(test)]
+pub(crate) type DraftCheckPause = oneshot::Sender<std::sync::mpsc::Sender<()>>;
+
 /// Allocate fresh ports for each activation. A delayed UI sample can only write
 /// to the old ports, which the worker drops when acknowledging deactivation.
 #[derive(Clone, Default)]
@@ -427,6 +430,8 @@ pub(crate) struct ForegroundPorts {
     pub(crate) draft_display: draft_handoff::DraftDisplay,
     #[cfg(test)]
     pub(crate) deactivate_barrier: Arc<std::sync::Mutex<Option<DeactivateBarrier>>>,
+    #[cfg(test)]
+    pub(crate) draft_check_pause: Arc<std::sync::Mutex<Option<DraftCheckPause>>>,
     pub(crate) notifications: Option<mpsc::Sender<(u64, u64, mm_client::NotificationEvent)>>,
 }
 
@@ -562,6 +567,20 @@ impl TransferredOwner {
 }
 
 impl HeldWorker {
+    pub(crate) fn bind_draft_publication(&self, publication: &DraftPublication) {
+        if let Some(writer) = &self.controller.writer {
+            writer.bind_publication(publication);
+        }
+        if let Some(writer) = self
+            .controller
+            .expired_draft_writes
+            .as_ref()
+            .and_then(|writes| writes.writer.as_ref())
+        {
+            writer.bind_publication(publication);
+        }
+    }
+
     pub(crate) fn prepare_retained_reauth(&mut self, client: &Client) -> bool {
         self.controller.prepare_retained_reauth(client)
     }
@@ -776,14 +795,30 @@ impl HeldWorker {
         WorkerExit::Stopped(self.controller.stop_account(mode).await)
     }
 
-    /// Resume the same worker and reservation with a fresh command channel.
+    #[cfg(test)]
     pub(crate) fn resume<A: Clone + Eq + Send + 'static>(
         self: Box<Self>,
         is_foreground: impl Fn(&A) -> bool + Send + 'static,
         publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
     ) -> Worker<A> {
+        self.resume_managed(DraftPublication::default(), is_foreground, publish)
+    }
+
+    /// Resume the same worker and reservation with a fresh command channel.
+    pub(crate) fn resume_managed<A: Clone + Eq + Send + 'static>(
+        self: Box<Self>,
+        publication: DraftPublication,
+        is_foreground: impl Fn(&A) -> bool + Send + 'static,
+        publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
+    ) -> Worker<A> {
+        self.bind_draft_publication(&publication);
         let (commands, requests) = mpsc::unbounded_channel();
-        let task = spawn_account_worker(run_worker(self, requests, is_foreground, publish));
+        let task = spawn_account_worker(publication.scope(run_worker(
+            self,
+            requests,
+            is_foreground,
+            publish,
+        )));
         Worker { commands, task }
     }
 }
@@ -792,12 +827,13 @@ impl HeldWorker {
 /// has opened that exact generation. The callback belongs to the reserved ID.
 pub(crate) async fn start<A: Clone + Eq + Send + 'static>(
     account: VerifiedAccount,
+    publication: DraftPublication,
     is_foreground: impl Fn(&A) -> bool + Send + 'static,
     publish: impl FnMut(WorkerEvent<A>) + Send + 'static,
 ) -> Result<Worker<A>, StartFailure> {
     let (commands, requests) = mpsc::unbounded_channel();
     let (started, ready) = oneshot::channel();
-    let task = spawn_account_worker(async move {
+    let task = spawn_account_worker(publication.scope(async move {
         let (io_errors, failed_saves) = mpsc::unbounded_channel();
         let mut controller = Controller {
             io_errors,
@@ -833,7 +869,7 @@ pub(crate) async fn start<A: Clone + Eq + Send + 'static>(
             retained_selected_revision: None,
         });
         run_worker(state, requests, is_foreground, publish).await
-    });
+    }));
     await_start(commands, ready, task).await
 }
 
@@ -866,6 +902,8 @@ async fn run_worker<A: Clone + Eq>(
     let mut active = None;
     #[cfg(test)]
     let mut deactivate_barrier = None;
+    #[cfg(test)]
+    let mut draft_check_pause = None;
     let mut last = None;
     let mut timer = interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -882,6 +920,7 @@ async fn run_worker<A: Clone + Eq>(
                         #[cfg(test)]
                         {
                             deactivate_barrier = ports.deactivate_barrier.lock().unwrap().take();
+                            draft_check_pause = Some(ports.draft_check_pause.clone());
                         }
                         controller.attach_foreground(ports);
                             if !state.activated_once {
@@ -928,7 +967,17 @@ async fn run_worker<A: Clone + Eq>(
                     true
                 }
                 Some(WorkerCommand::CheckDrafts(reply)) => {
-                    let _ = reply.send(controller.managed_drafts_ready());
+                    let saved = controller.managed_drafts_ready();
+                    #[cfg(test)]
+                    if saved
+                        && let Some(pause) = draft_check_pause
+                            .as_ref()
+                            .and_then(|pause| pause.lock().unwrap().take())
+                    {
+                        // Queue the pause after the successful fence and before Stop can be sent.
+                        let _ = pause.send(controller.writer.as_ref().unwrap().pause());
+                    }
+                    let _ = reply.send(saved);
                     true
                 }
                 Some(WorkerCommand::Stop(mode, reply)) => {
@@ -937,7 +986,9 @@ async fn run_worker<A: Clone + Eq>(
                         true
                     } else {
                         let saved = controller.stop_account(mode).await;
-                        let _ = reply.send(saved);
+                        // The reply distinguishes refusal from completion.
+                        // The joined exit carries the final save result.
+                        let _ = reply.send(true);
                         return WorkerExit::Stopped(saved);
                     }
                 }
@@ -972,6 +1023,9 @@ async fn run_worker<A: Clone + Eq>(
             publish(WorkerEvent::SessionEnded(deferred));
         }
         if changed {
+            if active.as_ref().is_some_and(&is_foreground) {
+                controller.resume_foreground_navigation();
+            }
             controller.reconcile_presentation();
             if let Some(activation) = active
                 .as_ref()
@@ -1017,17 +1071,37 @@ impl Controller {
     }
 
     fn managed_drafts_ready(&mut self) -> bool {
-        self.drafts_ready_for_exit_with(|writer| {
-            writer.request_fence().is_some_and(|fence| {
-                matches!(
-                    fence.recv_timeout(Duration::from_millis(100)),
-                    Ok(DraftFence::Saved)
-                )
-            })
-        })
+        let ready = self.drafts_ready_for_exit_with(|writer| {
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let reply = writer.request_fence_until(deadline).map(|fence| {
+                fence.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            });
+            #[cfg(test)]
+            match &reply {
+                Some(Ok(DraftFence::Saved)) => {}
+                Some(Ok(DraftFence::Retry)) => eprintln!("Draft fence: writer requested retry"),
+                Some(Ok(DraftFence::AccountErased(_))) => {
+                    eprintln!("Draft fence: writer account erased");
+                }
+                Some(Err(error)) => eprintln!("Draft fence: writer reply failed: {error}"),
+                None => eprintln!("Draft fence: writer command channel closed"),
+            }
+            matches!(reply, Some(Ok(DraftFence::Saved)))
+        });
+        #[cfg(test)]
+        if !ready {
+            eprintln!(
+                "Draft fence: controller refused (retained_input={}, unwritten_edit={})",
+                !self.retained_draft_inputs.is_empty(),
+                !self.unwritten_edits.is_empty()
+            );
+        }
+        ready
     }
 
     fn attach_foreground(&mut self, ports: ForegroundPorts) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         self.slot = ports.slot;
         self.navigation = ports.navigation;
         self.visibility = ports.visibility;
@@ -1049,7 +1123,10 @@ impl Controller {
     }
 
     async fn detach_foreground(&mut self) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         self.foreground = false;
+        self.foreground_navigation = None;
         self.receipt_generation = self.receipt_generation.wrapping_add(1);
         if let Some(job) = self.receipt_job.take() {
             job.abort();
@@ -1082,7 +1159,7 @@ impl Controller {
         }
     }
 
-    fn foreground_ready(&self) -> bool {
+    pub(super) fn foreground_ready(&self) -> bool {
         self.foreground
             && !self.awaiting_foreground_directory
             && (self.workspace.selection.room.is_none()
@@ -1095,15 +1172,66 @@ impl Controller {
             return self.snapshot();
         }
         *self.slot.lock().unwrap() = None;
+        *self.visibility.lock().unwrap() = None;
+        let local_editor = self
+            .reconnect_editor
+            .as_ref()
+            .and_then(|(intent, selection)| {
+                if !self.foreground
+                    || *intent != self.intent
+                    || !super::navigation_is_current(&self.navigation, *intent)
+                    || selection != &self.workspace.selection
+                    || self.writer.is_none()
+                {
+                    return None;
+                }
+                let key = selection.destination(selection.root.is_some())?;
+                if self.denied.contains_key(&key.room) {
+                    return None;
+                }
+                let draft = self.workspace.drafts.entries.get(&key)?.clone();
+                Some((key, draft))
+            });
         Snapshot {
+            workspace_withheld: self.reconnect_pending,
+            local_editor,
             signed_in: true,
-            busy: self.directory_job.is_some() || self.view_job.is_some(),
+            // Rechecking a conversation must not block opening Accounts.
+            busy: !self.reconnect_pending
+                && (self.directory_job.is_some() || self.view_job.is_some()),
             epoch: self.epoch,
             intent: self.intent,
             membership_revision: self.membership_revision,
             status: self.status.clone(),
-            error: self.read_error.clone(),
+            error: if self.reconnect_pending {
+                [&self.read_error, &self.storage_error]
+                    .into_iter()
+                    .filter(|message| !message.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                self.read_error.clone()
+            },
             ..Snapshot::default()
+        }
+    }
+
+    fn resume_foreground_navigation(&mut self) {
+        let Some(pending) = &self.foreground_navigation else {
+            return;
+        };
+        if !self.current(pending.epoch)
+            || self.navigation.load(Ordering::Acquire) != pending.intent
+            || pending.original_source_room.as_ref().is_some_and(|room| {
+                self.workspace.selection.room.as_ref() != Some(room)
+                    || self.denied.contains_key(room)
+            })
+        {
+            self.foreground_navigation = None;
+        } else if self.foreground_ready() {
+            let pending = self.foreground_navigation.take().unwrap();
+            self.command(pending.command);
         }
     }
 
@@ -1122,8 +1250,38 @@ impl Controller {
                 join_writer(writer, ExitMode::DiscardUnwritten).await;
             }
             Command::Refresh(epoch) if self.current(epoch) => self.command(Command::Refresh(epoch)),
-            Command::Edit(..) => self.command(command),
+            Command::Edit(epoch, key, draft) if self.reconnect_pending => {
+                if self.current(epoch) && self.workspace.drafts.entries.contains_key(&key) {
+                    self.edit_local_draft(&key, draft);
+                }
+            }
+            Command::Edit(..) | Command::CancelPendingNavigation { .. } => self.command(command),
             _ if self.foreground_ready() => self.command(command),
+            Command::SelectRoom(epoch, intent, ..)
+            | Command::SelectTeam(epoch, intent, ..)
+            | Command::OpenThread(epoch, intent, ..)
+            | Command::CloseThread(epoch, intent, ..)
+            | Command::OpenOriginal(epoch, intent, ..)
+            | Command::OpenFollowedThread { epoch, intent, .. } => {
+                // Keep the latest request, but let the current channel's
+                // refresh finish before using its directory or posts.
+                // Cancellation can apply a held backfill and revoke the
+                // source before the deferred OpenOriginal is installed.
+                let original_source_room = match &command {
+                    Command::OpenOriginal(..) => self.workspace.selection.room.clone(),
+                    Command::OpenFollowedThread { source, .. } => source.room.clone(),
+                    _ => None,
+                };
+                if self.cancel_pending_navigation(epoch, intent) && self.current(epoch) {
+                    self.foreground_navigation = Some(ForegroundNavigation {
+                        epoch,
+                        intent,
+                        command,
+                        original_source_room,
+                    });
+                    self.resume_foreground_navigation();
+                }
+            }
             _ => {}
         }
     }
@@ -1151,6 +1309,16 @@ async fn join_writer(writer: Option<DraftWriter>, mode: ExitMode) -> bool {
         .await
         .unwrap_or(false)
 }
+
+#[cfg(test)]
+mod reconnect_navigation_test;
+
+#[cfg(test)]
+mod reconnect_after_return_test;
+
+#[cfg(test)]
+#[path = "send_tests/reconnect_editor.rs"]
+mod reconnect_editor;
 
 #[cfg(test)]
 mod tests {
@@ -1197,6 +1365,169 @@ mod tests {
         (listener, client.unwrap())
     }
 
+    #[tokio::test]
+    async fn add_during_reconnect_retires_navigation_without_losing_the_inflight_refresh() {
+        for refresh_first in [false, true] {
+            timeout(
+                Duration::from_secs(8),
+                exercise_add_during_reconnect(refresh_first),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn exercise_add_during_reconnect(refresh_first: bool) {
+        use crate::controller::{
+            cancel_navigation_test::{accept_original, answer_original, reply_json},
+            send_tests::logout_fixture,
+        };
+        use mm_client::LiveEvent;
+        use serde_json::json;
+
+        const ROOM: &str = "source";
+        let (server, client) = logout_fixture(false).await;
+        let (origin, user) = (client.server().to_owned(), client.me().id.clone());
+        let profile = tempfile::tempdir().unwrap();
+        let open = || LocalState::open_at(profile.path(), &origin, &user).unwrap();
+        let mut store = open();
+        store.set_draft(ROOM, None, "previous text").unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let mut controller = Controller {
+            client: Some(client),
+            store: Some(store),
+            writer: Some(writer),
+            managed_runtime: true,
+            live_online: true,
+            connected: true,
+            ..Controller::default()
+        };
+        controller.workspace.selection.team = "alpha".into();
+        controller.workspace.select_room(Some(ROOM.into()));
+        controller.workspace.known_rooms.insert(ROOM.into());
+        controller.workspace.posts = vec![history_post("cached", 1, ROOM)];
+        let source = controller.workspace.selection.clone();
+        let destination = source.destination(false).unwrap();
+        controller.view_ready = Some(source.clone());
+        controller.ensure_editors();
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.draft.text, "previous text");
+        assert!(
+            controller
+                .draft_display
+                .render(&visible, &Default::default())
+        );
+
+        // Complete the HTTP read for an older navigation and hold its job
+        // result until after reconnect and the first Add click.
+        controller.navigation.store(1, Ordering::Release);
+        controller
+            .foreground_command(Command::OpenOriginal(0, 1, "target-post".into(), false))
+            .await;
+        let original = accept_original(&server).await;
+        answer_original(&server, original, &user, true).await;
+        let late = controller.jobs.join_next().await.unwrap().unwrap();
+        assert!(matches!(&late, Job::Original(_, Ok(_))));
+
+        controller.live_event(Some(LiveEvent::Disconnected));
+        assert!(!controller.foreground_ready());
+        controller.refresh_view();
+        let refresh_revision = controller.view_revision;
+        let (mut refresh, _) = server.accept().await.unwrap();
+        let (headers, _) = request_with_headers(&mut refresh).await;
+        assert!(headers.starts_with("GET /chat/api/v4/channels/source/posts?"));
+
+        let draft = Draft {
+            text: "last input before Add".into(),
+            edit: 1,
+        };
+        controller
+            .foreground_command(Command::Edit(0, destination.clone(), draft.clone()))
+            .await;
+        controller.navigation.store(2, Ordering::Release);
+        let mut refresh = Some(refresh);
+        let mut finish_refresh = async |controller: &mut Controller| {
+            reply_json(
+                refresh.take().unwrap(),
+                json!({
+                    "order": ["backfilled"],
+                    "posts": {"backfilled": {
+                        "id": "backfilled", "channel_id": ROOM, "user_id": user,
+                        "message": "refreshed history", "create_at": 2
+                    }}
+                }),
+            )
+            .await;
+            let (mut membership, _) = server.accept().await.unwrap();
+            let (headers, _) = request_with_headers(&mut membership).await;
+            assert!(
+                headers.starts_with(&format!("GET /chat/api/v4/channels/source/members/{user} "))
+            );
+            reply_json(membership, json!({"channel_id": ROOM, "user_id": user})).await;
+            let job = controller.jobs.join_next().await.unwrap().unwrap();
+            assert!(matches!(&job, Job::View { posts: Ok(_), .. }));
+            job
+        };
+        if refresh_first {
+            let job = finish_refresh(&mut controller).await;
+            controller.complete(job);
+            assert!(!controller.foreground_ready());
+        }
+
+        let (reply, confirmation) = oneshot::channel();
+        controller
+            .foreground_command(Command::CancelPendingNavigation {
+                epoch: 0,
+                intent: 2,
+                reply,
+            })
+            .await;
+        let confirmed = confirmation.await.unwrap();
+        assert_eq!(confirmed.is_some(), refresh_first);
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.intent, 2);
+        if !refresh_first {
+            assert!(
+                visible.selection.room.is_none(),
+                "Add must wait for a ready view"
+            );
+        }
+
+        controller.complete(late);
+        assert_eq!(controller.workspace.selection, source);
+        assert!(controller.open_job.is_none());
+        assert!(controller.active_context.is_none());
+
+        if !refresh_first {
+            let job = finish_refresh(&mut controller).await;
+            controller.complete(job);
+        }
+        assert!(controller.foreground_ready());
+        assert_eq!(controller.view_revision, refresh_revision);
+        let visible = controller.foreground_snapshot();
+        assert_eq!(visible.intent, 2);
+        assert_eq!(visible.selection, source);
+        assert_eq!(visible.posts[0].id, "backfilled");
+        assert_eq!(visible.draft, draft);
+
+        controller.navigation.store(3, Ordering::Release);
+        let (reply, accepted) = oneshot::channel();
+        controller
+            .foreground_command(Command::CancelPendingNavigation {
+                epoch: 0,
+                intent: 3,
+                reply,
+            })
+            .await;
+        let settled = accepted.await.unwrap().unwrap();
+        assert_eq!(settled.intent, 3);
+        assert_eq!(settled.selection, source);
+        assert_eq!(settled.posts[0].id, "backfilled");
+        assert_eq!(settled.draft, draft);
+        assert!(controller.stop_account(ExitMode::Save).await);
+        assert_eq!(open().try_draft(ROOM, None).unwrap(), draft.text);
+    }
+
     fn held(mut controller: Controller) -> Box<HeldWorker> {
         let (io_errors, failed_saves) = mpsc::unbounded_channel();
         controller.io_errors = io_errors;
@@ -1207,6 +1538,174 @@ mod tests {
             retained_reauth_generation: None,
             retained_selected_revision: None,
         })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_check_drafts_saves_after_a_brief_shared_lock_conflict() {
+        let profile = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(profile.path(), "https://a.example.invalid", "viewer").unwrap();
+        let mut disk = open();
+        let mut other =
+            LocalState::open_at(profile.path(), "https://b.example.invalid", "viewer").unwrap();
+        other
+            .set_draft("room", None, "B's independent input")
+            .unwrap();
+        disk.set_draft("room", None, "submitted").unwrap();
+        let submitted = PendingSend {
+            pending_id: "pending".into(),
+            channel_id: "room".into(),
+            root_id: None,
+            body: "submitted".into(),
+            file_ids: vec![],
+        };
+        disk.record_send(&submitted).unwrap();
+        let writer = DraftWriter::start(open(), || {}).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(profile.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (first_busy, observed_busy) = oneshot::channel();
+        let trace = writer.on_fence_contention(move || {
+            drop(lock);
+            first_busy.send(()).unwrap();
+        });
+        let channel = destination();
+        let thread = Destination {
+            root: Some("thread".into()),
+            ..channel.clone()
+        };
+        assert!(writer.edit(channel, edit("A's newer channel input", 1)));
+        assert!(writer.edit(thread, edit("A's newer reply input", 2)));
+        let controller = Controller {
+            foreground: false,
+            managed_runtime: true,
+            store: Some(disk),
+            writer: Some(writer),
+            ..Controller::default()
+        };
+        let Worker { commands, task } = held(controller).resume(|_: &u64| false, |_| {});
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::CheckDrafts(reply)).is_ok());
+        assert!(
+            matches!(
+                timeout(Duration::from_secs(5), observed_busy).await,
+                Ok(Ok(()))
+            ),
+            "writer did not observe lock contention, fence time in µs relative to deadline: {:?}",
+            trace.timing()
+        );
+        assert!(
+            timeout(Duration::from_secs(5), result)
+                .await
+                .unwrap()
+                .unwrap(),
+            "CheckDrafts did not save, fence time in µs relative to deadline: {:?}",
+            trace.timing()
+        );
+        assert_eq!(
+            open().try_draft("room", None).unwrap(),
+            "A's newer channel input"
+        );
+        assert_eq!(
+            open().try_draft("room", Some("thread")).unwrap(),
+            "A's newer reply input"
+        );
+        assert_eq!(open().pending_sends().unwrap(), [submitted]);
+        assert_eq!(
+            other.try_draft("room", None).unwrap(),
+            "B's independent input"
+        );
+        drop(commands);
+        assert!(matches!(
+            timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            WorkerExit::Stopped(true)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_drafts_retries_unwritten_edit_after_account_lock_releases() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::Save, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_drafts_can_discard_unwritten_edit_while_account_lock_is_held() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_unwritten_edit_can_retry_or_discard_when_the_account_lock_is_held() {
+        recover_unwritten_edit_after_lock_contention(ExitMode::Save, true).await;
+        recover_unwritten_edit_after_lock_contention(ExitMode::DiscardUnwritten, true).await;
+    }
+
+    async fn recover_unwritten_edit_after_lock_contention(mode: ExitMode, expire: bool) {
+        const OLD: &str = "previous draft on disk";
+        const LAST: &str = "last unwritten edit";
+        let profile = tempfile::tempdir().unwrap();
+        let open =
+            || LocalState::open_at(profile.path(), "https://example.invalid", "viewer").unwrap();
+        let mut disk = open();
+        disk.set_draft("room", None, OLD).unwrap();
+        let mut controller = Controller {
+            foreground: false,
+            managed_runtime: true,
+            store: Some(open()),
+            ..Controller::default()
+        };
+        let key = destination();
+        assert!(controller.workspace.drafts.edit(&key, edit(LAST, 1)));
+        controller.unwritten_edits.insert(key, OLD.into());
+        if expire {
+            controller.expired();
+            assert!(controller.expired_draft_writes.is_some());
+            assert!(controller.unwritten_edits.is_empty());
+        }
+
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(profile.path().join("drafts-v1/.updates.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let Worker { commands, task } = held(controller).resume(|_: &u64| false, |_| {});
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::CheckDrafts(reply)).is_ok());
+        assert!(
+            !timeout(Duration::from_secs(5), result)
+                .await
+                .expect("CheckDrafts waited for the held lock")
+                .unwrap()
+        );
+
+        if mode == ExitMode::Save {
+            lock.unlock().unwrap();
+            assert_eq!(disk.try_draft("room", None).unwrap(), OLD);
+        }
+        let (reply, result) = oneshot::channel();
+        assert!(commands.send(WorkerCommand::Stop(mode, reply)).is_ok());
+        assert!(
+            timeout(Duration::from_secs(5), result)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert!(matches!(
+            timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            WorkerExit::Stopped(true)
+        ));
+        // Discard must finish before release, leaving no actor to write later.
+        drop(lock);
+        let expected = if mode == ExitMode::Save { LAST } else { OLD };
+        assert_eq!(disk.try_draft("room", None).unwrap(), expected);
     }
 
     #[tokio::test]
@@ -2365,3 +2864,6 @@ mod tests {
         assert_eq!(open().try_draft("room", None).unwrap(), "durable draft");
     }
 }
+
+#[cfg(test)]
+mod deferred_navigation_invalidation_test;

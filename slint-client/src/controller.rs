@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod cancel_navigation_test;
 pub(crate) mod channel_directory;
 mod downloads;
 #[cfg(test)]
@@ -179,6 +181,17 @@ pub(crate) enum Command {
     OpenThread(u64, u64, String, String),
     CloseThread(u64, u64, String),
     OpenOriginal(u64, u64, String, bool),
+    OpenFollowedThread {
+        epoch: u64,
+        intent: u64,
+        source: Selection,
+        root: String,
+    },
+    CancelPendingNavigation {
+        epoch: u64,
+        intent: u64,
+        reply: tokio::sync::oneshot::Sender<Option<Snapshot>>,
+    },
     VisitHistory(u64, u64, crate::navigation_history::Address, Option<String>),
     MarkUnread(u64, String, String),
     SetFavorite(u64, String, String, bool),
@@ -259,6 +272,8 @@ pub(crate) struct PostLine {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
+    pub workspace_withheld: bool,
+    pub local_editor: Option<(Destination, Draft)>,
     pub sidebar_categories: sidebar_categories::Panel,
     pub forward: forward::Panel,
     pub posting: posting_access::Restrictions,
@@ -547,7 +562,8 @@ impl ExpiredDraftWrites {
                 let Some(draft) = draft.as_ref().filter(|_| !erased) else {
                     return true;
                 };
-                match store.recover_draft(&key.room, key.root.as_deref(), original, &draft.text) {
+                match store.try_recover_draft(&key.room, key.root.as_deref(), original, &draft.text)
+                {
                     Ok(true) => false,
                     Err(local_state::Error::AccountErased) => {
                         erased = true;
@@ -603,6 +619,13 @@ enum SessionRetirement {
     RejectedResume(SessionHandle),
 }
 
+struct ForegroundNavigation {
+    epoch: u64,
+    intent: u64,
+    command: Command,
+    original_source_room: Option<String>,
+}
+
 struct Controller {
     client: Option<Client>,
     store: Option<LocalState>,
@@ -653,12 +676,15 @@ struct Controller {
     downloads: downloads::Downloads,
     view_generation: Arc<AtomicU64>,
     view_ready: Option<Selection>,
+    reconnect_pending: bool,
+    reconnect_editor: Option<(u64, Selection)>,
     receipt_job: Option<AbortHandle>,
     receipt_drained: Option<tokio::sync::oneshot::Receiver<()>>,
     receipt_generation: u64,
     foreground: bool,
     managed_runtime: bool,
     awaiting_foreground_directory: bool,
+    foreground_navigation: Option<ForegroundNavigation>,
     read_order: ReadOrder,
     root_post: Option<Post>,
     auth_busy: bool,
@@ -677,6 +703,9 @@ struct Controller {
     favorite_pending: bool,
     view_job: Option<AbortHandle>,
     view_revision: u64,
+    view_membership: u64,
+    rebased_view: Option<(u64, u64)>,
+    deferred_view: Option<Box<Job>>,
     history: History,
     next_directory: Instant,
     next_view: Instant,
@@ -743,12 +772,15 @@ impl Default for Controller {
             downloads: downloads::Downloads::default(),
             view_generation: Arc::default(),
             view_ready: None,
+            reconnect_pending: false,
+            reconnect_editor: None,
             receipt_job: None,
             receipt_drained: None,
             receipt_generation: 0,
             foreground: true,
             managed_runtime: false,
             awaiting_foreground_directory: false,
+            foreground_navigation: None,
             read_order: ReadOrder::default(),
             root_post: None,
             auth_busy: false,
@@ -767,6 +799,9 @@ impl Default for Controller {
             favorite_pending: false,
             view_job: None,
             view_revision: 0,
+            view_membership: 0,
+            rebased_view: None,
+            deferred_view: None,
             history: History::default(),
             next_directory: Instant::now(),
             next_view: Instant::now(),
@@ -1101,6 +1136,35 @@ impl Controller {
             Command::OpenOriginal(epoch, intent, id, thread) if self.current(epoch) => {
                 self.open_original(intent, id, thread)
             }
+            Command::OpenFollowedThread {
+                epoch,
+                intent,
+                source,
+                root,
+            } if self.current(epoch) => {
+                if self.workspace.selection.matches(&source)
+                    && source
+                        .room
+                        .as_ref()
+                        .is_none_or(|room| !self.denied.contains_key(room))
+                {
+                    self.open_original(intent, root, true);
+                } else {
+                    // A stale click still advanced the shared intent. Allow
+                    // the current room's refresh to finish under that intent.
+                    self.cancel_pending_navigation(epoch, intent);
+                }
+            }
+            Command::CancelPendingNavigation {
+                epoch,
+                intent,
+                reply,
+            } => {
+                let ready = self.cancel_pending_navigation(epoch, intent)
+                    && self.current(epoch)
+                    && (!self.managed_runtime || self.foreground_ready());
+                let _ = reply.send(ready.then(|| self.snapshot()));
+            }
             Command::VisitHistory(epoch, intent, address, anchor) if self.current(epoch) => {
                 self.open_history(intent, address, anchor)
             }
@@ -1201,6 +1265,26 @@ impl Controller {
         self.epoch == epoch && self.client.is_some()
     }
 
+    fn cancel_pending_navigation(&mut self, epoch: u64, intent: u64) -> bool {
+        if !self.foreground || intent <= self.intent {
+            return false;
+        }
+        let deferred = self.deferred_view.take();
+        if !self.accept_navigation(epoch, intent) {
+            self.deferred_view = deferred;
+            return false;
+        }
+        // The channel refresh belongs to the confirmed selection, separately
+        // from the unfinished navigation. Keep its revision and access fences.
+        if self.view_job.is_some() || deferred.is_some() {
+            self.rebased_view = Some((self.view_revision, intent));
+        }
+        if let Some(view) = deferred {
+            self.complete(*view);
+        }
+        true
+    }
+
     fn accept_navigation(&mut self, epoch: u64, intent: u64) -> bool {
         if !self.current(epoch) || self.navigation.load(Ordering::Acquire) != intent {
             return false;
@@ -1211,6 +1295,7 @@ impl Controller {
         self.history_read = None;
         self.sidebar_target = None;
         self.posting_access.invalidate();
+        self.view_dirty |= self.deferred_view.take().is_some();
         self.intent = intent;
         true
     }
@@ -1223,6 +1308,8 @@ impl Controller {
     }
 
     fn reset(&mut self) {
+        self.reconnect_pending = false;
+        self.reconnect_editor = None;
         // A notification may already hold a snapshot after checking the client slot.
         // Retire that snapshot's delivery gate before clearing or reusing the slot.
         std::mem::take(&mut self.notification_access).retire();
@@ -1231,6 +1318,7 @@ impl Controller {
         self.forward.close();
         self.posting_access.invalidate();
         self.close_draft_panel();
+        self.foreground_navigation = None;
         self.epoch += 1;
         self.intent = self.navigation.load(Ordering::Acquire);
         self.jobs.abort_all();
@@ -1275,6 +1363,8 @@ impl Controller {
         self.favorite_pending = false;
         self.channels = channel_directory::State::default();
         self.view_job = None;
+        self.rebased_view = None;
+        self.deferred_view = None;
         self.history.reset(None);
         self.directory_dirty = false;
         self.view_dirty = false;
@@ -1773,9 +1863,30 @@ impl Controller {
                 && revision == self.view_revision
                 && self.workspace.selection.matches(&selection) =>
             {
-                self.view_job = None;
-                if navigation_is_current(&self.navigation, intent) {
+                let was_pending = self.view_job.take().is_some();
+                let accepted_intent = self
+                    .rebased_view
+                    .take()
+                    .filter(|(rebased_revision, _)| {
+                        *rebased_revision == revision
+                            && self.view_membership == self.membership_revision
+                    })
+                    .map_or(intent, |(_, rebased_intent)| rebased_intent);
+                if navigation_is_current(&self.navigation, accepted_intent) {
                     self.install_view(selection, posts, replies);
+                } else if was_pending && self.managed_runtime && !self.foreground_ready() {
+                    // The UI can advance the shared intent just before this
+                    // reply wins the worker's select. Hold the refresh until
+                    // cancellation confirms we are keeping this selection.
+                    self.deferred_view = Some(Box::new(Job::View {
+                        epoch,
+                        intent,
+                        generation,
+                        revision,
+                        selection,
+                        posts,
+                        replies,
+                    }));
                 } else {
                     self.view_dirty = true;
                 }
@@ -1931,6 +2042,22 @@ impl Controller {
                 // The feed also emits Disconnected on failed handshake retries.
                 // Leave REST polling alone until the live connection changes again.
                 if std::mem::take(&mut self.live_online) {
+                    self.reconnect_pending = self.managed_runtime && self.foreground;
+                    if self.managed_runtime
+                        && self.foreground_ready()
+                        && self.writer.is_some()
+                        && navigation_is_current(&self.navigation, self.intent)
+                        && let Some(key) = self
+                            .workspace
+                            .selection
+                            .destination(self.workspace.selection.root.is_some())
+                        && self.draft_display.shows(self.epoch, &key)
+                        && !self.denied.contains_key(&key.room)
+                        && self.workspace.drafts.entries.contains_key(&key)
+                    {
+                        self.reconnect_editor =
+                            Some((self.intent, self.workspace.selection.clone()));
+                    }
                     self.downloads.cancel_all();
                     self.posting_access.invalidate();
                     self.advance_membership_revision();
@@ -1946,6 +2073,7 @@ impl Controller {
                 if let Some(room) = revoked_room {
                     self.revoke_room(&room);
                 } else {
+                    self.reconnect_editor = None;
                     self.advance_membership_revision();
                     self.stop_upload_when_access_changes();
                     self.downloads.cancel_all();
@@ -2035,6 +2163,8 @@ impl Controller {
         // already queued before this transition cannot authorize a read.
         self.view_generation.fetch_add(1, Ordering::AcqRel);
         self.view_ready = None;
+        self.rebased_view = None;
+        self.deferred_view = None;
         *self.visibility.lock().unwrap() = None;
         if let Some(job) = self.view_job.take() {
             job.abort();
@@ -2059,7 +2189,7 @@ impl Controller {
         if self.view_job.is_none()
             && self.history.job.is_none()
             && navigation_is_current(&self.navigation, self.intent)
-            && (self.view_dirty || now >= self.next_view)
+            && (self.view_dirty || self.deferred_view.is_some() || now >= self.next_view)
         {
             self.refresh_view();
         }
@@ -2324,6 +2454,7 @@ impl Controller {
             return;
         }
         let Some(post) = self.workspace.posts.iter().find(|post| post.id == id) else {
+            self.error = "This thread is no longer available.".into();
             return;
         };
         let root = if post.root_id.is_empty() {
@@ -2423,9 +2554,14 @@ impl Controller {
         let intent = self.intent;
         let epoch = self.epoch;
         let require_membership = self.managed_runtime
-            && (selection.root.is_some() || (context.is_none() && window <= HISTORY_PAGE));
+            && (self.reconnect_pending
+                || selection.root.is_some()
+                || (context.is_none() && window <= HISTORY_PAGE));
         let generation = self.view_generation.load(Ordering::Acquire);
         self.view_revision = self.view_revision.wrapping_add(1);
+        self.view_membership = self.membership_revision;
+        self.rebased_view = None;
+        self.deferred_view = None;
         let revision = self.view_revision;
         self.view_job = Some(self.jobs.spawn(async move {
             let (mut posts, replies) = tokio::join!(
@@ -2473,6 +2609,24 @@ impl Controller {
         let Some(room) = selection.room.as_deref() else {
             return;
         };
+        if self.reconnect_pending {
+            let reply_status = replies.as_ref().and_then(|result| match result {
+                Err(error) => status(*error),
+                Ok(_) => None,
+            });
+            if reply_status == Some(401) {
+                self.expired();
+                return;
+            }
+            if selection.root.is_some()
+                && matches!(reply_status, Some(403 | 404))
+                && self.view_membership == self.membership_revision
+                && !matches!(&posts, Err(error) if matches!(status(*error), Some(401 | 403 | 404)))
+            {
+                self.retire_reconnect_thread();
+                return;
+            }
+        }
         let (posts, anchor_gone) = match posts {
             Ok(posts) => posts,
             Err(error) => {
@@ -2490,6 +2644,30 @@ impl Controller {
                 return;
             }
         };
+        if self.reconnect_pending {
+            if self.view_membership != self.membership_revision {
+                self.view_dirty = true;
+                return;
+            }
+            if let Some(root) = &selection.root {
+                match &replies {
+                    Some(Ok(rows))
+                        if rows.iter().any(|post| {
+                            post.id == *root && post.channel_id == room && post.root_id.is_empty()
+                        }) => {}
+                    Some(Err(error)) if !matches!(status(*error), Some(403 | 404)) => {
+                        self.read_error = error.to_string();
+                        return;
+                    }
+                    _ => {
+                        self.retire_reconnect_thread();
+                        return;
+                    }
+                }
+            }
+            self.reconnect_pending = false;
+            self.reconnect_editor = None;
+        }
         self.downloads.observe_posts(room, &posts);
 
         if anchor_gone {
@@ -2560,6 +2738,13 @@ impl Controller {
         self.remember_open_drafts();
     }
 
+    fn retire_reconnect_thread(&mut self) {
+        self.reconnect_editor = None;
+        self.workspace.select_thread(None);
+        self.restart_view();
+        self.read_error = "This thread is no longer available.".into();
+    }
+
     fn allow_room(&mut self, room: &str) {
         self.channels.membership_rechecks.remove(room);
         if self.denied.contains_key(room) {
@@ -2568,7 +2753,22 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
+        if self
+            .reconnect_editor
+            .as_ref()
+            .is_some_and(|(_, source)| source.room.as_deref() == Some(room))
+        {
+            self.reconnect_editor = None;
+        }
         // Both the live event and a denied history fetch retire old results.
+        if self
+            .foreground_navigation
+            .as_ref()
+            .and_then(|pending| pending.original_source_room.as_deref())
+            == Some(room)
+        {
+            self.foreground_navigation = None;
+        }
         self.advance_membership_revision();
         self.downloads.revoke_room(room);
         self.channels.membership_rechecks.remove(room);
@@ -3051,7 +3251,7 @@ impl Controller {
                 return true;
             };
             let saved = store
-                .recover_draft(&key.room, key.root.as_deref(), original, &current.text)
+                .try_recover_draft(&key.room, key.root.as_deref(), original, &current.text)
                 .unwrap_or(false);
             if saved {
                 self.unreadable_drafts.remove(key);
@@ -3568,6 +3768,8 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|id| favorite_candidates.contains(id.as_str()));
         Snapshot {
+            workspace_withheld: false,
+            local_editor: None,
             sidebar_categories: self.sidebar_categories_panel(),
             forward: self.forward_panel(),
             posting: self.posting_restrictions(),
