@@ -18,6 +18,11 @@ jobs:
           fetch-depth: 0
       - name: Validate the action coverage report
         run: python3 slint-client/docs/validate_coverage.py --check
+      - name: Check the regression registry
+        working-directory: docs
+        run: |
+          python3 validate_regressions.py --check
+          python3 -m unittest test_regressions.py
       - name: Check local links in project guidance
         run: |
           python3 - <<'PY'
@@ -26,7 +31,7 @@ jobs:
           from urllib.parse import unquote, urlsplit
 
           root = Path.cwd()
-          files = [Path("AGENTS.md"), *sorted(Path(".agents/skills").rglob("SKILL.md"))]
+          files = [Path("AGENTS.md"), Path("docs/regressions.md"), *sorted(Path(".agents/skills").rglob("SKILL.md"))]
           missing = []
           for source in files:
               for link in re.findall(r"\]\(([^\s)]+)\)", source.read_text(encoding="utf-8")):
