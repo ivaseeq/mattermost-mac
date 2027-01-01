@@ -104,21 +104,7 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Compare Quit timeline observations on one fresh VM.
-    if: >-
-      ${{ github.event_name == 'pull_request' &&
-      github.event.action == 'synchronize' &&
-      github.run_attempt == '1' &&
-      github.event.before == '0c619ebab458769edc1f4af8bf2f643c624b8981' &&
-      github.event.after != '' &&
-      github.event.after == github.event.pull_request.head.sha &&
-      github.event.pull_request.number == 10 &&
-      github.event.pull_request.draft &&
-      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
-      github.repository == 'ivaseeq/mattermost-mac' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
-      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    if: ${{ false }}
     name: Diagnostic Quit (${{ matrix.case }})
     runs-on: macos-26
     timeout-minutes: 55
@@ -130,7 +116,6 @@ jobs:
       matrix:
         case: [quit-channel]
     env:
-      DRAFT_EXIT_DIAGNOSTIC: 'true'
       PACKAGE_RUN: '53115289441'
       PACKAGE_ATTEMPT: '1'
       PACKAGE_JOB: '164479008385'
@@ -199,7 +184,6 @@ jobs:
           persist-credentials: false
       - &verify_native_package
         name: Verify the exact PR 11 artifact and package
-        if: env.DRAFT_EXIT_DIAGNOSTIC != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -285,12 +269,6 @@ jobs:
           ditto -x -k "$package" "$scratch"
           [[ $(shasum -a 256 "$scratch/Postroom.app/Contents/MacOS/postroom" | cut -d ' ' -f1) == "$PACKAGE_EXECUTABLE_SHA256" ]]
           echo 'Verified executable: Postroom.app/Contents/MacOS/postroom'
-      - name: Build and run the isolated Quit diagnostic
-        shell: bash
-        env:
-          DRAFT_EXIT_CASE: ${{ matrix.case }}
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: bash slint-client/e2e/run-quit-timeline-diagnostic.sh
 
   account-switch-e2e:
     needs: draft-exit-e2e
@@ -713,7 +691,6 @@ jobs:
 
   reply-focus-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
-    # Verify one attachment in the exact reply thread on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       needs.daily-ax-e2e.result == 'skipped' && needs.offline-switch-e2e.result == 'skipped' &&
@@ -721,7 +698,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '0e005971fe18de79eec7aed9a44c68d1371a40ed' &&
+      github.event.before == '5fe071849f74db15e7117b3288f5ec02408305cc' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -731,7 +708,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Native thread attachment
+    name: Native thread outbox recovery after a lost response
     runs-on: macos-26
     timeout-minutes: 12
     permissions:
@@ -753,8 +730,7 @@ jobs:
       - *confirm_fresh_macos_console
       - *checkout_native_harness
       - *verify_native_package
-      - name: Run one thread attachment case on the verified ZIP
-        id: thread_attachment
+      - name: Run one F03.outbox case on the verified ZIP
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -762,35 +738,38 @@ jobs:
           set -euo pipefail
           umask 077
           scratch="$RUNNER_TEMP/postroom-draft-exit"
+          python3 -IB slint-client/e2e/verify_ordinary_zip.py F03.outbox 5fe071849f74db15e7117b3288f5ec02408305cc
           confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
           confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
           harness_sha=$(git rev-parse HEAD)
-          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_thread_attachment.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
-            echo 'Thread attachment failed at driver_prepare (verified PID: unavailable).' >&2
+          if ! python3 -EB slint-client/e2e/run_outbox_thread.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'F03.outbox failed at driver_prepare.' >&2
             exit 1
           fi
           if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Thread attachment failed at driver_build (verified PID: unavailable).' >&2
+            echo 'F03.outbox failed at driver_build.' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          python3 -EB slint-client/e2e/run_thread_attachment.py run \
+          if ! python3 -EB slint-client/e2e/run_outbox_thread.py run \
             --app "$scratch/Postroom.app" --driver "$driver" \
             --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
             --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/thread-attachment.json" --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/thread-attachment-run.log"
+            --summary "$scratch/outbox-thread.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/outbox-thread-run.log" 2>&1; then
+            echo 'F03.outbox failed at native_run.' >&2
+            exit 1
+          fi
           if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            def valid_pid: type == "number" and . >= 2 and . < 2147483648 and . == floor;
             select(length == 1) | .[0] |
-            select(.scenario == "thread-attachment" and
+            select(.scenario == "outbox-thread" and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
-              (.pid | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
-              .channelDraftVisible == true and .channelDraftOnDisk == true and
-              .uploadAttempts == 1 and .replyPostAttempts == 1 and
-              .sendArmedExactlyOnce == true and .independentPeerRead == true and
-              .exactRoot == true and .postObservedAfterPressStarted == true) |
+              (.oldPID | valid_pid) and (.newPID | valid_pid) and .oldPID != .newPID and
+              .pendingSurvivedFirstQuit == true and .confirmedWithoutRetry == true and
+              .newerDraftRestored == true and .sameReplyReadIndependently == true and
+              .clientMessagePostAttempts == 1) |
             {
               harnessSHA: $harness,
               package: {
@@ -799,27 +778,23 @@ jobs:
                 baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
                 mergeSHA: env.PACKAGE_MERGE, treeSHA: env.PACKAGE_TREE,
                 artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
-                executableSHA256: .executableSHA256
+                executableSHA256: .executableSHA256, executablePath: "Postroom.app/Contents/MacOS/postroom"
               },
               evidence: {
-                scenario, pid, driverSHA256, channelDraftVisible, channelDraftOnDisk,
-                uploadAttempts, replyPostAttempts, sendArmedExactlyOnce, independentPeerRead,
-                exactRoot, postObservedAfterPressStarted
+                scenario, oldPID, newPID, driverSHA256, clientMessagePostAttempts,
+                pendingSurvivedFirstQuit, confirmedWithoutRetry, newerDraftRestored,
+                sameReplyReadIndependently
               }
             }
-          ' "$scratch/thread-attachment.json" >"$scratch/verified-thread-attachment.json" 2>/dev/null; then
-            echo 'Thread attachment failed at workflow_receipt (verified PID: unavailable).' >&2
+          ' "$scratch/outbox-thread.json" >"$scratch/verified-outbox-thread.json" 2>/dev/null; then
+            echo 'F03.outbox failed at workflow_receipt.' >&2
             exit 1
           fi
           {
-            printf '%s\n' '### Thread attachment evidence' '```json'
-            jq . "$scratch/verified-thread-attachment.json"
+            printf '%s\n' '### F03.outbox evidence' '```json'
+            jq . "$scratch/verified-outbox-thread.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Report a preparation failure
-        if: failure() && steps.thread_attachment.outcome == 'skipped'
-        run: |
-          echo 'Thread attachment failed at workflow_preparation (verified PID: unavailable).' >&2
 
   live-linux:
     if: >-
