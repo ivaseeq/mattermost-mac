@@ -365,15 +365,46 @@ class DrainingServer(ThreadingHTTPServer):
 
 @contextmanager
 def running_server(handler, tls, account=None, refusal=None):
-    server = DrainingServer(handler, tls, account, refusal)
-    thread = Thread(target=server.serve_forever)
-    thread.start()
+    with DrainingServer(handler, tls, account, refusal) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+            server.drain()
+
+
+@contextmanager
+def run_case_tls_servers():
+    failed = set()
+
+    def close(slot, server):
+        try:
+            server.close()
+        except Exception:
+            failed.add(slot)
+
+    def message():
+        return "HTTPS fixture TLS drain failed: " + ",".join(sorted(failed))
+
     try:
-        yield server.server_port
-    finally:
-        server.shutdown()
-        thread.join()
-        server.drain()
+        with ExitStack() as servers:
+            def start(slot, handler, tls, account=None, refusal=None):
+                server = ExitStack()
+                port = server.enter_context(running_server(handler, tls, account, refusal))
+                # Finish both TLS listeners regardless of any earlier cleanup error.
+                servers.callback(close, slot, server)
+                return port
+
+            yield start
+    except BaseException as error:
+        if failed:
+            error.add_note(message())
+        raise
+    if failed:
+        raise RuntimeError(message())
 
 
 def reject_unexpected_requests(requests):
@@ -649,12 +680,12 @@ def run(test_binary, mode="dispatch"):
             cert_case = "trusted" if case == "first-login" else case
             left_tls, right_tls = (dns_contexts[0], dns_contexts[1][cert_case]) if dns else (tls, tls)
             refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None
-            with ExitStack() as servers:
-                port = servers.enter_context(running_server(Fixture, left_tls, "a" if distinct_installations else None))
+            with run_case_tls_servers() as start_tls:
+                port = start_tls("A", Fixture, left_tls, "a" if distinct_installations else None)
                 host = DNS_A if dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
                 if distinct_installations:
-                    peer = servers.enter_context(running_server(Fixture, right_tls, "b", refusal))
+                    peer = start_tls("B", Fixture, right_tls, "b", refusal)
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 if dns:

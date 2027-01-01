@@ -11,7 +11,7 @@ from pathlib import Path
 
 from https_startup_gate import (
     CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
-    probe_named_child, verify_child_connect_routes,
+    DrainingServer, probe_named_child, run, verify_child_connect_routes,
 )
 
 
@@ -213,6 +213,54 @@ class DNSCertificateRefusalTests(unittest.TestCase):
         self.assertIs(failure.exception, primary)
         self.assertIn("drain=failed request_method_present=yes", primary.__notes__[0])
         self.assertNotIn("synthetic", primary.__notes__[0])
+
+    def test_case_tls_drain_preserves_primary_error_and_closes_both_servers(self):
+        for kind in ("child", "connect", "drain-only"):
+            with self.subTest(kind=kind):
+                primary = RuntimeError("child process failed") if kind == "child" else None
+                drained = []
+                real_drain = DrainingServer.drain
+                failing_slots = {"a"} if kind == "drain-only" else {"a", "b"}
+
+                def inject_drain_failure(server):
+                    drained.append(server)
+                    slot = server.fixture_account
+                    if kind != "drain-only" or slot not in failing_slots:
+                        real_drain(server)
+                    if slot in failing_slots:
+                        raise RuntimeError("fixture TLS handler failed") from ValueError("private marker")
+
+                def reuse_certificates(root):
+                    for name in ("server.pem", "server.key"):
+                        (root / name).write_bytes((self.root / name).read_bytes())
+
+                with patch("https_startup_gate.certificates", reuse_certificates), patch(
+                    "https_startup_gate.named_tls_contexts", return_value=(self.a, self.contexts),
+                ), patch("https_startup_gate.probe", side_effect=primary), patch.object(
+                    DrainingServer, "drain", inject_drain_failure,
+                ):
+                    if kind == "drain-only":
+                        with patch("https_startup_gate.verify_child_connect_routes"):
+                            with self.assertRaises(RuntimeError) as failure:
+                                run("fixture", "dns-https")
+                    else:
+                        with self.assertRaises(RuntimeError) as failure:
+                            run("fixture", "dns-https")
+
+                self.assertEqual([server.fixture_account for server in drained], ["b", "a"])
+                self.assertTrue(all(server.socket.fileno() == -1 for server in drained))
+                error = failure.exception
+                if kind == "drain-only":
+                    self.assertEqual(str(error), "HTTPS fixture TLS drain failed: A")
+                    self.assertIsNone(error.__cause__)
+                else:
+                    if primary is not None:
+                        self.assertIs(error, primary)
+                    else:
+                        self.assertIn("both exact fixture CONNECT routes", str(error))
+                    self.assertTrue(error.__notes__[0].startswith("DNS HTTPS CONNECT: case=trusted"))
+                    self.assertEqual(error.__notes__[1], "HTTPS fixture TLS drain failed: A,B")
+                    self.assertNotIn("private marker", repr(error.__notes__))
 
     def test_independent_identity_cannot_fill_a_missing_child_route(self):
         attempted = {f"{DNS_B}:12346"}
