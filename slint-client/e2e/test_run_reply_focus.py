@@ -7,6 +7,37 @@ from run_reply_focus import FOCUS_DRIVER_STAGES, FOCUS_FIELDS, HERE, SCENARIO, R
 
 
 class ReplyFocusTests(unittest.TestCase):
+    def test_channel_search_requires_complete_unambiguous_evidence_before_one_press(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Driver.swift"
+            prepare(path)
+            source = path.read_text(encoding="utf-8")
+        search = source.split("private static func openDailyChannel(", 1)[1]
+        search, suffix = search.split("try ui.click(exactTarget)", 1)
+        for guard in (
+            "windows.count == 1",
+            "guard pending.isEmpty else",
+            "guard inputs.count <= 1, alternate.count <= 1, targets.count <= 1",
+            "CFEqual(current.window, baseline.window) && CFEqual(current.input, input)",
+            "return CFEqual(focused, input)",
+            "beforeWrite = sample(), sameField(beforeWrite), exactFocus()",
+            "return focused && matchesFilter(current) ? true : nil",
+            "guard let beforePress = sample() else { throw changed }",
+            "guard matchesFilter(beforePress), beforePress.alternate.isEmpty",
+            "beforePress.targets.count == 1",
+            "CFEqual(exactTarget, target)",
+            "let window = currentWindow(), CFEqual(window, baseline.window)",
+        ):
+            self.assertIn(guard, search)
+        self.assertNotIn("ui.click(", search)
+        self.assertNotIn("ui.key(", search)
+        self.assertNotIn("ui.fill(", search)
+        self.assertTrue(suffix.lstrip().startswith("}"))
+        self.assertEqual(source.count("try ui.click(exactTarget)"), 1)
+        self.assertIn("try await openDailyChannel(ui, searchNames: searchNames, scenario: scenario)", source)
+        self.assertLess(source.index("try await openDailyChannel(ui,"),
+                        source.index("dailyStage(.channelHistory)"))
+
     def test_scratch_driver_keeps_the_real_send_and_unique_peer_readback(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Driver.swift"

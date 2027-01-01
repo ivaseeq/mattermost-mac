@@ -677,6 +677,16 @@ struct MacOSE2E {
     private enum DailyStage: String {
         case setup, fixture, package, profile, launch, identity, login, workspace
         case channelSearch = "channel_search"
+        case channelSearchBaseline = "channel_search_baseline"
+        case channelSearchTree = "channel_search_tree_unavailable"
+        case channelSearchMissing = "channel_search_input_missing"
+        case channelSearchAmbiguous = "channel_search_ambiguous"
+        case channelSearchFocus = "channel_search_focus"
+        case channelSearchWrite = "channel_search_write"
+        case channelSearchReadback = "channel_search_readback"
+        case channelSearchFilter = "channel_search_filter"
+        case channelSearchTarget = "channel_search_target"
+        case channelSearchPress = "channel_search_press"
         case channelHistory = "channel_history"
         case returnProbeMode = "return_probe_mode"
         case returnProbeModeMissing = "return_probe_mode_missing"
@@ -713,6 +723,137 @@ struct MacOSE2E {
     private static func dailyStage(_ stage: DailyStage) {
         guard CommandLine.arguments.last == "--daily-ax-only" else { return }
         FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(stage.rawValue)\n".utf8))
+    }
+
+    @MainActor
+    private static func openDailyChannel(
+        _ ui: PostroomWindow, searchNames: [String], scenario: Scenario
+    ) async throws {
+        var lastStage: DailyStage?
+        func report(_ stage: DailyStage) {
+            if lastStage != stage {
+                dailyStage(stage)
+                lastStage = stage
+            }
+        }
+        func owned(_ element: AXUIElement) -> Bool {
+            var owner: pid_t = 0
+            return AXUIElementGetPid(element, &owner) == .success && owner == ui.pid
+        }
+        typealias Sample = (window: AXUIElement, input: AXUIElement, alternate: [AXUIElement], targets: [AXUIElement])
+        func currentWindow() -> AXUIElement? {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ui.pid,
+                  let windows: [AXUIElement] = ui.application.attribute(kAXWindowsAttribute),
+                  windows.count == 1, let window = windows.first, owned(window) else {
+                report(.channelSearchTree)
+                return nil
+            }
+            return window
+        }
+        func sample() -> Sample? {
+            guard let window = currentWindow() else { return nil }
+            var pending = [window]
+            var inputs: [AXUIElement] = []
+            var alternate: [AXUIElement] = []
+            var targets: [AXUIElement] = []
+            for _ in 0..<2500 {
+                guard let item = pending.popLast() else { break }
+                if item.isInput && item.named(searchNames) && owned(item) { inputs.append(item) }
+                if item.displays(scenario.alternate) && owned(item) { alternate.append(item) }
+                if ui.isRoomAction(item, named: scenario.channel) && owned(item) { targets.append(item) }
+                var children: CFTypeRef?
+                switch AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &children) {
+                case .success:
+                    guard let nodes = children as? [AXUIElement] else {
+                        report(.channelSearchTree)
+                        return nil
+                    }
+                    pending.append(contentsOf: nodes)
+                case .noValue, .attributeUnsupported:
+                    break
+                default:
+                    report(.channelSearchTree)
+                    return nil
+                }
+            }
+            guard pending.isEmpty else { report(.channelSearchTree); return nil }
+            guard inputs.count <= 1, alternate.count <= 1, targets.count <= 1 else {
+                report(.channelSearchAmbiguous)
+                return nil
+            }
+            guard let input = inputs.first else { report(.channelSearchMissing); return nil }
+            return (window, input, alternate, targets)
+        }
+
+        report(.channelSearchBaseline)
+        let baseline = try await until("the unfiltered channel search") { () -> Sample? in
+            guard let current = sample() else { return nil }
+            report(.channelSearchBaseline)
+            guard let alternate = current.alternate.first, ui.isAction(alternate) else { return nil }
+            return current
+        }
+        let input = baseline.input
+        func sameField(_ current: Sample) -> Bool {
+            CFEqual(current.window, baseline.window) && CFEqual(current.input, input)
+        }
+        func exactFocus() -> Bool {
+            guard let window = currentWindow(), CFEqual(window, baseline.window),
+                  let focused: AXUIElement = ui.application.attribute(kAXFocusedUIElementAttribute) else {
+                return false
+            }
+            return CFEqual(focused, input)
+        }
+        report(.channelSearchFocus)
+        guard let beforeFocus = sample(), sameField(beforeFocus),
+              AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            report(.channelSearchFocus)
+            throw E2EFailure("Could not focus the exact channel search field.")
+        }
+        _ = try await until("focus in the exact channel search", seconds: 3) { () -> Bool? in
+            let focused = exactFocus()
+            report(.channelSearchFocus)
+            return focused ? true : nil
+        }
+        report(.channelSearchWrite)
+        guard let beforeWrite = sample(), sameField(beforeWrite), exactFocus(),
+              AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, scenario.search as CFString) == .success else {
+            report(.channelSearchWrite)
+            throw E2EFailure("Could not write to the exact channel search field.")
+        }
+        report(.channelSearchReadback)
+        func matchesFilter(_ current: Sample) -> Bool {
+            sameField(current) && (current.input.attribute(kAXValueAttribute) as String?) == scenario.search
+        }
+        _ = try await until("exact channel search input", seconds: 5) { () -> Bool? in
+            guard let current = sample() else { return nil }
+            let focused = exactFocus()
+            report(.channelSearchReadback)
+            return focused && matchesFilter(current) ? true : nil
+        }
+        report(.channelSearchFilter)
+        _ = try await until("the unrelated channel to leave the filtered results") { () -> Bool? in
+            guard let current = sample() else { return nil }
+            report(.channelSearchFilter)
+            return matchesFilter(current) && current.alternate.isEmpty ? true : nil
+        }
+        report(.channelSearchTarget)
+        let target = try await until("the exact filtered channel action") { () -> AXUIElement? in
+            guard let current = sample() else { return nil }
+            report(.channelSearchTarget)
+            guard matchesFilter(current), current.alternate.isEmpty else { return nil }
+            return current.targets.first
+        }
+        report(.channelSearchPress)
+        let changed = E2EFailure("The exact filtered channel action changed before the press.")
+        guard let beforePress = sample() else { throw changed }
+        guard matchesFilter(beforePress), beforePress.alternate.isEmpty,
+              beforePress.targets.count == 1, let exactTarget = beforePress.targets.first,
+              CFEqual(exactTarget, target), ui.isRoomAction(exactTarget, named: scenario.channel),
+              let window = currentWindow(), CFEqual(window, baseline.window) else {
+            report(.channelSearchPress)
+            throw changed
+        }
+        try ui.click(exactTarget)
     }
 
     @MainActor private static var draftExitStage = "driver_setup"
@@ -1394,15 +1535,19 @@ struct MacOSE2E {
 
         dailyStage(.channelSearch)
         let layoutOnly = environment["MM_TEST_LAYOUT_ONLY"] == "1"
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly
-            && environment["MM_TEST_CORE_ONLY"] != "1" { _ = try await ui.roomAction(scenario.alternate) }
-        try await ui.fill(search, scenario.search)
-        if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
-            _ = try await until("the unrelated channel to leave the filtered results") {
-                ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
+        if dailyAXOnly {
+            try await openDailyChannel(ui, searchNames: searchNames, scenario: scenario)
+        } else {
+            if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly && !layoutOnly
+                && environment["MM_TEST_CORE_ONLY"] != "1" { _ = try await ui.roomAction(scenario.alternate) }
+            try await ui.fill(search, scenario.search)
+            if !footprintOnly && !mentionsOnly && !unreadOnly && !threadsOnly && !linkOnly {
+                _ = try await until("the unrelated channel to leave the filtered results") {
+                    ui.find({ ui.isRoomAction($0, named: scenario.alternate) }) == nil ? true : nil
+                }
             }
+            try ui.click(await ui.roomAction(scenario.channel))
         }
-        try ui.click(await ui.roomAction(scenario.channel))
         dailyStage(.channelHistory)
         _ = try await ui.wait("seeded channel history") {
             $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")

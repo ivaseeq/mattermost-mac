@@ -51,6 +51,26 @@ class DailyDiagnosticTest(unittest.TestCase):
         self.assertEqual(execute.call_args.kwargs["stderr"], subprocess.PIPE)
 
     @patch("run_daily_ax.subprocess.run")
+    def test_channel_search_failures_keep_fixed_stages_and_ignore_raw_ax_values(self, execute):
+        prefix = b"POSTROOM_DAILY_STAGE="
+        identity = prefix + b"identity\nPOSTROOM_DAILY_VERIFIED_PID=5052\n"
+        for stage in (
+            b"channel_search_baseline", b"channel_search_tree_unavailable",
+            b"channel_search_input_missing", b"channel_search_ambiguous",
+            b"channel_search_focus", b"channel_search_write", b"channel_search_readback",
+            b"channel_search_filter", b"channel_search_target", b"channel_search_press",
+            b"channel_history",
+        ):
+            stderr = (identity + prefix + stage + b"\nAXValue=private fixture marker\n"
+                      + prefix + b"channel_search_target=private fixture marker\n"
+                      + prefix + b"complete")
+            execute.return_value = subprocess.CompletedProcess([], 1, b"", stderr)
+            with self.subTest(stage=stage), self.assertRaises(DailyFailure) as failure:
+                run_driver(["driver"], {})
+            self.assertEqual(str(failure.exception),
+                             f"Daily AX failed at {stage.decode()} (verified PID: 5052).")
+
+    @patch("run_daily_ax.subprocess.run")
     def test_timeout_keeps_the_last_complete_stage_from_partial_stderr(self, execute):
         execute.side_effect = subprocess.TimeoutExpired(
             ["driver", "private-path"], 180, output=b"synthetic-token",
