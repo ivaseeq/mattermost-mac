@@ -503,13 +503,20 @@ export component Postroom inherits Window {
     }
 
     callback thread-opener-focus-current() -> bool;
+    callback thread-opener-focus-owned() -> bool;
+    callback abandon-thread-opener-focus();
+
+    function can-restore-thread-opener-focus() -> bool {
+        return root.posting-editors-visible && !root.startup-handoff-blocked && !root.workspace-withheld
+            && root.thread-root == "" && root.thread-opener-focus-owned() && root.thread-opener-focus-current();
+    }
 
     public function cancel-thread-opener-focus() {
         timeline.cancel-focus-post();
     }
 
     public function focus-thread-opener(id: string) {
-        if root.selected-room != "" && root.thread-root == "" {
+        if root.can-restore-thread-opener-focus() {
             timeline.focus-post(id);
         }
     }
@@ -569,6 +576,7 @@ export component Postroom inherits Window {
 
     public function open-accounts() {
         if root.can-open-accounts {
+            root.abandon-thread-opener-focus();
             timeline.cancel-pending-focus-post();
             root.accounts-restoring-source = false;
             root.accounts-opening();
@@ -1476,7 +1484,7 @@ export component Postroom inherits Window {
                                     root.opened-post = row;
                                     root.open-thread(row.id);
                                 }
-                                post-focus-current => { root.thread-opener-focus-current() }
+                                post-focus-current => { root.can-restore-thread-opener-focus() }
                                 find-post-row(id) => { root.find-post-row(root.posts, id); }
                                 save-position(room, offset) => { root.save-reading-position(room, offset); }
                                 restore-position(room) => { root.restore-reading-position(room) }

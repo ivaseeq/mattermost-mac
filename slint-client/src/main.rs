@@ -2569,6 +2569,35 @@ fn wire_callbacks(
     visibility: &Visibility,
 ) {
     ui.on_find_post_row(find_post_row);
+    let thread_close_focus = Rc::new(RefCell::new(None));
+    ui.on_abandon_thread_opener_focus({
+        let thread_close_focus = thread_close_focus.clone();
+        move || {
+            thread_close_focus.borrow_mut().take();
+        }
+    });
+    ui.on_thread_opener_focus_owned({
+        let (window, thread_close_focus) = (ui.as_weak(), thread_close_focus.clone());
+        move || {
+            let Some(ui) = window.upgrade() else {
+                return false;
+            };
+            let focus = i_slint_core::window::WindowInner::from_pub(ui.window())
+                .focus_item
+                .borrow();
+            let mut original = thread_close_focus.borrow_mut();
+            // The closed thread's focus can disappear when its items unmount.
+            // A different live item owns focus and retires this return.
+            if !original
+                .as_ref()
+                .is_some_and(|item| focus.upgrade().is_none() || item == &*focus)
+            {
+                original.take();
+                return false;
+            }
+            true
+        }
+    });
     ui.on_thread_opener_focus_current({
         let (state, navigation) = (state.clone(), navigation.clone());
         move || {
@@ -2725,6 +2754,12 @@ fn wire_callbacks(
                     && !opener.closing
             });
             drop(current);
+            let original_focus = window.upgrade().map(|ui| {
+                i_slint_core::window::WindowInner::from_pub(ui.window())
+                    .focus_item
+                    .borrow()
+                    .clone()
+            });
             let intent = next_ui_navigation(&window, &navigation);
             if commands
                 .send(Command::CloseThread(view.epoch, intent, root))
@@ -2737,6 +2772,7 @@ fn wire_callbacks(
                     selection: view.selection.clone(),
                 });
                 current.thread_opener = opener.map(|mut opener| {
+                    *thread_close_focus.borrow_mut() = original_focus;
                     opener.intent = intent;
                     opener.closing = true;
                     opener
@@ -3439,6 +3475,14 @@ fn render(
     current
         .pending_thread_close
         .take_if(|close| !close.matches(&view, intent));
+    if current
+        .thread_opener
+        .as_ref()
+        .is_some_and(|opener| opener.closing)
+        && !ui.invoke_thread_opener_focus_owned()
+    {
+        current.thread_opener = None;
+    }
     let focus_thread_opener = ThreadOpener::observe(&mut current.thread_opener, &view, intent);
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);

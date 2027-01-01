@@ -84,6 +84,39 @@ impl Fixture {
         ElementHandle::find_by_accessible_label(&self.ui, label).next()
     }
 
+    fn open_workspace_accounts(&self) {
+        self.label("Workspace menu")
+            .unwrap()
+            .invoke_accessible_default_action();
+        for _ in 0..8 {
+            if self.focus_label().as_deref() == Some("Drafts") {
+                break;
+            }
+            mock_elapsed_time(Duration::from_millis(1));
+        }
+        assert_eq!(self.focus_label().as_deref(), Some("Drafts"));
+
+        // Dispatch keys without the usual 35 ms frame so Accounts opens first.
+        for _ in 0..16 {
+            if self.focus_label().as_deref() == Some("Accounts…") {
+                break;
+            }
+            self.dispatch_key(Key::DownArrow);
+        }
+        assert_eq!(self.focus_label().as_deref(), Some("Accounts…"));
+        self.dispatch_key(Key::Return);
+        for _ in 0..8 {
+            if self.ui.get_accounts_open()
+                && self.focus_label().as_deref() == Some("Close accounts")
+            {
+                break;
+            }
+            mock_elapsed_time(Duration::from_millis(1));
+        }
+        assert!(self.ui.get_accounts_open());
+        assert_eq!(self.focus_label().as_deref(), Some("Close accounts"));
+    }
+
     fn focus_label(&self) -> Option<slint::SharedString> {
         WindowInner::from_pub(self.ui.window())
             .focus_item
@@ -436,47 +469,117 @@ fn opening_accounts_cancels_the_pending_thread_opener_focus() {
     });
     fixture.render(&closed_channel(view));
     assert!(fixture.ui.get_thread_root().is_empty());
-    fixture
-        .label("Workspace menu")
-        .unwrap()
-        .invoke_accessible_default_action();
-    for _ in 0..8 {
-        if fixture.focus_label().as_deref() == Some("Drafts") {
-            break;
-        }
-        mock_elapsed_time(Duration::from_millis(1));
-    }
-    assert_eq!(fixture.focus_label().as_deref(), Some("Drafts"));
-
-    // Dispatch keys without the usual 35 ms frame so Accounts opens first.
-    for _ in 0..16 {
-        if fixture.focus_label().as_deref() == Some("Accounts…") {
-            break;
-        }
-        fixture.dispatch_key(Key::DownArrow);
-    }
-    assert_eq!(fixture.focus_label().as_deref(), Some("Accounts…"));
-    fixture.dispatch_key(Key::Return);
-    for _ in 0..8 {
-        if fixture.ui.get_accounts_open()
-            && fixture.focus_label().as_deref() == Some("Close accounts")
-        {
-            break;
-        }
-        mock_elapsed_time(Duration::from_millis(1));
-    }
-    assert!(fixture.ui.get_accounts_open());
-    assert_eq!(fixture.focus_label().as_deref(), Some("Close accounts"));
-    assert_eq!(restore_attempts.get(), 0);
+    let attempts_before_open = restore_attempts.get();
+    fixture.open_workspace_accounts();
+    assert_eq!(restore_attempts.get(), attempts_before_open);
 
     mock_elapsed_time(Duration::from_millis(35));
     assert!(fixture.ui.get_accounts_open());
     assert_eq!(fixture.focus_label().as_deref(), Some("Close accounts"));
-    assert_eq!(restore_attempts.get(), 0, "the cancelled timer ran");
+    assert_eq!(
+        restore_attempts.get(),
+        attempts_before_open,
+        "the cancelled timer ran"
+    );
 
     fixture.press(Key::Escape);
     assert!(!fixture.ui.get_accounts_open());
     assert_eq!(fixture.focus_label().as_deref(), Some("Workspace menu"));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn accounts_open_before_thread_close_frame_keeps_focus() {
+    let mut fixture = Fixture::new(900);
+    let view = open_first_thread(&mut fixture);
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+
+    let restore_attempts = Rc::new(Cell::new(0));
+    fixture.ui.on_thread_opener_focus_current({
+        let restore_attempts = restore_attempts.clone();
+        move || {
+            restore_attempts.set(restore_attempts.get() + 1);
+            true
+        }
+    });
+    fixture.open_workspace_accounts();
+    assert_eq!(fixture.ui.get_thread_root(), "post-1");
+
+    fixture.show(&closed_channel(view));
+    assert!(fixture.ui.get_thread_root().is_empty());
+    assert!(fixture.ui.get_accounts_open());
+    assert_eq!(fixture.focus_label().as_deref(), Some("Close accounts"));
+    assert_eq!(restore_attempts.get(), 0, "the close frame queued a return");
+
+    fixture.press(Key::Escape);
+    assert!(!fixture.ui.get_accounts_open());
+    assert_eq!(fixture.focus_label().as_deref(), Some("Workspace menu"));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn choosing_channel_editor_before_thread_opener_timer_keeps_input() {
+    let mut fixture = Fixture::new(900);
+    let view = open_first_thread(&mut fixture);
+    let destination = view.selection.destination(false).unwrap();
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+
+    fixture.render(&closed_channel(view));
+    mock_elapsed_time(Duration::from_millis(1));
+    assert!(fixture.ui.get_thread_root().is_empty());
+    let editor = fixture.label("Message").expect("visible channel editor");
+    let origin = editor.absolute_position();
+    let size = editor.size();
+    let position =
+        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    let button = PointerEventButton::Left;
+    // The usual mock_single_click advances time by 50 ms between events.
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(fixture.focus_label().as_deref(), Some("Message"));
+
+    mock_elapsed_time(Duration::from_millis(35));
+    assert_eq!(fixture.focus_label().as_deref(), Some("Message"));
+    let text = "Draft after closing the thread";
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    assert_eq!(fixture.ui.get_draft(), text);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::Edit(1, key, draft)) if key == destination && draft.text == text
+    ));
     assert!(matches!(
         fixture.commands.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)

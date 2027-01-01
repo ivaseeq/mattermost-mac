@@ -355,6 +355,7 @@ export component MessageItem inherits Rectangle {
     in property <int> focus-request;
     in property <int> measure-request;
     in property <length> viewport-top;
+    callback can-restore-focus() -> bool;
     callback focused();
     callback measured(length, length);
     private property <[ReactionState]> reaction-states: Reactions.state-for(root.message.id, Reactions.revision);
@@ -372,7 +373,7 @@ export component MessageItem inherits Rectangle {
 
     function restore-focus() {
         if root.focus-request > 0 && root.threading {
-            thread-action.take-focus();
+            if root.can-restore-focus() { thread-action.take-focus(); }
             root.focused();
         }
     }
@@ -526,6 +527,7 @@ export component MessageList inherits Rectangle {
     private property <length> viewport-end: min(0px, list.visible-height - list.content-height);
     private property <int> focus-epoch;
     private property <string> focus-id;
+    private property <bool> focus-from-thread-close;
     private property <string> pending-focus-id;
     private property <string> focus-address;
 
@@ -550,6 +552,7 @@ export component MessageList inherits Rectangle {
         root.restore-bookmark();
         focus-timer.running = false;
         root.pending-focus-id = "";
+        root.focus-from-thread-close = false;
         root.focus-id = root.history-focus-post;
         if root.history-focus-post != "" {
             root.focus-epoch += 1;
@@ -716,6 +719,7 @@ export component MessageList inherits Rectangle {
             restore-timer.running = false;
             root.cancel-measurements();
             list.ensure-row-visible(index, ScrollBehavior.instant);
+            root.focus-from-thread-close = true;
             root.focus-id = id;
             root.focus-epoch += 1;
         }
@@ -751,6 +755,7 @@ export component MessageList inherits Rectangle {
             focus-request: post.id == root.focus-id ? root.focus-epoch : 0;
             measure-request: root.measure-epoch;
             viewport-top: list.absolute-position.y;
+            can-restore-focus => { !root.focus-from-thread-close || root.post-focus-current() }
             focused => { root.focus-id = ""; }
             measured(relative-top, row-height) => { root.consider-row(post.id, index, relative-top, row-height); }
             open-thread(row) => { root.open-thread(row); }
