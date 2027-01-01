@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -131,14 +132,15 @@ def named_https_proxy(a_port, b_port):
                 peer.settimeout(5)
                 peer.connect(("127.0.0.1", port))
                 attempted.add(self.path)
-                self.send_response_only(200, "Connection Established")
-                self.end_headers()
                 streams = {self.connection: peer, peer: self.connection}
                 try:
+                    self.send_response_only(200, "Connection Established")
+                    self.end_headers()
                     while streams:
                         readable, _, _ = select(list(streams), [], [], 5)
                         if not readable:
-                            break
+                            refused.set()
+                            return
                         for source in readable:
                             data = source.recv(65536)
                             target = streams[source]
@@ -146,10 +148,15 @@ def named_https_proxy(a_port, b_port):
                                 target.sendall(data)
                             else:
                                 del streams[source]
-                                target.shutdown(socket.SHUT_WR)
+                                try:
+                                    target.shutdown(socket.SHUT_WR)
+                                except OSError as error:
+                                    # Both reads reached EOF and all sends returned.
+                                    if streams or error.errno != errno.ENOTCONN:
+                                        raise
                 except (ConnectionResetError, BrokenPipeError, TimeoutError):
-                    # Closing either end does not establish a certificate refusal.
-                    # The TLS listener independently requires the alert and SNI.
+                    refused.set()
+                    # The TLS listener still requires the expected alert and SNI.
                     return
 
     class Proxy(ThreadingHTTPServer):
