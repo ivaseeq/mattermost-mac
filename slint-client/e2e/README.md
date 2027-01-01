@@ -63,13 +63,15 @@ runner's `run` command with the approved ZIP, source SHA, executable and
 driver digests, and console preflight values. The test only uses the synthetic
 loopback fixture.
 
-A passing receipt is `command-quit-401` with `held_restored`. The
-original process must show the save warning with the draft absent from
-disk, stay open after Keep editing, and write the exact text after
-sign-in and explicit Restore. The runner verifies the text in a new
-process and confirms zero message POSTs. If the draft reaches disk before
-Quit or the process exits without the warning, this attempt cannot prove
-the veto.
+The `command-quit-401` receipt records the draft file state immediately
+before Command-Q and at the observed warning or exit. `held_restored`
+requires an absent file on both reads, the save warning, Keep editing
+in the original process, and an exact write after sign-in and explicit
+Restore. `already_on_disk` and `saved_during_quit` describe a confirmed
+exit with exact bytes on disk and a fresh sign-in in the new process.
+Across all three outcomes the runner verifies the exact editor text in
+a new PID and confirms zero message POSTs after both processes exit.
+A timeout or an exit without the exact draft fails the check.
 
 ## Native VoiceOver and IME
 

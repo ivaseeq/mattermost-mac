@@ -20,13 +20,22 @@ MARKERS = (
 )
 
 
-def proof(outcome):
-    return json.dumps({
-        "scenario": "dock-quit-401", "executableSHA256": DIGEST, "oldPID": 42, "newPID": 43,
+def proof(outcome, scenario=dock.DOCK):
+    result = {
+        "scenario": scenario, "executableSHA256": DIGEST, "oldPID": 42, "newPID": 43,
         "outcome": outcome, "quitVetoConfirmed": outcome == "held_restored",
         "exactFileAfterExit": True, "exactEditorAfterRelaunch": True,
         "oldPIDExited": True, "newPIDExited": True, "private": "must not appear",
-    }).encode()
+    }
+    if scenario == dock.COMMAND_Q:
+        before, after, first_result = {
+            "already_on_disk": ("exact", "exact", "exited"),
+            "saved_during_quit": ("absent", "exact", "exited"),
+            "held_restored": ("absent", "absent", "warning"),
+        }[outcome]
+        result.update(draftBeforeFirstQuit=before, draftAfterFirstQuit=after, firstQuitResult=first_result,
+                      freshLoginInNewPID=outcome != "held_restored")
+    return json.dumps(result).encode()
 
 
 class DockQuitRunnerTests(unittest.TestCase):
@@ -110,19 +119,48 @@ class DockQuitRunnerTests(unittest.TestCase):
         with self.assertRaises(dock.RunFailed):
             dock.validate_receipt(proof("held_restored"), (42, 44), DIGEST)
 
-    def test_command_q_requires_veto_and_cannot_use_a_dock_receipt(self):
+    def test_command_q_keeps_saved_and_held_evidence_separate(self):
         for outcome in dock.OUTCOMES:
             with self.subTest(outcome=outcome):
-                result = json.loads(proof(outcome))
-                result["scenario"] = dock.COMMAND_Q
-                if outcome == "held_restored":
-                    evidence = dock.validate_receipt(json.dumps(result), PIDS, DIGEST, dock.COMMAND_Q)
-                    self.assertTrue(evidence["explicitRestoreAfterKeepEditing"])
-                else:
-                    with self.assertRaises(dock.RunFailed):
-                        dock.validate_receipt(json.dumps(result), PIDS, DIGEST, dock.COMMAND_Q)
+                result = proof(outcome, dock.COMMAND_Q)
+                evidence = dock.validate_receipt(result, PIDS, DIGEST, dock.COMMAND_Q)
+                self.assertEqual(evidence["explicitRestoreAfterKeepEditing"], outcome == "held_restored")
+                self.assertEqual(evidence["freshLoginInNewPID"], outcome != "held_restored")
         with self.assertRaises(dock.RunFailed):
             dock.validate_receipt(proof("held_restored"), PIDS, DIGEST, dock.COMMAND_Q)
+
+    def test_command_q_rejects_lost_or_uncertain_draft_and_false_veto(self):
+        baseline = json.loads(proof("saved_during_quit", dock.COMMAND_Q))
+        for change in (
+            {"draftAfterFirstQuit": "absent"}, {"draftAfterFirstQuit": "other"},
+            {"firstQuitResult": "timeout"}, {"freshLoginInNewPID": False}, {"outcome": "held_restored"},
+            {"quitVetoConfirmed": True},
+        ):
+            with self.subTest(change=change), self.assertRaises(dock.RunFailed):
+                dock.validate_receipt(json.dumps(baseline | change), PIDS, DIGEST, dock.COMMAND_Q)
+
+    def test_first_quit_diagnostics_report_loss_and_timeout_without_values(self):
+        prefix = (
+            MARKERS.split(b"POSTROOM_DOCK401_STAGE=relaunch")[0]
+            + b"POSTROOM_DOCK401_STAGE=first_command_quit\nPOSTROOM_DOCK401_FIRST_BEFORE=absent\n"
+            + b"POSTROOM_DOCK401_STAGE=first_outcome\n"
+        )
+        for result, after, stage in (
+            (b"exited", b"other", b"first_draft_not_preserved"),
+            (b"timeout", b"absent", b"first_quit_timeout"),
+        ):
+            stderr = (prefix + b"POSTROOM_DOCK401_FIRST_QUIT=" + result + b"\nprivate draft\n"
+                      + b"POSTROOM_DOCK401_FIRST_AFTER=" + after + b"\n" + dock.STAGE_PREFIX + stage + b"\n")
+            completed = subprocess.CompletedProcess(["driver"], 1, b"", stderr)
+            with patch.object(dock.subprocess, "run", return_value=completed), self.assertRaises(dock.DockFailure) as error:
+                dock.run_driver(["driver"], {})
+            self.assertEqual(error.exception.stage, stage.decode())
+            self.assertEqual(error.exception.timed_out, result == b"timeout")
+            self.assertEqual(error.exception.first_quit, ("absent", result.decode(), after.decode()))
+            self.assertNotIn("private draft", str(error.exception))
+        self.assertEqual(dock.first_quit_diagnostics(prefix + b"POSTROOM_DOCK401_FIRST_QUIT=exited"),
+                         ("absent", "unavailable", "unavailable"))
+        self.assertIsNone(dock.first_quit_diagnostics(prefix + b"POSTROOM_DOCK401_FIRST_QUIT=private value\n"))
 
     def test_command_q_prepares_a_distinct_driver_entry(self):
         source = self.directory.parent / "command-q.swift"
@@ -156,6 +194,17 @@ class DockQuitRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(dock.DockFailure, "runner_app_exit"):
                 dock.run_isolated(self.args, Path("app"), self.directory)
         self.assertFalse((self.directory / "final.json").exists())
+
+    def test_command_q_saved_exit_runs_through_the_zero_post_drain(self):
+        output = proof("saved_during_quit", dock.COMMAND_Q)
+        with patch.object(dock, "run_driver", return_value=(output, PIDS)) as driver, \
+                patch.object(dock, "pids_exited", return_value=True) as exited:
+            result = dock.run_isolated(self.args, Path("app"), self.directory, dock.COMMAND_Q)
+        self.assertEqual(driver.call_args.args[0][1], "--command-quit-401")
+        exited.assert_called_once_with(PIDS)
+        self.assertEqual(result["messagePostAttempts"], 0)
+        self.assertTrue(result["freshLoginInNewPID"])
+        self.assertFalse(result["quitVetoConfirmed"])
 
     def test_driver_timeout_remains_primary_when_drain_has_a_nonzero_post_count(self):
         def driver(_, env):

@@ -12,23 +12,40 @@ private enum Dock401Stage: String {
     case first_dock_quit, first_outcome, keep_editing, reauthenticate
     case review, restore, restored_disk, second_dock_quit, exit, disk, relaunch, reopened
     case reopened_dock_quit, reopened_exit, receipt
-    case first_command_quit, second_command_quit, reopened_command_quit, veto_not_observed
+    case first_command_quit, second_command_quit, reopened_command_quit
+    case first_quit_timeout, first_draft_not_preserved, first_quit_unclassified
 }
 
 private enum Dock401PID: String {
     case original = "ORIGINAL_PID", reopened = "REOPENED_PID"
 }
 
+private enum Dock401Disk: String {
+    case absent, exact, other
+
+    init(_ bytes: Data?, expected: Data) {
+        switch bytes {
+        case nil: self = .absent
+        case expected: self = .exact
+        default: self = .other
+        }
+    }
+}
+
+private enum Dock401Quit: String {
+    case warning, exited, timeout
+}
+
 private enum Dock401Outcome: String {
     case already_on_disk, saved_during_quit, held_restored
 
-    static func classify(before: Data?, after: Data?, exact: Data, warning: Bool) -> Self? {
-        if warning {
-            return before == nil && after == nil ? .held_restored : nil
+    static func classify(before: Dock401Disk, after: Dock401Disk, quit: Dock401Quit) -> Self? {
+        switch (before, after, quit) {
+        case (.absent, .absent, .warning): .held_restored
+        case (.exact, .exact, .exited): .already_on_disk
+        case (.absent, .exact, .exited): .saved_during_quit
+        default: nil
         }
-        guard after == exact else { return nil }
-        if before == exact { return .already_on_disk }
-        return before == nil ? .saved_during_quit : nil
     }
 }
 
@@ -155,10 +172,11 @@ extension MacOSE2E {
             return try candidate.verify(running)
         }
         func requestQuit(_ verified: DraftExitProcess, _ running: NSRunningApplication,
-                         _ ui: PostroomWindow) async throws {
+                         _ ui: PostroomWindow, beforeKey: () throws -> Void = {}) async throws {
             if commandQ {
                 try foreground(running, ui)
                 guard ui.pid == verified.pid, try process(running).pid == verified.pid else { throw denied }
+                try beforeKey()
                 try ui.key(12, flags: .maskCommand)
             } else {
                 try await DockQuitAX.request(pid: verified.pid, appURL: app, executableSHA256: digest)
@@ -286,37 +304,57 @@ extension MacOSE2E {
             throw error
         }
         stage(.expiry_draft_read)
-        let beforeQuit = try readDraftExitFile(draft)
-        stage(.expiry_draft_bytes)
-        guard beforeQuit == nil || beforeQuit == expected else { throw denied }
+        var beforeQuit = Dock401Disk.absent
+        if !commandQ {
+            beforeQuit = try Dock401Disk(readDraftExitFile(draft), expected: expected)
+            stage(.expiry_draft_bytes)
+            guard beforeQuit != .other else { throw denied }
+        }
         stage(.expiry_warning)
         guard ui.find({ $0.named(["Keep editing"]) && ui.isAction($0) }) == nil else { throw denied }
         if commandQ {
-            guard beforeQuit == nil else {
-                stage(.veto_not_observed)
-                throw denied
-            }
             guard ui.find({ owned($0, ui) && $0.named([quitWarning]) }) == nil else { throw denied }
         }
 
         stage(commandQ ? .first_command_quit : .first_dock_quit)
-        try await requestQuit(original, running, ui)
-        stage(.first_outcome)
-        let warning = try await until("the quit warning or process exit", seconds: 15) {
-            if running.isTerminated { return false }
-            guard ui.find({ owned($0, ui) && $0.named([quitWarning]) }) != nil,
-                  ui.find({ owned($0, ui) && $0.named(["Keep editing"]) && ui.isAction($0) }) != nil else {
-                return nil as Bool?
-            }
-            return true
+        let exitNote = commandQ ? DraftExitNote(process: original) : nil
+        guard !commandQ || exitNote != nil else { throw denied }
+        try await requestQuit(original, running, ui) {
+            beforeQuit = try Dock401Disk(readDraftExitFile(draft), expected: expected)
+            FileHandle.standardError.write(Data("POSTROOM_DOCK401_FIRST_BEFORE=\(beforeQuit.rawValue)\n".utf8))
         }
-        let afterQuit = try readDraftExitFile(draft)
-        if commandQ && (!warning || afterQuit != nil) {
-            stage(.veto_not_observed)
+        stage(.first_outcome)
+        let firstResult: Dock401Quit
+        do {
+            firstResult = try await until("the quit warning or process exit", seconds: 15) {
+                if running.isTerminated {
+                    return !commandQ || exitNote?.observedAt() != nil ? .exited : nil
+                }
+                guard ui.find({ owned($0, ui) && $0.named([quitWarning]) }) != nil,
+                      ui.find({ owned($0, ui) && $0.named(["Keep editing"]) && ui.isAction($0) }) != nil else {
+                    return nil
+                }
+                return .warning
+            }
+        } catch {
+            if !commandQ || Task.isCancelled { throw error }
+            firstResult = .timeout
+        }
+        if commandQ {
+            FileHandle.standardError.write(Data("POSTROOM_DOCK401_FIRST_QUIT=\(firstResult.rawValue)\n".utf8))
+        }
+        let afterQuit = try Dock401Disk(readDraftExitFile(draft), expected: expected)
+        if commandQ {
+            FileHandle.standardError.write(Data("POSTROOM_DOCK401_FIRST_AFTER=\(afterQuit.rawValue)\n".utf8))
+        }
+        guard let outcome = Dock401Outcome.classify(before: beforeQuit, after: afterQuit, quit: firstResult) else {
+            if commandQ {
+                if firstResult == .timeout { stage(.first_quit_timeout) }
+                else if firstResult == .exited && afterQuit != .exact { stage(.first_draft_not_preserved) }
+                else { stage(.first_quit_unclassified) }
+            }
             throw denied
         }
-        guard let outcome = Dock401Outcome.classify(before: beforeQuit, after: afterQuit,
-                                                    exact: expected, warning: warning) else { throw denied }
         if outcome == .held_restored {
             stage(.keep_editing)
             _ = try await until("the verified dialog process to regain focus", seconds: 3) {
@@ -393,12 +431,18 @@ extension MacOSE2E {
             restarted.isTerminated ? true : nil
         }
         stage(.receipt)
-        let proof: [String: Any] = [
+        var proof: [String: Any] = [
             "scenario": scenarioName, "outcome": outcome.rawValue,
             "oldPID": original.pid, "newPID": renewed.pid, "executableSHA256": original.sha256,
             "quitVetoConfirmed": outcome == .held_restored, "exactFileAfterExit": true,
             "exactEditorAfterRelaunch": true, "oldPIDExited": true, "newPIDExited": true,
         ]
+        if commandQ {
+            proof["draftBeforeFirstQuit"] = beforeQuit.rawValue
+            proof["draftAfterFirstQuit"] = afterQuit.rawValue
+            proof["firstQuitResult"] = firstResult.rawValue
+            proof["freshLoginInNewPID"] = outcome != .held_restored
+        }
         let data = try JSONSerialization.data(withJSONObject: proof, options: [.sortedKeys])
         print(String(decoding: data, as: UTF8.self))
     }

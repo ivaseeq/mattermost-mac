@@ -84,7 +84,7 @@ def verify_files(root, pins):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("F03.outbox", "F08.save", "thread-attachment"))
+    parser.add_argument("scenario", choices=("F03.outbox", "F08.save", "thread-attachment", "command-quit-401"))
     parser.add_argument("expected_before", help="Full approved predecessor pinned in this job.")
     args = parser.parse_args()
     try:

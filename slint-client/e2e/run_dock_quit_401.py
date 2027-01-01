@@ -44,7 +44,8 @@ STAGES = frozenset({
     b"first_dock_quit", b"first_outcome", b"keep_editing", b"reauthenticate",
     b"review", b"restore", b"restored_disk", b"second_dock_quit", b"exit", b"disk", b"relaunch",
     b"reopened", b"reopened_dock_quit", b"reopened_exit", b"receipt",
-    b"first_command_quit", b"second_command_quit", b"reopened_command_quit", b"veto_not_observed",
+    b"first_command_quit", b"second_command_quit", b"reopened_command_quit",
+    b"first_quit_timeout", b"first_draft_not_preserved", b"first_quit_unclassified",
 })
 STAGE_PREFIX = b"POSTROOM_DOCK401_STAGE="
 DOCK_AX_PREFIX = b"POSTROOM_DOCK401_AX="
@@ -61,14 +62,25 @@ DOCK_AX_CODES = frozenset(b"""
 """.split())
 PID_RECORD = re.compile(rb"POSTROOM_DOCK401_(ORIGINAL|REOPENED)_PID=([1-9][0-9]{0,9})")
 OUTCOMES = ("already_on_disk", "saved_during_quit", "held_restored")
+COMMAND_OUTCOMES = {
+    "already_on_disk": ("exact", "exact", "exited"),
+    "saved_during_quit": ("absent", "exact", "exited"),
+    "held_restored": ("absent", "absent", "warning"),
+}
+FIRST_QUIT_FIELDS = (
+    (b"BEFORE", b"first_command_quit", {b"absent", b"exact", b"other"}),
+    (b"QUIT", b"first_outcome", {b"warning", b"exited", b"timeout"}),
+    (b"AFTER", b"first_outcome", {b"absent", b"exact", b"other"}),
+)
 FAILURES = (RunFailed, OSError, ValueError, TypeError, KeyError, AttributeError,
             RuntimeError, subprocess.SubprocessError)
 
 
 class DockFailure(RunFailed):
-    def __init__(self, stage, pids=(None, None), dock_ax=None, *, timed_out=False):
+    def __init__(self, stage, pids=(None, None), dock_ax=None, *, timed_out=False, first_quit=None):
         self.stage, self.pids, self.timed_out = stage, pids, timed_out
         self.dock_ax = dock_ax
+        self.first_quit = first_quit
         self.drain_blocked = False
         self.drain_failed = False
         self.cleanup_failed = False
@@ -83,6 +95,9 @@ class DockFailure(RunFailed):
         report = f"{action} {outcome} at {self.stage} (verified PIDs: {original}, {reopened})."
         if self.dock_ax is not None:
             report += f" Dock AX: {self.dock_ax}."
+        if self.first_quit is not None:
+            before, quit_result, after = self.first_quit
+            report += f" First Command-Q: before={before}, result={quit_result}, after={after}."
         if self.drain_blocked:
             report += " Fixture drain skipped because both verified app exits could not be confirmed."
         if self.drain_failed:
@@ -133,6 +148,27 @@ def diagnostics(stderr):
     return stage, tuple(next(iter(values)) if len(values) == 1 else None for values in pids.values()), dock_ax
 
 
+def first_quit_diagnostics(stderr):
+    stage = None
+    fields = []
+    if isinstance(stderr, bytes):
+        for line in stderr.split(b"\n")[:-1]:
+            line = line.removesuffix(b"\r")
+            if line.startswith(STAGE_PREFIX):
+                stage = line.removeprefix(STAGE_PREFIX)
+            elif line.startswith(b"POSTROOM_DOCK401_FIRST_"):
+                key, _, value = line.removeprefix(b"POSTROOM_DOCK401_FIRST_").partition(b"=")
+                if len(fields) == len(FIRST_QUIT_FIELDS):
+                    return None
+                expected, scope, allowed = FIRST_QUIT_FIELDS[len(fields)]
+                if key != expected or stage != scope or value not in allowed:
+                    return None
+                fields.append(value.decode("ascii"))
+    if not fields:
+        return None
+    return tuple(fields + ["unavailable"] * (len(FIRST_QUIT_FIELDS) - len(fields)))
+
+
 def run_driver(command, env):
     try:
         result = subprocess.run(
@@ -140,12 +176,15 @@ def run_driver(command, env):
             stderr=subprocess.PIPE, timeout=180, check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise DockFailure(*diagnostics(error.stderr), timed_out=True) from None
+        raise DockFailure(*diagnostics(error.stderr), timed_out=True,
+                          first_quit=first_quit_diagnostics(error.stderr)) from None
     except FAILURES:
         raise DockFailure("runner_driver_launch") from None
     stage, pids, dock_ax = diagnostics(result.stderr)
     if result.returncode:
-        raise DockFailure(stage, pids, dock_ax)
+        first_quit = first_quit_diagnostics(result.stderr)
+        raise DockFailure(stage, pids, dock_ax, timed_out=first_quit is not None and first_quit[1] == "timeout",
+                          first_quit=first_quit)
     if stage != "receipt":
         raise DockFailure("runner_receipt_stage", pids)
     return result.stdout, pids
@@ -154,15 +193,19 @@ def run_driver(command, env):
 def validate_receipt(output, pids, expected_digest, scenario=DOCK):
     receipt = json.loads(output)
     old, new = pids
-    outcome = receipt.get("outcome")
+    if not isinstance(receipt, dict) or type(outcome := receipt.get("outcome")) is not str or outcome not in OUTCOMES:
+        raise RunFailed("The driver receipt does not match the verified Quit scenario.")
     evidence = {
         "scenario": scenario, "executableSHA256": expected_digest,
         "oldPID": old, "newPID": new, "outcome": outcome,
         "quitVetoConfirmed": outcome == "held_restored", "exactFileAfterExit": True,
         "exactEditorAfterRelaunch": True, "oldPIDExited": True, "newPIDExited": True,
     }
-    if (outcome not in OUTCOMES or old is None or new is None or old == new
-            or (scenario == COMMAND_Q and outcome != "held_restored")
+    if scenario == COMMAND_Q:
+        before, after, first_result = COMMAND_OUTCOMES[outcome]
+        evidence.update(draftBeforeFirstQuit=before, draftAfterFirstQuit=after, firstQuitResult=first_result,
+                        freshLoginInNewPID=outcome != "held_restored")
+    if (old is None or new is None or old == new
             or any(type(receipt.get(key)) is not type(value) or receipt[key] != value
                    for key, value in evidence.items())):
         raise RunFailed("The driver receipt does not match the verified Quit scenario.")
@@ -330,10 +373,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("scratch_source", type=Path)
-    prepare_parser.add_argument("--command-q", action="store_true", help="Prepare the strict Command-Q after 401 driver.")
+    prepare_parser.add_argument("--command-q", action="store_true", help="Prepare the Command-Q after 401 driver.")
     commands.add_parser("_fixture", help=argparse.SUPPRESS).add_argument("directory", type=Path)
     native = commands.add_parser("run")
-    native.add_argument("--command-q", action="store_true", help="Require a Quit veto, Keep editing and explicit Restore.")
+    native.add_argument("--command-q", action="store_true", help="Distinguish a saved draft from a Quit veto and Restore.")
     for option in ("archive", "driver", "summary", "confirmed-home"):
         native.add_argument(f"--{option}", type=Path, required=True)
     for artifact in ("archive", "driver", "executable"):
