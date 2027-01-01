@@ -1,6 +1,10 @@
 import json
+from contextlib import redirect_stderr
+from io import StringIO
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import unittest
 from http.client import HTTPConnection, HTTPSConnection
@@ -13,7 +17,7 @@ from urllib.parse import urlsplit
 
 from https_startup_gate import (
     CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
-    DrainingServer, probe_named_child, run, verify_child_connect_routes,
+    ConnectProgress, DrainingServer, drain_listener, probe_named_child, run, verify_child_connect_routes,
 )
 
 
@@ -215,6 +219,190 @@ class DNSCertificateRefusalTests(unittest.TestCase):
         self.assertIs(failure.exception, primary)
         self.assertIn("drain=failed request_method_present=yes", primary.__notes__[0])
         self.assertNotIn("synthetic", primary.__notes__[0])
+
+    def test_single_installation_reports_missing_route(self):
+        with patch("https_startup_gate.probe"):
+            with self.assertRaisesRegex(RuntimeError, "single exact fixture CONNECT") as failure:
+                probe_named_child("fixture", {}, "fixture", 12345, None, "same-installation")
+        self.assertEqual(failure.exception.__notes__, [
+            "DNS HTTPS CONNECT: case=same-installation A=missing B=missing accepted=0 finished=0 "
+            "refused=none drain=complete request_method_present=no",
+        ])
+
+    def test_single_installation_attributes_failed_send_to_the_exact_tunnel(self):
+        context = ssl.create_default_context(cafile=self.root / "trusted.pem")
+        for endpoint in ("login_add", "rest_history"):
+            with self.subTest(endpoint=endpoint):
+                progress = ConnectProgress()
+                proxy_port = None
+                sendall = socket.socket.sendall
+
+                class Handler(self.handler):
+                    def do_GET(handler):
+                        progress.observe_http(handler.client_address[1], endpoint, "headers")
+                        super().do_GET()
+
+                def fail_response(sock, data, *args):
+                    if sock.getsockname()[1] == proxy_port:
+                        with progress.lock:
+                            sending_response = (endpoint, "headers") in progress.http_peers.values()
+                        if sending_response:
+                            raise BrokenPipeError("private synthetic detail")
+                    return sendall(sock, data, *args)
+
+                def child(_binary, env, _name):
+                    nonlocal proxy_port
+                    proxy_port = urlsplit(env["HTTPS_PROXY"]).port
+                    client = HTTPSConnection("127.0.0.1", proxy_port, context=context, timeout=3)
+                    client.set_tunnel(DNS_A, a_port)
+                    try:
+                        client.request("GET", "/probe")
+                        with self.assertRaises(OSError):
+                            client.getresponse()
+                    finally:
+                        client.close()
+
+                with running_server(Handler, self.a, "a") as a_port, \
+                        patch("https_startup_gate.probe", child), \
+                        patch.object(socket.socket, "sendall", fail_response):
+                    with self.assertRaisesRegex(RuntimeError, "single exact fixture CONNECT") as failure:
+                        probe_named_child("fixture", {}, "fixture", a_port, None,
+                                          "same-installation", progress=progress)
+                note, = failure.exception.__notes__
+                self.assertIn("refused=relay_failed", note)
+                self.assertIn("broken_pipe/relay_send/upstream_to_client/", note)
+                self.assertIn(f"/last_http/{endpoint}/headers", note)
+                self.assertNotIn("private synthetic detail", note)
+                evidence = progress.single_failure({})
+                self.assertIn("route=exact relay=failed", evidence)
+                self.assertIn(f"last_http={endpoint}/headers", evidence)
+
+    def test_single_installation_rejects_extra_route_after_successful_tls(self):
+        context = ssl.create_default_context(cafile=self.root / "trusted.pem")
+        for extra in [False, True]:
+            with self.subTest(extra=extra), running_server(self.handler, self.a, "a") as a_port:
+                def child(_binary, env, _name):
+                    proxy = urlsplit(env["HTTPS_PROXY"])
+                    client = HTTPSConnection(proxy.hostname, proxy.port, context=context, timeout=3)
+                    client.set_tunnel(DNS_A, a_port)
+                    try:
+                        client.request("GET", "/probe")
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 204)
+                        response.read()
+                    finally:
+                        client.close()
+                    if extra:
+                        with socket.create_connection((proxy.hostname, proxy.port), timeout=3) as raw:
+                            raw.sendall(f"CONNECT {DNS_B}:{a_port} HTTP/1.1\r\n\r\n".encode())
+                            with raw.makefile("rb") as response:
+                                self.assertIn(b" 403 ", response.readline())
+
+                with patch("https_startup_gate.probe", child):
+                    if extra:
+                        with self.assertRaisesRegex(RuntimeError, "single exact fixture CONNECT") as failure:
+                            probe_named_child("fixture", {}, "fixture", a_port, None, "same-installation")
+                        note, = failure.exception.__notes__
+                        self.assertIn("A=finished B=missing", note)
+                        self.assertIn("refused=http_rejected,wrong_authority drain=complete", note)
+                        self.assertNotIn(f"{DNS_B}:{a_port}", note)
+                    else:
+                        probe_named_child("fixture", {}, "fixture", a_port, None, "same-installation")
+
+    def test_single_installation_failure_survives_outer_runner_capture(self):
+        fixture = Path(__file__).with_name("https_startup_gate.py")
+        outer = """
+from pathlib import Path
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+result = subprocess.run(
+    [sys.executable, "-I", "-c", source, sys.argv[2], "--mode", "same-dns-https"],
+    capture_output=True, text=True, timeout=30,
+)
+assert result.returncode != 0
+print("TLS fixture exited with failure:")
+print(result.stdout + result.stderr, end="")
+raise SystemExit(101)
+"""
+        child = """#!/usr/bin/env python3
+from http.client import HTTPSConnection
+import os
+from pathlib import Path
+import ssl
+import sys
+from urllib.parse import urlsplit
+
+case = Path(__file__).name
+if case != "missing":
+    proxy = urlsplit(os.environ["HTTPS_PROXY"])
+    endpoint = urlsplit(os.environ["POSTROOM_TEST_HTTPS_INSTALLATION"])
+    context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    connection = HTTPSConnection(proxy.hostname, proxy.port, context=context, timeout=3)
+    connection.set_tunnel(endpoint.hostname, endpoint.port)
+    try:
+        connection.request("GET", "/mattermost/api/v4/users/me",
+                           headers={"Host": endpoint.netloc, "Authorization": "Bearer fixture-a",
+                                    "X-Synthetic-Probe": "private-header-marker"})
+        response = connection.getresponse()
+        assert response.status == 200
+        assert b"alice" in response.read()
+    finally:
+        connection.close()
+if case == "child-error":
+    print("private child stdout")
+    print("private child stderr", file=sys.stderr)
+    raise SystemExit(5)
+print("1 passed")
+"""
+        expected = {
+            "missing": "phase=child_and_connect child=passed route=mismatch relay=no_error_observed "
+                       "last_http=unobserved/unobserved",
+            "child-error": "phase=child_and_connect child=failed route=exact relay=no_error_observed "
+                           "last_http=rest_me/written",
+            "journal": "phase=http_journal child=passed route=exact relay=no_error_observed "
+                       "last_http=rest_me/written",
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            for case, fields in expected.items():
+                with self.subTest(case=case):
+                    executable = Path(scratch) / case
+                    executable.write_text(child, encoding="utf-8")
+                    executable.chmod(0o700)
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-c", outer, str(fixture), str(executable)],
+                        capture_output=True, text=True, timeout=35,
+                    )
+                    self.assertEqual(result.returncode, 101, result.stdout + result.stderr)
+                    log = result.stdout
+                    line, = [line for line in log.splitlines() if line.startswith("DNS HTTPS CONNECT:")]
+                    self.assertIn(fields, line)
+                    self.assertIn("tls_drain=complete", line)
+                    self.assertIn(" drain=complete ", line)
+                    self.assertLess(log.index(line), log.index("RuntimeError:"))
+                    for private in ("private child", "private-header-marker", "fixture-a", scratch):
+                        self.assertNotIn(private, log)
+
+    def test_single_installation_reports_each_drain_on_child_failure(self):
+        for tls, proxy in ((True, False), (False, True), (True, True)):
+            with self.subTest(tls=tls, proxy=proxy):
+                def drain(server):
+                    drain_listener(server)
+                    failing = tls if isinstance(server, DrainingServer) else proxy
+                    if failing:
+                        raise OSError("private drain detail")
+
+                output = StringIO()
+                with redirect_stderr(output), patch("https_startup_gate.probe", side_effect=RuntimeError("private child")), \
+                        patch("https_startup_gate.drain_listener", drain):
+                    with self.assertRaisesRegex(RuntimeError, "Single-installation DNS HTTPS fixture failed"):
+                        run(sys.executable, "same-dns-https")
+                line = output.getvalue()
+                self.assertIn("phase=child_and_connect child=failed", line)
+                self.assertIn(f"tls_drain={'failed' if tls else 'complete'} ", line)
+                self.assertIn(f" drain={'failed' if proxy else 'complete'} ", line)
+                self.assertNotIn("private", line)
 
     def test_case_tls_drain_preserves_primary_error_and_closes_both_servers(self):
         for kind in ("child", "connect", "drain-only"):

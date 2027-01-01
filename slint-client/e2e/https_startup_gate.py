@@ -127,6 +127,12 @@ class ConnectProgress:
         self.finished = 0
         self.refusals = set()
         self.handler_errors = set()
+        self.http_peers = {}
+        self.last_http = ("unobserved", "unobserved")
+        self.phase = "fixture_setup"
+        self.child = "not_started"
+        self.proxy_drain = "not_started"
+        self.tls_drain = "not_started"
         self.lock = Lock()
 
     def mark(self, slot, stage):
@@ -141,11 +147,48 @@ class ConnectProgress:
         with self.lock:
             self.refusals.add(reason)
 
-    def handler_error(self, slot, kind, site, direction, eof, phase):
+    def track_http_peer(self, port):
         with self.lock:
-            self.handler_errors.add((slot, kind, site, direction, eof, phase))
+            self.http_peers[port] = ("unobserved", "unobserved")
 
-    def format(self, *, request_method_present, drained):
+    def forget_http_peer(self, port):
+        with self.lock:
+            return self.http_peers.pop(port, None)
+
+    def observe_http(self, port, endpoint, stage):
+        with self.lock:
+            if port in self.http_peers:
+                self.last_http = self.http_peers[port] = (endpoint, stage)
+
+    def handler_error(self, slot, kind, site, direction, eof, phase, http_peer=None, last_http=None):
+        with self.lock:
+            exchange = self.http_peers.get(http_peer, last_http)
+            fields = (slot, kind, site, direction, eof, phase)
+            if exchange is not None:
+                fields += ("last_http", *exchange)
+            self.handler_errors.add(fields)
+
+    def single_failure(self, env):
+        with self.lock:
+            route = "mismatch"
+            if "wrong_authority" not in self.refusals:
+                if "upstream_connected" in self.routes["A"]:
+                    route = "exact"
+                elif "received" in self.routes["A"]:
+                    route = "unestablished"
+                elif self.proxy_drain == "not_started":
+                    route = "unobserved"
+            relay = "failed" if self.handler_errors else "no_error_observed"
+            endpoint, stage = self.last_http
+        return (
+            f"DNS HTTPS CONNECT: case=same-installation phase={self.phase} "
+            f"child={self.child} route={route} relay={relay} "
+            f"last_http={endpoint}/{stage} tls_drain={self.tls_drain} "
+            + self.format(request_method_present="REQUEST_METHOD" in env,
+                          drained=self.proxy_drain == "complete", drain_state=self.proxy_drain)
+        )
+
+    def format(self, *, request_method_present, drained, drain_state=None):
         with self.lock:
             stages = [
                 f"{slot}={next((step for step in reversed(self.ORDER) if step in self.routes[slot]), 'missing')}"
@@ -154,7 +197,7 @@ class ConnectProgress:
             return " ".join([
                 *stages, f"accepted={self.accepted}", f"finished={self.finished}",
                 f"refused={','.join(sorted(self.refusals)) or 'none'}",
-                f"drain={'complete' if drained else 'failed'}",
+                f"drain={drain_state or ('complete' if drained else 'failed')}",
                 f"request_method_present={'yes' if request_method_present else 'no'}",
                 *("handler=" + "/".join(error) for error in sorted(self.handler_errors)),
             ])
@@ -178,6 +221,8 @@ def named_https_proxy(a_port, b_port=None, progress=None):
             self.route_slot = "none"
             self.step = ("setup", "client")
             self.eof = set()
+            self.http_peer = None
+            self.last_http = None
             try:
                 super().__init__(*args)
             except Exception as error:
@@ -189,7 +234,12 @@ def named_https_proxy(a_port, b_port=None, progress=None):
             progress.handler_error(
                 self.route_slot, kind, *self.step, eof,
                 "draining" if draining.is_set() else "serving",
+                self.http_peer, self.last_http,
             )
+
+        def stop_tracking_http(self):
+            self.last_http = progress.forget_http_peer(self.http_peer)
+            self.http_peer = None
 
         def log_message(self, *_):
             pass
@@ -225,9 +275,15 @@ def named_https_proxy(a_port, b_port=None, progress=None):
                 return
             slot, port = route
             self.step = ("upstream_connect", "upstream")
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer, ExitStack() as tracking:
                 peer.settimeout(5)
                 peer.connect(("127.0.0.1", port))
+                if b_port is None:
+                    # Correlate only with fixture HTTP on this exact tunnel.
+                    # A direct WebSocket cannot be assigned to a CONNECT.
+                    self.http_peer = peer.getsockname()[1]
+                    progress.track_http_peer(self.http_peer)
+                    tracking.callback(self.stop_tracking_http)
                 progress.mark(slot, "upstream_connected")
                 attempted.add(self.path)
                 streams = {self.connection: peer, peer: self.connection}
@@ -379,8 +435,9 @@ def running_server(handler, tls, account=None, refusal=None):
 
 
 @contextmanager
-def run_case_tls_servers():
+def run_case_tls_servers(progress=None):
     failed = set()
+    started = set()
 
     def close(slot, server):
         try:
@@ -398,6 +455,7 @@ def run_case_tls_servers():
                 port = server.enter_context(running_server(handler, tls, account, refusal))
                 # Finish both TLS listeners regardless of any earlier cleanup error.
                 servers.callback(close, slot, server)
+                started.add(slot)
                 return port
 
             yield start
@@ -405,6 +463,9 @@ def run_case_tls_servers():
         if failed:
             error.add_note(message())
         raise
+    finally:
+        if progress is not None and started:
+            progress.tls_drain = "failed" if failed else "complete"
     if failed:
         raise RuntimeError(message())
 
@@ -430,22 +491,31 @@ def verify_dns_reauth(journal, add_index):
 
 
 def verify_child_connect_routes(attempted, refused, a_port, b_port):
-    if refused.is_set() or attempted != {f"{DNS_A}:{a_port}", f"{DNS_B}:{b_port}"}:
+    expected = {f"{DNS_A}:{a_port}"}
+    if b_port is not None:
+        expected.add(f"{DNS_B}:{b_port}")
+    if refused.is_set() or attempted != expected:
+        if b_port is None:
+            raise RuntimeError("DNS HTTPS child did not use the single exact fixture CONNECT route")
         raise RuntimeError("DNS HTTPS child did not use both exact fixture CONNECT routes")
 
 
-def probe_named_child(test_binary, env, name, a_port, b_port, case):
-    progress = ConnectProgress()
+def probe_named_child(test_binary, env, name, a_port, b_port, case, progress=None):
+    progress = progress if progress is not None else ConnectProgress()
     primary = None
     drained = False
     try:
         with named_https_proxy(a_port, b_port, progress) as (port, attempted, refused):
+            progress.proxy_drain = "failed"
             try:
                 child = dict(env, HTTPS_PROXY=f"http://127.0.0.1:{port}")
+                progress.child = "failed"
                 probe(test_binary, child, name)
+                progress.child = "passed"
             except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                 primary = error
         drained = True
+        progress.proxy_drain = "complete"
         if primary is not None:
             raise primary
         verify_child_connect_routes(attempted, refused, a_port, b_port)
@@ -474,6 +544,19 @@ def check_renewed_identity(proxy_port, port, root, expected):
 
 
 def run(test_binary, mode="dispatch"):
+    if mode != "same-dns-https":
+        return run_fixture(test_binary, mode)
+    progress = ConnectProgress()
+    try:
+        return run_fixture(Path(test_binary).resolve(strict=True), mode, progress)
+    except Exception:
+        # Rust captures the fixture's stderr. Emit only the fixed receipt after
+        # both context managers finish, even when the child reports an error.
+        print(progress.single_failure(os.environ), file=sys.stderr, flush=True)
+        raise RuntimeError("Single-installation DNS HTTPS fixture failed") from None
+
+
+def run_fixture(test_binary, mode, progress=None):
     requests = []
     b_signed_in = Event()
     a_signed_in = Event()
@@ -496,6 +579,13 @@ def run(test_binary, mode="dispatch"):
         # response leaves the client free to reuse it or close it first.
         protocol_version = "HTTP/1.1" if (dns or same_dns) else "HTTP/1.0"
 
+        def observe_http(self, stage, endpoint=None):
+            if same_dns:
+                if endpoint is not None:
+                    self.observed_endpoint = endpoint
+                progress.observe_http(self.client_address[1],
+                                      getattr(self, "observed_endpoint", "unclassified_http"), stage)
+
         def exact_dns_host(self):
             if not (dns or same_dns):
                 return True
@@ -517,6 +607,13 @@ def run(test_binary, mode="dispatch"):
             pass
 
         def do_GET(self):
+            path = self.path.partition("?")[0]
+            endpoint = {
+                "/mattermost/api/v4/websocket": "websocket",
+                "/mattermost/api/v4/users/me": "rest_me",
+                "/mattermost/api/v4/channels/shared-room/posts": "rest_history",
+            }.get(path, "rest_other")
+            self.observe_http("request", endpoint)
             if not self.exact_dns_host():
                 return
             authorization = self.headers.get_all("Authorization", [])
@@ -545,6 +642,7 @@ def run(test_binary, mode="dispatch"):
             renewed = authorization == ["Bearer fixture-a-renewed"]
             if same_dns and account == "b" and self.path == "/mattermost/api/v4/users/me" and revoke_b.is_file():
                 requests.append(("switch-denied", "b"))
+                self.observe_http("request", "rest_switch_denied")
                 self.empty_response(401)
                 return
             if account and self.path == "/mattermost/api/v4/users/me":
@@ -593,6 +691,9 @@ def run(test_binary, mode="dispatch"):
             return True
 
         def do_POST(self):
+            self.observe_http(
+                "request", "login" if self.path == "/mattermost/api/v4/users/login" else "rest_post",
+            )
             if not self.exact_dns_host():
                 return
             length = int(self.headers.get("Content-Length", "0"))
@@ -613,6 +714,7 @@ def run(test_binary, mode="dispatch"):
                     and not self.headers.get_all("Cookie") and length > 0
                     and json.loads(body) == {"login_id": "bob", "password": "fixture-password-mfa"}):
                 requests.append(("add-mfa", "b"))
+                self.observe_http("request", "login_mfa")
                 self.reply({"id": "mfa.validate_token.authenticate.app_error"}, status=401)
                 return
             if (same_dns and self.path == "/mattermost/api/v4/users/login"
@@ -620,6 +722,7 @@ def run(test_binary, mode="dispatch"):
                     and not self.headers.get_all("Cookie") and length > 0
                     and json.loads(body) == {"login_id": "alice", "password": "fixture-password-a"}):
                 requests.append(("duplicate-login", "a"))
+                self.observe_http("request", "login_duplicate")
                 self.reply(identities["a"], token="fixture-a-duplicate")
                 return
             if (dns_case == "first-login" and self.server.fixture_account == "a"
@@ -651,6 +754,7 @@ def run(test_binary, mode="dispatch"):
                         "password": "fixture-password-b",
                     }):
                 requests.append(("login", "b"))
+                self.observe_http("request", "login_add")
                 if mode in ("mfa-cancel", "ordinary-mfa-cancel"):
                     self.reply({"id": "mfa.validate_token.authenticate.app_error"}, status=401)
                 elif mode == "ordinary-login-error":
@@ -663,19 +767,29 @@ def run(test_binary, mode="dispatch"):
                 self.send_error(404)
 
         def empty_response(self, status):
+            self.observe_http("headers")
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            self.observe_http("written")
+
+        def send_error(self, *args, **kwargs):
+            self.observe_http("headers")
+            super().send_error(*args, **kwargs)
+            self.observe_http("written")
 
         def reply(self, payload, token=None, status=200):
             data = json.dumps(payload).encode()
+            self.observe_http("headers")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             if token:
                 self.send_header("Token", token)
             self.end_headers()
+            self.observe_http("body")
             self.wfile.write(data)
+            self.observe_http("written")
 
     identities = {"a": {"id": "a", "username": "alice"}, "b": {"id": "b", "username": "bob"}}
     if distinct_installations:
@@ -720,7 +834,7 @@ def run(test_binary, mode="dispatch"):
             if same_dns:
                 left_tls = dns_contexts[0]
             refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None
-            with run_case_tls_servers() as start_tls:
+            with run_case_tls_servers(progress) as start_tls:
                 port = start_tls("A", Fixture, left_tls, "a" if distinct_installations else None)
                 host = DNS_A if dns or same_dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
@@ -728,14 +842,13 @@ def run(test_binary, mode="dispatch"):
                     peer = start_tls("B", Fixture, right_tls, "b", refusal)
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
-                if dns:
-                    probe_named_child(test_binary, env, name, port, peer, case)
-                elif same_dns:
-                    with named_https_proxy(port) as (proxy_port, attempted, refused):
-                        env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
-                        probe(test_binary, env, name)
-                    if refused.is_set() or attempted != {f"{DNS_A}:{port}"}:
-                        raise RuntimeError("Single-installation probe used an unexpected CONNECT route")
+                if dns or same_dns:
+                    if same_dns:
+                        progress.phase = "child_and_connect"
+                    probe_named_child(
+                        test_binary, env, name, port, peer if dns else None,
+                        case if dns else "same-installation", progress=progress,
+                    )
                 else:
                     probe(test_binary, env, name)
                 if case == "trusted" and a_renewed.is_set():
@@ -746,6 +859,8 @@ def run(test_binary, mode="dispatch"):
                     if identity_refused.is_set() or identity_routes != {f"{DNS_A}:{port}"}:
                         raise RuntimeError("DNS HTTPS renewed /users/me used an unexpected CONNECT route")
             # No listener or handler can add an entry beyond this point.
+            if same_dns:
+                progress.phase = "http_journal"
             reject_unexpected_requests(requests)
             if refusal is not None:
                 refusal.verify()
@@ -940,4 +1055,5 @@ if __name__ == "__main__":
     else:
         if args.test_binary is None:
             parser.error("test_binary is required")
-        run(args.test_binary.resolve(strict=True), args.mode)
+        binary = args.test_binary if args.mode == "same-dns-https" else args.test_binary.resolve(strict=True)
+        run(binary, args.mode)
