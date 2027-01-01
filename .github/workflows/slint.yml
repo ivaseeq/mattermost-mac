@@ -723,7 +723,7 @@ jobs:
 
   dock-quit-401-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e]
-    # Diagnose Dock menu identity on one fresh VM.
+    # Verify Command-Q veto and explicit Restore on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
       needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
@@ -731,7 +731,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '061297602f471c6e207e212ffd6ba5dc71259318' &&
+      github.event.before == 'aedfff4b059d06d0af4350b27f9a566128c7fe74' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -741,30 +741,30 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Native Dock Quit after session expiry
+    name: Native Command-Q after session expiry
     runs-on: macos-26
     timeout-minutes: 12
     permissions:
       contents: read
       actions: read
     env:
-      PACKAGE_RUN: '52910626820'
+      PACKAGE_RUN: '53115289441'
       PACKAGE_ATTEMPT: '1'
-      PACKAGE_JOB: '163807855810'
-      PACKAGE_ARTIFACT: '18308769388'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
       PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
-      PACKAGE_HEAD: '2cd502cbc57d413744e82a21b4406ee001cea391'
-      PACKAGE_MERGE: '6fd2f2fb4672b645461ba825605de643e9603155'
-      PACKAGE_TREE: 'ba13036e984eea8ceabd9ac18d46eb1184be3546'
-      PACKAGE_ARTIFACT_SHA256: 'd0b8221bbc23dc376149639fd026dbf8d22ac5384d25e248c39b06e996f12e58'
-      PACKAGE_ZIP_SHA256: 'ba99ee1932320dc58ff7d1080ccf30a91cc77f10f4ba33c3117ed13adf5d8cc8'
-      PACKAGE_EXECUTABLE_SHA256: '9d4f4571b3c19f0fdfc48e551bdc88c29cdccd5c1e2a51a1ac9a801265da06e8'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
     steps:
       - *confirm_fresh_macos_console
       - *checkout_native_harness
       - *verify_native_package
-      - name: Run one Dock Quit case on the verified ZIP
-        id: dock_quit
+      - name: Run one Command-Q case on the verified ZIP
+        id: command_quit
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -779,30 +779,28 @@ jobs:
           packages=("$scratch"/Postroom-*-macos-arm64.zip)
           [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_dock_quit_401.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
+          if ! python3 -EB slint-client/e2e/run_dock_quit_401.py prepare --command-q "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
             ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Dock Quit failed at driver_build (verified PIDs: unavailable, unavailable).' >&2
+            echo 'Command-Q failed at driver_build (verified PIDs: unavailable, unavailable).' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          python3 -EB slint-client/e2e/run_dock_quit_401.py run \
+          python3 -EB slint-client/e2e/run_dock_quit_401.py run --command-q \
             --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
             --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
             --driver "$driver" --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/dock-quit.json" --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/dock-quit-run.log"
+            --summary "$scratch/command-quit.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/command-quit-run.log"
           if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
             select(length == 1) | .[0] |
-            select(.scenario == "dock-quit-401" and
+            select(.scenario == "command-quit-401" and
               .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
               (.oldPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
               (.newPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
               .oldPID != .newPID and .oldPIDExited == true and .newPIDExited == true and
-              (.outcome == "held_restored" or .outcome == "already_on_disk" or .outcome == "saved_during_quit") and
-              .quitVetoConfirmed == (.outcome == "held_restored") and
-              .explicitRestoreAfterKeepEditing == (.outcome == "held_restored") and
-              .fileAlreadyWrittenBeforeFirstQuit == (.outcome == "already_on_disk") and
+              .outcome == "held_restored" and .quitVetoConfirmed == true and
+              .explicitRestoreAfterKeepEditing == true and .fileAlreadyWrittenBeforeFirstQuit == false and
               .exactFileAfterExit == true and .exactEditorAfterRelaunch == true and .messagePostAttempts == 0) |
             {
               harnessSHA: $harness,
@@ -820,23 +818,23 @@ jobs:
                 exactFileAfterExit, exactEditorAfterRelaunch, oldPIDExited, newPIDExited, messagePostAttempts
               }
             }
-          ' "$scratch/dock-quit.json" >"$scratch/verified-dock-quit.json" 2>/dev/null; then
-            echo 'Dock Quit failed at workflow_receipt (verified PIDs: unavailable, unavailable).' >&2
+          ' "$scratch/command-quit.json" >"$scratch/verified-command-quit.json" 2>/dev/null; then
+            echo 'Command-Q failed at workflow_receipt (verified PIDs: unavailable, unavailable).' >&2
             exit 1
           fi
           {
-            printf '%s\n' '### Dock Quit after session expiry' '```json'
-            jq . "$scratch/verified-dock-quit.json"
+            printf '%s\n' '### Command-Q after session expiry' '```json'
+            jq . "$scratch/verified-command-quit.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if ! jq -e '.evidence.quitVetoConfirmed' "$scratch/verified-dock-quit.json" >/dev/null; then
-            echo 'Dock Quit recovery was observed. The quit veto was not confirmed.' >&2
+          if ! jq -e '.evidence.quitVetoConfirmed' "$scratch/verified-command-quit.json" >/dev/null; then
+            echo 'Command-Q recovery was observed. The quit veto was not confirmed.' >&2
             exit 4
           fi
-      - name: Report a Dock preparation failure
-        if: failure() && steps.dock_quit.outcome == 'skipped'
+      - name: Report a Command-Q preparation failure
+        if: failure() && steps.command_quit.outcome == 'skipped'
         run: |
-          echo 'Dock Quit failed at workflow_preparation (verified PIDs: unavailable, unavailable).' >&2
+          echo 'Command-Q failed at workflow_preparation (verified PIDs: unavailable, unavailable).' >&2
 
   reply-focus-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
