@@ -2340,3 +2340,12 @@ msgid_plural "{n} unread. "
 msgstr[0] "{n} непрочитанное. "
 msgstr[1] "{n} непрочитанных. "
 msgstr[2] "{n} непрочитанных. "
+
+msgid "Checking saved sign-ins…"
+msgstr "Проверяем сохранённые входы…"
+
+msgid "Retry saved sign-ins"
+msgstr "Повторить проверку сохранённых входов"
+
+msgid "Couldn’t load saved sign-ins."
+msgstr "Не удалось загрузить сохранённые входы."
