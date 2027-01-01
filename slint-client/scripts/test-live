@@ -57,15 +57,7 @@ run_contracts() {
     local result=0
     "$@" >"$scratch/test.log" 2>&1 || result=$?
     # Failure diagnostics can include generated credentials and response bodies.
-    LC_ALL=C awk '
-        /^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$/ || /^test result: (ok|FAILED)\./ { print }
-        /^thread \047availability_and_custom_status_round_trip_independently_between_sessions\047( \([0-9]+\))? panicked at (slint-client\/)?(crates\/mm-client\/)?tests\/presence_live\.rs:[0-9]+:[0-9]+:$/ {
-            sub(/^.*presence_live\.rs:/, "", $0)
-            sub(/:$/, "", $0)
-            print "Presence contract panic at presence_live.rs:" $0
-        }
-        /^Presence first write outcome: (ChangedBeforeWrite|Invalidated|Readback|RequestError)$/ { print }
-    ' "$scratch/test.log"
+    LC_ALL=C awk -f "$repo/slint-client/scripts/live-contract-log.awk" "$scratch/test.log"
     if (( result != 0 )); then
         printf '%s\n' 'Mattermost contract checks failed. Test transcripts are private.' >&2
     fi
