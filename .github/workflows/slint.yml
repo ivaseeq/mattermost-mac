@@ -104,12 +104,12 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Compare process exit observations on one fresh VM.
+    # Compare Quit timeline observations on one fresh VM.
     if: >-
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '48de905bc2dae60fef50bf239fc966e0642a7099' &&
+      github.event.before == '0c619ebab458769edc1f4af8bf2f643c624b8981' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -119,17 +119,18 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Draft exit (${{ matrix.case }})
+    name: Diagnostic Quit (${{ matrix.case }})
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 55
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        case: [close-thread]
+        case: [quit-channel]
     env:
+      DRAFT_EXIT_DIAGNOSTIC: 'true'
       PACKAGE_RUN: '53115289441'
       PACKAGE_ATTEMPT: '1'
       PACKAGE_JOB: '164479008385'
@@ -198,6 +199,7 @@ jobs:
           persist-credentials: false
       - &verify_native_package
         name: Verify the exact PR 11 artifact and package
+        if: env.DRAFT_EXIT_DIAGNOSTIC != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -283,139 +285,12 @@ jobs:
           ditto -x -k "$package" "$scratch"
           [[ $(shasum -a 256 "$scratch/Postroom.app/Contents/MacOS/postroom" | cut -d ' ' -f1) == "$PACKAGE_EXECUTABLE_SHA256" ]]
           echo 'Verified executable: Postroom.app/Contents/MacOS/postroom'
-      - name: Repeat the console and AX check, then run one case
+      - name: Build and run the isolated Quit diagnostic
         shell: bash
         env:
           DRAFT_EXIT_CASE: ${{ matrix.case }}
-        run: |
-          set -euo pipefail
-          scratch="$RUNNER_TEMP/postroom-draft-exit"
-          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
-          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
-          harness_sha=$(git rev-parse HEAD)
-          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
-          driver="$scratch/postroom-e2e"
-          if ! swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Draft exit failed at driver_build.'
-            exit 1
-          fi
-          if ! MM_TEST_DRAFT_EXIT_UID="$confirmed_uid" \
-            MM_TEST_DRAFT_EXIT_HOME="$confirmed_home" \
-              "$driver" --draft-exit-preflight 2>"$scratch/preflight.log" |
-              jq -e '.consoleAndAXReady == true and .graphicsSessionMatchesConsole == true' >/dev/null 2>&1; then
-            echo 'Draft exit failed at console_ax_preflight.'
-            exit 1
-          fi
-
-          scenario="$DRAFT_EXIT_CASE"
-          delayed=false
-          case "$DRAFT_EXIT_CASE" in
-            delayed-control) scenario=quit-channel; delayed=true; set -- --scenario "$scenario" --delayed-control ;;
-            quit-channel|quit-thread|close-channel|close-thread) set -- --scenario "$scenario" ;;
-            *) exit 1 ;;
-          esac
-          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          status=0
-          python3 -E slint-client/e2e/run_draft_exit.py \
-            "$@" \
-            --app "$scratch/Postroom.app" --driver "$driver" \
-            --relay slint-client/e2e/loopback_gate.py \
-            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
-            --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/evidence.jsonl" \
-            --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" || status=$?
-          if [[ -s "$scratch/evidence.jsonl" ]]; then
-            jq -ecs --arg scenario "$scenario" --argjson delayed "$delayed" --argjson status "$status" \
-              --arg driver "$driver_sha" --arg executable "$PACKAGE_EXECUTABLE_SHA256" \
-              --arg harness "$harness_sha" '
-                select(length == 1) | .[0] |
-                select(.scenario == $scenario and .driverSHA256 == $driver and
-                  .executableSHA256 == $executable and
-                  (.oldPID | type == "number" and . > 0 and . == floor)) |
-                select(
-                  (($status == 0 or $status == 4) and .newExecutableSHA256 == $executable and
-                   (.newPID | type == "number" and . > 0 and . == floor) and .newPID != .oldPID and
-                   .delayedQuitControl == $delayed and
-                   .exactDraftOnDiskAfterExit == true and .exactDraftRestored == true and
-                   (.finalEditToExitActionMs | type == "number" and . >= 0 and . == floor) and
-                   (.finalEditToObservedProcessExitMs | type == "number" and . >= 0 and . == floor) and
-                   .finalEditToObservedProcessExitMs >= .finalEditToExitActionMs and
-                   (($status == 0 and .upstreamPostCheckPassed == true and .ordinaryRecoveryConfirmed == true and
-                     (($delayed and .quickExitConfirmed == false and .baselineStillOnDiskBeforeExitAction == false) or
-                      ($delayed == false and .quickExitConfirmed == true and .baselineStillOnDiskBeforeExitAction == true and
-                       .finalEditToExitActionMs < 80 and .finalEditToObservedProcessExitMs < 140))) or
-                    ($status == 4 and $delayed == false and .quickExitConfirmed == false and
-                     .baselineStillOnDiskBeforeExitAction == true and
-                     (.finalEditToExitActionMs >= 80 or .finalEditToObservedProcessExitMs >= 140) and
-                     (.upstreamPostCheckPassed | type == "boolean") and
-                     .ordinaryRecoveryConfirmed == .upstreamPostCheckPassed))) or
-                  ($status == 3 and (has("newPID") or has("newExecutableSHA256")) == false and
-                   ($scenario == "close-channel" or $scenario == "close-thread") and
-                   .outcome == "close_window_gone_process_alive" and
-                   .windowPresent == false and .processTerminated == false and .relaunchAttempted == false)
-                ) | . as $receipt |
-                {
-                  package: {
-                    runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
-                    jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
-                    baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD, mergeSHA: env.PACKAGE_MERGE,
-                    treeSHA: env.PACKAGE_TREE,
-                    artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
-                    executableSHA256: $executable,
-                    executablePath: "Postroom.app/Contents/MacOS/postroom"
-                  },
-                  harnessSHA: $harness, exitStatus: $status, scenario: $scenario, delayedQuitControl: $delayed,
-                  evidence: with_entries(select(
-                    (.key == "driverSHA256" or .key == "relaySHA256" or
-                     .key == "executableSHA256" or .key == "newExecutableSHA256") and
-                    (.value | type == "string" and test("^[0-9a-f]{64}$")) or
-                    .key == "outcome" and .value == "close_window_gone_process_alive" or
-                    (.key as $key | [
-                      "windowPresent", "processTerminated", "relaunchAttempted",
-                      "quickExitConfirmed", "baselineStillOnDiskBeforeExitAction",
-                      "exactDraftOnDiskAfterExit", "exactDraftRestored", "thirdChannelControlDetected",
-                      "upstreamPostCheckPassed", "ordinaryRecoveryConfirmed", "clientMessagePostAttempts", "peerNewPosts",
-                      "relayRejectedPostControlAttempts", "oldPID", "newPID", "finalEditToExitActionMs",
-                      "finalEditToObservedProcessExitMs", "peerCheckedChannels",
-                      "upstreamClientMessagePostAttempts"
-                    ] | index($key) != null) and
-                    (.value | type == "number" or type == "boolean")
-                    or (.key as $key | [
-                      "finalEditToEditorConfirmedMs", "finalEditToDiskCheckedMs",
-                      "finalEditToBeforeExitActionMs"
-                    ] | index($key) != null) and
-                    (.value | type == "number" and . >= 0 and . == floor)
-                    or ($scenario == "quit-channel" and $delayed == false) and
-                    (.key as $key | [
-                      "finalEditToQuitFocusCheckedMs", "finalEditToQuitDownCreatedMs",
-                      "finalEditToQuitDownPostReturnedMs", "finalEditToQuitUpCreatedMs",
-                      "finalEditToQuitUpPostReturnedMs"
-                    ] | index($key) != null) and
-                    (.value | type == "number" and . >= 0 and . == floor)
-                    or ($scenario == "quit-channel" and $delayed == false) and
-                    (.key == "processExitNoteStatus" or .key == "finalEditToProcessExitNoteMs") and
-                    ($receipt.finalEditToBeforeExitActionMs as $before |
-                     $receipt.processExitNoteStatus as $noteStatus |
-                     $receipt.finalEditToProcessExitNoteMs as $note |
-                     ($before | type == "number" and . >= 0 and . == floor) and
-                     ((($noteStatus == 0 or $noteStatus == 1) and
-                         ($receipt | has("finalEditToProcessExitNoteMs") | not)) or
-                      ($noteStatus == 2 and
-                         ($note | type == "number" and . == floor and . >= $before and . < 2147483648))))
-                  ))
-                }
-              ' "$scratch/evidence.jsonl" > "$scratch/verified-evidence.json"
-            cat "$scratch/verified-evidence.json"
-            {
-              printf '%s\n' '### Draft exit evidence' '```json'
-              jq . "$scratch/verified-evidence.json"
-              printf '%s\n' '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            [[ "$status" != 0 ]] || exit 1
-          fi
-          exit "$status"
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash slint-client/e2e/run-quit-timeline-diagnostic.sh
 
   account-switch-e2e:
     needs: draft-exit-e2e

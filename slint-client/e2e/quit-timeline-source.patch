@@ -1,0 +1,517 @@
+diff --git a/slint-client/Cargo.toml b/slint-client/Cargo.toml
+index f75364a8edb238fad88e0e3c813add2e2316fdd8..6b69cf69acbeb31374e066d74c2e6b61e848de21 100644
+--- a/slint-client/Cargo.toml
++++ b/slint-client/Cargo.toml
+@@ -9,0 +10,3 @@ publish = false
++[features]
++quit-timeline-diagnostic = []
++
+diff --git a/slint-client/e2e/prepare_quit_timeline_driver.py b/slint-client/e2e/prepare_quit_timeline_driver.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..69291cd06fd499ac054053b6cb399b160d113570
+--- /dev/null
++++ b/slint-client/e2e/prepare_quit_timeline_driver.py
+@@ -0,0 +1,152 @@
++"""Prepare the pinned 89decb5 Quit harness in a new private scratch directory.
++
++Supply its four original e2e files as source. Compile the generated macos.swift
++as before and use the generated run_draft_exit.py with --quit-timeline and the
++existing quit-channel arguments. The flag requires a quit-timeline-diagnostic
++package. The original source, package, workflow and controls are untouched.
++"""
++
++import argparse
++import hashlib
++import os
++from pathlib import Path
++
++
++PINS = {
++    "macos.swift": "58572c78fc1cef236400e9a2ce7cd91478bee6ad4f08d5faf9ce59d177069c8d",
++    "run_draft_exit.py": "849d3881ba8576b8939b586c8cbff1b1c2c52930b584a1b9aa3404d698e4833d",
++    "draft_exit_fixture.py": "158aaba2e215140dd9e724da276edccf0cb4e639ab5d91c8ad86bffa303ca7c1",
++    "loopback_gate.py": "06657c934d1aa8be27ffabcbf9c555e3c900fb2ef8418cc901f13a7bbdec7a89",
++}
++
++
++def replace(source, old, new):
++    if source.count(old) != 1:
++        raise ValueError("The pinned harness boundary changed.")
++    return source.replace(old, new)
++
++
++def swift_driver(source):
++    for old, new in (
++        ("             record: ((KeyMilestone) -> Void)? = nil) throws {",
++         """             quitClock: ((Bool, UInt64) -> Void)? = nil,
++             record: ((KeyMilestone) -> Void)? = nil) throws {"""),
++        ("            event.postToPid(pid)\n            record?(down ? .downPosted : .upPosted)",
++         """            if down { quitClock?(false, clock_gettime_nsec_np(CLOCK_MONOTONIC)) }
++            event.postToPid(pid)
++            if down { quitClock?(true, clock_gettime_nsec_np(CLOCK_MONOTONIC)) }
++            record?(down ? .downPosted : .upPosted)"""),
++        ("        let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)",
++         """        let initialConfiguration: NSWorkspace.OpenConfiguration
++        if let trace = environment["POSTROOM_QUIT_TIMELINE_FILE"] {
++            guard draftExit == .quitChannel, !draftExitDelayControl, !isolatedProfile else {
++                throw E2EFailure("Quit timeline requires the ordinary quit-channel case.")
++            }
++            let first = NSWorkspace.OpenConfiguration()
++            first.activates = configuration.activates
++            first.addsToRecentItems = configuration.addsToRecentItems
++            first.createsNewApplicationInstance = configuration.createsNewApplicationInstance
++            first.environment = ["POSTROOM_QUIT_TIMELINE_FILE": trace]
++            initialConfiguration = first
++        } else {
++            initialConfiguration = configuration
++        }
++        let running = try await NSWorkspace.shared.openApplication(at: app, configuration: initialConfiguration)"""),
++        ("        init?(process: DraftExitProcess) {",
++         """        private var receivedClockNs: UInt64?
++
++        init?(process: DraftExitProcess, traceClock: Bool) {"""),
++        ("                self.lock.withLock { self.receivedAt = now }",
++         """                let clock = traceClock ? clock_gettime_nsec_np(CLOCK_MONOTONIC) : nil
++                self.lock.withLock {
++                    self.receivedAt = now
++                    self.receivedClockNs = clock
++                }"""),
++        ("        func observedAt() -> ContinuousClock.Instant? {",
++         """        func observedClockNs() -> UInt64? {
++            lock.withLock { receivedClockNs }
++        }
++
++        func observedAt() -> ContinuousClock.Instant? {"""),
++        ("        let exitNote = observeExit && !running.isTerminated ? DraftExitNote(process: initialProcess) : nil",
++         """        let traceClock = ProcessInfo.processInfo.environment["POSTROOM_QUIT_TIMELINE_FILE"] != nil
++        let exitNote = observeExit && !running.isTerminated
++            ? DraftExitNote(process: initialProcess, traceClock: traceClock) : nil
++        var postStartNs: UInt64?
++        var postReturnNs: UInt64?
++        let tracePost: ((Bool, UInt64) -> Void)? = traceClock ? { returned, tick in
++            if returned { postReturnNs = tick } else { postStartNs = tick }
++        } : nil"""),
++        ("            try ui.key(12, flags: .maskCommand) { milestone in",
++         "            try ui.key(12, flags: .maskCommand, quitClock: tracePost) { milestone in"),
++        ("        for (key, value) in milestones() { evidence[key] = value }\n        let json =",
++         """        for (key, value) in milestones() { evidence[key] = value }
++        if traceClock, let postStartNs, let postReturnNs, let exitNoteNs = exitNote?.observedClockNs() {
++            evidence["_quitTimelineAnchors"] = [postStartNs, postReturnNs, exitNoteNs]
++        }
++        let json ="""),
++    ):
++        source = replace(source, old, new)
++    return source
++
++
++def python_runner(source):
++    for old, new in (
++        ("import draft_exit_fixture\n", "import draft_exit_fixture\nimport quit_timeline\n"),
++        ("    return result.returncode, summarize(proof, args, mode, result.returncode)",
++         """    evidence = summarize(proof, args, mode, result.returncode)
++    if getattr(args, "quit_timeline", False):
++        anchors = proof.get("_quitTimelineAnchors") if proof.get("processExitNoteStatus") == 2 else None
++        evidence["_quitTimelineAnchors"] = anchors
++    return result.returncode, evidence"""),
++        ("            env = driver_environment(directory, upstream, relay_port, mode, args)",
++         """            env = driver_environment(directory, upstream, relay_port, mode, args)
++            if getattr(args, "quit_timeline", False):
++                trace = root.resolve(strict=True) / "quit-timeline"
++                trace_identity = quit_timeline.prepare(trace)
++                env["POSTROOM_QUIT_TIMELINE_FILE"] = str(trace)"""),
++        ('            evidence["upstreamClientMessagePostAttempts"] = 0\n    return status, evidence',
++         '''            evidence["upstreamClientMessagePostAttempts"] = 0
++        if getattr(args, "quit_timeline", False):
++            try:
++                evidence["quitTimeline"] = quit_timeline.intervals(
++                    trace, evidence["oldPID"], evidence.pop("_quitTimelineAnchors", None),
++                    identity=trace_identity,
++                )
++            except ValueError:
++                raise RunFailed("The verified Quit timeline is incomplete or inconsistent.") from None
++    return status, evidence'''),
++        ("def run(args):\n", '''def run(args):
++    if getattr(args, "quit_timeline", False) and (args.scenario != "quit-channel" or args.delayed_control):
++        raise RunFailed("Quit timeline requires one ordinary quit-channel case.")
++'''),
++        ('    parser.add_argument("--delayed-control"', '''    parser.add_argument("--quit-timeline", action="store_true", help="Collect diagnostic Quit intervals.")
++    parser.add_argument("--delayed-control"'''),
++    ):
++        source = replace(source, old, new)
++    return source
++
++
++def prepare(source, destination):
++    inputs = {name: (source / name).read_bytes() for name in PINS}
++    if any(hashlib.sha256(data).hexdigest() != PINS[name] for name, data in inputs.items()):
++        raise ValueError("Use the exact original 89decb5 harness files.")
++    inputs["macos.swift"] = swift_driver(inputs["macos.swift"].decode()).encode()
++    inputs["run_draft_exit.py"] = python_runner(inputs["run_draft_exit.py"].decode()).encode()
++    inputs["quit_timeline.py"] = Path(__file__).with_name("quit_timeline.py").read_bytes()
++    destination.mkdir(mode=0o700)
++    for name, data in inputs.items():
++        with (destination / name).open("xb") as file:
++            file.write(data)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("source", type=Path)
++    parser.add_argument("destination", type=Path)
++    args = parser.parse_args()
++    os.umask(0o077)
++    try:
++        prepare(args.source, args.destination)
++    except (OSError, ValueError):
++        parser.exit(1, "Could not prepare the pinned private Quit timeline harness.\n")
+diff --git a/slint-client/e2e/quit_timeline.py b/slint-client/e2e/quit_timeline.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ddd027394507847105bebe34034aad62b59e819
+--- /dev/null
++++ b/slint-client/e2e/quit_timeline.py
+@@ -0,0 +1,84 @@
++"""Prepare and decode a private record for an opt-in macOS Quit build.
++
++Build Postroom with quit-timeline-diagnostic and prepare a fresh record in a
++private scratch directory. Pass only the resolved record path to the first
++app launch as POSTROOM_QUIT_TIMELINE_FILE. Keep the file intact until that
++verified PID exits. Do not share the record with another concurrent process.
++
++Capture the before/after postToPid and NOTE_EXIT observation anchors using
++Darwin clock_gettime_nsec_np(CLOCK_MONOTONIC), without replacing the existing
++draft-exit measurements or success checks. Report only after NOTE_EXIT for
++the verified PID. native_window_destroyed means the first observed AppKit
++path was window destruction, so its entry cannot date keyboard delivery.
++"""
++
++import argparse
++import json
++import os
++from pathlib import Path
++import struct
++
++
++RECORD = struct.Struct("=5Q")
++ROUTES = {1: "app_menu", 2: "native_window_destroyed"}
++
++
++def prepare(path):
++    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
++        file.write(bytes(RECORD.size))
++        metadata = os.fstat(file.fileno())
++        return metadata.st_dev, metadata.st_ino
++
++
++def read(path, verified_pid, post_start, post_return, exit_note, *, identity=None):
++    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
++        metadata = os.fstat(file.fileno())
++        if identity is not None and (metadata.st_dev, metadata.st_ino) != identity:
++            raise ValueError("The original Quit timeline file changed.")
++        pid, route, entry, owner_stopped, finished = RECORD.unpack(file.read(RECORD.size + 1))
++    if (verified_pid <= 1 or pid != verified_pid or route not in ROUTES or
++            not 0 < post_start <= post_return <= exit_note or
++            not post_start <= entry <= owner_stopped <= finished <= exit_note):
++        raise ValueError("Incomplete or inconsistent Quit timeline.")
++    return {
++        "route": ROUTES[route],
++        "entryNs": entry,
++        "ownerStoppedNs": owner_stopped,
++        "finishCompleteNs": finished,
++        "entryMinusPostReturnNs": entry - post_return,
++        "entryToOwnerStoppedNs": owner_stopped - entry,
++        "ownerStoppedToFinishNs": finished - owner_stopped,
++        "finishToNoteObservedNs": exit_note - finished,
++    }
++
++
++def intervals(path, verified_pid, anchors, *, identity=None):
++    if not isinstance(anchors, list) or len(anchors) != 3 or any(type(value) is not int for value in anchors):
++        raise ValueError("Missing or invalid external Quit anchors.")
++    try:
++        result = read(path, verified_pid, *anchors, identity=identity)
++    except (OSError, struct.error):
++        raise ValueError("Missing or invalid internal Quit marks.") from None
++    for key in ("entryNs", "ownerStoppedNs", "finishCompleteNs"):
++        del result[key]
++    return result
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    subcommands = parser.add_subparsers(dest="command", required=True)
++    init = subcommands.add_parser("prepare")
++    init.add_argument("record", type=Path)
++    report = subcommands.add_parser("report")
++    report.add_argument("record", type=Path)
++    for field in ("verified-pid", "post-start-ns", "post-return-ns", "exit-note-ns"):
++        report.add_argument(f"--{field}", required=True, type=int)
++    args = parser.parse_args()
++    try:
++        if args.command == "prepare":
++            prepare(args.record)
++        else:
++            print(json.dumps(read(args.record, args.verified_pid, args.post_start_ns,
++                                  args.post_return_ns, args.exit_note_ns), sort_keys=True))
++    except (OSError, ValueError, struct.error):
++        parser.exit(1, "Could not verify the private Quit timeline.\n")
+diff --git a/slint-client/e2e/test_quit_timeline.py b/slint-client/e2e/test_quit_timeline.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ecd4a59e19d431fd6888413717e53243cca25b77
+--- /dev/null
++++ b/slint-client/e2e/test_quit_timeline.py
+@@ -0,0 +1,73 @@
++import tempfile
++import unittest
++from pathlib import Path
++from struct import error as StructError
++
++from prepare_quit_timeline_driver import PINS, prepare as prepare_driver, replace
++from quit_timeline import RECORD, intervals, prepare, read
++
++
++class QuitTimelineTests(unittest.TestCase):
++    def setUp(self):
++        directory = self.enterContext(tempfile.TemporaryDirectory())
++        self.path = Path(directory) / "trace"
++        self.identity = prepare(self.path)
++
++    def test_prepare_is_exclusive_and_report_groups_same_clock_intervals(self):
++        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
++        self.assertEqual(self.path.read_bytes(), bytes(RECORD.size))
++        with self.assertRaises(FileExistsError):
++            prepare(self.path)
++        self.path.write_bytes(RECORD.pack(42, 1, 21, 60, 90))
++        result = read(self.path, 42, 20, 25, 100)
++        self.assertEqual(result["route"], "app_menu")
++        # A target can accept key-down before postToPid returns.
++        self.assertEqual(result["entryMinusPostReturnNs"], -4)
++        self.assertEqual(result["entryToOwnerStoppedNs"], 39)
++        self.assertEqual(result["ownerStoppedToFinishNs"], 30)
++        self.assertEqual(result["finishToNoteObservedNs"], 10)
++
++    def test_absent_foreign_late_or_partial_marks_do_not_qualify(self):
++        for data in (
++            bytes(RECORD.size), RECORD.pack(43, 1, 30, 60, 90),
++            RECORD.pack(42, 0, 30, 60, 90), RECORD.pack(42, 1, 30, 0, 90),
++            RECORD.pack(42, 1, 30, 85, 82), RECORD.pack(42, 1, 19, 85, 92),
++            RECORD.pack(42, 2, 30, 85, 110), RECORD.pack(42, 1, 30, 60, 90) + b"x",
++        ):
++            with self.subTest(data=data), self.assertRaises((ValueError, StructError)):
++                self.path.write_bytes(data)
++                read(self.path, 42, 20, 25, 100)
++
++    def test_driver_intervals_require_all_three_anchors_and_hide_absolute_times(self):
++        self.path.write_bytes(RECORD.pack(42, 1, 21, 60, 90))
++        self.assertEqual(intervals(self.path, 42, [20, 25, 100]), {
++            "route": "app_menu", "entryMinusPostReturnNs": -4,
++            "entryToOwnerStoppedNs": 39, "ownerStoppedToFinishNs": 30,
++            "finishToNoteObservedNs": 10,
++        })
++        for invalid in (None, [20, 25], [20, True, 100], [20, 25, 89]):
++            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
++                intervals(self.path, 42, invalid)
++        self.path.unlink()
++        with self.assertRaises(ValueError):
++            intervals(self.path, 42, [20, 25, 100])
++
++    def test_unpinned_input_and_ambiguous_patch_leave_no_generated_harness(self):
++        source = self.path.parent
++        for name in PINS:
++            (source / name).write_bytes(b"other harness")
++        generated = source / "generated"
++        with self.assertRaises(ValueError):
++            prepare_driver(source, generated)
++        self.assertFalse(generated.exists())
++        with self.assertRaises(ValueError):
++            replace("same same", "same", "patch")
++
++    def test_equal_record_from_replaced_inode_is_refused(self):
++        complete = RECORD.pack(42, 1, 21, 60, 90)
++        self.path.write_bytes(complete)
++        alternate = self.path.with_name("replacement")
++        alternate.write_bytes(complete)
++        alternate.replace(self.path)
++        with self.assertRaisesRegex(ValueError, "original Quit timeline file changed"):
++            intervals(self.path, 42, [20, 25, 100], identity=self.identity)
+diff --git a/slint-client/src/main.rs b/slint-client/src/main.rs
+index 7110c36b0415e0de809b055dad1a28cbe1c4372c..d946a2fcbb74c289b9a823a05481e5064e8b0f85 100644
+--- a/slint-client/src/main.rs
++++ b/slint-client/src/main.rs
+@@ -828,0 +829,2 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
++    #[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++    shutdown::quit_timeline::initialize();
+@@ -1019 +1021,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+-                finish_legacy_owner(ui, &state, &commands, &exit_check, &handle, worker)
++                let result =
++                    finish_legacy_owner(ui, &state, &commands, &exit_check, &handle, worker);
++                #[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++                if result.is_ok() {
++                    shutdown::quit_timeline::owner_stopped();
++                }
++                result
+@@ -3170,0 +3179,2 @@ fn track_visibility(
++                #[cfg(feature = "quit-timeline-diagnostic")]
++                shutdown::quit_timeline::entered(shutdown::quit_timeline::Route::Destroyed);
+diff --git a/slint-client/src/shutdown.rs b/slint-client/src/shutdown.rs
+index 3c78d3b2154dfde479b54df16002ef9aea936d09..4dbe23c6319e5c8ba331fd60e513bc4dc6207faf 100644
+--- a/slint-client/src/shutdown.rs
++++ b/slint-client/src/shutdown.rs
+@@ -21,0 +22,2 @@ mod macos;
++#[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++pub(super) mod quit_timeline;
+@@ -61,0 +64,2 @@ impl ManagedExit {
++            #[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++            quit_timeline::owner_stopped();
+@@ -84,0 +89,2 @@ impl ManagedExit {
++            #[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++            quit_timeline::owner_stopped();
+@@ -432,0 +439,4 @@ impl Shutdown {
++            #[cfg(all(target_os = "macos", feature = "quit-timeline-diagnostic"))]
++            if error.is_none() {
++                quit_timeline::finish_complete();
++            }
+diff --git a/slint-client/src/shutdown/macos.rs b/slint-client/src/shutdown/macos.rs
+index dded513361fb37618ea3d42f1b2b26273ba6b383..2033537edce45c274078ff3247787b638df53532 100644
+--- a/slint-client/src/shutdown/macos.rs
++++ b/slint-client/src/shutdown/macos.rs
+@@ -124,0 +125,2 @@ define_class!(
++            #[cfg(feature = "quit-timeline-diagnostic")]
++            super::quit_timeline::entered(super::quit_timeline::Route::Menu);
+diff --git a/slint-client/src/shutdown/quit_timeline.rs b/slint-client/src/shutdown/quit_timeline.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..714964fd51210ec8b4a77ce5535affb83bbe69b1
+--- /dev/null
++++ b/slint-client/src/shutdown/quit_timeline.rs
+@@ -0,0 +1,132 @@
++//! Opt-in macOS Quit observation. Only an isolated diagnostic runner can
++//! provide the zeroed output file. No file operations run in the Quit path.
++
++use std::{
++    ffi::{c_int, c_void},
++    fs::OpenOptions,
++    os::{
++        fd::AsRawFd,
++        unix::fs::{MetadataExt, OpenOptionsExt},
++    },
++    sync::{
++        OnceLock,
++        atomic::{AtomicU64, Ordering},
++    },
++};
++
++// Darwin SDK sys/fcntl.h, sys/mman.h and _time.h.
++const O_NOFOLLOW_ANY: c_int = 0x20000000;
++const PROT_READ_WRITE: c_int = 3;
++const MAP_SHARED: c_int = 1;
++const CLOCK_MONOTONIC: u32 = 6;
++
++unsafe extern "C" {
++    fn mmap(
++        addr: *mut c_void,
++        len: usize,
++        prot: c_int,
++        flags: c_int,
++        fd: c_int,
++        offset: i64,
++    ) -> *mut c_void;
++    fn munmap(addr: *mut c_void, len: usize) -> c_int;
++    fn geteuid() -> u32;
++    fn clock_gettime_nsec_np(clock: u32) -> u64;
++}
++
++const PID: usize = 0;
++const ROUTE: usize = 1;
++const ENTRY: usize = 2;
++const OWNER_STOPPED: usize = 3;
++const FINISH: usize = 4;
++type Slots = [AtomicU64; 5];
++static TRACE: OnceLock<&'static Slots> = OnceLock::new();
++
++#[repr(u64)]
++pub(crate) enum Route {
++    Menu = 1,
++    Destroyed = 2,
++}
++
++pub(crate) fn initialize() {
++    let Some(path) = std::env::var_os("POSTROOM_QUIT_TIMELINE_FILE") else {
++        return;
++    };
++    let Ok(file) = OpenOptions::new()
++        .read(true)
++        .write(true)
++        .custom_flags(O_NOFOLLOW_ANY)
++        .open(path)
++    else {
++        return;
++    };
++    let Ok(metadata) = file.metadata() else {
++        return;
++    };
++    let len = size_of::<Slots>();
++    // SAFETY: geteuid has no arguments and returns the effective process UID.
++    if !metadata.is_file()
++        || metadata.len() != len as u64
++        || metadata.nlink() != 1
++        || metadata.mode() & 0o777 != 0o600
++        || metadata.uid() != unsafe { geteuid() }
++    {
++        return;
++    }
++    // SAFETY: The file is the runner's private fixed-size record. Its contract
++    // forbids modification or truncation until this process has exited.
++    let mapping = unsafe {
++        mmap(
++            std::ptr::null_mut(),
++            len,
++            PROT_READ_WRITE,
++            MAP_SHARED,
++            file.as_raw_fd(),
++            0,
++        )
++    };
++    if mapping.addr() == usize::MAX {
++        return;
++    }
++    // SAFETY: mmap returns an aligned writable page. All u64 bit patterns
++    // are valid for these atomics. An installed mapping lives until exit.
++    let slots = unsafe { &*mapping.cast::<Slots>() };
++    if slots.iter().any(|slot| slot.load(Ordering::Relaxed) != 0) || TRACE.set(slots).is_err() {
++        // SAFETY: This mapping was not installed or handed out.
++        unsafe { munmap(mapping, len) };
++        return;
++    }
++    for slot in slots {
++        slot.store(0, Ordering::Relaxed);
++    }
++    slots[PID].store(u64::from(std::process::id()), Ordering::Relaxed);
++}
++
++fn mark(slots: &Slots, index: usize) {
++    // SAFETY: CLOCK_MONOTONIC is a valid Darwin clock ID.
++    let now = unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC) };
++    let _ = slots[index].compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
++}
++
++pub(crate) fn entered(route: Route) {
++    if let Some(slots) = TRACE.get() {
++        if slots[ROUTE]
++            .compare_exchange(0, route as u64, Ordering::Relaxed, Ordering::Relaxed)
++            .is_ok()
++        {
++            mark(slots, ENTRY);
++        }
++    }
++}
++
++pub(crate) fn owner_stopped() {
++    if let Some(slots) = TRACE.get() {
++        mark(slots, OWNER_STOPPED);
++    }
++}
++
++pub(crate) fn finish_complete() {
++    if let Some(slots) = TRACE.get() {
++        mark(slots, FINISH);
++    }
++}
