@@ -409,17 +409,23 @@ impl LocalState {
         let _lock = lock(self)?;
         let mut state = self.read_destination(&path)?;
         if state.draft == text {
-            return Ok(true);
-        }
-        if expected.is_some_and(|value| state.draft != value) {
-            return Ok(false);
-        }
-        if let Some(attempt) = &mut state.pending {
-            attempt.preserve_draft = true;
-        }
-        state.draft = text.to_owned();
-        if !self.write_destination_if(&path, &state, permit_publication)? {
-            return Ok(false);
+            // Another handle may see a rename or unlink before its directory
+            // sync succeeds. Confirm the directory before acknowledging a retry.
+            if !permit_publication() {
+                return Ok(false);
+            }
+            sync_directory(&self.directory)?;
+        } else {
+            if expected.is_some_and(|value| state.draft != value) {
+                return Ok(false);
+            }
+            if let Some(attempt) = &mut state.pending {
+                attempt.preserve_draft = true;
+            }
+            state.draft = text.to_owned();
+            if !self.write_destination_if(&path, &state, permit_publication)? {
+                return Ok(false);
+            }
         }
         if !text.trim().is_empty() {
             self.index_draft_after_write(room, root, &path);
@@ -842,6 +848,83 @@ mod tests {
         let fresh = LocalState::open_at(base.path(), server, "alice").unwrap();
         assert!(editor.set_send_on_return(true).is_err());
         assert!(!fresh.send_on_return().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_requires_directory_sync_after_draft_publication() {
+        let base = tempdir().unwrap();
+        let mut store =
+            LocalState::open_at(base.path(), "https://example.invalid", "viewer").unwrap();
+        let directory = store.directory.clone();
+        let fail_next_sync = || {
+            FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                assert!(failure.replace(Some(directory.clone())).is_none());
+            });
+        };
+
+        for (room, text) in [("replace", "exact new draft"), ("remove", "")] {
+            store.set_draft(room, None, "previous draft").unwrap();
+            let path = store.path(room, None).unwrap();
+            for _ in 0..2 {
+                fail_next_sync();
+                assert!(matches!(
+                    store.try_set_draft_with_lock_status(room, None, text, || true),
+                    Err(Error::DraftIo(error)) if error.to_string()
+                        == "fixture draft directory sync failed after rename"
+                ));
+                assert_eq!(store.try_draft(room, None).unwrap(), text);
+                assert_eq!(path.exists(), !text.is_empty());
+            }
+            assert!(
+                store
+                    .try_set_draft_with_lock_status(room, None, text, || true)
+                    .unwrap()
+            );
+            assert_eq!(store.try_draft(room, None).unwrap(), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn independently_opened_draft_retry_requires_directory_sync() {
+        let server = "https://example.invalid";
+        for open_before_failure in [true, false] {
+            for text in ["exact replacement", ""] {
+                let base = tempdir().unwrap();
+                let mut writer = LocalState::open_at(base.path(), server, "viewer").unwrap();
+                writer.set_draft("room", None, "previous draft").unwrap();
+                let open = || LocalState::open_existing_at(base.path(), server, "viewer").unwrap();
+                let peer = open_before_failure.then(open);
+                let fail_next_sync = || {
+                    FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                        assert!(failure.replace(Some(writer.directory.clone())).is_none());
+                    });
+                };
+
+                fail_next_sync();
+                assert!(matches!(
+                    writer.try_set_draft_with_lock_status("room", None, text, || true),
+                    Err(Error::DraftIo(_))
+                ));
+                let mut peer = peer.unwrap_or_else(open);
+                assert_eq!(writer.generation, peer.generation);
+                assert_eq!(peer.try_draft("room", None).unwrap(), text);
+
+                FAIL_NEXT_DIRECTORY_SYNC.with(|failure| {
+                    assert!(failure.replace(Some(peer.directory.clone())).is_none());
+                });
+                assert!(matches!(
+                    peer.try_set_draft_with_lock_status("room", None, text, || true),
+                    Err(Error::DraftIo(_))
+                ));
+                assert!(
+                    peer.try_set_draft_with_lock_status("room", None, text, || true)
+                        .unwrap()
+                );
+                assert_eq!(open().try_draft("room", None).unwrap(), text);
+            }
+        }
     }
 
     #[test]
