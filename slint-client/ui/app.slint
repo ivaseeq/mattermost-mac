@@ -344,7 +344,6 @@ export component Postroom inherits Window {
             ThreadInbox.context(root.selected-team, root.thread-root);
         }
     }
-    private property <string> thread-opener;
     private property <string> action-focus;
     out property <bool> retained-draft-open: retained-draft-overlay.is-open;
     callback retained-draft-opening();
@@ -494,7 +493,6 @@ export component Postroom inherits Window {
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         root.opened-post = { };
-        root.thread-opener = "";
     }
 
     changed thread-root => {
@@ -502,9 +500,15 @@ export component Postroom inherits Window {
         root.file-chooser-feedback = "";
         if MediaPreview.file != "" { MediaPreview.close(false); }
         ThreadInbox.context(root.selected-team, root.thread-root);
-        if root.thread-root == "" && root.thread-opener != "" {
-            timeline.focus-post(root.thread-opener);
-            root.thread-opener = "";
+    }
+
+    public function cancel-thread-opener-focus() {
+        timeline.cancel-focus-post();
+    }
+
+    public function focus-thread-opener(id: string) {
+        if root.selected-room != "" && root.thread-root == "" {
+            timeline.focus-post(id);
         }
     }
 
@@ -1467,7 +1471,6 @@ export component Postroom inherits Window {
                                 threading: true;
                                 open-thread(row) => {
                                     root.opened-post = row;
-                                    root.thread-opener = row.id;
                                     root.open-thread(row.id);
                                 }
                                 find-post-row(id) => { root.find-post-row(root.posts, id); }

@@ -534,6 +534,12 @@ export component MessageList inherits Rectangle {
         focus-timer.start();
     }
 
+    public function cancel-focus-post() {
+        focus-timer.running = false;
+        root.pending-focus-id = "";
+        root.focus-id = "";
+    }
+
     changed address => { root.restore-bookmark(); }
     changed history-restore => {
         root.restore-bookmark();

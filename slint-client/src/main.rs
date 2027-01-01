@@ -142,8 +142,57 @@ struct UiState {
     positions: HashMap<String, f32>,
     anchors: HashMap<String, StoredAnchor>,
     navigation_history: navigation_history::History,
+    thread_opener: Option<ThreadOpener>,
     forward: Option<forward::Active>,
     forward_serial: u64,
+}
+
+struct ThreadOpener {
+    epoch: u64,
+    intent: u64,
+    team: String,
+    room: String,
+    post: String,
+    thread: Option<String>,
+    closing: bool,
+}
+
+impl ThreadOpener {
+    fn observe(pending: &mut Option<Self>, view: &Snapshot, intent: u64) -> Option<String> {
+        let mut opener = pending.take()?;
+        if opener.epoch != view.epoch
+            || opener.intent != intent
+            || !view.signed_in
+            || view.workspace_withheld
+            || view.denied_rooms.contains_key(&opener.room)
+        {
+            return None;
+        }
+        // Managed navigation can temporarily publish an empty workspace while
+        // the worker checks the selected conversation.
+        if view.intent != intent
+            || (view.busy && view.server.is_empty() && view.selection.room.is_none())
+        {
+            *pending = Some(opener);
+            return None;
+        }
+        if view.selection.team != opener.team || view.selection.room.as_ref() != Some(&opener.room)
+        {
+            return None;
+        }
+        if opener.closing {
+            return (view.selection.root.is_none()
+                && view.posts.iter().any(|post| post.id == opener.post))
+            .then_some(opener.post);
+        }
+        if let Some(thread) = &view.selection.root
+            && opener.thread.as_ref().is_none_or(|opened| opened == thread)
+        {
+            opener.thread = Some(thread.clone());
+            *pending = Some(opener);
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2441,6 +2490,7 @@ fn next_navigation(navigation: &Navigation) -> u64 {
 fn next_ui_navigation(window: &slint::Weak<Postroom>, navigation: &Navigation) -> u64 {
     let intent = next_navigation(navigation);
     if let Some(ui) = window.upgrade() {
+        ui.invoke_cancel_thread_opener_focus();
         rich_body::reading::close(&ui);
         retained_drafts::invalidate(&ui);
         forward::close(&ui);
@@ -2593,19 +2643,33 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move |id| {
-            let state = state.lock().unwrap();
-            if state.adding_account.load(Ordering::Acquire) {
+            let current = state.lock().unwrap();
+            if current.adding_account.load(Ordering::Acquire) {
                 return;
             }
-            let view = state.view.clone();
-            drop(state);
+            let view = current.view.clone();
+            drop(current);
             if let Some(room) = view.selection.room.clone() {
-                let _ = commands.send(Command::OpenThread(
-                    view.epoch,
-                    next_ui_navigation(&window, &navigation),
-                    room,
-                    id.into(),
-                ));
+                let intent = next_ui_navigation(&window, &navigation);
+                let opener = view
+                    .posts
+                    .iter()
+                    .any(|post| post.id == id.as_str())
+                    .then(|| ThreadOpener {
+                        epoch: view.epoch,
+                        intent,
+                        team: view.selection.team.clone(),
+                        room: room.clone(),
+                        post: id.to_string(),
+                        thread: None,
+                        closing: false,
+                    });
+                if commands
+                    .send(Command::OpenThread(view.epoch, intent, room, id.into()))
+                    .is_ok()
+                {
+                    state.lock().unwrap().thread_opener = opener;
+                }
             }
         }
     });
@@ -2613,18 +2677,30 @@ fn wire_callbacks(
         let (state, commands, navigation) = (state.clone(), commands.clone(), navigation.clone());
         let window = ui.as_weak();
         move || {
-            let state = state.lock().unwrap();
-            if state.adding_account.load(Ordering::Acquire) {
+            let mut current = state.lock().unwrap();
+            if current.adding_account.load(Ordering::Acquire) {
                 return;
             }
-            let view = state.view.clone();
-            drop(state);
+            let view = current.view.clone();
+            let opener = current.thread_opener.take().filter(|opener| {
+                opener.epoch == view.epoch
+                    && opener.intent == view.intent
+                    && opener.intent == navigation.load(Ordering::Acquire)
+                    && opener.thread == view.selection.root
+                    && !opener.closing
+            });
+            drop(current);
             if let Some(root) = view.selection.root.clone() {
-                let _ = commands.send(Command::CloseThread(
-                    view.epoch,
-                    next_ui_navigation(&window, &navigation),
-                    root,
-                ));
+                let intent = next_ui_navigation(&window, &navigation);
+                if commands
+                    .send(Command::CloseThread(view.epoch, intent, root))
+                    .is_ok()
+                    && let Some(mut opener) = opener
+                {
+                    opener.intent = intent;
+                    opener.closing = true;
+                    state.lock().unwrap().thread_opener = Some(opener);
+                }
             }
         }
     });
@@ -3320,10 +3396,15 @@ fn render(
             shown.text.clone()
         }
     });
+    let focus_thread_opener = ThreadOpener::observe(&mut current.thread_opener, &view, intent);
     let compose = current.draft_text(&view, false);
     let reply = current.draft_text(&view, true);
     let old = std::mem::replace(&mut current.view, Arc::clone(&view));
     drop(current);
+    if new_epoch || !view.signed_in || old.intent != view.intent || old.selection != view.selection
+    {
+        ui.invoke_cancel_thread_opener_focus();
+    }
     let focus_forward_editor = forward::take_prepared(ui, state, &view, intent);
     if new_epoch {
         ui.global::<NavigationHistory>()
@@ -3594,6 +3675,9 @@ fn render(
         });
     }
     navigation_history::update_controls(ui, state, history_restore);
+    if let Some(post) = focus_thread_opener {
+        ui.invoke_focus_thread_opener(post.into());
+    }
 }
 
 fn post_row(post: &PostLine) -> PostRow {
