@@ -305,7 +305,6 @@ fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
     use slint::{ComponentHandle, PhysicalSize};
     use std::{
         cell::RefCell,
-        collections::HashMap,
         rc::Rc,
         sync::{Mutex, atomic::Ordering},
     };
@@ -325,21 +324,23 @@ fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
                 slint::select_bundled_translation("en").unwrap();
                 ui.window().set_size(PhysicalSize::new(640, 500));
                 ui.show().unwrap();
-                ui.set_signed_in(true);
                 assert!(!ui.global::<Accounts>().get_can_add());
 
                 let list = Rc::new(ManagedAccounts::default());
                 let gate = list.login.borrow().add_gate();
                 let state = Arc::new(Mutex::new(UiState {
                     adding_account: gate.clone(),
-                    pending: HashMap::from([(room(), edit(&view, A_NEWER))]),
-                    view,
                     ..Default::default()
                 }));
-                let workspace = Rc::new(RefCell::new(Some(ManagedWorkspace {
+                let active = ManagedWorkspace {
                     foreground: a1.clone().into(),
                     state: state.clone(),
-                })));
+                };
+                let pending = edit(&view, A_NEWER);
+                active.render(&ui, &dispatch, &a1.activation, view);
+                // Keep the final edit queued in the UI for the Add callback to forward.
+                state.lock().unwrap().pending.insert(room(), pending);
+                let workspace = Rc::new(RefCell::new(Some(active)));
                 let refresh = list
                     .begin_refresh(
                         &ui,
@@ -379,6 +380,7 @@ fn isolated_add_button_and_cancel_keep_the_confirmed_source() {
                 assert!(ui.get_accounts_open(), "Accounts did not open for A");
                 let add = action("Add account");
                 assert_eq!(add.accessible_enabled(), Some(true));
+                assert_eq!(ui.get_server_address().as_str(), a.origin);
                 add.invoke_accessible_default_action();
                 crate::wait_for_add_form(&ui).await;
                 assert!(ui.get_account_add_open());
