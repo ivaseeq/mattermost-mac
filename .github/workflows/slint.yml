@@ -104,12 +104,12 @@ jobs:
           if-no-files-found: error
 
   draft-exit-e2e:
-    # Allow one fresh VM for the first Quit timing diagnostic update.
+    # Compare process exit observations on one fresh VM.
     if: >-
       ${{ github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'de028bad5ff4e89ddc0a40c29d832d7a8e475100' &&
+      github.event.before == '8b1658656b65b2c87b64da33c92503c7a1449b30' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -354,7 +354,7 @@ jobs:
                    ($scenario == "close-channel" or $scenario == "close-thread") and
                    .outcome == "close_window_gone_process_alive" and
                    .windowPresent == false and .processTerminated == false and .relaunchAttempted == false)
-                ) |
+                ) | . as $receipt |
                 {
                   package: {
                     runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
@@ -393,6 +393,16 @@ jobs:
                       "finalEditToQuitUpPostReturnedMs"
                     ] | index($key) != null) and
                     (.value | type == "number" and . >= 0 and . == floor)
+                    or ($scenario == "quit-channel" and $delayed == false) and
+                    (.key == "processExitNoteStatus" or .key == "finalEditToProcessExitNoteMs") and
+                    ($receipt.finalEditToBeforeExitActionMs as $before |
+                     $receipt.processExitNoteStatus as $noteStatus |
+                     $receipt.finalEditToProcessExitNoteMs as $note |
+                     ($before | type == "number" and . >= 0 and . == floor) and
+                     ((($noteStatus == 0 or $noteStatus == 1) and
+                         ($receipt | has("finalEditToProcessExitNoteMs") | not)) or
+                      ($noteStatus == 2 and
+                         ($note | type == "number" and . == floor and . >= $before and . < 2147483648))))
                   ))
                 }
               ' "$scratch/evidence.jsonl" > "$scratch/verified-evidence.json"

@@ -1899,6 +1899,43 @@ struct MacOSE2E {
         let sha256: String
     }
 
+    private final class DraftExitNote: @unchecked Sendable {
+        private let source: DispatchSourceRead
+        private let lock = NSLock()
+        private var receivedAt: ContinuousClock.Instant?
+
+        init?(process: DraftExitProcess) {
+            let queue = kqueue()
+            guard queue >= 0 else { return nil }
+            var change = kevent(ident: UInt(process.pid), filter: Int16(EVFILT_PROC),
+                                flags: UInt16(EV_ADD | EV_ONESHOT), fflags: UInt32(NOTE_EXIT),
+                                data: 0, udata: nil)
+            guard kevent(queue, &change, 1, nil, 0, nil) == 0 else {
+                close(queue)
+                return nil
+            }
+            source = DispatchSource.makeReadSource(fileDescriptor: queue, queue: .global(qos: .userInitiated))
+            source.setCancelHandler { close(queue) }
+            source.setEventHandler { [weak self] in
+                var event = kevent()
+                var noWait = timespec()
+                guard kevent(queue, nil, 0, &event, 1, &noWait) == 1,
+                      event.ident == UInt(process.pid), event.filter == Int16(EVFILT_PROC),
+                      event.flags & UInt16(EV_ERROR) == 0, event.fflags & UInt32(NOTE_EXIT) != 0,
+                      let self else { return }
+                let now = ContinuousClock.now
+                self.lock.withLock { self.receivedAt = now }
+            }
+            source.activate()
+        }
+
+        deinit { source.cancel() }
+
+        func observedAt() -> ContinuousClock.Instant? {
+            lock.withLock { receivedAt }
+        }
+    }
+
     private struct DraftExitCandidate {
         let executable: URL
         let sha256: String
@@ -2205,6 +2242,8 @@ struct MacOSE2E {
         try requireUnchangedGenerations()
         try requireForegroundEditor(input, in: ui, value: initial)
         let finalBytes = Data(expected.utf8)
+        let observeExit = mode == .quitChannel && !delayControl
+        let exitNote = observeExit && !running.isTerminated ? DraftExitNote(process: initialProcess) : nil
         let editStarted = ContinuousClock.now
         guard AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, expected as CFString) == .success,
               (input.attribute(kAXValueAttribute) as String?) == expected else {
@@ -2221,6 +2260,16 @@ struct MacOSE2E {
                 ("finalEditToBeforeExitActionMs", beforeActionAt),
             ]
             var result = quitKeyMilestones
+            if observeExit {
+                // 0: registration unavailable, 1: no note observed, 2: note observed.
+                result["processExitNoteStatus"] = exitNote == nil ? 0 : 1
+                if let received = exitNote?.observedAt(), let beforeActionAt, received >= beforeActionAt {
+                    result["processExitNoteStatus"] = 2
+                    let elapsed = editStarted.duration(to: received).components
+                    result["finalEditToProcessExitNoteMs"] = elapsed.seconds * 1000
+                        + elapsed.attoseconds / 1_000_000_000_000_000
+                }
+            }
             for (key, instant) in samples {
                 guard let instant else { continue }
                 let elapsed = editStarted.duration(to: instant).components

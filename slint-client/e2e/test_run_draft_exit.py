@@ -312,6 +312,20 @@ sys.exit(4 if timing_failure else 0)
                        focus: 12, down_create: 15, down_post: 39}
         self.assertEqual(runner.driver_failure(json.dumps(interrupted).encode(), mode, sha), interrupted)
 
+    def test_process_exit_note_is_independent_of_appkit_timing(self):
+        marks = dict(zip(runner.EXIT_MILESTONE_KEYS, (1, 2, 3)))
+        proof = {**marks, "finalEditToExitActionMs": 70, "finalEditToObservedProcessExitMs": 501}
+        mode = "quit-channel"
+        status = "processExitNoteStatus"
+        note = "finalEditToProcessExitNoteMs"
+        for sample in ({status: 0}, {status: 1}, {status: 2, note: 12}, {status: 2, note: 510}):
+            self.assertEqual(runner.exit_milestones({**proof, **sample}, mode), {**marks, **sample})
+        for sample in ({status: True}, {status: 2}, {status: 2, note: True},
+                       {status: 2, note: 2}, {status: 2, note: 2**31}, {status: 1, note: 50}):
+            self.assertEqual(runner.exit_milestones({**proof, **sample}, mode), marks)
+        self.assertEqual(runner.exit_milestones({**proof, status: 1}, "quit-thread"), marks)
+        self.assertEqual(runner.exit_milestones({**proof, status: 1, "delayedQuitControl": True}, mode), marks)
+
     def test_driver_failure_reports_only_validated_stage_and_process(self):
         mode = "close-thread"
         sha = self.args.expected_executable_sha256

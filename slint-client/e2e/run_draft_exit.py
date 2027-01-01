@@ -228,6 +228,15 @@ def exit_milestones(proof, mode):
     before_action = observed.get("finalEditToBeforeExitActionMs")
     if mode == "quit-channel" and proof.get("delayedQuitControl") is not True and before_action is not None:
         observed.update(ordered_milestones(proof, QUIT_KEY_MILESTONE_KEYS, before_action, end))
+        status = proof.get("processExitNoteStatus")
+        note_key = "finalEditToProcessExitNoteMs"
+        note = proof.get(note_key)
+        # The independent observer may wake before or after AppKit reports the exit.
+        if type(status) is int:
+            if status in (0, 1) and note_key not in proof:
+                observed["processExitNoteStatus"] = status
+            elif status == 2 and type(note) is int and before_action <= note < 2**31:
+                observed.update({"processExitNoteStatus": status, note_key: note})
     return observed
 
 
