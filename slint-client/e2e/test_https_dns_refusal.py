@@ -353,6 +353,8 @@ if case != "missing":
 if case == "child-error":
     print("private child stdout")
     print("private child stderr", file=sys.stderr)
+    print("D01_ACCOUNTS_REFRESH_HELD_OLD_STOP_READY", file=sys.stderr)
+    print("D01_ACCOUNTS_REFRESH_PUBLISHED_BEFORE_STOP private suffix", file=sys.stderr)
     raise SystemExit(5)
 print("1 passed")
 """
@@ -383,6 +385,9 @@ print("1 passed")
                     self.assertLess(log.index(line), log.index("RuntimeError:"))
                     for private in ("private child", "private-header-marker", "fixture-a", scratch):
                         self.assertNotIn(private, log)
+                    if case == "child-error":
+                        self.assertIn("D01_ACCOUNTS_REFRESH_HELD_OLD_STOP_READY\n", log)
+                        self.assertNotIn("D01_ACCOUNTS_REFRESH_PUBLISHED_BEFORE_STOP", log)
 
     def test_single_installation_reports_each_drain_on_child_failure(self):
         for tls, proxy in ((True, False), (False, True), (True, True)):

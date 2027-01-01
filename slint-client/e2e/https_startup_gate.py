@@ -961,6 +961,10 @@ def probe(test_binary, env, name):
         [str(test_binary), "--exact", "--ignored", f"controller::send_tests::https_accounts::{name}"],
         env=env, text=True, capture_output=True, timeout=40,
     )
+    if name == "add_callbacks::same_dns_https_add_rejects_duplicate_and_switches_distinct_users":
+        for line in result.stderr.splitlines():
+            if line in ("D01_ACCOUNTS_REFRESH_HELD_OLD_STOP_READY", "D01_ACCOUNTS_REFRESH_PUBLISHED_BEFORE_STOP"):
+                print(line, file=sys.stderr, flush=True)
     if result.returncode or "1 passed" not in result.stdout:
         raise RuntimeError(f"{name} probe failed\n{result.stdout}{result.stderr}")
 

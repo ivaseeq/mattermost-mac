@@ -39,6 +39,20 @@ fn run_https_fixture(mode: &str) {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr),
     );
+    if mode == "same-dns-https" {
+        for line in String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .filter(|line| {
+                matches!(
+                    *line,
+                    "D01_ACCOUNTS_REFRESH_HELD_OLD_STOP_READY"
+                        | "D01_ACCOUNTS_REFRESH_PUBLISHED_BEFORE_STOP"
+                )
+            })
+        {
+            eprintln!("{line}");
+        }
+    }
 }
 
 #[tokio::test]

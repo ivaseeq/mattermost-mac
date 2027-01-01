@@ -7,6 +7,7 @@ use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed
 use slint::{ComponentHandle, Model, PhysicalSize};
 use std::{
     cell::{Cell, RefCell},
+    io::Write,
     rc::Rc,
     time::Duration,
 };
@@ -112,7 +113,7 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str, probe: AddProb
             wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), accounts.clone());
 
             let expect_refusal = Cell::new(false);
-            let saw_refusal = Cell::new(false);
+            let saw_refusal = Rc::new(Cell::new(false));
             let apply = |event| {
                 if let Event::Failed(error) = &event {
                     assert!(
@@ -263,11 +264,58 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str, probe: AddProb
                 ui.invoke_open_accounts();
                 assert!(ui.get_accounts_open());
                 let selected = FakeCatalog.index().unwrap();
+                let (release, held) = tokio::sync::oneshot::channel();
+                let held = RefCell::new(Some(held));
+                let publication = Rc::new(Cell::new(None));
+                accounts.refresh_gate.replace(Some(Box::new({
+                    let (saw_refusal, activation, publication) =
+                        (saw_refusal.clone(), a2.clone(), publication.clone());
+                    move |refresh| {
+                        if !saw_refusal.get() || refresh.activation.as_ref() != Some(&activation) {
+                            return None;
+                        }
+                        let wait = held.borrow_mut().take()?;
+                        publication.set(Some(refresh.publication));
+                        Some(wait)
+                    }
+                })));
                 let revoke_b = std::env::var_os("POSTROOM_TEST_SAME_DNS_REVOKE_B").unwrap();
                 std::fs::write(revoke_b, b"").unwrap();
                 expect_refusal.set(true);
                 controls.invoke_switch_account(switch_to_b().unwrap().key);
-                until(&|| saw_refusal.get() && !ui.get_busy()).await;
+                let previously_ready_to_stop = || saw_refusal.get() && !ui.get_busy();
+                until(&|| previously_ready_to_stop() && publication.get().is_some()).await;
+                let publication = publication.get().unwrap();
+                assert!(previously_ready_to_stop());
+                assert_eq!(accounts.publication.get(), publication);
+                assert!(controls.get_busy());
+                assert!(controls.get_row_publication().is_empty());
+                assert!(!controls.get_recheck_available());
+                // The old predicate is true while the exact refresh has yet to start.
+                writeln!(
+                    std::io::stderr(),
+                    "D01_ACCOUNTS_REFRESH_HELD_OLD_STOP_READY"
+                )
+                .unwrap();
+
+                accounts.refresh_gate.replace(None);
+                release.send(()).unwrap();
+                let publication = publication.to_string();
+                until(&|| controls.get_row_publication().as_str() == publication).await;
+                let rows: Vec<_> = controls.get_rows().iter().collect();
+                assert_eq!(rows.len(), 2);
+                assert!(rows.iter().any(|row| {
+                    row.active && row.remembered && row.login == "alice" && row.state == "online"
+                }));
+                assert!(rows.iter().any(|row| {
+                    !row.active && row.remembered && row.label == "b" && row.state == "unavailable"
+                }));
+                assert!(controls.get_recheck_available());
+                writeln!(
+                    std::io::stderr(),
+                    "D01_ACCOUNTS_REFRESH_PUBLISHED_BEFORE_STOP"
+                )
+                .unwrap();
                 let after = FakeCatalog.index().unwrap();
                 assert_eq!(after.active, selected.active);
                 assert_eq!(after.active_revision, selected.active_revision);
