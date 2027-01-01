@@ -840,7 +840,7 @@ jobs:
 
   reply-focus-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
-    # Verify compact reply focus on one fresh VM.
+    # Diagnose focus restoration after Escape on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       needs.daily-ax-e2e.result == 'skipped' && needs.offline-switch-e2e.result == 'skipped' &&
@@ -848,7 +848,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '2f7394eea9c317f354dede134346f77edf242c20' &&
+      github.event.before == 'fc623e127d5c7908d35bb5b8d2e698dcb6722a63' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&

@@ -18,6 +18,11 @@ enum ReplyFocusStage: String {
     case draftIntegrity = "focus_draft_integrity"
     case escape = "focus_escape"
     case restoreOpener = "focus_restore_opener"
+    case restoreWindow = "focus_restore_window"
+    case restoreThreadClose = "focus_restore_thread_close"
+    case restoreChannel = "focus_restore_channel"
+    case restoreOpenerMissing = "focus_restore_opener_missing"
+    case restoreOpenerFocus = "focus_restore_opener_focus"
 
     func report() {
         FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(rawValue)\n".utf8))
@@ -221,13 +226,30 @@ extension PostroomWindow {
         ReplyFocusStage.escape.report()
         try key(53) // Escape from the same verified editor, without refocusing.
         ReplyFocusStage.restoreOpener.report()
-        _ = try await until("Escape to restore focus to the original thread opener", seconds: 5) {
-            try checkProcess()
-            guard replyEditor() == nil, replyFocusChannelEditor(in: window) != nil,
-                  let restored = replyFocusOpener(rootID: rootID, rootText: scenario.sent, in: window),
-                  exactFocus(restored) else {
-                return nil as Bool?
+        var lastStage = ReplyFocusStage.restoreOpener
+        func waitingFor(_ stage: ReplyFocusStage) -> Bool? {
+            if stage != lastStage {
+                stage.report()
+                lastStage = stage
             }
+            return nil
+        }
+        _ = try await until("Escape to restore focus to the original thread opener", seconds: 5) {
+            do { try checkProcess() } catch {
+                ReplyFocusStage.restoreWindow.report()
+                throw error
+            }
+            guard replyEditor() == nil, replyFocusChannelEditor(in: window) != nil,
+                  let restored = replyFocusOpener(rootID: rootID, rootText: scenario.sent, in: window) else {
+                // Sample the blocked surface again before attributing a transient AX update.
+                if replyEditor() != nil { return waitingFor(.restoreThreadClose) }
+                if replyFocusChannelEditor(in: window) == nil { return waitingFor(.restoreChannel) }
+                if replyFocusOpener(rootID: rootID, rootText: scenario.sent, in: window) == nil {
+                    return waitingFor(.restoreOpenerMissing)
+                }
+                return waitingFor(.restoreOpener)
+            }
+            guard exactFocus(restored) else { return waitingFor(.restoreOpenerFocus) }
             return true
         }
         return ReplyFocusReceipt(answerID: answer.id)

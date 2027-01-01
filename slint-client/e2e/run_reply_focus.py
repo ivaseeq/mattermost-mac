@@ -18,7 +18,8 @@ SCENARIO = "daily-reply-focus"
 FOCUS_DRIVER_STAGES = DAILY_DRIVER_STAGES | frozenset(b"""
     focus_resize focus_seed_opener focus_opener focus_open focus_peer_identity focus_thread_baseline focus_compact_panel
     focus_editor focus_draft_write focus_draft_readback focus_peer_reply focus_reply_identity
-    focus_reply_visible focus_draft_integrity focus_escape focus_restore_opener
+    focus_reply_visible focus_draft_integrity focus_escape focus_restore_opener focus_restore_window
+    focus_restore_thread_close focus_restore_channel focus_restore_opener_missing focus_restore_opener_focus
 """.split())
 FOCUS_FIELDS = {
     "compactWidthVerified": True,
