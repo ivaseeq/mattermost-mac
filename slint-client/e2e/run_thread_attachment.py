@@ -8,7 +8,7 @@ import re
 import tempfile
 from threading import Thread
 
-from run_daily_ax import DAILY_DRIVER_STAGES, failure_phase, run_driver
+from run_daily_ax import DAILY_DRIVER_STAGES, DailyFailure, failure_phase, run_driver
 from run_draft_exit import RunFailed, console_environment, preflight, verified_executable
 from thread_attachment_fixture import AttachmentServer, attachment_clock_ns
 
@@ -17,9 +17,15 @@ HERE = Path(__file__).resolve().parent
 SCENARIO = "thread-attachment"
 STAGES = DAILY_DRIVER_STAGES | frozenset(b"""
     attachment_root attachment_panel attachment_selection attachment_send attachment_arm attachment_channel_draft
+    attachment_history_channel_unconfirmed attachment_history_post_unconfirmed
+    attachment_peer_root_read attachment_fixture_file
 """.split())
 PROOF = {"scenario": SCENARIO, "channelDraftVisible": True, "channelDraftOnDisk": True}
 HOOK = "        let composer: AXUIElement\n"
+HISTORY = '''        _ = try await ui.wait("seeded channel history") {
+            $0.displays("The launch checklist is in this channel. Can you take the smoke tests?")
+        }
+'''
 BRANCH = """        if dailyAXOnly {
             guard let actors = dailyActors, let candidate = draftExitCandidate, let initialProcess,
                   let armToken = dailyArmToken else {
@@ -28,11 +34,14 @@ BRANCH = """        if dailyAXOnly {
             let rootID = try required("MM_TEST_ATTACHMENT_ROOT")
             let rootText = try required("MM_TEST_ATTACHMENT_ROOT_TEXT")
             let path = URL(fileURLWithPath: try required("MM_TEST_ATTACHMENT_FILE"))
+            FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=attachment_peer_root_read\\n".utf8))
             let roots = try await peer.posts(in: scenario.channelID).filter {
                 $0.id == rootID && $0.channel_id == scenario.channelID &&
                     ($0.root_id ?? "").isEmpty && $0.message == rootText && $0.user_id == actors.author
             }
-            guard roots.count == 1, path.isFileURL,
+            guard roots.count == 1 else { throw E2EFailure("Expected the exact seeded root.") }
+            FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=attachment_fixture_file\\n".utf8))
+            guard path.isFileURL,
                   path.standardizedFileURL.resolvingSymlinksInPath() == path,
                   (try path.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
                 throw E2EFailure("Expected the exact seeded root and private fixture file.")
@@ -75,10 +84,15 @@ BRANCH = """        if dailyAXOnly {
 
 def prepare(path):
     source = (HERE / "macos.swift").read_text(encoding="utf-8")
-    if source.count(HOOK) != 1:
+    if source.count(HOOK) != 1 or source.count(HISTORY) != 1:
         raise RunFailed("The scratch driver's entry point changed.")
+    history = "        do {\n" + "".join("    " + line for line in HISTORY.splitlines(keepends=True)) + """        } catch {
+            ui.reportAttachmentHistoryFailure(channel: scenario.channel)
+            throw error
+        }
+"""
     with path.open("x", encoding="utf-8") as output:
-        output.write(source.replace(HOOK, BRANCH + HOOK))
+        output.write(source.replace(HISTORY, history).replace(HOOK, BRANCH + HOOK))
         for filename in ("reply_focus.swift", "thread_attachment_selection.swift",
                          "thread_attachment_clock.swift", "thread_attachment.swift"):
             output.write("\n" + (HERE / filename).read_text(encoding="utf-8"))
@@ -114,6 +128,7 @@ def run(args):
         worker = Thread(target=server.serve_forever)
         worker.start()
         pid = None
+        driver_failure = None
         try:
             with failure_phase("runner_fixture"):
                 root = Path(directory).resolve()
@@ -135,7 +150,11 @@ def run(args):
                     "MM_TEST_DAILY_EXECUTABLE_SHA256": args.expected_executable_sha256,
                 }
             started_ns = attachment_clock_ns()
-            output, pid = run_driver([args.driver, args.app, scenario, "--daily-ax-only"], env, stages=STAGES)
+            try:
+                output, pid = run_driver([args.driver, args.app, scenario, "--daily-ax-only"], env, stages=STAGES)
+            except DailyFailure as error:
+                driver_failure = error
+                raise
             returned_ns = attachment_clock_ns()
             with failure_phase("runner_receipt", pid):
                 proof, press_started_ns = validate_receipt(output, args.expected_executable_sha256, pid,
@@ -143,10 +162,15 @@ def run(args):
             with failure_phase("runner_peer_readback", pid):
                 server.verify_peer_read()
         finally:
-            with failure_phase("runner_server_drain", pid):
-                server.shutdown()
-                worker.join()
-                server.drain()
+            try:
+                with failure_phase("runner_server_drain", pid):
+                    server.shutdown()
+                    worker.join()
+                    server.drain()
+            finally:
+                if driver_failure is not None:
+                    observed = json.dumps(server.history_checks(), sort_keys=True, separators=(",", ":"))
+                    raise DailyFailure(f"{driver_failure} History checks: {observed}.") from None
         with failure_phase("runner_server_evidence", pid):
             server.verify_attempts()
         with failure_phase("runner_send_order", pid):

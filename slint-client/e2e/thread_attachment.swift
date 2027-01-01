@@ -2,6 +2,21 @@ import AppKit
 import ApplicationServices
 
 extension PostroomWindow {
+    func reportAttachmentHistoryFailure(channel: String) {
+        let stage: String
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+           let window: AXUIElement = application.attribute(kAXFocusedWindowAttribute),
+           window.role == "AXWindow", attachmentOwned(window),
+           let selected = try? attachmentUnique(in: window, {
+               isRoomAction($0, named: channel) && ($0.attribute(kAXSelectedAttribute) as Bool?) == true
+           }), attachmentOwned(selected) {
+            stage = "attachment_history_post_unconfirmed"
+        } else {
+            stage = "attachment_history_channel_unconfirmed"
+        }
+        FileHandle.standardError.write(Data("POSTROOM_DAILY_STAGE=\(stage)\n".utf8))
+    }
+
     private func attachmentOwned(_ item: AXUIElement) -> Bool {
         var owner: pid_t = 0
         return AXUIElementGetPid(item, &owner) == .success && owner == pid

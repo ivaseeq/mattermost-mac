@@ -4,11 +4,16 @@ from contextlib import contextmanager
 import http.client
 import json
 from threading import Thread
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlencode
 
-from run_thread_attachment import PROOF, RunFailed, validate_receipt
-from thread_attachment_fixture import AttachmentServer, attachment_clock_ns
+from draft_exit_fixture import Handler
+from run_daily_ax import driver_diagnostics
+from run_thread_attachment import PROOF, STAGES, RunFailed, prepare, validate_receipt
+from thread_attachment_fixture import AttachmentHandler, AttachmentServer, attachment_clock_ns
 
 
 @contextmanager
@@ -56,6 +61,57 @@ def arm(server):
 
 
 class AttachmentCases(unittest.TestCase):
+    def test_only_exact_author_history_with_completed_seed_response_is_observed(self):
+        def history(server, channel, token):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                connection.request("GET", f"/api/v4/channels/{channel}/posts?collapsedThreads=true",
+                                   headers={"Authorization": f"Bearer {token}"})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return json.loads(response.read())
+            finally:
+                connection.close()
+
+        with fixture() as server:
+            f = server.fixture
+            history(server, f.channel, f.token_b)
+            history(server, f.alternate, f.token_a)
+            self.assertFalse(server.history_checks()["authorChannelHistoryGET"])
+            with patch.object(Handler, "reply", side_effect=BrokenPipeError("private")):
+                with self.assertRaises(http.client.RemoteDisconnected):
+                    history(server, f.channel, f.token_a)
+            self.assertTrue(server.history_checks()["authorChannelHistoryGET"])
+            self.assertFalse(server.history_checks()["authorChannelHistory200WrittenWithSeed"])
+            original = AttachmentHandler.reply
+
+            def without_seed(handler, status, data, token=None):
+                return original(handler, status, {"order": [], "posts": {}}, token)
+
+            with patch.object(AttachmentHandler, "reply", without_seed):
+                self.assertEqual(history(server, f.channel, f.token_a)["order"], [])
+            self.assertFalse(server.history_checks()["authorChannelHistory200WrittenWithSeed"])
+            self.assertIn(f.root, history(server, f.channel, f.token_a)["order"])
+        self.assertEqual(server.history_checks(), {
+            "authorChannelHistoryGET": True, "authorChannelHistory200WrittenWithSeed": True,
+            "listenerDrained": True,
+        })
+
+    def test_attachment_history_stages_are_fixed_and_preserve_the_existing_wait(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Driver.swift"
+            prepare(path)
+            source = path.read_text(encoding="utf-8")
+        self.assertEqual(source.count('try await ui.wait("seeded channel history")'), 1)
+        self.assertIn("ui.reportAttachmentHistoryFailure(channel: scenario.channel)\n            throw error", source)
+        self.assertLess(source.index("attachment_peer_root_read"), source.index("let roots = try await peer.posts"))
+        self.assertLess(source.index("attachment_fixture_file"), source.index("guard path.isFileURL"))
+        for stage in (b"attachment_history_channel_unconfirmed", b"attachment_history_post_unconfirmed",
+                      b"attachment_peer_root_read", b"attachment_fixture_file"):
+            marker = b"POSTROOM_DAILY_STAGE="
+            self.assertEqual(driver_diagnostics(marker + stage + b"\n" + marker + stage + b" private\n", STAGES),
+                             (stage.decode(), None))
+
     def test_exact_reply_and_independent_peer_bytes(self):
         with fixture() as server:
             self.assertEqual(upload(server), 201)

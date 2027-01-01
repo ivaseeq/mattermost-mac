@@ -838,7 +838,7 @@ jobs:
 
   reply-focus-e2e:
     needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
-    # Diagnose focus restoration after Escape on one fresh VM.
+    # Verify one attachment in the exact reply thread on one fresh VM.
     if: >-
       ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
       needs.daily-ax-e2e.result == 'skipped' && needs.offline-switch-e2e.result == 'skipped' &&
@@ -846,7 +846,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == 'ffd0a2a160426f2534fa84475ed9d4dd9859d6a4' &&
+      github.event.before == '0e005971fe18de79eec7aed9a44c68d1371a40ed' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -856,7 +856,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Native compact reply focus
+    name: Native thread attachment
     runs-on: macos-26
     timeout-minutes: 12
     permissions:
@@ -878,8 +878,8 @@ jobs:
       - *confirm_fresh_macos_console
       - *checkout_native_harness
       - *verify_native_package
-      - name: Run one compact reply focus case on the verified ZIP
-        id: reply_focus
+      - name: Run one thread attachment case on the verified ZIP
+        id: thread_attachment
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -892,35 +892,30 @@ jobs:
           harness_sha=$(git rev-parse HEAD)
           [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_reply_focus.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
-            echo 'Reply focus failed at driver_prepare (verified PID: unavailable).' >&2
+          if ! python3 -EB slint-client/e2e/run_thread_attachment.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'Thread attachment failed at driver_prepare (verified PID: unavailable).' >&2
             exit 1
           fi
           if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Reply focus failed at driver_build (verified PID: unavailable).' >&2
+            echo 'Thread attachment failed at driver_build (verified PID: unavailable).' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          python3 -EB slint-client/e2e/run_reply_focus.py run \
+          python3 -EB slint-client/e2e/run_thread_attachment.py run \
             --app "$scratch/Postroom.app" --driver "$driver" \
             --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
             --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/reply-focus.json" --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/reply-focus-run.log"
+            --summary "$scratch/thread-attachment.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/thread-attachment-run.log"
           if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
             select(length == 1) | .[0] |
-            select(.scenario == "daily-reply-focus" and
+            select(.scenario == "thread-attachment" and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
-              (.pid | type == "number" and . > 0 and . == floor) and
-              .replyFocus == {
-                compactWidthVerified: true, channelTimelineHidden: true,
-                focusedEditorBeforeReply: true, focusedEditorAfterReply: true,
-                exactDraftUnchanged: true, peerReplyVisible: true, escapeFocus: "originalThreadOpener"
-              } and .sendArmedExactlyOnce == true and
-              .channelPosts == 1 and .peerRepliesAtExactRoot == 1 and
-              .clientMessagePostAttempts == 1 and .peerMessagePostAttempts == 1 and
-              .exactReplyRoot == true and .peerReplyEventEmitted == true and
-              .clientReadReplyFromREST == true and .replyVisibleInThread == true and .signedOut == true) |
+              (.pid | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
+              .channelDraftVisible == true and .channelDraftOnDisk == true and
+              .uploadAttempts == 1 and .replyPostAttempts == 1 and
+              .sendArmedExactlyOnce == true and .independentPeerRead == true and
+              .exactRoot == true and .postObservedAfterPressStarted == true) |
             {
               harnessSHA: $harness,
               package: {
@@ -932,24 +927,24 @@ jobs:
                 executableSHA256: .executableSHA256
               },
               evidence: {
-                scenario, pid, driverSHA256, replyFocus, sendArmedExactlyOnce,
-                channelPosts, peerRepliesAtExactRoot, clientMessagePostAttempts, peerMessagePostAttempts,
-                exactReplyRoot, peerReplyEventEmitted, clientReadReplyFromREST, replyVisibleInThread, signedOut
+                scenario, pid, driverSHA256, channelDraftVisible, channelDraftOnDisk,
+                uploadAttempts, replyPostAttempts, sendArmedExactlyOnce, independentPeerRead,
+                exactRoot, postObservedAfterPressStarted
               }
             }
-          ' "$scratch/reply-focus.json" >"$scratch/verified-reply-focus.json" 2>/dev/null; then
-            echo 'Reply focus failed at workflow_receipt (verified PID: unavailable).' >&2
+          ' "$scratch/thread-attachment.json" >"$scratch/verified-thread-attachment.json" 2>/dev/null; then
+            echo 'Thread attachment failed at workflow_receipt (verified PID: unavailable).' >&2
             exit 1
           fi
           {
-            printf '%s\n' '### Compact reply focus evidence' '```json'
-            jq . "$scratch/verified-reply-focus.json"
+            printf '%s\n' '### Thread attachment evidence' '```json'
+            jq . "$scratch/verified-thread-attachment.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Report a preparation failure
-        if: failure() && steps.reply_focus.outcome == 'skipped'
+        if: failure() && steps.thread_attachment.outcome == 'skipped'
         run: |
-          echo 'Reply focus failed at workflow_preparation (verified PID: unavailable).' >&2
+          echo 'Thread attachment failed at workflow_preparation (verified PID: unavailable).' >&2
 
   live-linux:
     if: >-

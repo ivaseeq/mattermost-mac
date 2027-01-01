@@ -27,6 +27,8 @@ class AttachmentFixture(DailyFixture):
         self.uploads = 0
         self.upload: bytes | None = None
         self.first_reply_post_ns = None
+        self.history_get_a = False
+        self.history_write_a = False
 
     def info(self):
         return {"id": self.file_id, "name": self.filename, "size": len(self.payload),
@@ -69,6 +71,22 @@ class AttachmentFixture(DailyFixture):
 
 
 class AttachmentHandler(DailyHandler):
+    def is_author_history(self):
+        fixture = self.server.fixture
+        return (urlsplit(self.path).path == f"/api/v4/channels/{fixture.channel}/posts"
+                and fixture.actor(self.headers.get_all("Authorization", [])) == "a")
+
+    def reply(self, status, data, token=None):
+        sent = super().reply(status, data, token)
+        if sent and self.command == "GET" and status == 200 and self.is_author_history():
+            fixture = self.server.fixture
+            with fixture.lock:
+                post = data["posts"].get(fixture.root)
+                if (fixture.root in data["order"] and post
+                        and post["channel_id"] == fixture.channel and post["message"] == fixture.root_text):
+                    fixture.history_write_a = True
+        return sent
+
     def do_POST(self):
         received_ns = attachment_clock_ns()
         target = urlsplit(self.path)
@@ -104,6 +122,9 @@ class AttachmentHandler(DailyHandler):
         fixture = self.server.fixture
         file_path = f"/api/v4/files/{fixture.file_id}"
         actor = fixture.actor(self.headers.get_all("Authorization", []))
+        if self.is_author_history():
+            with fixture.lock:
+                fixture.history_get_a = True
         if target.path == "/api/v4/websocket":
             return self.reply(503, {})
         if target.path == file_path + "/info" and actor and fixture.upload is not None:
@@ -125,6 +146,12 @@ class AttachmentServer(DailyServer):
         self.drained = False
         self.connections = Counter()
         ThreadingHTTPServer.__init__(self, ("127.0.0.1", 0), AttachmentHandler)
+
+    def history_checks(self):
+        with self.fixture.lock:
+            return {"authorChannelHistoryGET": self.fixture.history_get_a,
+                    "authorChannelHistory200WrittenWithSeed": self.fixture.history_write_a,
+                    "listenerDrained": self.drained}
 
     def verify_peer_read(self):
         fixture = self.fixture
