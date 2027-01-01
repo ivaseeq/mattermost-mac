@@ -54,6 +54,23 @@ python3 integration/fixture.py down postroom-e2e "$scratch/fixture.env"
 
 Keep the JSON receipt and synthetic screenshot in scratch space. Remove the private fixture credentials and close the port forward.
 
+## Command-Q after HTTP 401
+
+On an approved disposable hosted macOS ARM64 VM, use
+`run_dock_quit_401.py prepare --command-q <scratch-source>` to prepare a
+separate driver. Compile the scratch source and pass `--command-q` to the
+runner's `run` command with the approved ZIP, source SHA, executable and
+driver digests, and console preflight values. The test only uses the synthetic
+loopback fixture.
+
+A passing receipt is `command-quit-401` with `held_restored`. The
+original process must show the save warning with the draft absent from
+disk, stay open after Keep editing, and write the exact text after
+sign-in and explicit Restore. The runner verifies the text in a new
+process and confirms zero message POSTs. If the draft reaches disk before
+Quit or the process exits without the warning, this attempt cannot prove
+the veto.
+
 ## Native VoiceOver and IME
 
 Use the [focused acceptance inputs](macos-voiceover-ime.md) for a scrollable

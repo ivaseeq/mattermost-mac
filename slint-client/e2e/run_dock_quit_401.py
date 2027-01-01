@@ -1,4 +1,4 @@
-"""Run the Dock Quit after 401 check on an approved disposable hosted ARM64 VM."""
+"""Run a native Quit after 401 check on an approved disposable hosted ARM64 VM."""
 
 import argparse
 from contextlib import contextmanager
@@ -23,13 +23,15 @@ HOSTED = {
     "RUNNER_OS": "macOS", "RUNNER_ARCH": "ARM64",
 }
 HOOK = "        let args = CommandLine.arguments\n"
-BRANCH = '''        if args.dropFirst().first == "--dock-quit-401" {
-            guard args.count == 4 else {
+DOCK = "dock-quit-401"
+COMMAND_Q = "command-quit-401"
+BRANCH = '''        if args.dropFirst().first == "--{scenario}" {{
+            guard args.count == 4 else {{
                 throw E2EFailure("Expected the approved app and synthetic scenario.")
-            }
-            try await runDockQuit401(URL(fileURLWithPath: args[2]), scenarioPath: args[3])
+            }}
+            try await runDockQuit401(URL(fileURLWithPath: args[2]), scenarioPath: args[3]{command_q})
             return
-        }
+        }}
 '''
 STAGES = frozenset({
     b"setup", b"fresh_profile", b"launch", b"identity", b"login", b"channel", b"arm", b"refresh", b"held",
@@ -38,6 +40,7 @@ STAGES = frozenset({
     b"first_dock_quit", b"first_outcome", b"keep_editing", b"reauthenticate",
     b"review", b"restore", b"restored_disk", b"second_dock_quit", b"exit", b"disk", b"relaunch",
     b"reopened", b"reopened_dock_quit", b"reopened_exit", b"receipt",
+    b"first_command_quit", b"second_command_quit", b"reopened_command_quit", b"veto_not_observed",
 })
 STAGE_PREFIX = b"POSTROOM_DOCK401_STAGE="
 DOCK_AX_PREFIX = b"POSTROOM_DOCK401_AX="
@@ -68,9 +71,12 @@ class DockFailure(RunFailed):
         super().__init__()
 
     def __str__(self):
+        return self.report("Dock Quit")
+
+    def report(self, action):
         outcome = "timed out" if self.timed_out else "failed"
         original, reopened = (pid if pid is not None else "unavailable" for pid in self.pids)
-        report = f"Dock Quit {outcome} at {self.stage} (verified PIDs: {original}, {reopened})."
+        report = f"{action} {outcome} at {self.stage} (verified PIDs: {original}, {reopened})."
         if self.dock_ax is not None:
             report += f" Dock AX: {self.dock_ax}."
         if self.drain_blocked:
@@ -92,13 +98,14 @@ def phase(stage, pids=(None, None)):
         raise DockFailure(stage, pids) from None
 
 
-def prepare(path):
+def prepare(path, scenario=DOCK):
     source = (HERE / "macos.swift").read_text(encoding="utf-8")
     if source.count(HOOK) != 1:
         raise RunFailed("The scratch driver's entry point changed.")
     fragments = [(HERE / name).read_text(encoding="utf-8") for name in ("dock_quit.swift", "dock_quit_401.swift")]
+    branch = BRANCH.format(scenario=scenario, command_q=", commandQ: true" if scenario == COMMAND_Q else "")
     with path.open("x", encoding="utf-8") as output:
-        output.write("\n".join([source.replace(HOOK, HOOK + BRANCH), *fragments]))
+        output.write("\n".join([source.replace(HOOK, HOOK + branch), *fragments]))
 
 
 def diagnostics(stderr):
@@ -140,20 +147,21 @@ def run_driver(command, env):
     return result.stdout, pids
 
 
-def validate_receipt(output, pids, expected_digest):
+def validate_receipt(output, pids, expected_digest, scenario=DOCK):
     receipt = json.loads(output)
     old, new = pids
     outcome = receipt.get("outcome")
     evidence = {
-        "scenario": "dock-quit-401", "executableSHA256": expected_digest,
+        "scenario": scenario, "executableSHA256": expected_digest,
         "oldPID": old, "newPID": new, "outcome": outcome,
         "quitVetoConfirmed": outcome == "held_restored", "exactFileAfterExit": True,
         "exactEditorAfterRelaunch": True, "oldPIDExited": True, "newPIDExited": True,
     }
     if (outcome not in OUTCOMES or old is None or new is None or old == new
+            or (scenario == COMMAND_Q and outcome != "held_restored")
             or any(type(receipt.get(key)) is not type(value) or receipt[key] != value
                    for key, value in evidence.items())):
-        raise RunFailed("The driver receipt does not match the verified Dock Quit scenario.")
+        raise RunFailed("The driver receipt does not match the verified Quit scenario.")
     evidence["fileAlreadyWrittenBeforeFirstQuit"] = outcome == "already_on_disk"
     evidence["explicitRestoreAfterKeepEditing"] = outcome == "held_restored"
     return evidence
@@ -229,7 +237,7 @@ def drain_fixture(directory, process, ready, pids):
             raise RunFailed("The completed fixture did not confirm zero message POSTs.")
 
 
-def run_isolated(args, app, directory):
+def run_isolated(args, app, directory, scenario=DOCK):
     pids = (None, None)
     ready = None
     failure = None
@@ -248,9 +256,9 @@ def run_isolated(args, app, directory):
                 "MM_TEST_DOCK401_CONTROL_TOKEN": ready["control"], "MM_TEST_DOCK401_USER_ID": ready["userID"],
                 "MM_TEST_DRAFT_EXIT_EXECUTABLE_SHA256": args.expected_executable_sha256,
             }
-        output, pids = run_driver([args.driver, "--dock-quit-401", app, directory / "scenario.json"], env)
+        output, pids = run_driver([args.driver, f"--{scenario}", app, directory / "scenario.json"], env)
         with phase("runner_receipt", pids):
-            proof = validate_receipt(output, pids, args.expected_executable_sha256)
+            proof = validate_receipt(output, pids, args.expected_executable_sha256, scenario)
     except DockFailure as error:
         failure = error
         pids = error.pids
@@ -277,7 +285,7 @@ def run_isolated(args, app, directory):
     return dict(proof, messagePostAttempts=0)
 
 
-def run(args):
+def run(args, scenario=DOCK):
     with phase("runner_preflight"):
         if any(os.environ.get(key) != value for key, value in HOSTED.items()):
             raise RunFailed("Use the disposable GitHub-hosted macOS ARM64 job.")
@@ -306,7 +314,7 @@ def run(args):
                 ["/usr/bin/codesign", "--verify", "--deep", "--strict", app],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
             )
-        proof = run_isolated(args, app, scratch / "fixture")
+        proof = run_isolated(args, app, scratch / "fixture", scenario)
         proof.update(sourceSHA=args.source_sha, archiveSHA256=args.expected_archive_sha256,
                      driverSHA256=args.expected_driver_sha256)
         with phase("runner_summary", (proof["oldPID"], proof["newPID"])):
@@ -316,9 +324,12 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("prepare").add_argument("scratch_source", type=Path)
+    prepare_parser = commands.add_parser("prepare")
+    prepare_parser.add_argument("scratch_source", type=Path)
+    prepare_parser.add_argument("--command-q", action="store_true", help="Prepare the strict Command-Q after 401 driver.")
     commands.add_parser("_fixture", help=argparse.SUPPRESS).add_argument("directory", type=Path)
     native = commands.add_parser("run")
+    native.add_argument("--command-q", action="store_true", help="Require a Quit veto, Keep editing and explicit Restore.")
     for option in ("archive", "driver", "summary", "confirmed-home"):
         native.add_argument(f"--{option}", type=Path, required=True)
     for artifact in ("archive", "driver", "executable"):
@@ -327,20 +338,22 @@ def main():
     native.add_argument("--confirmed-uid", type=int, required=True)
     native.add_argument("--confirm-disposable-arm64-vm", action="store_true", required=True)
     args = parser.parse_args()
+    scenario = COMMAND_Q if getattr(args, "command_q", False) else DOCK
+    action = "Command-Q" if scenario == COMMAND_Q else "Dock Quit"
     os.umask(0o077)
     try:
         if args.command == "prepare":
             with phase("runner_prepare"):
-                prepare(args.scratch_source)
+                prepare(args.scratch_source, scenario)
         elif args.command == "_fixture":
             with phase("runner_fixture"):
                 serve_fixture(args.directory)
         else:
-            run(args)
+            run(args, scenario)
     except DockFailure as error:
-        parser.exit(1, f"{error}\n")
+        parser.exit(1, f"{error.report(action)}\n")
     except FAILURES:
-        parser.exit(1, f"{DockFailure('runner_unreported')}\n")
+        parser.exit(1, f"{DockFailure('runner_unreported').report(action)}\n")
 
 
 if __name__ == "__main__":

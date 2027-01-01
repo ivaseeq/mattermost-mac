@@ -8,6 +8,7 @@ private enum Dock401Stage: String {
     case first_dock_quit, first_outcome, keep_editing, reauthenticate
     case review, restore, restored_disk, second_dock_quit, exit, disk, relaunch, reopened
     case reopened_dock_quit, reopened_exit, receipt
+    case first_command_quit, second_command_quit, reopened_command_quit, veto_not_observed
 }
 
 private enum Dock401PID: String {
@@ -29,16 +30,17 @@ private enum Dock401Outcome: String {
 
 extension MacOSE2E {
     @MainActor
-    private static func runDockQuit401(_ app: URL, scenarioPath: String) async throws {
+    private static func runDockQuit401(_ app: URL, scenarioPath: String, commandQ: Bool = false) async throws {
         do {
-            try await verifyDockQuit401(app, scenarioPath: scenarioPath)
+            try await verifyDockQuit401(app, scenarioPath: scenarioPath, commandQ: commandQ)
         } catch {
-            throw E2EFailure("The Dock Quit 401 scenario did not complete.")
+            let action = commandQ ? "Command-Q" : "Dock Quit"
+            throw E2EFailure("The \(action) 401 scenario did not complete.")
         }
     }
 
     @MainActor
-    private static func verifyDockQuit401(_ app: URL, scenarioPath: String) async throws {
+    private static func verifyDockQuit401(_ app: URL, scenarioPath: String, commandQ: Bool) async throws {
         func stage(_ stage: Dock401Stage) {
             FileHandle.standardError.write(Data("POSTROOM_DOCK401_STAGE=\(stage.rawValue)\n".utf8))
         }
@@ -79,7 +81,9 @@ extension MacOSE2E {
         let candidate = DraftExitCandidate(executable: executable, sha256: digest)
         guard try candidate.executableDigest(at: executable) == digest else { throw denied }
         let fixture = Dock401Control(port: port, token: token)
-        let retainedText = "Synthetic Dock Quit draft " + UUID().uuidString
+        let scenarioName = commandQ ? "command-quit-401" : "dock-quit-401"
+        let quitLabel = commandQ ? "Command-Q" : "Dock Quit"
+        let retainedText = "Synthetic \(quitLabel) draft " + UUID().uuidString
         let expected = Data(retainedText.utf8)
         let serverLabel = ["Server address"]
         let quitWarning = "Some draft changes could not be saved."
@@ -145,6 +149,16 @@ extension MacOSE2E {
             guard running.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path,
                   running.executableURL?.resolvingSymlinksInPath().path == executable.path else { throw denied }
             return try candidate.verify(running)
+        }
+        func requestQuit(_ verified: DraftExitProcess, _ running: NSRunningApplication,
+                         _ ui: PostroomWindow) async throws {
+            if commandQ {
+                try foreground(running, ui)
+                guard ui.pid == verified.pid, try process(running).pid == verified.pid else { throw denied }
+                try ui.key(12, flags: .maskCommand)
+            } else {
+                try await DockQuitAX.request(pid: verified.pid, appURL: app, executableSHA256: digest)
+            }
         }
         func verifiedPID(_ label: Dock401PID, _ process: DraftExitProcess) {
             FileHandle.standardError.write(Data("POSTROOM_DOCK401_\(label.rawValue)=\(process.pid)\n".utf8))
@@ -226,11 +240,18 @@ extension MacOSE2E {
         guard beforeQuit == nil || beforeQuit == expected else { throw denied }
         stage(.expiry_warning)
         guard ui.find({ $0.named(["Keep editing"]) && ui.isAction($0) }) == nil else { throw denied }
+        if commandQ {
+            guard beforeQuit == nil else {
+                stage(.veto_not_observed)
+                throw denied
+            }
+            guard ui.find({ owned($0, ui) && $0.named([quitWarning]) }) == nil else { throw denied }
+        }
 
-        stage(.first_dock_quit)
-        try await DockQuitAX.request(pid: original.pid, appURL: app, executableSHA256: digest)
+        stage(commandQ ? .first_command_quit : .first_dock_quit)
+        try await requestQuit(original, running, ui)
         stage(.first_outcome)
-        let warning = try await until("the Dock Quit warning or process exit", seconds: 15) {
+        let warning = try await until("the quit warning or process exit", seconds: 15) {
             if running.isTerminated { return false }
             guard ui.find({ owned($0, ui) && $0.named([quitWarning]) }) != nil,
                   ui.find({ owned($0, ui) && $0.named(["Keep editing"]) && ui.isAction($0) }) != nil else {
@@ -238,14 +259,25 @@ extension MacOSE2E {
             }
             return true
         }
-        guard let outcome = Dock401Outcome.classify(before: beforeQuit, after: try readDraftExitFile(draft),
+        let afterQuit = try readDraftExitFile(draft)
+        if commandQ && (!warning || afterQuit != nil) {
+            stage(.veto_not_observed)
+            throw denied
+        }
+        guard let outcome = Dock401Outcome.classify(before: beforeQuit, after: afterQuit,
                                                     exact: expected, warning: warning) else { throw denied }
         if outcome == .held_restored {
             stage(.keep_editing)
             _ = try await until("the verified dialog process to regain focus", seconds: 3) {
                 NSWorkspace.shared.frontmostApplication?.processIdentifier == ui.pid ? true : nil
             }
-            try press(await ui.action(["Keep editing"]), ui, running)
+            if commandQ {
+                let actions = exactActions("Keep editing", ui)
+                guard actions.count == 1, let keepEditing = actions.first else { throw denied }
+                try press(keepEditing, ui, running)
+            } else {
+                try press(await ui.action(["Keep editing"]), ui, running)
+            }
             _ = try await until("the quit warning to close", seconds: 5) {
                 try foreground(running, ui)
                 return ui.find({ $0.named([quitWarning]) }) == nil ? true : nil
@@ -272,8 +304,8 @@ extension MacOSE2E {
                       try readDraftExitFile(draft) == expected else { return nil as Bool? }
                 return true
             }
-            stage(.second_dock_quit)
-            try await DockQuitAX.request(pid: original.pid, appURL: app, executableSHA256: digest)
+            stage(commandQ ? .second_command_quit : .second_dock_quit)
+            try await requestQuit(original, running, ui)
         }
         stage(.exit)
         _ = try await until("the verified original process to exit", seconds: 15) {
@@ -303,15 +335,15 @@ extension MacOSE2E {
             return true
         }
         try await state("reauthenticated")
-        stage(.reopened_dock_quit)
-        try await DockQuitAX.request(pid: renewed.pid, appURL: app, executableSHA256: digest)
+        stage(commandQ ? .reopened_command_quit : .reopened_dock_quit)
+        try await requestQuit(renewed, restarted, reopenedUI)
         stage(.reopened_exit)
         _ = try await until("the verified reopened process to exit", seconds: 15) {
             restarted.isTerminated ? true : nil
         }
         stage(.receipt)
         let proof: [String: Any] = [
-            "scenario": "dock-quit-401", "outcome": outcome.rawValue,
+            "scenario": scenarioName, "outcome": outcome.rawValue,
             "oldPID": original.pid, "newPID": renewed.pid, "executableSHA256": original.sha256,
             "quitVetoConfirmed": outcome == .held_restored, "exactFileAfterExit": true,
             "exactEditorAfterRelaunch": true, "oldPIDExited": true, "newPIDExited": true,

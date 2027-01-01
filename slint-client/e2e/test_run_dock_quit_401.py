@@ -104,6 +104,28 @@ class DockQuitRunnerTests(unittest.TestCase):
         with self.assertRaises(dock.RunFailed):
             dock.validate_receipt(proof("held_restored"), (42, 44), DIGEST)
 
+    def test_command_q_requires_veto_and_cannot_use_a_dock_receipt(self):
+        for outcome in dock.OUTCOMES:
+            with self.subTest(outcome=outcome):
+                result = json.loads(proof(outcome))
+                result["scenario"] = dock.COMMAND_Q
+                if outcome == "held_restored":
+                    evidence = dock.validate_receipt(json.dumps(result), PIDS, DIGEST, dock.COMMAND_Q)
+                    self.assertTrue(evidence["explicitRestoreAfterKeepEditing"])
+                else:
+                    with self.assertRaises(dock.RunFailed):
+                        dock.validate_receipt(json.dumps(result), PIDS, DIGEST, dock.COMMAND_Q)
+        with self.assertRaises(dock.RunFailed):
+            dock.validate_receipt(proof("held_restored"), PIDS, DIGEST, dock.COMMAND_Q)
+
+    def test_command_q_prepares_a_distinct_driver_entry(self):
+        source = self.directory.parent / "command-q.swift"
+        dock.prepare(source, dock.COMMAND_Q)
+        driver = source.read_text()
+        self.assertIn('if args.dropFirst().first == "--command-quit-401"', driver)
+        self.assertIn("scenarioPath: args[3], commandQ: true)", driver)
+        self.assertNotIn('if args.dropFirst().first == "--dock-quit-401"', driver)
+
     def test_after_both_verified_pids_exit_fixture_returns_final_zero(self):
         def driver(command, env):
             self.assertEqual(command[1], "--dock-quit-401")
