@@ -590,8 +590,6 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
 
         let ui = Postroom::new().unwrap();
         ui.show().unwrap();
-        ui.set_signed_in(true);
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(35));
         let presenter = Rc::new(MockPresenter::default());
         let alerts = Rc::new(Alerts::for_test(presenter.clone()));
         let accounts = Rc::new(ManagedAccounts {
@@ -617,7 +615,26 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
             .unwrap();
         let a1 = dispatcher.foreground.clone().unwrap();
         assert!(a1.ports.notifications.is_none());
-        let first = Rc::new(RefCell::new(Some(workspace(&a1, 1))));
+        let active = ManagedWorkspace {
+            foreground: a1.clone().into(),
+            state: Arc::new(Mutex::new(UiState {
+                adding_account: accounts.login.borrow().add_gate(),
+                ..Default::default()
+            })),
+        };
+        let expected_server = origin(1);
+        active.render(
+            &ui,
+            &router,
+            &a1.activation,
+            Arc::new(crate::Snapshot {
+                signed_in: true,
+                server: expected_server.clone(),
+                ..Default::default()
+            }),
+        );
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(35));
+        let first = Rc::new(RefCell::new(Some(active)));
         accounts.bind_notifications(&ui, &router, first.borrow().as_ref());
         assert_eq!(
             alerts.bound_activation_for_test().as_ref(),
@@ -647,6 +664,7 @@ fn notification_receiver_is_one_shot_and_closes_across_a_b_a() {
         );
         ui.invoke_open_accounts();
         assert!(ui.get_accounts_open());
+        assert_eq!(ui.get_server_address().as_str(), expected_server.as_str());
         let before_add = presenter.clears.get();
         ui.global::<Accounts>().invoke_add_account();
         crate::wait_for_add_form(&ui).await;
