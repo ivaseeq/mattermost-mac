@@ -399,6 +399,85 @@ fn history_back_before_thread_opener_timer_cancels_stale_focus() {
 
 #[test]
 #[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
+fn opening_a_second_thread_before_opener_timer_keeps_reply_input() {
+    let mut fixture = Fixture::new(1180);
+    let view = open_first_thread(&mut fixture);
+    fixture.press(Key::Escape);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::CloseThread(1, 2, id)) if id == "post-1"
+    ));
+
+    let mut closed = closed_channel(view);
+    fixture.render(&closed);
+    mock_elapsed_time(Duration::from_millis(1));
+    assert!(fixture.ui.get_thread_root().is_empty());
+    let old_opener = Some("Open thread by Post 1");
+    assert_ne!(fixture.focus_label().as_deref(), old_opener);
+
+    // Click the real T2 button without mock_single_click's 50 ms delay.
+    let opener = fixture.label("Open thread by Post 2").unwrap();
+    let origin = opener.absolute_position();
+    let size = opener.size();
+    let position =
+        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        fixture.ui.window().dispatch_event(event);
+    }
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::OpenThread(1, 3, room, id)) if room == "room" && id == "post-2"
+    ));
+
+    // Hold T2's frame until the original timer is due. A nonempty thread root
+    // must not be what prevents the focus return to T1.
+    mock_elapsed_time(Duration::from_millis(35));
+    assert!(fixture.ui.get_thread_root().is_empty());
+    assert_ne!(fixture.focus_label().as_deref(), old_opener);
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    closed.intent = 3;
+    closed.selection.thread(Some("post-2".into()));
+    closed.history_address.as_mut().unwrap().thread = closed.selection.root.clone();
+    let destination = closed.selection.destination(true).unwrap();
+    fixture.show(&closed);
+    assert_eq!(fixture.ui.get_thread_root(), "post-2");
+    fixture
+        .label("Reply message")
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(fixture.focus_label().as_deref(), Some("Reply message"));
+    let text = "Reply for the second thread";
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    fixture
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    assert_eq!(fixture.ui.get_reply_draft(), text);
+    assert!(fixture.ui.get_draft().is_empty());
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Ok(Command::Edit(1, key, draft)) if key == destination && draft.text == text
+    ));
+    assert!(matches!(
+        fixture.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+#[ignore = "requires SLINT_EMIT_DEBUG_INFO=1 for rendered timeline controls"]
 fn escape_closes_visible_thread_while_another_thread_open_is_pending() {
     let mut fixture = Fixture::new(1180);
     let view = open_first_thread(&mut fixture);
