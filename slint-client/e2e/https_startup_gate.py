@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+from select import select
 import socket
 import ssl
 import sys
@@ -53,15 +54,6 @@ DNS_A = "postroom-a.localhost"
 DNS_B = "postroom-b.localhost"
 
 
-def dns_tls_contexts(root):
-    for host in (DNS_A, DNS_B):
-        addresses = {entry[4][0] for entry in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
-        if addresses != {"127.0.0.1"}:
-            raise RuntimeError(f"Configure the disposable test pod alias {host} to 127.0.0.1")
-
-    return named_tls_contexts(root)
-
-
 def named_tls_contexts(root):
     def issue(name, host, ca):
         ext = root / f"{name}.cnf"
@@ -89,6 +81,76 @@ def named_tls_contexts(root):
     wrong_san = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     wrong_san.load_cert_chain(root / "dns-a.pem", root / "dns-a.key")
     return a, {"trusted": b, "bad-san": wrong_san, "bad-ca": issue("dns-untrusted", DNS_B, "unrelated")}
+
+
+@contextmanager
+def named_https_proxy(a_port, b_port):
+    """Route only the two literal CONNECT authorities to the fixture sockets."""
+    routes = {f"{DNS_A}:{a_port}": a_port, f"{DNS_B}:{b_port}": b_port}
+    attempted = set()
+    refused = Event()
+
+    class ConnectOnly(BaseHTTPRequestHandler):
+        rbufsize = 0
+
+        def log_message(self, *_):
+            pass
+
+        def send_error(self, *args, **kwargs):
+            refused.set()
+            super().send_error(*args, **kwargs)
+
+        def setup(self):
+            self.request.settimeout(5)
+            super().setup()
+
+        def do_CONNECT(self):
+            port = routes.get(self.path)
+            if (port is None or self.headers.get_all("Transfer-Encoding")
+                    or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                    or self.headers.get_all("Authorization")
+                    or self.headers.get_all("Proxy-Authorization")):
+                self.send_error(403)
+                return
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+                peer.settimeout(5)
+                peer.connect(("127.0.0.1", port))
+                attempted.add(self.path)
+                self.send_response_only(200, "Connection Established")
+                self.end_headers()
+                streams = {self.connection: peer, peer: self.connection}
+                try:
+                    while streams:
+                        readable, _, _ = select(list(streams), [], [], 5)
+                        if not readable:
+                            break
+                        for source in readable:
+                            data = source.recv(65536)
+                            target = streams[source]
+                            if data:
+                                target.sendall(data)
+                            else:
+                                del streams[source]
+                                target.shutdown(socket.SHUT_WR)
+                except (ConnectionResetError, BrokenPipeError, TimeoutError):
+                    # Closing either end does not establish a certificate refusal.
+                    # The TLS listener independently requires the alert and SNI.
+                    return
+
+    class Proxy(ThreadingHTTPServer):
+        daemon_threads = False
+
+        def handle_error(self, *_):
+            refused.set()
+
+    with Proxy(("127.0.0.1", 0), ConnectOnly) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port, attempted, refused
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class CertificateRefusal:
@@ -204,12 +266,13 @@ def verify_dns_reauth(journal, add_index):
         )
 
 
-def check_renewed_identity(port, root, expected):
+def check_renewed_identity(proxy_port, port, root, expected):
     context = ssl.create_default_context(cafile=root / "trusted.pem")
-    connection = HTTPSConnection(DNS_A, port, context=context, timeout=5)
+    connection = HTTPSConnection("127.0.0.1", proxy_port, context=context, timeout=5)
+    connection.set_tunnel(DNS_A, port)
     try:
         connection.request("GET", "/mattermost/api/v4/users/me",
-                           headers={"Authorization": "Bearer fixture-a-renewed"})
+                           headers={"Host": f"{DNS_A}:{port}", "Authorization": "Bearer fixture-a-renewed"})
         response = connection.getresponse()
         if response.status != 200 or json.load(response) != expected:
             raise RuntimeError("DNS HTTPS renewed /users/me did not confirm the exact A identity")
@@ -234,6 +297,16 @@ def run(test_binary, mode="dispatch"):
     distinct_installations = dns or mode in two_installation_probes
 
     class Fixture(BaseHTTPRequestHandler):
+        def exact_dns_host(self):
+            if not dns:
+                return True
+            host = DNS_A if self.server.fixture_account == "a" else DNS_B
+            if self.headers.get_all("Host", []) == [f"{host}:{self.server.server_port}"]:
+                return True
+            requests.append(("unexpected-host", None))
+            self.send_error(400)
+            return False
+
         def handle_one_request(self):
             if dns_case in ("bad-san", "bad-ca") and self.server.fixture_account == "b":
                 # Any HTTP on B means the negative case failed, even before parsing.
@@ -245,6 +318,8 @@ def run(test_binary, mode="dispatch"):
             pass
 
         def do_GET(self):
+            if not self.exact_dns_host():
+                return
             authorization = self.headers.get_all("Authorization", [])
             installation = self.server.fixture_account
             if (authorization == ["Bearer fixture-a"] and installation in (None, "a")
@@ -312,6 +387,8 @@ def run(test_binary, mode="dispatch"):
             return True
 
         def do_POST(self):
+            if not self.exact_dns_host():
+                return
             length = int(self.headers.get("Content-Length", "0"))
             if not (0 <= length <= 4096) or self.headers.get_all("Transfer-Encoding"):
                 requests.append(("unexpected-post", None))
@@ -387,7 +464,7 @@ def run(test_binary, mode="dispatch"):
         certificates(root)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
-        dns_contexts = dns_tls_contexts(root) if dns else None
+        dns_contexts = named_tls_contexts(root) if dns else None
         expire = root / "expire-a"
 
         def run_case(trust, name, case=None):
@@ -420,11 +497,16 @@ def run(test_binary, mode="dispatch"):
                     peer = servers.enter_context(running_server(Fixture, right_tls, "b", refusal))
                     host = DNS_B if dns else "127.0.0.1"
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
+                if dns:
+                    proxy_port, attempted, refused = servers.enter_context(named_https_proxy(port, peer))
+                    env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
                 probe(test_binary, env, name)
+                if dns and (refused.is_set() or attempted != {f"{DNS_A}:{port}", f"{DNS_B}:{peer}"}):
+                    raise RuntimeError("DNS HTTPS child did not use both exact fixture CONNECT routes")
                 if case == "trusted" and a_renewed.is_set():
                     # Password login obtains the identity from its response.
                     # Probe /users/me separately after the app has finished.
-                    check_renewed_identity(port, root, identities["a"])
+                    check_renewed_identity(proxy_port, port, root, identities["a"])
             # No listener or handler can add an entry beyond this point.
             reject_unexpected_requests(requests)
             if refusal is not None:

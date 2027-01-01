@@ -2,11 +2,13 @@ import socket
 import ssl
 import tempfile
 import unittest
+from http.client import HTTPConnection, HTTPSConnection
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from https_startup_gate import (
-    CertificateRefusal, DNS_A, DNS_B, certificates, named_tls_contexts, running_server,
+    CertificateRefusal, DNS_A, DNS_B, certificates, named_https_proxy, named_tls_contexts, running_server,
 )
 
 
@@ -16,7 +18,7 @@ class DNSCertificateRefusalTests(unittest.TestCase):
         directory = cls.enterClassContext(tempfile.TemporaryDirectory())
         cls.root = Path(directory)
         certificates(cls.root)
-        _, cls.contexts = named_tls_contexts(cls.root)
+        cls.a, cls.contexts = named_tls_contexts(cls.root)
 
     def setUp(self):
         self.http = []
@@ -88,3 +90,53 @@ class DNSCertificateRefusalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "expected certificate alert"):
             evidence.verify()
         self.assertEqual(self.http, ["/probe"])
+
+    def test_proxy_routes_exact_hostnames_without_dns_and_preserves_tls(self):
+        resolve = socket.getaddrinfo
+
+        def numeric_only(host, *args, **kwargs):
+            self.assertEqual(host, "127.0.0.1")
+            return resolve(host, *args, **kwargs)
+
+        context = ssl.create_default_context(cafile=self.root / "trusted.pem")
+        for case in ("trusted", "bad-san", "bad-ca"):
+            with self.subTest(case=case):
+                evidence = CertificateRefusal(case) if case != "trusted" else None
+                with running_server(self.handler, self.a, "a") as a_port, \
+                        running_server(self.handler, self.contexts[case], "b", evidence) as b_port, \
+                        named_https_proxy(a_port, b_port) as (proxy, attempted, refused), \
+                        patch.object(socket, "getaddrinfo", side_effect=numeric_only):
+                    for host, port in ((DNS_A, a_port), (DNS_B, b_port)):
+                        connection = HTTPSConnection("127.0.0.1", proxy, context=context, timeout=3)
+                        connection.set_tunnel(host, port)
+                        try:
+                            if host == DNS_B and evidence is not None:
+                                with self.assertRaises(ssl.SSLCertVerificationError):
+                                    connection.request("GET", "/probe")
+                            else:
+                                connection.request("GET", "/probe")
+                                self.assertEqual(connection.getresponse().status, 204)
+                        finally:
+                            connection.close()
+                    self.assertEqual(attempted, {f"{DNS_A}:{a_port}", f"{DNS_B}:{b_port}"})
+                    self.assertFalse(refused.is_set())
+                if evidence is not None:
+                    evidence.verify()
+        self.assertEqual(self.http, ["/probe"] * 4)
+
+    def test_proxy_rejects_rebinding_and_non_connect(self):
+        with named_https_proxy(12345, 12346) as (proxy, attempted, refused):
+            for method, destination in (
+                ("CONNECT", f"{DNS_A}:12346"),
+                ("CONNECT", "127.0.0.1:12345"),
+                ("GET", f"{DNS_A}:12345"),
+            ):
+                with self.subTest(method=method, destination=destination):
+                    connection = HTTPConnection("127.0.0.1", proxy, timeout=3)
+                    try:
+                        connection.request(method, destination)
+                        self.assertGreaterEqual(connection.getresponse().status, 400)
+                    finally:
+                        connection.close()
+            self.assertFalse(attempted)
+            self.assertTrue(refused.is_set())
