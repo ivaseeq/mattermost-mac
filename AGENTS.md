@@ -15,6 +15,7 @@ Read the applicable skills before working on a change. Pass the selected skills,
 
 ## Implementation
 
+- Before choosing an implementation for each problem, check prior project decisions and fixes, official guidance, and comparable solutions in mature projects, including projects in other languages. Reuse an applicable solution or adapt its approach after checking versions, licenses, and project constraints. Reuse evidence already verified for the same scope. In the task handoff, briefly cite the source, explain what applies and why, and name the test that checks it. If no suitable precedent is found, state where you looked and why a new approach is needed.
 - Develop in the existing `slint-client` workspace. Keep the conversation and shell native. Put Mattermost REST and WebSocket contracts in `mm-client`, versioned durable data in `local-state`, and UI-free OS integration behind platform boundaries.
 - Scope requests, receipts, subscriptions, state, credentials, caches, outbox and files by server and account, and by team/channel/thread where applicable. Obsolete responses cannot alter the active destination. Recheck membership after reconnect and before opening stale links, results or transfers.
 - Preserve existing drafts and pending sends across migration and rollback. Keep a send associated with its original destination and reconcile uncertain delivery before retry. Only clear the acknowledged draft revision. Read receipts require the actual visible conversation and current read policy.
