@@ -698,7 +698,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.run_attempt == '1' &&
-      github.event.before == '6a8c66e397b488eda3d0ccf33866cf6ca44b8fda' &&
+      github.event.before == '62d02a71ef8e6dbd94d7c34ed011f17899f3293d' &&
       github.event.after != '' &&
       github.event.after == github.event.pull_request.head.sha &&
       github.event.pull_request.number == 10 &&
@@ -708,7 +708,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.base_ref == 'OP/postroom-d01-arm64-draft' &&
       github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
-    name: Native Command-Q after session expiry
+    name: Native Save after private channel access is revoked
     runs-on: macos-26
     timeout-minutes: 12
     permissions:
@@ -730,8 +730,7 @@ jobs:
       - *confirm_fresh_macos_console
       - *checkout_native_harness
       - *verify_native_package
-      - name: Run one Command-Q case on the verified ZIP
-        id: command_quit
+      - name: Run one F08.save case on the verified ZIP
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -739,81 +738,64 @@ jobs:
           set -euo pipefail
           umask 077
           scratch="$RUNNER_TEMP/postroom-draft-exit"
-          python3 -IB slint-client/e2e/verify_ordinary_zip.py command-quit-401 6a8c66e397b488eda3d0ccf33866cf6ca44b8fda
+          python3 -IB slint-client/e2e/verify_ordinary_zip.py F08.save 62d02a71ef8e6dbd94d7c34ed011f17899f3293d
           confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
           confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
           harness_sha=$(git rev-parse HEAD)
-          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
-          packages=("$scratch"/Postroom-*-macos-arm64.zip)
-          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
           driver="$scratch/postroom-e2e"
-          if ! python3 -EB slint-client/e2e/run_dock_quit_401.py prepare --command-q "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
-            ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
-            echo 'Command-Q failed at driver_build (verified PIDs: unavailable, unavailable).' >&2
+          if ! python3 -EB slint-client/e2e/run_revoked_save.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'F08.save failed at driver_prepare.' >&2
+            exit 1
+          fi
+          if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'F08.save failed at driver_build.' >&2
             exit 1
           fi
           driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
-          python3 -EB slint-client/e2e/run_dock_quit_401.py run --command-q \
-            --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
-            --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
-            --driver "$driver" --expected-driver-sha256 "$driver_sha" \
-            --summary "$scratch/command-quit.json" --confirm-disposable-arm64-vm \
-            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/command-quit-run.log"
+          if ! python3 -EB slint-client/e2e/run_revoked_save.py run \
+            --app "$scratch/Postroom.app" --driver "$driver" \
+            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/revoked-save.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/revoked-save-run.log" 2>&1; then
+            echo 'F08.save failed at native_run.' >&2
+            exit 1
+          fi
           if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            def valid_pid: type == "number" and . >= 2 and . < 2147483648 and . == floor;
             select(length == 1) | .[0] |
-            select(.scenario == "command-quit-401" and
-              .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
+            select(.scenario == "revoked-save" and
               .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
-              (.oldPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
-              (.newPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
-              .oldPID != .newPID and .oldPIDExited == true and .newPIDExited == true and
-              (
-                (.outcome == "held_restored" and .quitVetoConfirmed == true and
-                 .explicitRestoreAfterKeepEditing == true and .fileAlreadyWrittenBeforeFirstQuit == false and
-                 .draftBeforeFirstQuit == "absent" and .draftAfterFirstQuit == "absent" and
-                 .firstQuitResult == "warning" and .freshLoginInNewPID == false) or
-                ((.outcome == "already_on_disk" or .outcome == "saved_during_quit") and
-                 .quitVetoConfirmed == false and .explicitRestoreAfterKeepEditing == false and
-                 .fileAlreadyWrittenBeforeFirstQuit == (.outcome == "already_on_disk") and
-                 .draftBeforeFirstQuit == (if .outcome == "already_on_disk" then "exact" else "absent" end) and
-                 .draftAfterFirstQuit == "exact" and .firstQuitResult == "exited" and
-                 .freshLoginInNewPID == true)
-              ) and
-              .exactFileAfterExit == true and .exactEditorAfterRelaunch == true and .messagePostAttempts == 0) |
+              (.pid | valid_pid) and .stalePanelAccepted == true and
+              .neighborPanelAccepted == true and .pidTerminated == true and
+              .staleSaveNoFile == true and .exactNeighborBytes == true and
+              .privateFileAndPostDenied == true and .reconnectedWebSocket == true and
+              .messagePostAttempts == 0) |
             {
               harnessSHA: $harness,
               package: {
                 runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
                 jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
                 baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
-                mergeSHA: .sourceSHA, treeSHA: env.PACKAGE_TREE,
-                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: .archiveSHA256,
+                mergeSHA: env.PACKAGE_MERGE, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
                 executableSHA256: .executableSHA256, executablePath: "Postroom.app/Contents/MacOS/postroom"
               },
               evidence: {
-                scenario, outcome, oldPID, newPID, driverSHA256, quitVetoConfirmed,
-                explicitRestoreAfterKeepEditing, fileAlreadyWrittenBeforeFirstQuit,
-                draftBeforeFirstQuit, draftAfterFirstQuit, firstQuitResult, freshLoginInNewPID,
-                exactFileAfterExit, exactEditorAfterRelaunch, oldPIDExited, newPIDExited, messagePostAttempts
+                scenario, pid, driverSHA256, stalePanelAccepted, neighborPanelAccepted,
+                pidTerminated, staleSaveNoFile, exactNeighborBytes, privateFileAndPostDenied,
+                reconnectedWebSocket, messagePostAttempts
               }
             }
-          ' "$scratch/command-quit.json" >"$scratch/verified-command-quit.json" 2>/dev/null; then
-            echo 'Command-Q failed at workflow_receipt (verified PIDs: unavailable, unavailable).' >&2
+          ' "$scratch/revoked-save.json" >"$scratch/verified-revoked-save.json" 2>/dev/null; then
+            echo 'F08.save failed at workflow_receipt.' >&2
             exit 1
           fi
           {
-            printf '%s\n' '### Command-Q after session expiry' '```json'
-            jq . "$scratch/verified-command-quit.json"
+            printf '%s\n' '### F08.save evidence' '```json'
+            jq . "$scratch/verified-revoked-save.json"
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if ! jq -e '.evidence.quitVetoConfirmed' "$scratch/verified-command-quit.json" >/dev/null; then
-            echo 'Command-Q recovery was observed. The quit veto was not confirmed.' >&2
-            exit 4
-          fi
-      - name: Report a Command-Q preparation failure
-        if: failure() && steps.command_quit.outcome == 'skipped'
-        run: |
-          echo 'Command-Q failed at workflow_preparation (verified PIDs: unavailable, unavailable).' >&2
 
   live-linux:
     if: >-
