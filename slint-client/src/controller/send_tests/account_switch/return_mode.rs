@@ -168,6 +168,18 @@ fn late_resumed_return_mode_cannot_send_from_the_switched_account() {
                 assert!(tools.get_return_mode_ready());
                 assert!(!tools.get_send_on_return());
                 assert!(!tools.get_return_mode_temporary());
+                let (b_visit, b_epoch, previous_edit) = {
+                    let workspace = workspace.borrow();
+                    let active = workspace.as_ref().unwrap();
+                    assert_eq!(active.foreground.remembered.as_ref(), Some(&b_handle));
+                    let view = &active.state.lock().unwrap().view;
+                    assert!(view.draft.text.is_empty());
+                    (
+                        active.foreground.activation.clone(),
+                        view.epoch,
+                        view.draft.edit,
+                    )
+                };
                 ElementHandle::find_by_accessible_label(&ui, "Message")
                     .find(|element| element.accessible_role() == Some(AccessibleRole::TextInput))
                     .unwrap()
@@ -181,6 +193,21 @@ fn late_resumed_return_mode_cannot_send_from_the_switched_account() {
                     tick();
                 }
                 assert_eq!(ui.get_draft().as_str(), "B draft\n");
+                // The editor updates optimistically. Stop only after B's worker
+                // has published the final edit from the managed command queue.
+                pump(&|| {
+                    let workspace = workspace.borrow();
+                    let active = workspace.as_ref().unwrap();
+                    assert_eq!(active.foreground.activation, b_visit);
+                    assert!(dispatch.is_foreground(&b_visit));
+                    let view = &active.state.lock().unwrap().view;
+                    view.signed_in
+                        && view.epoch == b_epoch
+                        && view.selection.room.as_deref() == Some(SAME_ROOM)
+                        && view.draft.edit > previous_edit
+                        && view.draft.text == "B draft\n"
+                })
+                .await;
                 assert!(dispatch.stop(ExitMode::Save).await);
                 assert!(task.await.unwrap().is_none());
                 assert!(
