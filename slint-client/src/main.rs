@@ -1437,7 +1437,7 @@ struct AccountsRefresh {
 struct RefreshedAccounts {
     index: local_state::SessionIndex,
     rows: Vec<accounts::Account<local_state::SessionHandle>>,
-    verified_pair: Option<[local_state::SessionHandle; 2]>,
+    switchable_pair: Option<[local_state::SessionHandle; 2]>,
     can_add: bool,
     can_restore: bool,
     incomplete: bool,
@@ -1486,7 +1486,7 @@ impl AccountsRefresh {
         if can_restore {
             rows.retain(|row| Some(&row.handle) == index.active.as_ref());
         }
-        let mut verified_pair = None;
+        let mut switchable_pair = None;
         if self.active.is_some() && self.active != index.active {
             rows.clear();
         } else if incomplete && self.active.is_some() {
@@ -1503,7 +1503,7 @@ impl AccountsRefresh {
                 .is_none_or(|pair| pair.contains(first) && pair.contains(second))
             && accounts::verify_handoff_pair(&index, &mut rows, active).await
         {
-            verified_pair = Some([first.clone(), second.clone()]);
+            switchable_pair = Some([first.clone(), second.clone()]);
         }
         let can_add = if let (Some(active), [only], [row]) = (
             self.active.as_ref(),
@@ -1527,7 +1527,7 @@ impl AccountsRefresh {
         RefreshedAccounts {
             index,
             rows,
-            verified_pair,
+            switchable_pair,
             can_add,
             can_restore,
             incomplete,
@@ -1657,7 +1657,7 @@ impl ManagedAccounts {
         let Some(RefreshedAccounts {
             index,
             mut rows,
-            verified_pair,
+            switchable_pair,
             can_add,
             can_restore,
             incomplete,
@@ -1678,13 +1678,15 @@ impl ManagedAccounts {
                 "The saved sign-in changed. Open Accounts to restore your saved workspace.".into(),
             );
         }
-        let switches_enabled = verified_pair.is_some();
+        let switches_enabled = switchable_pair.is_some();
         if switches_enabled {
-            self.expected_pair.replace(verified_pair);
-        } else if let Some(name) = refresh.verified_name
-            && let Some(row) = rows
-                .iter_mut()
-                .find(|row| Some(&row.handle) == refresh.active.as_ref())
+            self.expected_pair.replace(switchable_pair);
+        }
+        if let Some(name) = refresh.verified_name
+            && let Some(row) = rows.iter_mut().find(|row| {
+                Some(&row.handle) == refresh.active.as_ref()
+                    && (!switches_enabled || row.row.state == "unavailable")
+            })
         {
             row.row.login = name.as_str().into();
             row.row.label = name.into();

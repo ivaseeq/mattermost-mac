@@ -272,3 +272,152 @@ fn accounts_recheck_recovers_an_unavailable_remembered_account() {
         c.finish_and_assert_posts(&[]).await;
     });
 }
+
+#[test]
+fn active_503_allows_switch_to_verified_neighbor_but_not_revoked_target() {
+    crate::run_add_ui_test(WAIT * 6, async {
+        const A_TEXT: &str = "A's last accepted edit";
+        const B_TEXT: &str = "B's independent saved draft";
+        let a = Server::start_named("active-503-a", "same-name").await;
+        let b = Server::start_named("active-503-b", "same-name").await;
+        let (a_handle, b_handle) = (session_handle(1, 1), session_handle(2, 1));
+        let profile = SharedProfile::new(vec![
+            (a_handle.clone(), credentials(&a)),
+            (b_handle.clone(), credentials(&b)),
+        ]);
+        profile
+            .scope(async {
+                store(&b_handle, &b)
+                    .set_draft(super::SAME_ROOM, None, B_TEXT)
+                    .unwrap();
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a_handle, &a).await;
+                let runtime = tokio::runtime::Handle::current();
+                let ui = Postroom::new().unwrap();
+                ui.show().unwrap();
+                let list = Rc::new(ManagedAccounts::default());
+                let workspace = Rc::new(RefCell::new(None::<ManagedWorkspace>));
+                let shutdown = shutdown::Shutdown::default();
+                #[cfg(target_os = "macos")]
+                let file_drop = crate::media::FileDrop::new(
+                    &ui,
+                    &crate::Ui::default(),
+                    &tokio::sync::mpsc::unbounded_channel().0,
+                    &a1.ports.navigation,
+                );
+                wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), list.clone());
+                let render = |event| {
+                    apply_managed_event(
+                        &ui,
+                        &runtime,
+                        &dispatch,
+                        &mut workspace.borrow_mut(),
+                        &shutdown,
+                        &list,
+                        event,
+                        #[cfg(target_os = "macos")]
+                        &file_drop,
+                    );
+                };
+                render(Event::Foreground(Some(a1.clone())));
+                render(Event::Snapshot(a1.activation.clone(), view));
+                let controls = ui.global::<Accounts>();
+                let mut pump = async |ready: &dyn Fn() -> bool| {
+                    loop {
+                        while let Ok(event) = events.try_recv() {
+                            render(event);
+                        }
+                        mock_elapsed_time(Duration::from_millis(32));
+                        if ready() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                pump(&|| !controls.get_busy() && controls.get_rows().row_count() == 2).await;
+                let row = |origin: &str| {
+                    controls
+                        .get_rows()
+                        .iter()
+                        .find(|row| row.server.as_str() == origin)
+                        .unwrap()
+                };
+                let before = FakeCatalog.index().unwrap();
+                for revoked in [true, false] {
+                    let mut failed_a = a.hold_next_resume_503();
+                    let mut check_b = if revoked {
+                        b.hold_next_resume_401()
+                    } else {
+                        b.hold_next_resume()
+                    };
+                    let refresh = list
+                        .begin_refresh(
+                            &ui,
+                            &dispatch,
+                            workspace.borrow().as_ref().map(|active| &active.foreground),
+                        )
+                        .unwrap();
+                    let ((refresh, rows), ()) = tokio::join!(refresh.read(), async {
+                        failed_a.arrived().await;
+                        check_b.arrived().await;
+                        failed_a.release();
+                        check_b.release();
+                    });
+                    list.publish_refresh(&ui, &dispatch, refresh, rows);
+                    assert!(row(&a.origin).active);
+                    assert_eq!(row(&a.origin).state.as_str(), "unavailable");
+                    assert_eq!(
+                        row(&b.origin).state.as_str(),
+                        if revoked { "unavailable" } else { "online" }
+                    );
+                    assert_eq!(controls.get_busy(), revoked);
+                    if revoked {
+                        controls.invoke_switch_account(row(&b.origin).key);
+                        assert!(dispatch.is_foreground(&a1.activation));
+                        let selected = FakeCatalog.index().unwrap();
+                        assert_eq!(selected.active, before.active);
+                        assert_eq!(selected.active_revision, before.active_revision);
+                    }
+                }
+
+                ui.invoke_change_draft(A_TEXT.into(), false);
+                let mut fresh_b = b.hold_next_resume();
+                controls.invoke_switch_account(row(&b.origin).key);
+                fresh_b.arrived().await;
+                let selected = FakeCatalog.index().unwrap();
+                assert_eq!(selected.active, before.active);
+                assert_eq!(selected.active_revision, before.active_revision);
+                fresh_b.release();
+                pump(&|| {
+                    ui.get_server_address().as_str() == b.origin
+                        && ui.get_draft().as_str() == B_TEXT
+                })
+                .await;
+                assert!(!dispatch.is_foreground(&a1.activation));
+                let after = FakeCatalog.index().unwrap();
+                assert_eq!(after.active.as_ref(), Some(&b_handle));
+                assert!(after.active_revision > before.active_revision);
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                assert_eq!(
+                    store(&a_handle, &a)
+                        .try_draft(super::SAME_ROOM, None)
+                        .unwrap(),
+                    A_TEXT
+                );
+                assert_eq!(
+                    store(&b_handle, &b)
+                        .try_draft(super::SAME_ROOM, None)
+                        .unwrap(),
+                    B_TEXT
+                );
+                ui.hide().unwrap();
+            })
+            .await;
+        a.finish_and_assert_posts(&[]).await;
+        b.finish_and_assert_posts(&[]).await;
+    });
+}

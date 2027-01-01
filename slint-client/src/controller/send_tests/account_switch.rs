@@ -81,6 +81,7 @@ struct State {
     next_directory_401: Option<Hold>,
     next_resumes: VecDeque<Hold>,
     next_resume_401: Option<Hold>,
+    next_resume_503: Option<Hold>,
     replacement_for_resume: Option<&'static str>,
     feed_cut: Option<Hold>,
     first_history_failure: Option<oneshot::Sender<()>>,
@@ -182,6 +183,10 @@ impl Server {
         arm(&mut self.state.lock().unwrap().next_resume_401)
     }
 
+    fn hold_next_resume_503(&self) -> Barrier {
+        arm(&mut self.state.lock().unwrap().next_resume_503)
+    }
+
     pub(super) fn hold_next_resume(&self) -> Barrier {
         let mut hold = None;
         let barrier = arm(&mut hold);
@@ -229,7 +234,7 @@ impl Server {
             let state = self.state.lock().unwrap();
             assert!(state.next_ack.is_none() && state.next_login.is_none());
             assert!(state.next_directory_401.is_none() && state.next_resume_401.is_none());
-            assert!(state.next_resumes.is_empty());
+            assert!(state.next_resumes.is_empty() && state.next_resume_503.is_none());
             assert!(state.next_post_before_count.is_none());
             assert!(state.feed_cut.is_none() && state.first_history_failure.is_none());
         }
@@ -365,18 +370,21 @@ async fn serve(mut socket: TcpStream, token: &str, username: &str, state: Arc<Mu
     }
 
     if (method, path) == ("GET", "/api/v4/users/me") {
-        let (hold, reject) = {
+        let (hold, failure) = {
             let mut state = state.lock().unwrap();
-            match state.next_resume_401.take() {
-                Some(hold) => (Some(hold), true),
-                None => (state.next_resumes.pop_front(), false),
+            if let Some(hold) = state.next_resume_401.take() {
+                (Some(hold), Some(("401 Unauthorized", 401)))
+            } else if let Some(hold) = state.next_resume_503.take() {
+                (Some(hold), Some(("503 Service Unavailable", 503)))
+            } else {
+                (state.next_resumes.pop_front(), None)
             }
         };
         if let Some(hold) = hold {
             hold.pause().await;
         }
-        if reject {
-            response(socket, "401 Unauthorized", "", json!({"status_code":401})).await;
+        if let Some((status, code)) = failure {
+            response(socket, status, "", json!({"status_code":code})).await;
         } else {
             json_reply(socket, me).await;
         }

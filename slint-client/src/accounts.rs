@@ -97,20 +97,27 @@ pub(crate) async fn verify_handoff_pair(
         verify_remembered(handle, Some(source.clone()), index.active_revision)
     };
     let (a, b) = tokio::join!(verify(left.handle.clone()), verify(right.handle.clone()));
-    let mut verified_pair = true;
+    let temporarily_unavailable = mm_client::Error::Http(503u16.try_into().unwrap()).to_string();
+    let mut switch_available = true;
     for (row, result) in [(left, a), (right, b)] {
         match result {
             Ok(Some(verified)) if verified.target == row.handle => {
                 row.row.label = verified.account.username().into();
                 row.row.login = row.row.label.clone();
             }
+            // The exact current worker and selected generation are still the
+            // source of the switch. A 503 on that source cannot authorize a
+            // target, but it need not block an independently verified target.
+            Err(error) if &row.handle == source && error == temporarily_unavailable => {
+                row.row.state = "unavailable".into();
+            }
             _ => {
                 row.row.state = "unavailable".into();
-                verified_pair = false;
+                switch_available = false;
             }
         }
     }
-    verified_pair
+    switch_available
 }
 
 /// One coherent publication from the registry and the workspace owner.
