@@ -27,22 +27,30 @@ env:
 
 jobs:
   package:
-    needs: live-linux
-    name: ${{ matrix.name }}
+    needs: [live-linux, draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e, reply-focus-e2e]
+    # The diagnostic branch skips the live job. Other refs still require it to pass.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
+      needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
+      needs.offline-switch-e2e.result == 'skipped' && needs.dock-quit-401-e2e.result == 'skipped' &&
+      needs.reply-focus-e2e.result == 'skipped' &&
+      (needs.live-linux.result == 'success' ||
+      (needs.live-linux.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr')) }}
+    name: >-
+      ${{ needs.live-linux.result == 'skipped' && 'macOS console and AX preflight' ||
+      matrix.os == 'macos-26' && 'macOS arm64 app bundle' || 'Windows x64 checks' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-26
-            name: macOS arm64 app bundle
-            artifact: Postroom-macos-arm64
-            files: 'slint-client/dist/Postroom-*-macos-arm64.zip*'
-          - os: windows-2025
-            name: Windows x64 checks
-            artifact: Postroom-windows-x64
-            files: 'slint-client/dist/Postroom-*-windows-x64.zip*'
+        os: ${{ fromJSON(needs.live-linux.result == 'skipped' && '["macos-26"]' || '["macos-26","windows-2025"]') }}
+    env:
+      CONSOLE_PREFLIGHT_ONLY: ${{ needs.live-linux.result == 'skipped' && 'true' || 'false' }}
     defaults:
       run:
         shell: bash
@@ -50,28 +58,37 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Inspect the runner console and AX trust
+        if: env.CONSOLE_PREFLIGHT_ONLY == 'true' && runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/postroom-preflight.XXXXXXXX")
+          swiftc -parse-as-library slint-client/e2e/macos.swift -o "$scratch/postroom-e2e"
+          env -u MM_TEST_DRAFT_EXIT_UID -u MM_TEST_DRAFT_EXIT_HOME \
+            "$scratch/postroom-e2e" --draft-exit-preflight
       - name: Install Rust
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true'
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - name: Check Rust formatting
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         working-directory: slint-client
         run: cargo fmt --all --check
       - name: Test the workspace
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true'
         working-directory: slint-client
         run: cargo test --release --locked --workspace
       - name: Build the release binary
-        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && (runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages))
         working-directory: slint-client
         run: cargo build --release --locked --bin postroom
       - name: Package and verify macOS
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         run: slint-client/scripts/package-macos slint-client/target/release/postroom
       - name: Package and verify Windows
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.build_other_packages
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.build_other_packages
         shell: pwsh
         run: ./slint-client/scripts/package-windows.ps1 -Binary slint-client/target/release/postroom.exe
       - name: Verify headless native-component interactions
-        if: runner.os == 'macOS'
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && runner.os == 'macOS'
         working-directory: slint-client
         env:
           SLINT_EMIT_DEBUG_INFO: '1'
@@ -80,13 +97,714 @@ jobs:
         # credential round-trip or live server tests in the workspace.
         run: cargo test --release --locked --bin postroom -- --ignored --test-threads=1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages)
+        if: env.CONSOLE_PREFLIGHT_ONLY != 'true' && (runner.os == 'macOS' || (github.event_name == 'workflow_dispatch' && inputs.build_other_packages))
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.files }}
+          name: ${{ runner.os == 'macOS' && 'Postroom-macos-arm64' || 'Postroom-windows-x64' }}
+          path: ${{ runner.os == 'macOS' && 'slint-client/dist/Postroom-*-macos-arm64.zip*' || 'slint-client/dist/Postroom-*-windows-x64.zip*' }}
           if-no-files-found: error
 
+  draft-exit-e2e:
+    if: ${{ false }}
+    name: Diagnostic Quit (${{ matrix.case }})
+    runs-on: macos-26
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [quit-channel]
+    env:
+      PACKAGE_RUN: '53115289441'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
+    steps:
+      - &confirm_fresh_macos_console
+        name: Confirm the fresh VM console before checkout
+        shell: bash
+        env:
+          DRAFT_EXIT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_EXIT_RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          for id in "$PACKAGE_RUN" "$PACKAGE_ATTEMPT" "$PACKAGE_JOB" "$PACKAGE_ARTIFACT"; do
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+          done
+          for digest in "$PACKAGE_BASE" "$PACKAGE_HEAD" "$PACKAGE_MERGE" "$PACKAGE_TREE"; do
+            [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          done
+          for digest in "$PACKAGE_ARTIFACT_SHA256" "$PACKAGE_ZIP_SHA256" "$PACKAGE_EXECUTABLE_SHA256"; do
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          done
+          umask 077
+          mkdir "$RUNNER_TEMP/postroom-draft-exit"
+          swift - <<'SWIFT'
+          import Foundation
+          import SystemConfiguration
+          import Darwin
+
+          func fail() -> Never {
+              FileHandle.standardError.write(Data("Fresh runner console could not be independently confirmed.\n".utf8))
+              exit(1)
+          }
+
+          var uid: uid_t = 0
+          guard let name = SCDynamicStoreCopyConsoleUser(nil, &uid, nil) as String?,
+                uid != 0, name != "loginwindow",
+                let record = name.withCString({ getpwnam($0) }),
+                record.pointee.pw_uid == uid, let directory = record.pointee.pw_dir else { fail() }
+          let home = String(cString: directory)
+          // Compare against the process only after resolving the console account.
+          guard uid == getuid(), uid == geteuid(),
+                home.hasPrefix("/"), !home.contains("\r"), !home.contains("\n"),
+                home == NSHomeDirectory(), home == ProcessInfo.processInfo.environment["HOME"],
+                let temp = ProcessInfo.processInfo.environment["RUNNER_TEMP"] else { fail() }
+
+          var metadata = stat()
+          let dataPath = home + "/Library/Application Support/io.github.ivaseeq.Postroom"
+          guard lstat(dataPath, &metadata) != 0 && errno == ENOENT else { fail() }
+          do {
+              let path = URL(fileURLWithPath: temp).appendingPathComponent("postroom-draft-exit/console.json")
+              let record = try JSONSerialization.data(withJSONObject: ["uid": uid, "home": home])
+              try record.write(to: path, options: [.withoutOverwriting])
+          } catch { fail() }
+          SWIFT
+      - &checkout_native_harness
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - &verify_native_package
+        name: Verify the exact PR 11 artifact and package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          [[ -f "$scratch/console.json" ]]
+          repo=ivaseeq/mattermost-mac
+          upload_action=actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          gh api "repos/$repo/actions/runs/$PACKAGE_RUN/attempts/$PACKAGE_ATTEMPT" |
+            jq -e --arg head "$PACKAGE_HEAD" '
+              .path == ".github/workflows/slint.yml" and .event == "pull_request" and
+              .head_branch == "OP/pr9-add-reconnect-candidate" and
+              .head_sha == $head and .status == "completed" and
+              any(.pull_requests[]; .number == 11)
+            ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$PACKAGE_JOB" |
+            jq -e --argjson run "$PACKAGE_RUN" --argjson attempt "$PACKAGE_ATTEMPT" \
+              --arg head "$PACKAGE_HEAD" --arg upload_step "Run $upload_action" '
+              .run_id == $run and .run_attempt == $attempt and .head_sha == $head and
+              .name == "macOS arm64 app bundle" and .conclusion == "success" and
+              any(.steps[]; .name == "Package and verify macOS" and .conclusion == "success") and
+              ([.steps[] | select(.name == $upload_step) | .conclusion] == ["success"])
+            ' >/dev/null
+          gh api --allow-escape-sequences "repos/$repo/actions/jobs/$PACKAGE_JOB/logs" > "$scratch/source-job.log"
+          artifact_url="https://github.com/$repo/actions/runs/$PACKAGE_RUN/artifacts/$PACKAGE_ARTIFACT"
+          tr -d '\r' < "$scratch/source-job.log" |
+            awk -v sha="$PACKAGE_MERGE" -v upload_step="##[group]Run $upload_action" \
+                -v id="$PACKAGE_ARTIFACT" -v url="$artifact_url" '
+              /git log -1 --format=%H$/ { getline; if ($NF == sha) match_checkout = 1 }
+              !sub(/^[0-9][0-9-]*T[0-9:.]+Z /, "") { next }
+              /^##\[group\]Run / {
+                uploading = ($0 == upload_step)
+                if (uploading) groups++
+              }
+              /^Post job cleanup\.$/ { uploading = 0 }
+              uploading && /^Artifact Postroom-macos-arm64 has been successfully uploaded! Final size is [1-9][0-9]* bytes\. Artifact ID is [1-9][0-9]*$/ {
+                records++
+                if ("id:" $NF == "id:" id) match_id = 1
+              }
+              uploading && /^Artifact download URL: / {
+                urls++
+                if ($0 == "Artifact download URL: " url && match_id) match_url = 1
+              }
+              END { exit !(match_checkout && groups == 1 && records == 1 && urls == 1 && match_id && match_url) }
+            '
+          gh api "repos/$repo/git/commits/$PACKAGE_MERGE" |
+            jq -e --arg base "$PACKAGE_BASE" --arg head "$PACKAGE_HEAD" --arg tree "$PACKAGE_TREE" '
+              [.parents[].sha] == [$base, $head] and .tree.sha == $tree
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$PACKAGE_ARTIFACT" |
+            jq -e --argjson run "$PACKAGE_RUN" --arg head "$PACKAGE_HEAD" --arg digest "sha256:$PACKAGE_ARTIFACT_SHA256" '
+              .name == "Postroom-macos-arm64" and .expired == false and .digest == $digest and
+              .workflow_run.id == $run and .workflow_run.head_sha == $head and
+              .workflow_run.repository_id == .workflow_run.head_repository_id
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$PACKAGE_ARTIFACT/zip" > "$scratch/artifact.zip"
+          [[ $(shasum -a 256 "$scratch/artifact.zip" | cut -d ' ' -f1) == "$PACKAGE_ARTIFACT_SHA256" ]]
+          python3 -I - "$scratch" <<'PYTHON'
+          import re
+          import stat
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          root = Path(sys.argv[1])
+          with ZipFile(root / "artifact.zip") as archive:
+              names = archive.namelist()
+              packages = [name for name in names if re.fullmatch(r"Postroom-[0-9][A-Za-z0-9.+-]*-macos-arm64\.zip", name)]
+              if len(packages) != 1 or sorted(names) != sorted([packages[0], packages[0] + ".sha256"]):
+                  raise SystemExit("Unexpected artifact archive members.")
+              if any(stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in archive.infolist()):
+                  raise SystemExit("Unexpected artifact archive member type.")
+              for name in names:
+                  (root / name).write_bytes(archive.read(name))
+          PYTHON
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          package=${packages[0]}
+          [[ $(shasum -a 256 "$package" | cut -d ' ' -f1) == "$PACKAGE_ZIP_SHA256" ]]
+          slint-client/scripts/verify-macos "$package"
+          ditto -x -k "$package" "$scratch"
+          [[ $(shasum -a 256 "$scratch/Postroom.app/Contents/MacOS/postroom" | cut -d ' ' -f1) == "$PACKAGE_EXECUTABLE_SHA256" ]]
+          echo 'Verified executable: Postroom.app/Contents/MacOS/postroom'
+
+  account-switch-e2e:
+    needs: draft-exit-e2e
+    # Use the next synchronize after the separately pinned quit-channel check.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == 'daa62223c28bff3efac80a8ef289bc216a862d8c' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native account switch smoke
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '52910626820'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '163807855810'
+      PACKAGE_ARTIFACT: '18308769388'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: '2cd502cbc57d413744e82a21b4406ee001cea391'
+      PACKAGE_MERGE: '6fd2f2fb4672b645461ba825605de643e9603155'
+      PACKAGE_TREE: 'ba13036e984eea8ceabd9ac18d46eb1184be3546'
+      PACKAGE_ARTIFACT_SHA256: 'd0b8221bbc23dc376149639fd026dbf8d22ac5384d25e248c39b06e996f12e58'
+      PACKAGE_ZIP_SHA256: 'ba99ee1932320dc58ff7d1080ccf30a91cc77f10f4ba33c3117ed13adf5d8cc8'
+      PACKAGE_EXECUTABLE_SHA256: '9d4f4571b3c19f0fdfc48e551bdc88c29cdccd5c1e2a51a1ac9a801265da06e8'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run the account switch smoke on the verified ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_account_switch.py prepare "$scratch/driver.swift" ||
+            ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Account switch failed at driver_build.'
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_account_switch.py run \
+            --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
+            --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --driver "$driver" --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/switch.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home"
+          jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.outcome == "accountsRestoredAndQuit" and
+              .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . > 0 and . == floor) and .clientMessagePostAttempts == [0, 0]) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: .sourceSHA, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: .archiveSHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {outcome, pid, driverSHA256, clientMessagePostAttempts}
+            }
+          ' "$scratch/switch.json" > "$scratch/verified-switch.json"
+          {
+            printf '%s\n' '### Account switch smoke evidence' '```json'
+            jq . "$scratch/verified-switch.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  daily-ax-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e]
+    # Check Return mode readiness and daily server evidence on one fresh VM.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '70dd014fcdd9505881d9f9f0b8f9553e144d84da' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native daily AX send and peer reply
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '53115289441'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run one daily AX case on the verified ZIP
+        id: daily_ax
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          driver="$scratch/postroom-e2e"
+          if ! swiftc -parse-as-library slint-client/e2e/macos.swift -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Daily AX failed at driver_build (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_daily_ax.py \
+            --app "$scratch/Postroom.app" --driver "$driver" \
+            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/daily-ax.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/daily-ax-run.log"
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.scenario == "daily-ax-only" and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . > 0 and . == floor) and
+              .returnInsertedLineBreakWithoutPosting == true and .sendArmedExactlyOnce == true and
+              .channelPosts == 1 and .peerRepliesAtExactRoot == 1 and
+              .clientMessagePostAttempts == 1 and .peerMessagePostAttempts == 1 and
+              .exactReplyRoot == true and .peerReplyEventEmitted == true and
+              .clientReadReplyFromREST == true and .replyVisibleInThread == true and .signedOut == true) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: env.PACKAGE_MERGE, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {
+                scenario, pid, driverSHA256, returnInsertedLineBreakWithoutPosting, sendArmedExactlyOnce,
+                channelPosts, peerRepliesAtExactRoot, clientMessagePostAttempts, peerMessagePostAttempts,
+                exactReplyRoot, peerReplyEventEmitted, clientReadReplyFromREST, replyVisibleInThread, signedOut
+              }
+            }
+          ' "$scratch/daily-ax.json" >"$scratch/verified-daily-ax.json" 2>/dev/null; then
+            echo 'Daily AX failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' '### Daily AX send and peer reply evidence' '```json'
+            jq . "$scratch/verified-daily-ax.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a preparation failure
+        if: failure() && steps.daily_ax.outcome == 'skipped'
+        run: |
+          echo 'Daily AX failed at workflow_preparation (verified PID: unavailable).' >&2
+
+  offline-switch-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e]
+    # Diagnose offline switch server evidence on one fresh VM.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
+      needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '366c6b1b899fe7e46fa7e2fcada4cb3bee434a2c' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native account switch after WebSocket loss
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '53115289441'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run the WebSocket outage switch on the verified ZIP
+        id: offline_switch
+        shell: bash
+        env:
+          POSTROOM_OFFLINE_SWITCH: '1'
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_account_switch.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
+            ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Offline switch failed at driver_build (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_account_switch.py run \
+            --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
+            --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --driver "$driver" --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/switch.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/offline-switch-run.log"
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.outcome == "accountsRestoredAndQuit" and
+              .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . > 0 and . == floor) and
+              .wsCutConfirmed == true and .wsRestoreAcknowledged == true and .wsRestoredBeforeQuit == true and
+              .webSocketCutConfirmed == true and .webSocketRestoredWithPong == true and
+              .exactDraftFilesAfterQuit == [true, true] and .clientMessagePostAttempts == [0, 0]) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: .sourceSHA, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: .archiveSHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {
+                    outcome, pid, driverSHA256, wsCutConfirmed, wsRestoreAcknowledged, wsRestoredBeforeQuit,
+                    webSocketCutConfirmed, webSocketRestoredWithPong, exactDraftFilesAfterQuit,
+                    clientMessagePostAttempts
+                  }
+            }
+          ' "$scratch/switch.json" >"$scratch/verified-switch.json" 2>/dev/null; then
+            echo 'Offline switch failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' '### Account switch after WebSocket loss' '```json'
+            jq . "$scratch/verified-switch.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report an offline preparation failure
+        if: failure() && steps.offline_switch.outcome == 'skipped'
+        run: |
+          echo 'Offline switch failed at workflow_preparation (verified PID: unavailable).' >&2
+
+  dock-quit-401-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e]
+    # Verify Command-Q veto and explicit Restore on one fresh VM.
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' &&
+      needs.account-switch-e2e.result == 'skipped' && needs.daily-ax-e2e.result == 'skipped' &&
+      needs.offline-switch-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == '6faabd35b47ff7ac9c64fc61a0caae8708930aa5' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native Command-Q after session expiry
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '53115289441'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run one Command-Q case on the verified ZIP
+        id: command_quit
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          packages=("$scratch"/Postroom-*-macos-arm64.zip)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_dock_quit_401.py prepare --command-q "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1 ||
+            ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Command-Q failed at driver_build (verified PIDs: unavailable, unavailable).' >&2
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_dock_quit_401.py run --command-q \
+            --archive "${packages[0]}" --expected-archive-sha256 "$PACKAGE_ZIP_SHA256" \
+            --source-sha "$PACKAGE_MERGE" --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --driver "$driver" --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/command-quit.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/command-quit-run.log"
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.scenario == "command-quit-401" and
+              .sourceSHA == env.PACKAGE_MERGE and .archiveSHA256 == env.PACKAGE_ZIP_SHA256 and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.oldPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
+              (.newPID | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
+              .oldPID != .newPID and .oldPIDExited == true and .newPIDExited == true and
+              .outcome == "held_restored" and .quitVetoConfirmed == true and
+              .explicitRestoreAfterKeepEditing == true and .fileAlreadyWrittenBeforeFirstQuit == false and
+              .exactFileAfterExit == true and .exactEditorAfterRelaunch == true and .messagePostAttempts == 0) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: .sourceSHA, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: .archiveSHA256,
+                executableSHA256: .executableSHA256
+              },
+              evidence: {
+                scenario, outcome, oldPID, newPID, driverSHA256, quitVetoConfirmed,
+                explicitRestoreAfterKeepEditing, fileAlreadyWrittenBeforeFirstQuit,
+                exactFileAfterExit, exactEditorAfterRelaunch, oldPIDExited, newPIDExited, messagePostAttempts
+              }
+            }
+          ' "$scratch/command-quit.json" >"$scratch/verified-command-quit.json" 2>/dev/null; then
+            echo 'Command-Q failed at workflow_receipt (verified PIDs: unavailable, unavailable).' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' '### Command-Q after session expiry' '```json'
+            jq . "$scratch/verified-command-quit.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! jq -e '.evidence.quitVetoConfirmed' "$scratch/verified-command-quit.json" >/dev/null; then
+            echo 'Command-Q recovery was observed. The quit veto was not confirmed.' >&2
+            exit 4
+          fi
+      - name: Report a Command-Q preparation failure
+        if: failure() && steps.command_quit.outcome == 'skipped'
+        run: |
+          echo 'Command-Q failed at workflow_preparation (verified PIDs: unavailable, unavailable).' >&2
+
+  reply-focus-e2e:
+    needs: [draft-exit-e2e, account-switch-e2e, daily-ax-e2e, offline-switch-e2e, dock-quit-401-e2e]
+    if: >-
+      ${{ !cancelled() && needs.draft-exit-e2e.result == 'skipped' && needs.account-switch-e2e.result == 'skipped' &&
+      needs.daily-ax-e2e.result == 'skipped' && needs.offline-switch-e2e.result == 'skipped' &&
+      needs.dock-quit-401-e2e.result == 'skipped' &&
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.run_attempt == '1' &&
+      github.event.before == 'd55b23893078a8045fe86db8003b516bbd271761' &&
+      github.event.after != '' &&
+      github.event.after == github.event.pull_request.head.sha &&
+      github.event.pull_request.number == 10 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.base.sha == '0155522036c71d22c6441c8a7ffc6d04cf2c6fde' &&
+      github.repository == 'ivaseeq/mattermost-mac' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == 'OP/postroom-d01-arm64-draft' &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr' }}
+    name: Native thread attachment
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_RUN: '53115289441'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_JOB: '164479008385'
+      PACKAGE_ARTIFACT: '18392379377'
+      PACKAGE_BASE: '0155522036c71d22c6441c8a7ffc6d04cf2c6fde'
+      PACKAGE_HEAD: 'd56caf4043c184b5b5e80be92ed0e025190182ce'
+      PACKAGE_MERGE: '15f76634fd4057848cdcc084b3df0f8f0f3cdfde'
+      PACKAGE_TREE: 'fc8c79f26b0152621b470dd2c52ab1954d8df30b'
+      PACKAGE_ARTIFACT_SHA256: '844c3800d03bb4223b87768572f968c24ed40c39ec8fb6dc971f99cbd61aa517'
+      PACKAGE_ZIP_SHA256: '7d79cd799fdfa7463268a1d56f4ec4b5c62fc8d9209fd816b0392114195be88d'
+      PACKAGE_EXECUTABLE_SHA256: '805954d51bca136f95e965c4b5afd7c452defd2a778bcf6146388b68de0ddc54'
+    steps:
+      - *confirm_fresh_macos_console
+      - *checkout_native_harness
+      - *verify_native_package
+      - name: Run one thread attachment case on the verified ZIP
+        id: thread_attachment
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/postroom-draft-exit"
+          python3 -IB slint-client/e2e/verify_ordinary_zip.py thread-attachment d55b23893078a8045fe86db8003b516bbd271761
+          confirmed_uid=$(jq -er '.uid | numbers | tostring' "$scratch/console.json")
+          confirmed_home=$(jq -er '.home | strings' "$scratch/console.json")
+          harness_sha=$(git rev-parse HEAD)
+          [[ "$harness_sha" == "$GITHUB_SHA" && "$harness_sha" =~ ^[0-9a-f]{40}$ ]]
+          driver="$scratch/postroom-e2e"
+          if ! python3 -EB slint-client/e2e/run_thread_attachment.py prepare "$scratch/driver.swift" >"$scratch/driver-prepare.log" 2>&1; then
+            echo 'Thread attachment failed at driver_prepare (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          if ! swiftc -parse-as-library "$scratch/driver.swift" -o "$driver" >"$scratch/driver-build.log" 2>&1; then
+            echo 'Thread attachment failed at driver_build (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          driver_sha=$(shasum -a 256 "$driver" | cut -d ' ' -f1)
+          python3 -EB slint-client/e2e/run_thread_attachment.py run \
+            --app "$scratch/Postroom.app" --driver "$driver" \
+            --expected-executable-sha256 "$PACKAGE_EXECUTABLE_SHA256" \
+            --expected-driver-sha256 "$driver_sha" \
+            --summary "$scratch/thread-attachment.json" --confirm-disposable-arm64-vm \
+            --confirmed-uid "$confirmed_uid" --confirmed-home "$confirmed_home" >"$scratch/thread-attachment-run.log"
+          if ! jq -ecs --arg driver "$driver_sha" --arg harness "$harness_sha" '
+            select(length == 1) | .[0] |
+            select(.scenario == "thread-attachment" and
+              .executableSHA256 == env.PACKAGE_EXECUTABLE_SHA256 and .driverSHA256 == $driver and
+              (.pid | type == "number" and . >= 2 and . < 2147483648 and . == floor) and
+              .channelDraftVisible == true and .channelDraftOnDisk == true and
+              .uploadAttempts == 1 and .replyPostAttempts == 1 and
+              .sendArmedExactlyOnce == true and .independentPeerRead == true and
+              .exactRoot == true and .postObservedAfterPressStarted == true) |
+            {
+              harnessSHA: $harness,
+              package: {
+                runId: env.PACKAGE_RUN, attempt: env.PACKAGE_ATTEMPT,
+                jobId: env.PACKAGE_JOB, artifactId: env.PACKAGE_ARTIFACT,
+                baseSHA: env.PACKAGE_BASE, headSHA: env.PACKAGE_HEAD,
+                mergeSHA: env.PACKAGE_MERGE, treeSHA: env.PACKAGE_TREE,
+                artifactSHA256: env.PACKAGE_ARTIFACT_SHA256, zipSHA256: env.PACKAGE_ZIP_SHA256,
+                executableSHA256: .executableSHA256, executablePath: "Postroom.app/Contents/MacOS/postroom"
+              },
+              evidence: {
+                scenario, pid, driverSHA256, channelDraftVisible, channelDraftOnDisk,
+                uploadAttempts, replyPostAttempts, sendArmedExactlyOnce, independentPeerRead,
+                exactRoot, postObservedAfterPressStarted
+              }
+            }
+          ' "$scratch/thread-attachment.json" >"$scratch/verified-thread-attachment.json" 2>/dev/null; then
+            echo 'Thread attachment failed at workflow_receipt (verified PID: unavailable).' >&2
+            exit 1
+          fi
+          {
+            printf '%s\n' '### Thread attachment evidence' '```json'
+            jq . "$scratch/verified-thread-attachment.json"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a preparation failure
+        if: failure() && steps.thread_attachment.outcome == 'skipped'
+        run: |
+          echo 'Thread attachment failed at workflow_preparation (verified PID: unavailable).' >&2
+
   live-linux:
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'OP/postroom-runner-console-probe-pr') }}
     name: Disposable Mattermost contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
