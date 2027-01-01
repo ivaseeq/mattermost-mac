@@ -4640,6 +4640,7 @@ async fn search_return_waits_for_the_original_route_to_settle() {
             controller.complete(Job::Original(
                 OriginalRequest {
                     epoch: 0,
+                    foreground_generation: controller.receipt_generation,
                     membership: controller.membership_revision,
                     intent: 1,
                     id: "target".into(),
@@ -4735,6 +4736,7 @@ async fn clicking_a_visible_room_reselects_its_team_while_a_notification_is_load
         controller.complete(Job::Original(
             OriginalRequest {
                 epoch: 0,
+                foreground_generation: controller.receipt_generation,
                 membership: controller.membership_revision,
                 intent: 2,
                 id: "target".into(),

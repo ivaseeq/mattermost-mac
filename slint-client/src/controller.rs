@@ -342,6 +342,7 @@ struct Directory {
 
 struct OriginalRequest {
     epoch: u64,
+    foreground_generation: u64,
     membership: u64,
     intent: u64,
     id: String,
@@ -392,6 +393,12 @@ enum Job {
     ),
     Unread(u64, u64, String, Result<()>),
     Original(OriginalRequest, Result<Box<(Directory, OpenOriginal)>>),
+    OriginalMembershipMissing {
+        request: OriginalRequest,
+        room: String,
+        team: String,
+        stamp: channel_directory::MembershipAddStamp,
+    },
     History(navigation_history::Completion),
     Upload(u64, u64, String, std::result::Result<FileInfo, FileError>),
     DraftFiles(AttachmentCheck, Result<Vec<Option<FileInfo>>>),
@@ -1954,10 +1961,29 @@ impl Controller {
                     }
                 }
             }
-            Job::Original(request, result)
-                if self.current(request.epoch)
-                    && self.navigation.load(Ordering::Acquire) == request.intent =>
-            {
+            Job::OriginalMembershipMissing {
+                request,
+                room,
+                team,
+                stamp,
+            } if self.current(request.epoch) => {
+                if self.current_original_request(&request) {
+                    self.open_job = None;
+                    self.intent = request.intent;
+                    self.error = "This message is no longer available to this account.".into();
+                }
+                // Exact access evidence belongs to the session. A retired
+                // visit cannot navigate, but it can report this room's loss.
+                if self.denied.get(&room) != Some(&team) {
+                    self.reject_room_membership_with_stamp(
+                        &room,
+                        &team,
+                        Some(request.membership),
+                        Some(&stamp),
+                    );
+                }
+            }
+            Job::Original(request, result) if self.current_original_request(&request) => {
                 let intent = request.intent;
                 self.open_job = None;
                 if request.membership != self.membership_revision {
@@ -2753,6 +2779,10 @@ impl Controller {
     }
 
     fn revoke_room(&mut self, room: &str) {
+        self.revoke_room_with_team(room, None);
+    }
+
+    fn revoke_room_with_team(&mut self, room: &str, confirmed_team: Option<&str>) {
         if self
             .reconnect_editor
             .as_ref()
@@ -2773,9 +2803,22 @@ impl Controller {
         self.downloads.revoke_room(room);
         self.channels.membership_rechecks.remove(room);
         let selected = self.workspace.selection.room.as_deref() == Some(room);
-        if self.workspace.known_rooms.remove(room) || selected {
+        let known = self.workspace.known_rooms.remove(room);
+        if let Some(team) = confirmed_team {
+            Arc::make_mut(&mut self.denied).insert(room.into(), team.into());
+        } else if known || selected {
+            // A known room may be offscreen in a different team. The current
+            // selection cannot supply its team, and an existing proof wins.
+            let rooms = &self.workspace.rooms;
             Arc::make_mut(&mut self.denied)
-                .insert(room.into(), self.workspace.selection.team.clone());
+                .entry(room.into())
+                .or_insert_with(|| {
+                    rooms
+                        .iter()
+                        .find(|candidate| candidate.id == room)
+                        .map(|candidate| candidate.team_id.clone())
+                        .unwrap_or_default()
+                });
         }
         if let Some(ids) = &mut self.favorites {
             ids.retain(|id| id != room);
@@ -2966,9 +3009,15 @@ impl Controller {
             .is_some_and(|view| view.ready(self.epoch, self.intent, selection, latest, now))
     }
 
+    fn current_original_request(&self, request: &OriginalRequest) -> bool {
+        self.current_foreground_visit(request.epoch, request.foreground_generation)
+            && self.navigation.load(Ordering::Acquire) == request.intent
+    }
+
     fn open_original(&mut self, intent: u64, id: String, thread: bool) {
         self.read_original(OriginalRequest {
             epoch: self.epoch,
+            foreground_generation: self.receipt_generation,
             membership: self.membership_revision,
             intent,
             id,
@@ -2978,7 +3027,7 @@ impl Controller {
     }
 
     fn read_original(&mut self, request: OriginalRequest) {
-        if self.navigation.load(Ordering::Acquire) != request.intent {
+        if !self.current_original_request(&request) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -2989,13 +3038,17 @@ impl Controller {
         }
         self.history_read = None;
         let current_team = self.workspace.selection.team.clone();
+        let add_stamp = self.membership_add_stamp_for_unknown_room();
         self.open_job = Some(self.jobs.spawn(async move {
+            let mut missing = None;
             let result = async {
-                let original = if request.include_thread {
-                    client.open_followed_original(&request.id).await?
-                } else {
-                    client.open_original(&request.id).await?
-                };
+                let original = client
+                    .open_original_observing_membership(
+                        &request.id,
+                        request.include_thread,
+                        |room, team| missing = Some((room.to_owned(), team.to_owned())),
+                    )
+                    .await?;
                 let teams = client.teams().await?;
                 let team = if original.team_id.is_empty() {
                     current_team
@@ -3026,7 +3079,15 @@ impl Controller {
                 )))
             }
             .await;
-            Job::Original(request, result)
+            match missing {
+                Some((room, team)) => Job::OriginalMembershipMissing {
+                    request,
+                    room,
+                    team,
+                    stamp: add_stamp,
+                },
+                None => Job::Original(request, result),
+            }
         }));
     }
 

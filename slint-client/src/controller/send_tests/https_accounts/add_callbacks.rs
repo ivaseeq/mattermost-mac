@@ -5,20 +5,45 @@ use crate::{
 };
 use i_slint_backend_testing::{init_integration_test_with_mock_time, mock_elapsed_time};
 use slint::{ComponentHandle, Model, PhysicalSize};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddProbe {
+    NumericLoopback,
+    DnsSwitch,
+}
 
 #[test]
 #[ignore = "starts an isolated loopback TLS fixture and a headless window"]
 fn https_add_then_switch_back_through_account_callbacks() {
+    run(AddProbe::NumericLoopback, "add");
+}
+
+#[test]
+#[ignore = "starts an isolated DNS HTTPS fixture and a headless window"]
+fn same_dns_https_add_rejects_duplicate_and_switches_distinct_users() {
+    run(AddProbe::DnsSwitch, "same-dns-https");
+}
+
+fn run(probe: AddProbe, mode: &str) {
     let Some(trust) = std::env::var_os("POSTROOM_TEST_TLS_TRUST") else {
-        run_https_fixture("add");
+        run_https_fixture(mode);
         return;
     };
     assert_eq!(trust.to_str(), Some("trusted"));
     let server = std::env::var("POSTROOM_TEST_HTTPS_INSTALLATION").unwrap();
     let address = Client::browser_workspace(&server).unwrap();
     assert_eq!(address.scheme(), "https");
-    assert_eq!(address.host_str(), Some("127.0.0.1"));
+    let host = if probe == AddProbe::NumericLoopback {
+        "127.0.0.1"
+    } else {
+        "postroom-a.localhost"
+    };
+    assert_eq!(address.host_str(), Some(host));
     assert!(address.port().is_some_and(|port| port >= 1024));
     assert_eq!(address.path(), "/mattermost");
     assert_eq!(address.as_str(), server);
@@ -32,7 +57,7 @@ fn https_add_then_switch_back_through_account_callbacks() {
     let _entered = runtime.enter();
     let handle = runtime.handle().clone();
     slint::spawn_local(async move {
-        let result = timeout(WAIT * 4, exercise(&handle, &server)).await;
+        let result = timeout(WAIT * 4, exercise(&handle, &server, probe)).await;
         slint::quit_event_loop().unwrap();
         result.expect("HTTPS Add and Switch did not complete");
     })
@@ -40,8 +65,9 @@ fn https_add_then_switch_back_through_account_callbacks() {
     slint::run_event_loop_until_quit().unwrap();
 }
 
-async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
+async fn exercise(runtime: &tokio::runtime::Handle, server: &str, probe: AddProbe) {
     const SOURCE_DRAFT: &str = "A draft before adding B";
+    const TARGET_DRAFT: &str = "B draft in the same room";
     let a_handle = session_handle(1, 1);
     let b_handle = session_handle(2, 1);
     let saved = |id: &str, token: &str, login_session| SavedSession {
@@ -85,9 +111,19 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
             );
             wire_managed_switch(&ui, dispatch.clone(), workspace.clone(), accounts.clone());
 
+            let expect_refusal = Cell::new(false);
+            let saw_refusal = Cell::new(false);
             let apply = |event| {
                 if let Event::Failed(error) = &event {
-                    panic!("account workflow failed: {error}");
+                    assert!(
+                        expect_refusal.get(),
+                        "unexpected account workflow failure: {error}"
+                    );
+                    assert_eq!(
+                        error,
+                        &mm_client::Error::Http(401u16.try_into().unwrap()).to_string()
+                    );
+                    saw_refusal.set(true);
                 }
                 apply_managed_event(
                     &ui,
@@ -126,8 +162,41 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
             assert!(ui.get_account_add_open());
             assert_eq!(FakeCatalog.index().unwrap().profiles, [a_handle.clone()]);
             assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+            if probe == AddProbe::DnsSwitch {
+                ui.invoke_login(server.into(), "bob".into(), "fixture-password-mfa".into());
+                until(&|| ui.get_account_add_mfa_required() && !ui.get_account_add_busy()).await;
+                controls.invoke_cancel_add();
+                until(&|| !ui.get_account_add_open() && ui.get_draft() == SOURCE_DRAFT).await;
+                assert!(dispatch.is_foreground(&a1.activation));
+                assert!(FakeCatalog.load(&b_handle).unwrap().is_none());
+
+                controls.invoke_add_account();
+                crate::wait_for_add_form(&ui).await;
+                ui.invoke_login(server.into(), "alice".into(), "fixture-password-a".into());
+                until(&|| !ui.get_account_add_busy() && !ui.get_account_add_error().is_empty())
+                    .await;
+                assert!(ui.get_account_add_open());
+                assert_eq!(
+                    ui.get_account_add_error().as_str(),
+                    "A controller still owns this account’s drafts."
+                );
+                assert_eq!(
+                    FakeCatalog.index().unwrap().active.as_ref(),
+                    Some(&a_handle)
+                );
+                assert_eq!(FakeCatalog.index().unwrap().profiles, [a_handle.clone()]);
+                assert_eq!(
+                    FakeCatalog.load(&a_handle).unwrap().unwrap().token,
+                    "fixture-a"
+                );
+                assert!(dispatch.is_foreground(&a1.activation));
+            }
             ui.invoke_login(server.into(), "bob".into(), "fixture-password-b".into());
-            assert!(ui.get_account_add_busy());
+            assert!(
+                ui.get_account_add_busy(),
+                "Add B was rejected before Login: {}",
+                ui.get_account_add_error()
+            );
 
             let selected = |handle: &SessionHandle| {
                 ui.get_signed_in()
@@ -145,11 +214,29 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
                 })
             };
             until(&|| selected(&b_handle) && !controls.get_busy() && switch_to_a().is_some()).await;
+            let active_visit = || {
+                workspace
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .foreground
+                    .activation
+                    .clone()
+            };
+            let b1 = active_visit();
+            assert!(!dispatch.is_foreground(&a1.activation));
             let index = FakeCatalog.index().unwrap();
             assert_eq!(index.profiles, [a_handle.clone(), b_handle.clone()]);
             assert_eq!(index.active.as_ref(), Some(&b_handle));
             assert_eq!(FakeCatalog.load(&b_handle).unwrap().unwrap().user_id, "b");
             assert!(ui.get_draft().is_empty());
+            if probe == AddProbe::DnsSwitch {
+                assert_eq!(
+                    FakeCatalog.load(&b_handle).unwrap().unwrap().token,
+                    "fixture-b"
+                );
+                ui.invoke_change_draft(TARGET_DRAFT.into(), false);
+            }
 
             ui.invoke_open_accounts();
             assert!(ui.get_accounts_open());
@@ -161,8 +248,47 @@ async fn exercise(runtime: &tokio::runtime::Handle, server: &str) {
                 FakeCatalog.index().unwrap().active.as_ref(),
                 Some(&a_handle)
             );
+            let a2 = active_visit();
+            assert_eq!(a2.worker_id(), a1.activation.worker_id());
+            assert_ne!(a2, a1.activation);
+            assert!(!dispatch.is_foreground(&b1));
+
+            if probe == AddProbe::DnsSwitch {
+                let switch_to_b = || {
+                    controls.get_rows().iter().find(|row| {
+                        row.login == "bob" && !row.active && row.remembered && row.state == "online"
+                    })
+                };
+                until(&|| !controls.get_busy() && switch_to_b().is_some()).await;
+                ui.invoke_open_accounts();
+                assert!(ui.get_accounts_open());
+                let selected = FakeCatalog.index().unwrap();
+                let revoke_b = std::env::var_os("POSTROOM_TEST_SAME_DNS_REVOKE_B").unwrap();
+                std::fs::write(revoke_b, b"").unwrap();
+                expect_refusal.set(true);
+                controls.invoke_switch_account(switch_to_b().unwrap().key);
+                until(&|| saw_refusal.get() && !ui.get_busy()).await;
+                let after = FakeCatalog.index().unwrap();
+                assert_eq!(after.active, selected.active);
+                assert_eq!(after.active_revision, selected.active_revision);
+                assert!(dispatch.is_foreground(&a2));
+                assert_eq!(ui.get_draft().as_str(), SOURCE_DRAFT);
+            }
             assert!(dispatch.stop(ExitMode::Save).await);
             assert!(task.await.unwrap().is_none());
+            if probe == AddProbe::DnsSwitch {
+                for (handle, user, text) in [
+                    (&a_handle, "a", SOURCE_DRAFT),
+                    (&b_handle, "b", TARGET_DRAFT),
+                ] {
+                    let store = FakeCatalog
+                        .open_local_state(handle, server, user)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(store.try_draft(ROOM, None).unwrap(), text);
+                    assert!(store.pending_sends().unwrap().is_empty());
+                }
+            }
             ui.hide().unwrap();
         })
         .await;

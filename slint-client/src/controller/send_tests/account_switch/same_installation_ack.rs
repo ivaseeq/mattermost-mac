@@ -1,0 +1,126 @@
+use super::*;
+
+const B_USER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+const B_TOKEN: &str = "same-installation-b-token";
+
+fn assert_user(visit: &Foreground, user_id: &str) {
+    let slot = visit.ports.slot.lock().unwrap();
+    assert_eq!(slot.as_ref().unwrap().0.me().id, user_id);
+}
+
+#[tokio::test]
+async fn same_installation_ack_preserves_other_users_pending_and_newer_draft() {
+    timeout(WAIT * 4, async {
+        let server = Server::start("same-installation-a-token").await;
+        server.state.lock().unwrap().second_user = Some((B_TOKEN, B_USER, "fixture-b"));
+        let a = session_handle(1, 1);
+        let b = session_handle(2, 1);
+        let profile = SharedProfile::new(vec![
+            (a.clone(), credentials(&server)),
+            (
+                b.clone(),
+                SavedSession {
+                    user_id: B_USER.into(),
+                    token: B_TOKEN.into(),
+                    ..credentials(&server)
+                },
+            ),
+        ]);
+        profile
+            .scope(async {
+                let mut b_store = FakeCatalog
+                    .open_local_state(&b, &server.origin, B_USER)
+                    .unwrap()
+                    .unwrap();
+                b_store.set_draft(SAME_ROOM, None, B_DRAFT).unwrap();
+                b_store
+                    .record_send(&PendingSend {
+                        pending_id: "same-installation-b-pending".into(),
+                        channel_id: SAME_ROOM.into(),
+                        root_id: None,
+                        body: "B pending from an earlier attempt".into(),
+                        file_ids: vec![],
+                    })
+                    .unwrap();
+                let b_pending = b_store.pending_sends().unwrap();
+                assert_eq!(b_pending.len(), 1);
+                drop(b_store);
+
+                let (dispatch, mut events, task) =
+                    account_dispatch::spawn(account_dispatch::verify_remembered, |_| {
+                        ForegroundPorts::default()
+                    });
+                let (a1, view) = visit(&dispatch, &mut events, None, &a, &server).await;
+                assert_user(&a1, SAME_USER);
+                let view = wait_for_confirmed_history(&mut events, &a1, view).await;
+                let sent = edit(&view, ORIGINAL);
+                let mut ack = server.hold_next_ack();
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Send(view.epoch, room(), sent.clone(), vec![]),
+                ));
+                ack.arrived().await;
+                let a_pending = store(&a, &server).pending_sends().unwrap();
+                assert_eq!(a_pending.len(), 1);
+                assert_ne!(a_pending[0].pending_id, b_pending[0].pending_id);
+                {
+                    let state = server.state.lock().unwrap();
+                    assert_eq!(
+                        state.posts[0]["pending_post_id"].as_str(),
+                        Some(a_pending[0].pending_id.as_str())
+                    );
+                }
+
+                assert!(dispatch.foreground(
+                    &a1.activation,
+                    Command::Edit(
+                        view.epoch,
+                        room(),
+                        Draft {
+                            edit: sent.edit + 1,
+                            text: A_NEWER.into(),
+                        },
+                    ),
+                ));
+                let (b1, b_view) = visit(&dispatch, &mut events, Some(&a1), &b, &server).await;
+                assert_user(&b1, B_USER);
+                assert_ne!(a1.activation.worker_id(), b1.activation.worker_id());
+                assert_eq!(b_view.draft.text, B_DRAFT);
+                let (a2, returned) = visit(&dispatch, &mut events, Some(&b1), &a, &server).await;
+                assert_user(&a2, SAME_USER);
+                assert_ne!(a1.activation, a2.activation);
+                assert_eq!(returned.draft.text, A_NEWER);
+                assert_eq!(
+                    returned.channel_delivery.attempt.as_str(),
+                    a_pending[0].pending_id.as_str()
+                );
+                assert_eq!(store(&a, &server).pending_sends().unwrap(), a_pending);
+
+                // History still omits the held post, so only its ACK can clear A's pending ID.
+                ack.release();
+                let acknowledged = snapshot(&mut events, &a2, |view| {
+                    view.channel_delivery.attempt.is_empty()
+                })
+                .await;
+                assert_eq!(acknowledged.draft.text, A_NEWER);
+                let a_store = store(&a, &server);
+                assert!(a_store.pending_sends().unwrap().is_empty());
+                let b_store = FakeCatalog
+                    .open_local_state(&b, &server.origin, B_USER)
+                    .unwrap()
+                    .unwrap();
+                assert_drafts(&a_store, &b_store, &b_pending);
+
+                let (b2, _) = visit(&dispatch, &mut events, Some(&a2), &b, &server).await;
+                assert_user(&b2, B_USER);
+                assert!(dispatch.stop(ExitMode::Save).await);
+                assert!(task.await.unwrap().is_none());
+                assert!(a_store.pending_sends().unwrap().is_empty());
+                assert_drafts(&a_store, &b_store, &b_pending);
+            })
+            .await;
+        server.finish_and_assert_posts(&[ORIGINAL]).await;
+    })
+    .await
+    .expect("same-installation ACK regression timed out");
+}

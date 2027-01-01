@@ -136,6 +136,7 @@ pub(super) struct State {
     pub(super) membership_rechecks: HashMap<String, MembershipRecheck>,
     membership_recheck_revision: u64,
     membership_add_checks: HashMap<(Option<String>, String), Arc<()>>,
+    membership_add_for_unknown_room: Arc<()>,
     revision: u64,
     query: String,
     page: usize,
@@ -149,6 +150,7 @@ pub(super) enum MembershipRecheck {
         retried: bool,
     },
     Verified,
+    Rejected,
     Retry {
         after_directory: u64,
         not_before: Instant,
@@ -627,10 +629,15 @@ impl Controller {
                                 },
                             );
                         }
-                        _ if self.denied.contains_key(room) && self.directory_job.is_some() => {
+                        _ if self.denied.contains_key(room) => {
+                            self.channels
+                                .membership_rechecks
+                                .insert(room.clone(), MembershipRecheck::Rejected);
                             // A directory that overlapped the probe cannot
                             // lift the denial after the probe has settled.
-                            self.invalidate_directory();
+                            if self.directory_job.is_some() {
+                                self.invalidate_directory();
+                            }
                         }
                         _ => {}
                     }
@@ -913,6 +920,12 @@ impl Controller {
         self.track_membership_add(None, room)
     }
 
+    pub(super) fn membership_add_stamp_for_unknown_room(&self) -> MembershipAddStamp {
+        MembershipAddStamp(Arc::downgrade(
+            &self.channels.membership_add_for_unknown_room,
+        ))
+    }
+
     fn track_membership_add(&mut self, team: Option<&str>, room: &str) -> MembershipAddStamp {
         let checks = &mut self.channels.membership_add_checks;
         // Keep entries only while a request or a queued completion holds a stamp.
@@ -933,6 +946,9 @@ impl Controller {
     }
 
     pub(super) fn recheck_rejoined_room(&mut self, room: String, team: &str) {
+        // A post link does not know its room until the lookup returns.
+        // An overlapping add requires a fresh proof for the reported room.
+        Arc::make_mut(&mut self.channels.membership_add_for_unknown_room);
         let checks = &mut self.channels.membership_add_checks;
         checks.remove(&(Some(team.to_owned()), room.clone()));
         checks.remove(&(None, room.clone()));
@@ -957,9 +973,8 @@ impl Controller {
     }
 
     fn revoke_directory_room(&mut self, room: &str, origin_team: &str) {
-        self.revoke_room(room);
         // The controller may already have moved on to a different directory.
-        Arc::make_mut(&mut self.denied).insert(room.to_owned(), origin_team.to_owned());
+        self.revoke_room_with_team(room, Some(origin_team));
     }
 
     pub(super) fn apply_directory_membership(&mut self, team: &str, rooms: &[Room]) {
@@ -969,13 +984,16 @@ impl Controller {
         let now = Instant::now();
         let mut retries = Vec::new();
         Arc::make_mut(&mut self.denied).retain(|room, denied_team| {
+            let contains_room = || {
+                rooms.iter().any(|row| {
+                    &row.id == room
+                        && (row.team_id == team || (row.direct && row.team_id.is_empty()))
+                })
+            };
             if denied_team.is_empty() {
                 // A global result can identify a room without identifying its team.
                 // No other directory's omission may release that denial.
-                if !rooms.iter().any(|row| {
-                    &row.id == room
-                        && (row.team_id == team || (row.direct && row.team_id.is_empty()))
-                }) {
+                if !contains_room() {
                     return true;
                 }
                 *denied_team = team.to_owned();
@@ -983,11 +1001,16 @@ impl Controller {
                 return true;
             }
             match self.channels.membership_rechecks.get(room) {
-                Some(MembershipRecheck::Pending(_) | MembershipRecheck::Rejoining { .. }) => true,
-                Some(MembershipRecheck::Verified) => {
+                Some(MembershipRecheck::Verified) if contains_room() => {
                     self.channels.membership_rechecks.remove(room);
                     false
                 }
+                Some(
+                    MembershipRecheck::Pending(_)
+                    | MembershipRecheck::Rejoining { .. }
+                    | MembershipRecheck::Verified
+                    | MembershipRecheck::Rejected,
+                ) => true,
                 Some(MembershipRecheck::Retry {
                     after_directory,
                     not_before,

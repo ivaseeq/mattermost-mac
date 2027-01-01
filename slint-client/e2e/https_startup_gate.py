@@ -161,9 +161,11 @@ class ConnectProgress:
 
 
 @contextmanager
-def named_https_proxy(a_port, b_port, progress=None):
-    """Route only the two literal CONNECT authorities to the fixture sockets."""
-    routes = {f"{DNS_A}:{a_port}": ("A", a_port), f"{DNS_B}:{b_port}": ("B", b_port)}
+def named_https_proxy(a_port, b_port=None, progress=None):
+    """Route only the configured literal CONNECT authorities to the fixture sockets."""
+    routes = {f"{DNS_A}:{a_port}": ("A", a_port)}
+    if b_port is not None:
+        routes[f"{DNS_B}:{b_port}"] = ("B", b_port)
     progress = progress if progress is not None else ConnectProgress()
     attempted = set()
     refused = Event()
@@ -485,17 +487,19 @@ def run(test_binary, mode="dispatch"):
         "ordinary-login-error": "ordinary_https_add_login_error_preserves_source_draft",
     }
     dns = mode == "dns-https"
+    same_dns = mode == "same-dns-https"
+    revoke_b = None
     distinct_installations = dns or mode in two_installation_probes
 
     class Fixture(BaseHTTPRequestHandler):
         # DNS probes can reuse a TLS tunnel. A complete, length-framed
         # response leaves the client free to reuse it or close it first.
-        protocol_version = "HTTP/1.1" if dns else "HTTP/1.0"
+        protocol_version = "HTTP/1.1" if (dns or same_dns) else "HTTP/1.0"
 
         def exact_dns_host(self):
-            if not dns:
+            if not (dns or same_dns):
                 return True
-            host = DNS_A if self.server.fixture_account == "a" else DNS_B
+            host = DNS_A if same_dns or self.server.fixture_account == "a" else DNS_B
             if self.headers.get_all("Host", []) == [f"{host}:{self.server.server_port}"]:
                 return True
             requests.append(("unexpected-host", None))
@@ -539,6 +543,10 @@ def run(test_binary, mode="dispatch"):
                     return
             dispatch = mode != "dispatch" or len(requests) >= len(trusted_requests)
             renewed = authorization == ["Bearer fixture-a-renewed"]
+            if same_dns and account == "b" and self.path == "/mattermost/api/v4/users/me" and revoke_b.is_file():
+                requests.append(("switch-denied", "b"))
+                self.empty_response(401)
+                return
             if account and self.path == "/mattermost/api/v4/users/me":
                 requests.append(("renewed-me" if renewed else "me", account))
                 self.reply(identities[account])
@@ -573,7 +581,7 @@ def run(test_binary, mode="dispatch"):
             }
             path = self.path.split("?", 1)[0].removeprefix("/mattermost/api/v4/")
             if path == "websocket":
-                if dns:
+                if dns or same_dns:
                     self.empty_response(503)
                 else:
                     self.send_error(503)
@@ -600,6 +608,20 @@ def run(test_binary, mode="dispatch"):
             if len(body) != length:
                 requests.append(("unexpected-post", None))
                 raise RuntimeError("truncated HTTPS fixture POST")
+            if (same_dns and self.path == "/mattermost/api/v4/users/login"
+                    and not self.headers.get_all("Authorization")
+                    and not self.headers.get_all("Cookie") and length > 0
+                    and json.loads(body) == {"login_id": "bob", "password": "fixture-password-mfa"}):
+                requests.append(("add-mfa", "b"))
+                self.reply({"id": "mfa.validate_token.authenticate.app_error"}, status=401)
+                return
+            if (same_dns and self.path == "/mattermost/api/v4/users/login"
+                    and not self.headers.get_all("Authorization")
+                    and not self.headers.get_all("Cookie") and length > 0
+                    and json.loads(body) == {"login_id": "alice", "password": "fixture-password-a"}):
+                requests.append(("duplicate-login", "a"))
+                self.reply(identities["a"], token="fixture-a-duplicate")
+                return
             if (dns_case == "first-login" and self.server.fixture_account == "a"
                     and self.path == "/mattermost/api/v4/users/login"
                     and not self.headers.get_all("Authorization")
@@ -667,8 +689,9 @@ def run(test_binary, mode="dispatch"):
         certificates(root)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "server.pem", root / "server.key")
-        dns_contexts = named_tls_contexts(root) if dns else None
+        dns_contexts = named_tls_contexts(root) if dns or same_dns else None
         expire = root / "expire-a"
+        revoke_b = root / "revoke-b"
 
         def run_case(trust, name, case=None):
             nonlocal dns_case
@@ -680,10 +703,13 @@ def run(test_binary, mode="dispatch"):
             env.pop("SSL_CERT_DIR", None)
             env["SSL_CERT_FILE"] = str(root / ("trusted.pem" if trust == "trusted" else "unrelated.pem"))
             env["POSTROOM_TEST_TLS_TRUST"] = trust
-            if dns:
+            if dns or same_dns:
                 for key in list(env):
                     if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
                         del env[key]
+            if same_dns:
+                env["POSTROOM_TEST_SAME_DNS_REVOKE_B"] = str(revoke_b)
+            if dns:
                 expire.unlink(missing_ok=True)
                 a_expired.clear()
                 a_renewed.clear()
@@ -691,10 +717,12 @@ def run(test_binary, mode="dispatch"):
                            POSTROOM_TEST_DNS_EXPIRE=str(expire))
             cert_case = "trusted" if case == "first-login" else case
             left_tls, right_tls = (dns_contexts[0], dns_contexts[1][cert_case]) if dns else (tls, tls)
+            if same_dns:
+                left_tls = dns_contexts[0]
             refusal = CertificateRefusal(case) if case in CertificateRefusal.ALERTS else None
             with run_case_tls_servers() as start_tls:
                 port = start_tls("A", Fixture, left_tls, "a" if distinct_installations else None)
-                host = DNS_A if dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
+                host = DNS_A if dns or same_dns else ("localhost" if mode == "dispatch" else "127.0.0.1")
                 env["POSTROOM_TEST_HTTPS_INSTALLATION"] = f"https://{host}:{port}/mattermost"
                 if distinct_installations:
                     peer = start_tls("B", Fixture, right_tls, "b", refusal)
@@ -702,6 +730,12 @@ def run(test_binary, mode="dispatch"):
                     env["POSTROOM_TEST_HTTPS_SECOND_INSTALLATION"] = f"https://{host}:{peer}/mattermost"
                 if dns:
                     probe_named_child(test_binary, env, name, port, peer, case)
+                elif same_dns:
+                    with named_https_proxy(port) as (proxy_port, attempted, refused):
+                        env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy_port}"
+                        probe(test_binary, env, name)
+                    if refused.is_set() or attempted != {f"{DNS_A}:{port}"}:
+                        raise RuntimeError("Single-installation probe used an unexpected CONNECT route")
                 else:
                     probe(test_binary, env, name)
                 if case == "trusted" and a_renewed.is_set():
@@ -717,6 +751,22 @@ def run(test_binary, mode="dispatch"):
                 refusal.verify()
             return requests.copy()
 
+        if same_dns:
+            journal = run_case("trusted", "add_callbacks::same_dns_https_add_rejects_duplicate_and_switches_distinct_users")
+            if [entry for entry in journal if entry[0] in ("add-mfa", "duplicate-login", "login")] != [
+                    ("add-mfa", "b"), ("duplicate-login", "a"), ("login", "b")]:
+                raise RuntimeError("Expected MFA cancellation, duplicate account rejection and one B login")
+            added = journal.index(("login", "b"))
+            before, after = journal[:added], journal[added + 1:]
+            if ("me", "a") not in before or any(account == "b" and kind != "add-mfa" for kind, account in before):
+                raise RuntimeError("B received an authenticated request before Login")
+            b_reads = [index for index, entry in enumerate(after) if entry == ("channels/shared-room/posts", "b")]
+            if ("me", "b") not in after or not b_reads or ("me", "a") not in after[b_reads[0] + 1:]:
+                raise RuntimeError("Expected B's exact authenticated room and a verified return to A")
+            denied = [i for i, entry in enumerate(after) if entry == ("switch-denied", "b")]
+            if not denied or ("me", "a") not in after[b_reads[0] + 1:denied[0]]:
+                raise RuntimeError("Expected a B credential refusal after the verified return to A")
+            return
         if dns:
             selector = "startup_handoff::dns_https_add_switch_and_reject_bad_peer_certificates"
             journal = run_case("trusted", selector, "trusted")
@@ -880,6 +930,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", default="dispatch", choices=(
         "dispatch", "add", "mfa-cancel", "startup-handoff", "two-installations",
         "ordinary-mfa-cancel", "ordinary-login-error", "dns-https",
+        "same-dns-https",
     ))
     args = parser.parse_args()
     if args.check_drain:

@@ -85,7 +85,7 @@ pub(crate) async fn verify_handoff_pair(
         return false;
     };
     let [left, right] = rows else { return false };
-    if first == second
+    if first.account_key() == second.account_key()
         || index.active.as_ref() != Some(source)
         || ![&left.handle, &right.handle].contains(&first)
         || ![&left.handle, &right.handle].contains(&second)

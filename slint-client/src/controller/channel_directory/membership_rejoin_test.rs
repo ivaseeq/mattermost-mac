@@ -473,7 +473,10 @@ async fn transient_rejoin_retries_once_after_cooldown_and_a_new_matching_directo
                 ctrl.workspace.rooms.iter().any(|row| row.id == "private"),
                 retry_status == "200 OK"
             );
-            assert!(ctrl.channels.membership_rechecks.is_empty());
+            assert_eq!(
+                ctrl.channels.membership_rechecks.get("private").copied(),
+                (retry_status != "200 OK").then_some(MembershipRecheck::Rejected)
+            );
             assert!(ctrl.jobs.is_empty());
         })
         .await
